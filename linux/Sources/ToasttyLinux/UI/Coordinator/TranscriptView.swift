@@ -106,6 +106,10 @@ final class TranscriptView {
             Signal.connect(adjustment, "value-changed") { [weak self] in self?.scrollChanged() }
             Signal.connect(adjustment, "changed") { [weak self] in self?.scrollRangeChanged() }
         }
+        Signal.connect(scroller, "map") { [weak self] in
+            guard let self, self.followsLiveEdge, self.pendingScroll == nil else { return }
+            self.requestScroll(.liveEdge)
+        }
     }
 
     func teardown() {
@@ -161,8 +165,9 @@ final class TranscriptView {
             // when a live message is appended while the reader is elsewhere.
             followsLiveEdge = false
             requestScroll(.widget("new"))
-        } else if replacesConversation {
-            // Reading history in the old chat shouldn't leave a fresh one detached.
+        } else if opensTranscript || replacesConversation {
+            // A fresh transcript should follow the live edge, even if GTK
+            // changed the adjustment while the still-hidden dock was laying out.
             jumpToLiveEdge()
         }
         updateElapsedTimer()
@@ -845,7 +850,7 @@ final class TranscriptView {
     private var isAtLiveEdge: Bool { distanceFromBottom < 24 }
 
     private func scrollChanged() {
-        if pendingScroll == nil {
+        if pendingScroll == nil, gtk_widget_get_mapped(scroller).bool {
             followsLiveEdge = isAtLiveEdge
         }
         updateJumpButton()
@@ -853,7 +858,7 @@ final class TranscriptView {
 
     private func keepScrollForUpdate() {
         guard pendingScroll == nil, let adjustment else { return }
-        if followsLiveEdge && isAtLiveEdge {
+        if followsLiveEdge && (isAtLiveEdge || !gtk_widget_get_mapped(scroller).bool) {
             requestScroll(.liveEdge)
             return
         }
@@ -918,6 +923,11 @@ final class TranscriptView {
         switch pendingScroll {
         case .liveEdge:
             gtk_adjustment_set_value(cast(adjustment), upper - page)
+            if let viewport = gtk_scrolled_window_get_child(cast(scroller)) {
+                // The adjustment may already hold the expected value after
+                // allocation. Queue placement even if no value change fired.
+                gtk_widget_queue_allocate(viewport)
+            }
         case .widget(let key):
             if let y = rowTop(key: key) { gtk_adjustment_set_value(cast(adjustment), max(0, y - 24)) }
         case .position(let key, let offset, let fallback):

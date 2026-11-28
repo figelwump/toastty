@@ -202,10 +202,10 @@ wait-file $WORK/go
 wait 500
 perform browser.create
 wait 300
-expect rightPanel=true rightPanelTabs=1 rightPanelMapped=true
+expect rightPanel=true rightPanelTabs=1 rightPanelOnScreen=true
 action window.toggle-tasks-view
 wait 300
-expect tasksView=shown tasksRows=2 rightPanel=true rightPanelTabs=1 rightPanelMapped=false
+expect tasksView=shown tasksRows=2 rightPanel=true rightPanelTabs=1 rightPanelOnScreen=false
 tasks wait-idle
 # Each mark keeps its 12-wide slot, however short the row's text.
 expect tasksMarkWidths=12,12
@@ -221,7 +221,7 @@ wait 200
 expect tasksSelected=E2E_task:_add_a_README
 tasks key escape
 wait 300
-expect tasksView=hidden rightPanel=true rightPanelTabs=1 rightPanelMapped=true
+expect tasksView=hidden rightPanel=true rightPanelTabs=1 rightPanelOnScreen=true
 screenshot $WORK/tasks-right-panel-restored.png
 # The first card render already rebuilt the sidebar. Opening a task-space
 # menu must still map a native popup.
@@ -231,13 +231,13 @@ tasks sidebar-menu close
 expect sidebarContextMenu=hidden
 action window.toggle-right-panel
 wait 300
-expect rightPanel=false rightPanelTabs=1 rightPanelMapped=false
+expect rightPanel=false rightPanelTabs=1 rightPanelOnScreen=false
 action window.toggle-tasks-view
 wait 200
-expect tasksView=shown rightPanel=false rightPanelMapped=false
+expect tasksView=shown rightPanel=false rightPanelOnScreen=false
 action window.toggle-tasks-view
 wait 200
-expect tasksView=hidden rightPanel=false rightPanelTabs=1 rightPanelMapped=false
+expect tasksView=hidden rightPanel=false rightPanelTabs=1 rightPanelOnScreen=false
 expect sidebarTaskRows=2 sidebarSegment=all sidebarMarkWidths=12,12
 screenshot $WORK/sidebar.png
 action workspace.select-1
@@ -263,14 +263,14 @@ expect sidebarContextMenu=shown
 tasks sidebar-menu close
 expect sidebarContextMenu=hidden
 action window.toggle-right-panel
-expect rightPanel=true rightPanelTabs=1 rightPanelMapped=true
+expect rightPanel=true rightPanelTabs=1 rightPanelOnScreen=true
 action window.toggle-tasks-view
-expect tasksView=shown tabs=1 rightPanel=true rightPanelMapped=false
+expect tasksView=shown tabs=1 rightPanel=true rightPanelOnScreen=false
 action workspace.tab.create
-expect tasksView=hidden tabs=2 tabBar=shown rightPanel=false rightPanelTabs=0 rightPanelMapped=false
+expect tasksView=hidden tabs=2 tabBar=shown rightPanel=false rightPanelTabs=0 rightPanelOnScreen=false
 action window.toggle-tasks-view
 action workspace.tab.select-1
-expect tasksView=hidden tabs=2 tabIndex=0 rightPanel=true rightPanelTabs=1 rightPanelMapped=true
+expect tasksView=hidden tabs=2 tabIndex=0 rightPanel=true rightPanelTabs=1 rightPanelOnScreen=true
 action window.toggle-tasks-view
 click sidebar.segment.needsYou
 wait 300
@@ -454,7 +454,7 @@ for i in $(seq 1 300); do kill -0 $APID 2>/dev/null || break; sleep 0.1; done
 kill -9 $APID 2>/dev/null
 wait $APID; UIRC=$?
 check "the Tasks view and workspace header script passes" "[ $UIRC = 0 ] && ! grep -q '^.*FAIL' $WORK/app-ui.log"
-grep 'FAIL' $WORK/app-ui.log | head -5
+grep -B 1 '\[automation\] FAIL' $WORK/app-ui.log | head -15
 check "the Tasks view screenshot is written" "[ -s $WORK/tasks-view.png ]"
 for shot in tasks-view tasks-right-panel-restored sidebar workspace-complete-working workspace-complete workspace-complete-confirm workspace-page-task-actions workspace-page-mark-done-confirm workspace-merge workspace-merge-wide workspace-open-pr workspace-open-pr-wide; do
   [ -s $WORK/$shot.png ] && mkdir -p $REPO/artifacts/manual/linux-tasks && cp $WORK/$shot.png $REPO/artifacts/manual/linux-tasks/$shot.png
@@ -466,16 +466,16 @@ SCROLL_CHECKS=""
 DOCK_SCROLL_CHECK=""
 if [[ -n "${VIEWER_PID:-}" ]]; then
   SCROLL_CHECKS=$(cat <<'SCROLL'
-expect coordinatorLatestVisible=true
+terminal-wait-state 5000 coordinatorLatestVisible=true
 coordinator scroll-top
 wait 250
-expect coordinatorLatestVisible=false
+terminal-wait-state 5000 coordinatorLatestVisible=false
 coordinator jump
 wait 400
-expect coordinatorLatestVisible=true
+terminal-wait-state 5000 coordinatorLatestVisible=true
 SCROLL
 )
-  DOCK_SCROLL_CHECK="expect coordinatorLatestVisible=true"
+  DOCK_SCROLL_CHECK="terminal-wait-state 5000 coordinatorLatestVisible=true"
 else
   echo "SKIP coordinator scroll assertions (no Chrome or Chromium Broadway viewer)"
 fi
@@ -580,7 +580,7 @@ wait 300
 expect keepButton=kept
 workspace-page card selected
 wait 500
-expect workspacePage=shown tasksView=hidden rightPanelMapped=false overviewScratchpads=1 overviewLiveScratchpads=1 tabs=1 tabBar=hidden
+expect workspacePage=shown tasksView=hidden rightPanelOnScreen=false overviewScratchpads=1 overviewLiveScratchpads=1 tabs=1 tabBar=hidden
 expect overviewScratchpadTabs=1 overviewSelectedScratchpad=0
 file-write $WORK/page-shown go
 wait-file $WORK/synopsis-set

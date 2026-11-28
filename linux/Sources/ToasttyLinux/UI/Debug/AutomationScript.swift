@@ -438,7 +438,16 @@ public final class AutomationScript {
         result["agentShortcuts"] = TerminalProfileShortcuts.shared.agentCommands.compactMap(\.accelerator).joined(separator: ",")
         result["sidebarWidth"] = "\(gtk_widget_get_width(controller.sidebar.root))"
         result["rightPanelWidth"] = "\(gtk_widget_get_width(controller.rightPanel.root))"
-        result["rightPanelMapped"] = "\(gtk_widget_get_mapped(controller.rightPanel.root).bool)"
+        // Adwaita 1.5 can leave a hidden OverlaySplitView sidebar mapped
+        // just outside its viewport. Measure the on-screen panel instead.
+        let rightPanel = controller.rightPanel.root
+        var panelBounds = graphene_rect_t()
+        let hasPanelBounds = gtk_widget_get_mapped(rightPanel).bool
+            && gtk_widget_compute_bounds(rightPanel, controller.window, &panelBounds).bool
+        let panelOnScreen = hasPanelBounds && panelBounds.size.width > 1
+            && panelBounds.origin.x + panelBounds.size.width > 1
+            && panelBounds.origin.x < Float(gtk_widget_get_width(controller.window)) - 1
+        result["rightPanelOnScreen"] = String(panelOnScreen)
         result["dialog"] = controller.visibleDialog.map { typeName($0) } ?? "none"
         // The response Enter picks in the visible alert, and the focused widget.
         result["dialogDefault"] = controller.visibleDialog
