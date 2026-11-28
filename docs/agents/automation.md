@@ -2,7 +2,7 @@
 
 Use this reference when a task needs smoke automation, remote validation, shortcut tracing, local dev runs, or custom launch flows.
 
-The smoke scripts (`smoke-ui`, `workspace-tabs`, `workspace-scope`, `smoke-cli-live-control`, `shortcut-hints`) and `scripts/automation/check.sh` also run on the Linux port, locally: `scripts/automation/smoke-platform.sh` builds with `scripts/linux/build.sh` and starts a private Broadway display, and `check.sh` hands off to `scripts/linux/check.sh`. General UI, workspace tabs, and shortcut hints use the shared Python 3 socket client for raw automation requests. `shortcut-trace` and the remote wrappers below are macOS-only. See `.agents/skills/toastty-verify/references/linux.md`.
+The smoke scripts (`smoke-ui`, `workspace-tabs`, `workspace-scope`, `smoke-cli-live-control`, `shortcut-hints`) and `scripts/automation/check.sh` also run on the Linux port, locally: `scripts/automation/smoke-platform.sh` builds with `scripts/linux/build.sh` and starts a private Broadway display, and `check.sh` hands off to `scripts/linux/check.sh`. On macOS, general UI, workspace tabs, and shortcut hints use the shared Python 3 socket client for raw automation requests. `shortcut-trace` and the remote wrappers below are macOS-only. See `.agents/skills/toastty-verify/references/linux.md`.
 
 ## GitHub CI
 

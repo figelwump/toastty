@@ -172,7 +172,19 @@ jobs:
             ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
             build-for-testing
 
+      - name: Smoke test the macOS GUI
+        if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
+        run: |
+          result=0
+          for smoke in smoke-ui workspace-tabs-smoke workspace-scope-smoke shortcut-hints-smoke; do
+            echo "::group::$smoke"
+            RUN_ID="ci-$smoke" scripts/automation/"$smoke".sh || result=1
+            echo "::endgroup::"
+          done
+          exit "$result"
+
       - name: Run macOS XCTest
+        if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
         run: |
           xcodebuild \
             -workspace toastty.xcworkspace \
@@ -198,17 +210,6 @@ jobs:
             -resultBundlePath artifacts/ci-macos/ReleaseBuild.xcresult \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO \
             build
-
-      - name: Smoke test the macOS GUI
-        if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
-        run: |
-          result=0
-          for smoke in smoke-ui workspace-tabs-smoke workspace-scope-smoke shortcut-hints-smoke; do
-            echo "::group::$smoke"
-            RUN_ID="ci-$smoke" scripts/automation/"$smoke".sh || result=1
-            echo "::endgroup::"
-          done
-          exit "$result"
 
       - name: Upload macOS test and smoke artifacts
         if: always()

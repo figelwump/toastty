@@ -16,7 +16,7 @@ ARTIFACTS_DIR="${ARTIFACTS_DIR:-$DEV_RUN_ROOT/artifacts}"
 TOASTTY_RUNTIME_HOME="${TOASTTY_RUNTIME_HOME:-$DEV_RUN_ROOT/runtime-home}"
 SOCKET_TOKEN="$(printf '%s' "$RUN_ID" | cksum | awk '{printf "%08x", $1}')"
 SOCKET_PATH="${SOCKET_PATH:-${TMPDIR:-/tmp}/tt-tabs-${SOCKET_TOKEN}.sock}"
-SOCKET_REQUEST_TIMEOUT="${TOASTTY_WORKSPACE_TABS_SOCKET_TIMEOUT:-10}"
+SOCKET_REQUEST_TIMEOUT="${TOASTTY_WORKSPACE_TABS_SOCKET_TIMEOUT:-$(toastty_smoke_default_socket_timeout)}"
 SCREENSHOT_REQUEST_TIMEOUT="${TOASTTY_WORKSPACE_TABS_SCREENSHOT_TIMEOUT:-10}"
 ARCH="${ARCH:-$(uname -m)}"
 if [[ "$ARCH" != "arm64" && "$ARCH" != "x86_64" ]]; then
@@ -36,10 +36,7 @@ FRONT_APP_RESTORE_DONE=0
 mkdir -p "$ARTIFACTS_DIR" "$TOASTTY_RUNTIME_HOME" "$(dirname "$SOCKET_PATH")"
 rm -f "$SOCKET_PATH" "$READY_FILE" "$INSTANCE_JSON" "$LOG_FILE"
 
-if ! command -v python3 >/dev/null 2>&1; then
-  echo "error: python3 is required for socket requests" >&2
-  exit 1
-fi
+toastty_smoke_require_request_tools || exit 1
 
 
 if ! command -v jq >/dev/null 2>&1; then

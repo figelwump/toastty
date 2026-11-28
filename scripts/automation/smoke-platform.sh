@@ -70,12 +70,39 @@ toastty_smoke_bootstrap() {
   "$ROOT_DIR/scripts/dev/bootstrap-worktree.sh" >/dev/null
 }
 
-# Stable request framing on BSD/macOS and GNU/Linux without relying on which
-# netcat executable a runner's PATH happens to prefer.
+toastty_smoke_require_request_tools() {
+  local -a dependencies=(python3)
+  [[ "$TOASTTY_SMOKE_PLATFORM" != linux ]] || dependencies=(nc uuidgen)
+  local dependency
+  for dependency in "${dependencies[@]}"; do
+    if ! command -v "$dependency" >/dev/null 2>&1; then
+      echo "error: $dependency is required for socket requests" >&2
+      return 1
+    fi
+  done
+}
+
+toastty_smoke_default_socket_timeout() {
+  if [[ "$TOASTTY_SMOKE_PLATFORM" == linux ]]; then printf '2'; else printf '10'; fi
+}
+
+# Preserve the existing Linux smoke transport. Use explicit response framing
+# on macOS, where the runner's netcat can close with stdin before the reply.
 toastty_smoke_request() {
   local socket_path="$1" command="$2" payload="$3" timeout="$4"
   local response
-  response="$(python3 "$ROOT_DIR/scripts/automation/socket-request.py" "$socket_path" "$command" "$payload" "$timeout")" || return 1
+  if [[ "$TOASTTY_SMOKE_PLATFORM" == linux ]]; then
+    local request_id request
+    request_id="$(uuidgen)"
+    request="{\"protocolVersion\":\"1.0\",\"kind\":\"request\",\"requestID\":\"${request_id}\",\"command\":\"${command}\",\"payload\":${payload}}"
+    response="$(printf '%s\n' "$request" | nc -U -w "$timeout" "$socket_path")" || return 1
+  else
+    response="$(python3 "$ROOT_DIR/scripts/automation/socket-request.py" "$socket_path" "$command" "$payload" "$timeout")" || return 1
+  fi
+  if [[ -z "$response" ]]; then
+    echo "error: no response for command $command" >&2
+    return 1
+  fi
   if ! grep -qE '"ok"[[:space:]]*:[[:space:]]*true' <<<"$response"; then
     echo "error: command failed ($command): $response" >&2
     return 1

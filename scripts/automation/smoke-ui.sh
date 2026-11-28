@@ -41,10 +41,7 @@ FRONT_APP_RESTORE_DONE=0
 mkdir -p "$ARTIFACTS_DIR" "$TOASTTY_RUNTIME_HOME" "$(dirname "$SOCKET_PATH")"
 rm -f "$SOCKET_PATH" "$READY_FILE" "$INSTANCE_JSON" "$LOG_FILE"
 
-if ! command -v python3 >/dev/null 2>&1; then
-  echo "error: python3 is required for socket requests" >&2
-  exit 1
-fi
+toastty_smoke_require_request_tools || exit 1
 
 frontmost_bundle_id() {
   local front_asn
@@ -172,7 +169,7 @@ toastty_assert_run_owned_instance "$INSTANCE_JSON" "$RUN_ID" "$TOASTTY_RUNTIME_H
 restore_previous_front_app
 
 send_request() {
-  toastty_smoke_request "$SOCKET_PATH" "$1" "$2" "10"
+  toastty_smoke_request "$SOCKET_PATH" "$1" "$2" "$(toastty_smoke_default_socket_timeout)"
 }
 
 extract_string_field() {
@@ -1017,7 +1014,9 @@ if [[ "$GHOSTTY_INTEGRATION_DISABLED" != "1" && -d "$GHOSTTY_XCFRAMEWORK_PATH" ]
     exit 1
   fi
 
-  FOCUSED_TERMINAL_MARKER="TOASTTY_FOCUSED_RENDER_${RUN_ID//[^A-Za-z0-9_]/_}"
+  # Keep the marker short enough to survive reflow in the third slot,
+  # regardless of how long the caller makes its run label.
+  FOCUSED_TERMINAL_MARKER="TOASTTY_FOCUSED_RENDER_${SOCKET_TOKEN}"
   FOCUSED_TERMINAL_EXPECTED_OUTPUT="$(printf '%s' "$FOCUSED_TERMINAL_MARKER" | LC_ALL=C tr 'A-Z' 'a-z')"
   FOCUSED_TERMINAL_COMMAND="printf '%s\\n' \"\$(printf '%s' '${FOCUSED_TERMINAL_MARKER}' | LC_ALL=C tr 'A-Z' 'a-z')\""
   FOCUSED_TERMINAL_COMMAND_JSON="$(json_escape_string "$FOCUSED_TERMINAL_COMMAND")"
