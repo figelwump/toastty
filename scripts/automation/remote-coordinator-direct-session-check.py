@@ -729,11 +729,17 @@ def run(check, only=()):
             return round(sum(int(minutes) * 60 + float(seconds) for minutes, seconds in times), 2)
 
         def live_answer(sent):
-            """Waits for the chat to show the live answer of the turn that `sent` started."""
+            """Waits for the chat to show the live answer of the turn that `sent` started.
+
+            Claude Code can start a turn by itself, such as when a background command ends, and it then
+            takes the message after that turn. A text that ended before the message's receipt is that
+            turn's text, not this one's."""
             before = len(log_records(shows))
             request_id = phone_send(sent, 'story')
             got = receipt(request_id)
-            shown = wait_for('the live answer in the chat', lambda: log_records(shows)[before:],
+            earlier = {r.get('serial') for r in log_records(ends)}
+            shown = wait_for('the live answer in the chat',
+                             lambda: [r for r in log_records(shows)[before:] if r.get('serial') not in earlier],
                              timeout=180, interval=0.1)[0]
             return got, shown
 
@@ -779,10 +785,13 @@ def run(check, only=()):
              mainThreadCPUSeconds=cpu, wallSeconds=wall, mainThreadCPUSecondsOfFiveIdleSeconds=idle)
 
         # A sentence before a tool call: it shows while Claude writes it, and is a note of the turn's work
-        # from the tool call on. The answer after the tool call is a new live text.
+        # from the tool call on. The answer after the tool call is a new live text. The tool call reads a
+        # file: Claude Code can run a shell command in the background, and then starts one more turn by
+        # itself when the command ends.
         ended_before = len(log_records(ends))
-        got, shown = live_answer('First write one sentence that says you will wait two seconds. Then run `sleep 2` with '
-                                 'your shell tool. Then reply with exactly: DIRECT-NOTE-END')
+        got, shown = live_answer('First write one sentence that says you will read a file. Then read the file '
+                                 '`policy.md` with your Read tool, and use no other tool. Then reply with exactly: '
+                                 'DIRECT-NOTE-END')
         reply('DIRECT-NOTE-END', after=got)
         wait_for('the prompt to open again', prompt_open, timeout=120)
         texts = [e for e in events() if e['kind'] == 'assistant_message' and e['sequence'] > got['sequence']]
