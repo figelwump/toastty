@@ -23,6 +23,8 @@
 //   focus <identifier>            Click the element, so it takes the keyboard.
 //   press <identifier>            Perform the element's press action through Accessibility, with no
 //                                 mouse event: a button that a click does not reach.
+//   press-label <prefix>          The same for the first element whose label starts with `prefix`,
+//                                 such as an item of an open pop-up menu or a button of an alert.
 //   type <text>                   Type the text with key events.
 //   key <return|shift-return|escape|up|down|tab|delete|cmd-a|cmd-c|cmd-z|cmd-period|cmd-shift-p|cmd-v|cmd-shift-g>
 //   click-at <x> <y>              Click the point without bringing the app forward, as in an open menu.
@@ -405,6 +407,20 @@ case "press":
         exit(3)
     }
     print("pressed \(argument)")
+case "press-label":
+    let target = waitFor("label \(argument)…") {
+        find(app) { candidate in
+            [kAXTitleAttribute, kAXDescriptionAttribute].contains {
+                (attribute(candidate, $0) as? String)?.hasPrefix(argument) == true
+            }
+        }
+    }
+    let result = AXUIElementPerformAction(target, kAXPressAction as CFString)
+    guard result == .success else {
+        print("PRESS FAILED \(argument): \(result.rawValue)")
+        exit(3)
+    }
+    print("pressed label \(argument)")
 case "font-size":
     let textArea = element(identifier: argument)
     let fontAttribute = NSAttributedString.Key(kAXFontTextAttribute.takeUnretainedValue() as String)

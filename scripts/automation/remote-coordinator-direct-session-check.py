@@ -15,8 +15,10 @@ production app is not touched.
 
 Two parts use the app's real window, through ax-drive: Continue in Terminal
 in the "…" menu of the coordinator's panel, and Sign In on the notice of a
-start that failed for no sign-in. They bring the check's app to the front
-and need the remote Mac's screen unlocked. The sign-in part runs the real
+start that failed for no sign-in. They press the controls through
+Accessibility, with no mouse event, so a notification that covers part of
+the screen does not stop them. They bring the check's app to the front and
+need the remote Mac's screen unlocked. The sign-in part runs the real
 Claude Code with an empty config folder, so it has no sign-in, and a
 stand-in for `claude auth login`, which needs a person at a browser.
 
@@ -416,16 +418,15 @@ def run(check):
         wait_for("the coordinator's panel", lambda: ui.exists('coordinator.panel.actions'), timeout=30)
 
     def choose_continue_in_terminal(picture=None):
-        """Opens the "…" menu of the coordinator's panel and clicks Continue in Terminal."""
+        """Opens the "…" menu of the coordinator's panel and chooses Continue in Terminal."""
         show_coordinator()
-        ui.run('click', 'coordinator.panel.actions')
-        frame = wait_for('Continue in Terminal in the menu',
-                         lambda: (found := ui.run('label-frame', 'Continue in Terminal', check=False))[0] == 0
-                         and found[1], timeout=15)
+        # The press returns when the menu closes, or when Accessibility stops waiting for it.
+        ui.run('press', 'coordinator.panel.actions', check=False)
+        wait_for('Continue in Terminal in the menu',
+                 lambda: ui.run('label-frame', 'Continue in Terminal', check=False)[0] == 0, timeout=30)
         if picture:
             capture(picture)
-        x, y, width, height = (int(number) for number in frame.split()[:4])
-        ui.run('click-at', str(x + width // 2), str(y + height // 2))
+        ui.run('press-label', 'Continue in Terminal')
 
     def kill_app(child_deadline):
         """Kills the app as a crash does. Returns the seconds until its Claude Code process was gone too."""
@@ -664,7 +665,7 @@ def run(check):
                 f'Unexpected refusal: {refused}')
         require(working(), f'The turn ended before the refusal, so the check proves nothing: {conversation()}')
         capture('handoff-03-refused-during-a-turn')
-        ui.run('click-label', 'OK')
+        ui.run('press-label', 'OK')
         require(alive(child) and stream_processes(app_pid()), 'The refused handoff ended the direct session')
         reply('HANDOFF-BUSY-DONE', after=busy_receipt, timeout=400)
         settle()
@@ -865,9 +866,9 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(claude)} "$
             show_coordinator()
             # The terminal shows after a first Sign In. The notice is in the chat.
             if not ui.exists('coordinator.chat.notice.sign-in'):
-                ui.run('click', 'coordinator.panel.mode-toggle')
+                ui.run('press', 'coordinator.panel.mode-toggle')
             wait_for('Sign In on the notice', lambda: ui.exists('coordinator.chat.notice.sign-in'), timeout=30)
-            ui.run('click', 'coordinator.chat.notice.sign-in')
+            ui.run('press', 'coordinator.chat.notice.sign-in')
             wait_for('the sign-in command in the terminal', lambda: 'Stand-in for claude auth login' in screen(),
                      timeout=60)
 
@@ -877,7 +878,7 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(claude)} "$
         require('auth login' in typed and not status().get('sessionID'),
                 f'The sign-in command started an agent session, or was not typed:\n{typed[-600:]}')
         capture('sign-in-02-the-command-in-the-terminal')
-        ui.run('click', 'coordinator.panel.mode-toggle')
+        ui.run('press', 'coordinator.panel.mode-toggle')
         wait_for('the notice of the running sign-in', lambda: 'The sign-in runs' in ui.texts('coordinator.chat.notice'),
                  timeout=30)
         capture('sign-in-03-notice-while-the-sign-in-runs')
