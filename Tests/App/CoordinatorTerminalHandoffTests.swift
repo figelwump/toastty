@@ -243,8 +243,9 @@ struct CoordinatorTerminalHandoffTests {
         try await Task.sleep(for: CoordinatorController.signInPollInterval * 2)
         try fixture.signInToClaude()
         fixture.router.promptStateByPanelID[panelID] = .idleAtPrompt
+        // The start ends after the agent runs: it waits for the hooks' report.
         await fixture.base.waitUntil("the start after the sign-in", timeout: .seconds(10)) {
-            (try? fixture.base.status())?.agentState == .running
+            (try? fixture.base.status())?.agentState == .running && fixture.controller.isStarting == false
         }
         #expect(try fixture.base.session().agent == .claude)
         #expect(try fixture.base.status().agentIsDirectSession)

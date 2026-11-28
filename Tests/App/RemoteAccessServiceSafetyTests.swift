@@ -5536,6 +5536,7 @@ extension RemoteAccessServiceSafetyTests {
         #expect(session.written.isEmpty)
     }
 
+    @MainActor
     @Test func aDirectSessionsTranscriptFileGivesTheHistoryOnly() async throws {
         let fixture = try RemoteBootstrapFixture(agent: .claude, pairNativeDevice: true)
         defer { fixture.removeRuntimeFiles() }
