@@ -40,6 +40,9 @@ guint toastty_invalid_list_position(void);
 // explicitly before reading geometry or taking screenshots.
 void toastty_window_force_layout(GtkWindow *window, int width, int height);
 
+// Wraps an unparented GtkBox so GTK 4.14 scrolls to the end of wrapped rows.
+GtkWidget *toastty_transcript_layout_new(GtkWidget *box);
+
 // Snapshots `widget` (for a GtkWindow: its child tree, without CSD shadow)
 // over `background` (may be NULL), renders with a Cairo GskRenderer so it
 // works under Broadway with no viewer attached, and writes a PNG. Returns

@@ -85,10 +85,17 @@ final class TranscriptView {
         banner = Gtk.label("", classes: ["transcript-banner"], xalign: 0.5)
         Gtk.setVisible(banner, false)
         Gtk.append(column, banner)
-        list = Gtk.vbox(spacing: 10, classes: ["transcript-list"])
+        list = Gtk.vbox(spacing: 10)
+        // GTK 4.14 under-measures the wrapped rows at the dock's narrow width.
+        let scrollContent = if gtk_check_version(4, 16, 0) != nil {
+            toastty_transcript_layout_new(list)!
+        } else {
+            list
+        }
+        Gtk.addClasses(scrollContent, ["transcript-list"])
         scroller = gtk_scrolled_window_new()!
         gtk_scrolled_window_set_policy(cast(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC)
-        gtk_scrolled_window_set_child(cast(scroller), list)
+        gtk_scrolled_window_set_child(cast(scroller), scrollContent)
         Gtk.expand(scroller)
         Gtk.append(column, scroller)
         gtk_overlay_set_child(cast(root), column)
@@ -927,12 +934,6 @@ final class TranscriptView {
                 // The adjustment may already hold the expected value after
                 // allocation. Queue placement even if no value change fired.
                 gtk_widget_queue_allocate(viewport)
-                if gtk_check_version(4, 16, 0) != nil, let last = entries.last {
-                    // GTK 4.14 can leave a dock row partially clipped after
-                    // sizing the narrower transcript. Ask its viewport to
-                    // reveal the actual row as well as setting the adjustment.
-                    gtk_viewport_scroll_to(cast(viewport), last.widget.widgetPointer, nil)
-                }
             }
         case .widget(let key):
             if let y = rowTop(key: key) { gtk_adjustment_set_value(cast(adjustment), max(0, y - 24)) }

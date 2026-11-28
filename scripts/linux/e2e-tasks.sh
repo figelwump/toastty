@@ -330,12 +330,14 @@ wait-file $WORK/merge-selected
 # 1024 wide with the sidebar: the column is narrow, so the labels shorten.
 expect tasksView=hidden workspaceTaskControl=Merge workspaceTaskCompact=true workspaceTaskButtons=open-pr,primary,options workspaceTaskStatus=none tabBar=hidden
 screenshot $WORK/workspace-merge.png
-resize 1440 800
-wait 400
+# Widen the content with the real sidebar action. The older Broadway
+# viewer does not reliably resize an already mapped top-level window.
+action window.toggle-sidebar
+terminal-wait-state 5000 workspaceTaskCompact=false
 expect workspaceTaskControl=Merge_PR workspaceTaskCompact=false workspaceTaskButtons=open-pr,primary,options
 screenshot $WORK/workspace-merge-wide.png
-resize 1024 713
-wait 400
+action window.toggle-sidebar
+terminal-wait-state 5000 workspaceTaskCompact=true
 expect workspaceTaskControl=Merge workspaceTaskCompact=true
 click workspace.task-control.primary
 wait 400
@@ -356,12 +358,12 @@ action window.toggle-tasks-view
 terminal-wait-state 10000 workspaceTaskControl=Open_PR
 expect tasksView=hidden workspaceTaskButtons=open-pr,options workspaceTaskStatus=Checks_running
 screenshot $WORK/workspace-open-pr.png
-resize 1440 800
-wait 400
+action window.toggle-sidebar
+terminal-wait-state 5000 workspaceTaskCompact=false
 expect workspaceTaskControl=Open_PR workspaceTaskCompact=false
 screenshot $WORK/workspace-open-pr-wide.png
-resize 1024 713
-wait 400
+action window.toggle-sidebar
+terminal-wait-state 5000 workspaceTaskCompact=true
 action workspace.merge
 expect tasksView=hidden workspaceTaskControl=progress
 quit

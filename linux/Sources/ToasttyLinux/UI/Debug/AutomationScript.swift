@@ -361,17 +361,11 @@ public final class AutomationScript {
                 gdk_frame_clock_get_frame_counter(clock) >= start + 2
             }
             let advanced = gdk_frame_clock_get_frame_counter(clock) > start
-            let needsScriptedAllocation = forcedSize.map { size in
-                gtk_widget_get_width(controller.window) != size.0 || gtk_widget_get_height(controller.window) != size.1
-            } ?? false
-            if !advanced || needsScriptedAllocation {
-                if !advanced && !hasWarnedNoFrames {
+            if advanced == false {
+                if hasWarnedNoFrames == false {
                     hasWarnedNoFrames = true
                     log("frame clock is not advancing (no Broadway viewer?); forcing layout")
                 }
-                // Some Broadway versions keep the viewer's original toplevel
-                // size after set_default_size. Test the requested content
-                // allocation even when that viewer still advances frames.
                 toastty_window_force_layout(cast(controller.window), forcedSize?.0 ?? 0, forcedSize?.1 ?? 0)
             }
         }
