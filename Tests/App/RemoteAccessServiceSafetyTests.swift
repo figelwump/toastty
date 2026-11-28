@@ -5537,16 +5537,12 @@ extension RemoteAccessServiceSafetyTests {
     }
 
     @MainActor
-    @Test func aMessageIsNotTypedForAnAgentThatTheConversationDoesNotFollowYet() async throws {
+    @Test func aMessageIsNotTypedForAnAgentThatTheConversationDoesNotFollowYet() throws {
         // Continue in Terminal: the direct session ends at its open prompt,
         // and Claude Code starts in the panel's terminal. The conversation
         // follows the new session a moment after it starts. Until then its
         // prompt state is the old session's.
-        let fixture = try RemoteBootstrapFixture(
-            agent: .claude,
-            claudePromptStabilizationDelay: .milliseconds(10),
-            pairNativeDevice: true
-        )
+        let fixture = try RemoteBootstrapFixture(agent: .claude, pairNativeDevice: true)
         defer { fixture.removeRuntimeFiles() }
         var typed: [String] = []
         fixture.terminalRuntimeRegistry.setAutomationPromptStateHandlerForTesting { _ in .idleAtPrompt }
@@ -5558,11 +5554,7 @@ extension RemoteAccessServiceSafetyTests {
         let session = DirectSessionStandIn(panelID: fixture.panelID, sessionID: fixture.sessionID, service: fixture.service)
         fixture.service.attachDirectSession(session)
         fixture.service.detachDirectSession(session)
-        // The ended session's last state reads as an open prompt again.
-        await SessionRuntimeStoreTestSupport.waitUntil {
-            if case .openPrompt = fixture.summary.inputAvailability { return true }
-            return false
-        }
+        // The conversation still has the ended session's open prompt.
         guard case .openPrompt(let epoch) = fixture.summary.inputAvailability else {
             Issue.record("Expected the old session's open prompt, got \(fixture.summary.inputAvailability)")
             return

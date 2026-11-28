@@ -13,10 +13,13 @@ import Testing
 struct CoordinatorTerminalHandoffTests {
     /// Answers Toastty's start request with a Claude plan when the file
     /// `signed-in` is beside the script, and with no plan otherwise. A
-    /// message starts a turn that does not end.
+    /// message starts a turn that does not end. When the file is gone by
+    /// then, Claude Code refuses the message as it does after a sign-out.
+    /// Each start adds its arguments to the file `starts`.
     static let claudeStandIn = #"""
     #!/bin/sh
     directory=$(dirname "$0")
+    printf '%s\n' "$*" >> "$directory/starts"
     while IFS= read -r line; do
       case "$line" in
         *'"subtype":"initialize"'*)
@@ -26,6 +29,9 @@ struct CoordinatorTerminalHandoffTests {
           ;;
         *'"type":"user"'*)
           printf '{"type":"system","subtype":"init","session_id":"native-direct","apiKeySource":"none"}\n'
+          if [ ! -f "$directory/signed-in" ]; then
+            printf '{"type":"assistant","message":{"id":"refused","model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"Not logged in"}]},"parent_tool_use_id":null,"session_id":"native-direct","error":"authentication_failed","is_api_error_message":true}\n'
+          fi
           ;;
       esac
     done
@@ -75,6 +81,17 @@ struct CoordinatorTerminalHandoffTests {
         /// The user finished the sign-in: Claude Code has a plan from now on.
         func signInToClaude() throws {
             try Data().write(to: bin.appendingPathComponent("signed-in"))
+        }
+
+        /// The sign-in is gone, as after a sign-out in another Claude Code.
+        func signOutOfClaude() throws {
+            try FileManager.default.removeItem(at: bin.appendingPathComponent("signed-in"))
+        }
+
+        /// The arguments of each start of the stand-in, oldest first.
+        func starts() throws -> [String] {
+            try String(contentsOf: bin.appendingPathComponent("starts"), encoding: .utf8)
+                .split(separator: "\n").map(String.init)
         }
 
         /// Gives each start of a direct session what Claude Code's hooks
@@ -256,6 +273,41 @@ struct CoordinatorTerminalHandoffTests {
         let launch = try #require(fixture.router.sentTextByPanelID[panelID])
         #expect(launch.contains("/bin/claude"))
         #expect(launch.contains("--resume \(fixture.nativeSessionID)"))
+    }
+
+    @Test func aSignInLostDuringASessionOffersSignInAndTheSameConversationGoesOn() async throws {
+        let fixture = try Fixture()
+        try await fixture.openAsDirectSession()
+        let panelID = try fixture.panelID()
+        #expect(try fixture.starts().last?.contains("--resume") == false)
+
+        // The user signs out in another Claude Code. Claude Code refuses
+        // the next message, and Toastty ends the session.
+        try fixture.signOutOfClaude()
+        let direct = try #require(fixture.host.attached.first)
+        #expect(direct.send(text: "What needs me?", clientRequestID: "m1", deliveryMode: .prompt) == .delivered)
+        await fixture.base.waitUntil("the end of the session", timeout: .seconds(10)) {
+            (try? fixture.base.status())?.startFailureNeedsSignIn == true
+        }
+        let status = try fixture.base.status()
+        #expect(status.agentState == .notRunning)
+        #expect(status.startFailure?.contains("lost its Claude plan sign-in") == true)
+
+        // Sign In, and the start after it, go on with the conversation that
+        // the session had: this start is Open, not Restart.
+        try fixture.controller.signIn()
+        #expect(fixture.router.sentTextByPanelID[panelID]?.hasSuffix("/bin/claude auth login\n") == true)
+        fixture.router.promptStateByPanelID[panelID] = .busy
+        try await Task.sleep(for: CoordinatorController.signInPollInterval * 2)
+        let hooks = fixture.reportStartsFromTheHooks()
+        defer { hooks.cancel() }
+        try fixture.signInToClaude()
+        fixture.router.promptStateByPanelID[panelID] = .idleAtPrompt
+        await fixture.base.waitUntil("the start after the sign-in", timeout: .seconds(10)) {
+            (try? fixture.base.status())?.agentState == .running && fixture.controller.isStarting == false
+        }
+        #expect(try fixture.base.status().agentIsDirectSession)
+        #expect(try fixture.starts().last?.contains("--resume \(fixture.nativeSessionID)") == true)
     }
 
     @Test func aRestartEndsTheWaitForTheSignIn() async throws {
