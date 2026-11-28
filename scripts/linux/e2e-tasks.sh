@@ -193,7 +193,7 @@ printf 'export PATH="%s:$PATH"\n' "$WORK/bin" > "$HOMEDIR/.profile"
 if VIEWER=$(command -v google-chrome || command -v chromium); then
   "${envs[@]}" "$VIEWER" --headless=new --disable-gpu --no-first-run \
     --disable-background-timer-throttling --disable-renderer-backgrounding \
-    --disable-backgrounding-occluded-windows --window-size=1280,800 \
+    --disable-backgrounding-occluded-windows --window-size=1600,900 \
     --user-data-dir="$WORK/chrome" "http://127.0.0.1:$((8080 + DISPLAYNUM))/" > "$WORK/chrome.log" 2>&1 &
   VIEWER_PID=$!
 fi
@@ -520,7 +520,7 @@ SCRIPT
 for i in $(seq 1 400); do kill -0 $APID 2>/dev/null || break; sleep 0.1; done
 kill -9 $APID 2>/dev/null; wait $APID; CRC=$?
 check "the coordinator script passes (chat cover, scrolling with a viewer, reply, send, Terminal/Chat, dock)" "[ $CRC = 0 ] && ! grep -q 'FAIL' $WORK/app-coordinator.log"
-grep 'FAIL' $WORK/app-coordinator.log | head -8
+grep -B 4 '\[automation\] FAIL' $WORK/app-coordinator.log | head -22
 echo "coordinator chat minimum width after the reply: $(json $WORK/coordinator-chat-state.json 'r.get("coordinatorChatMinWidth")' 2>/dev/null) px"
 for shot in coordinator-full coordinator-replying coordinator-reply-sent coordinator-dock; do
   [ -s $WORK/$shot.png ] && mkdir -p $REPO/artifacts/manual/linux-tasks && cp $WORK/$shot.png $REPO/artifacts/manual/linux-tasks/$shot.png

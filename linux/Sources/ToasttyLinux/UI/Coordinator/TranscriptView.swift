@@ -927,6 +927,12 @@ final class TranscriptView {
                 // The adjustment may already hold the expected value after
                 // allocation. Queue placement even if no value change fired.
                 gtk_widget_queue_allocate(viewport)
+                if gtk_check_version(4, 16, 0) != nil, let last = entries.last {
+                    // GTK 4.14 can leave a dock row partially clipped after
+                    // sizing the narrower transcript. Ask its viewport to
+                    // reveal the actual row as well as setting the adjustment.
+                    gtk_viewport_scroll_to(cast(viewport), last.widget.widgetPointer, nil)
+                }
             }
         case .widget(let key):
             if let y = rowTop(key: key) { gtk_adjustment_set_value(cast(adjustment), max(0, y - 24)) }
