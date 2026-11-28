@@ -204,7 +204,9 @@ jobs:
         run: |
           result=0
           for smoke in smoke-ui workspace-tabs-smoke workspace-scope-smoke shortcut-hints-smoke; do
+            echo "::group::$smoke"
             RUN_ID="ci-$smoke" scripts/automation/"$smoke".sh || result=1
+            echo "::endgroup::"
           done
           exit "$result"
 

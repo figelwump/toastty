@@ -136,7 +136,7 @@ test_instance() {
     >"$app_log" 2>&1 &
   local app_pid=$!
   cli() { "${clean_env[@]}" "$cli_bin" --json --socket-path "$sock" "$@"; }
-  sock_req() { python3 "$repo_root/scripts/linux/socket-request.py" "$sock" "$@"; }
+  sock_req() { python3 "$repo_root/scripts/automation/socket-request.py" "$sock" "$@"; }
   shot() {
     sleep "${2:-1.5}"
     local path; path="$(sock_req automation.capture_screenshot "{\"step\": \"$1\"}" | json_get result.path)"

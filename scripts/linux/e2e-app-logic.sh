@@ -90,14 +90,14 @@ WSID=$(cli action run workspace.create --window "$WIN" title=Agent-E2E | python3
 PANEL=$(cli query run terminal.state --workspace "$WSID" | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["panelID"])')
 sleep 2
 cli action run agent.launch --panel "$PANEL" profileID=claude > $WORK/launch2.json
-for i in $(seq 1 50); do python3 "$(dirname "$0")/socket-request.py" $SOCK automation.dump_state '{"includeRuntime": true}' > $WORK/dump.json; P=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["result"]["path"])' $WORK/dump.json 2>/dev/null); [ -n "$P" ] && python3 -c 'import json,sys; s=json.dumps(json.load(open(sys.argv[1]))["sessionRegistry"]); sys.exit(0 if "working" in s else 1)' "$P" && break; sleep 0.2; done
+for i in $(seq 1 50); do python3 "$(dirname "$0")/../automation/socket-request.py" $SOCK automation.dump_state '{"includeRuntime": true}' > $WORK/dump.json; P=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["result"]["path"])' $WORK/dump.json 2>/dev/null); [ -n "$P" ] && python3 -c 'import json,sys; s=json.dumps(json.load(open(sys.argv[1]))["sessionRegistry"]); sys.exit(0 if "working" in s else 1)' "$P" && break; sleep 0.2; done
 check "managed agent + session ingest-agent-event sets its session to working" "python3 -c 'import json,sys; s=json.dumps(json.load(open(sys.argv[1]))[\"sessionRegistry\"]); sys.exit(0 if \"working\" in s else 1)' \"$P\""
 # The Claude launch staged the shipped Toastty skills from this build's
 # bundle (the checkout's plugins/toastty, or an install's copy of it).
 STAGED=$(find $WORK -path '*/claude/*/toastty/skills/toastty-read-terminal/SKILL.md' 2>/dev/null | head -1)
 SHIPPED=$(ls "$REPO/plugins/toastty/skills" | grep -c '^toastty-')
 check "Claude launch stages the $SHIPPED shipped Toastty skills" "[ -n \"$STAGED\" ] && [ \$(ls \"\$(dirname \"\$(dirname \"$STAGED\")\")\" | grep -c '^toastty-') -eq $SHIPPED ] && grep -q 'Alt+Shift+3 on Linux' \"$STAGED\""
-python3 "$(dirname "$0")/socket-request.py" $SOCK automation.capture_screenshot '{"step": "e2e"}' > $WORK/shot.json
+python3 "$(dirname "$0")/../automation/socket-request.py" $SOCK automation.capture_screenshot '{"step": "e2e"}' > $WORK/shot.json
 SHOT=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["result"]["path"])' $WORK/shot.json 2>/dev/null)
 check "automation.capture_screenshot writes a PNG of the window" "[ -s \"$SHOT\" ] && head -c 8 \"$SHOT\" | grep -q PNG"
 kill -TERM $APID; sleep 1; kill -9 $APID 2>/dev/null; { kill -9 $BPID; wait $BPID; } 2>/dev/null

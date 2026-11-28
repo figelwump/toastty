@@ -33,15 +33,11 @@ FRONT_APP_RESTORE_DONE=0
 mkdir -p "$ARTIFACTS_DIR" "$TOASTTY_RUNTIME_HOME" "$(dirname "$SOCKET_PATH")"
 rm -f "$SOCKET_PATH" "$READY_FILE" "$INSTANCE_JSON" "$LOG_FILE"
 
-if ! command -v nc >/dev/null 2>&1; then
-  echo "error: nc is required for socket requests" >&2
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "error: python3 is required for socket requests" >&2
   exit 1
 fi
 
-if ! command -v uuidgen >/dev/null 2>&1; then
-  echo "error: uuidgen is required for request ids" >&2
-  exit 1
-fi
 
 frontmost_bundle_id() {
   local front_asn
@@ -153,25 +149,7 @@ toastty_assert_run_owned_instance "$INSTANCE_JSON" "$RUN_ID" "$TOASTTY_RUNTIME_H
 restore_previous_front_app
 
 send_request() {
-  local command="$1"
-  local payload="$2"
-  local request_id
-  request_id="$(uuidgen)"
-
-  local request
-  request="{\"protocolVersion\":\"1.0\",\"kind\":\"request\",\"requestID\":\"${request_id}\",\"command\":\"${command}\",\"payload\":${payload}}"
-
-  local response
-  response="$(printf '%s\n' "$request" | nc -U -w 2 "$SOCKET_PATH")"
-  if [[ -z "$response" ]]; then
-    echo "error: no response for command ${command}" >&2
-    exit 1
-  fi
-  if ! echo "$response" | grep -qE '"ok"[[:space:]]*:[[:space:]]*true'; then
-    echo "error: command failed (${command}): $response" >&2
-    exit 1
-  fi
-  printf '%s' "$response"
+  toastty_smoke_request "$SOCKET_PATH" "$1" "$2" "10"
 }
 
 extract_string_field() {

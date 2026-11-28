@@ -17,7 +17,7 @@ cd "$ROOT_DIR"
 log() { printf '[check] %s\n' "$*"; }
 fail() { printf 'error: %s\n' "$*" >&2; exit 10; }
 
-for command_name in jq node npm nc uuidgen gtk4-broadwayd; do
+for command_name in jq node npm python3 gtk4-broadwayd; do
   command -v "$command_name" >/dev/null 2>&1 || fail "required command not found: $command_name"
 done
 

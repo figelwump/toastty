@@ -70,6 +70,19 @@ toastty_smoke_bootstrap() {
   "$ROOT_DIR/scripts/dev/bootstrap-worktree.sh" >/dev/null
 }
 
+# Stable request framing on BSD/macOS and GNU/Linux without relying on which
+# netcat executable a runner's PATH happens to prefer.
+toastty_smoke_request() {
+  local socket_path="$1" command="$2" payload="$3" timeout="$4"
+  local response
+  response="$(python3 "$ROOT_DIR/scripts/automation/socket-request.py" "$socket_path" "$command" "$payload" "$timeout")" || return 1
+  if ! grep -qE '"ok"[[:space:]]*:[[:space:]]*true' <<<"$response"; then
+    echo "error: command failed ($command): $response" >&2
+    return 1
+  fi
+  printf '%s' "$response"
+}
+
 # Builds the debug app and CLI. Output goes to stdout; callers redirect it.
 toastty_smoke_build() {
   local derived_path="$1"
