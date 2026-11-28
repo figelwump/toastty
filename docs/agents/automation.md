@@ -594,6 +594,15 @@ It writes `remote-coordinator-permission-card-check.json`, its frames under
 `remote-coordinator-permission-card-check-frames/`, the app log and Claude's
 transcripts under the run's artifacts directory.
 
+For a Codex coordinator, run it with `--agent codex` and without
+`--gui-session`. It then uses `TOASTTY_COORDINATOR_CODEX_DIRECT_SESSION=1`
+and the profile and `policy.md` rule of the direct session check above. What
+differs: the message asks Codex to request approval for its command, Deny
+ends the turn, and the start notice is not required (Codex starts in about a
+second). A Codex coordinator can also ask to run Toastty's own CLI; the check
+presses Allow once on that card too and lists it as `otherRequests`. Each
+name of its output ends in `-codex`.
+
 ### Prompt reopen
 
 ```bash
