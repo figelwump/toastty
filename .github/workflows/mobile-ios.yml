@@ -138,6 +138,7 @@ jobs:
           path: |
             Dependencies/GhosttyKit.Debug.xcframework
             Dependencies/GhosttyKit.Debug.metadata.env
+            artifacts/ci-macos/ghostty-share
           key: macos-26-arm64-ghostty-${{ hashFiles('docs/ghostty-integration.md', 'scripts/ci/build-macos-ghostty.sh', 'scripts/ghostty/install-local-xcframework.sh', '.github/ios-xcode-version') }}
 
       - name: Build pinned GhosttyKit
@@ -151,6 +152,7 @@ jobs:
           path: |
             Dependencies/GhosttyKit.Debug.xcframework
             Dependencies/GhosttyKit.Debug.metadata.env
+            artifacts/ci-macos/ghostty-share
           key: ${{ steps.mac-ghostty-cache.outputs.cache-primary-key }}
 
       - name: Generate macOS project
@@ -172,17 +174,6 @@ jobs:
             ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
             build-for-testing
 
-      - name: Smoke test the macOS GUI
-        if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
-        run: |
-          result=0
-          for smoke in smoke-ui workspace-tabs-smoke workspace-scope-smoke shortcut-hints-smoke; do
-            echo "::group::$smoke"
-            RUN_ID="ci-$smoke" scripts/automation/"$smoke".sh || result=1
-            echo "::endgroup::"
-          done
-          exit "$result"
-
       - name: Run macOS XCTest
         if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
         run: |
@@ -197,6 +188,23 @@ jobs:
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=YES \
             test-without-building
+
+      # The smoke scripts run xcodebuild build, which can replace the app
+      # bundle containing the test plug-in produced by build-for-testing.
+      - name: Smoke test the macOS GUI
+        if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
+        env:
+          GHOSTTY_RESOURCES_DIR: ${{ github.workspace }}/artifacts/ci-macos/ghostty-share/ghostty
+        run: |
+          test -s "$GHOSTTY_RESOURCES_DIR/shell-integration/zsh/ghostty-integration"
+          TERMINFO="$GHOSTTY_RESOURCES_DIR/../terminfo" /usr/bin/infocmp xterm-ghostty >/dev/null
+          result=0
+          for smoke in smoke-ui workspace-tabs-smoke workspace-scope-smoke shortcut-hints-smoke; do
+            echo "::group::$smoke"
+            RUN_ID="ci-$smoke" scripts/automation/"$smoke".sh || result=1
+            echo "::endgroup::"
+          done
+          exit "$result"
 
       - name: Build unsigned macOS Release app
         if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}

@@ -145,6 +145,12 @@ test('hosted Mac runs Ghostty-backed Debug tests, a Release build, and GUI smoke
   assert.match(job.steps.find((step) => step.name.includes('Release app')).run, /-configuration Release[\s\S]+build$/m);
   const smoke = job.steps.find((step) => step.name === 'Smoke test the macOS GUI');
   assert.match(smoke.if, /steps\.debug-build\.outcome == 'success'/);
+  assert.ok(job.steps.indexOf(tests) < job.steps.indexOf(smoke));
+  assert.match(smoke.env.GHOSTTY_RESOURCES_DIR, /ghostty-share\/ghostty$/);
+  for (const action of ['restore', 'save']) {
+    const cache = job.steps.find((step) => step.uses?.startsWith(`actions/cache/${action}@`));
+    assert.ok(cache.with.path.trim().split('\n').includes('artifacts/ci-macos/ghostty-share'));
+  }
   for (const script of ['smoke-ui', 'workspace-tabs-smoke', 'workspace-scope-smoke', 'shortcut-hints-smoke']) {
     assert.ok(smoke.run.includes(script));
   }

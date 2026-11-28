@@ -29,3 +29,11 @@ GHOSTTY_BUILD_FLAGS="${flags[*]}" \
   "$root/scripts/ghostty/install-local-xcframework.sh"
 test -f "$root/Dependencies/GhosttyKit.Debug.xcframework/Info.plist"
 "$root/scripts/release/check-ghostty-pin.sh" "$pin"
+
+# The xcframework build also installs Ghostty's shell integration and
+# terminfo. Keep the sibling directories intact for the terminal runtime.
+share="$root/artifacts/ci-macos/ghostty-share"
+mkdir -p "$share"
+cp -R "$src/zig-out/share/ghostty" "$src/zig-out/share/terminfo" "$share/"
+test -s "$share/ghostty/shell-integration/zsh/ghostty-integration"
+TERMINFO="$share/terminfo" /usr/bin/infocmp xterm-ghostty >/dev/null
