@@ -166,6 +166,9 @@ public final class LinuxWindowController {
         adw_overlay_split_view_set_sidebar_position(cast(innerSplit), GTK_PACK_END)
         adw_overlay_split_view_set_sidebar(cast(innerSplit), rightPanelResize.root)
         adw_overlay_split_view_set_content(cast(innerSplit), toolbar)
+        // Drag handles and persisted widths use GTK logical pixels, not
+        // libadwaita's text-scaled units.
+        adw_overlay_split_view_set_sidebar_width_unit(cast(innerSplit), ADW_LENGTH_UNIT_PX)
         adw_overlay_split_view_set_min_sidebar_width(cast(innerSplit), RightAuxPanelState.minWidth)
         adw_overlay_split_view_set_sidebar_width_fraction(cast(innerSplit), RightAuxPanelState.defaultWidthFraction)
         adw_overlay_split_view_set_show_sidebar(cast(innerSplit), 0)
@@ -179,6 +182,7 @@ public final class LinuxWindowController {
         outerSplit = adw_overlay_split_view_new()
         adw_overlay_split_view_set_sidebar(cast(outerSplit), sidebarResize.root)
         adw_overlay_split_view_set_content(cast(outerSplit), contentRow)
+        adw_overlay_split_view_set_sidebar_width_unit(cast(outerSplit), ADW_LENGTH_UNIT_PX)
         adw_overlay_split_view_set_min_sidebar_width(cast(outerSplit), WindowState.minSidebarWidth)
         adw_overlay_split_view_set_sidebar_width_fraction(cast(outerSplit), 0.5)
 

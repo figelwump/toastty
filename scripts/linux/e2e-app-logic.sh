@@ -164,6 +164,12 @@ for n in 1 2; do
     TOASTTY_SOCKET_PATH=$WORK/e.sock timeout 60 $APP > $WORK/app-size$n.log 2>&1 || size_ok=1
 done
 check "window size, sidebar width and right panel width persist across restart" "[ $size_ok -eq 0 ]"
+if [[ "$size_ok" != 0 ]]; then
+  for n in 1 2; do
+    echo "Window size check, launch $n"
+    sed -n '/\[automation\] FAIL/p' "$WORK/app-size$n.log"
+  done
+fi
 { kill -9 $BPID; wait $BPID; } 2>/dev/null
 # Phase F: agent launching from the UI. agents.toml (written above) has one
 # profile with shortcutKey "c": its header button, its "Run Agent" palette
