@@ -408,7 +408,7 @@ struct TaskCoordinationTests {
         #expect(!coordinator.releaseQueuedDraft(notice.confirmation))
         coordinator.evaluateWatches()
         let beforeRebind = try #require(coordinator.queuedDraftNotices[panel])
-        fixture.sessions.confirm(session)
+        fixture.sessions.sessions[session]?.nativeConversationID = "rebound-conversation"
         #expect(!coordinator.releaseQueuedDraft(beforeRebind.confirmation))
         coordinator.evaluateWatches()
         let current = try #require(coordinator.queuedDraftNotices[panel])
