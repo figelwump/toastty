@@ -13,15 +13,29 @@ struct AppWindowSceneObserver: NSViewRepresentable {
     let onWindowWillClose: @MainActor () -> Void
 
     func makeCoordinator() -> AppWindowSceneObserverCoordinator {
-        AppWindowSceneObserverCoordinator(
+        let process = ProcessInfo.processInfo
+        let usesExactFixtureFrame = Self.usesExactFixtureFrame(
+            arguments: process.arguments, environment: process.environment
+        )
+        return AppWindowSceneObserverCoordinator(
             windowID: windowID,
             windowTitle: windowTitle,
             onWindowDidBecomeKey: onWindowDidBecomeKey,
             onWindowFrameChange: onWindowFrameChange,
             onWindowCloseInitiated: onWindowCloseInitiated,
             onWindowWillClose: onWindowWillClose,
-            shouldConfirmWindowClose: shouldConfirmWindowClose
+            shouldConfirmWindowClose: shouldConfirmWindowClose,
+            screenVisibleFramesProvider: {
+                // Render wide fixtures on hosted displays whose visible area
+                // is narrower than the content that the smoke checks measure.
+                usesExactFixtureFrame ? [] : NSScreen.screens.map(\.visibleFrame)
+            }
         )
+    }
+
+    nonisolated static func usesExactFixtureFrame(arguments: [String], environment: [String: String]) -> Bool {
+        environment["TOASTTY_AUTOMATION_EXACT_WINDOW_FRAME"] == "1"
+            && AutomationConfig.parse(arguments: arguments, environment: environment)?.fixtureName != nil
     }
 
     func makeNSView(context: Context) -> WindowTrackingView {
