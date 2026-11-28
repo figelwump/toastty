@@ -391,16 +391,24 @@ def run(check):
 
     ui = chat_check.UI(check.artifacts, 0)
 
-    def capture(name):
+    def capture(name, right=0):
         """A still picture of the app's window, from the screen. The app's own capture needs automation
         mode, which skips the layout restore that this check uses. Never a recording: one from Terminal
-        makes macOS show a consent prompt."""
+        makes macOS show a consent prompt. `right` adds points at the right of the window, for a menu
+        that opens past its edge."""
         frames = check.artifacts / f'{check.prefix}-frames'
         frames.mkdir(exist_ok=True)
         path = frames / f'{name}.png'
         ui.pid = app_pid()
         code, output = ui.run('window-frame', check=False)
-        rect = ','.join(output.split()[:4]) if code == 0 and len(output.split()) >= 4 else None
+        frame = output.split()[:4] if code == 0 and len(output.split()) >= 4 else None
+        # An alert is the app's first window while it shows: the picture keeps the main window's place.
+        if frame and float(frame[2]) >= 800:
+            state['windowFrame'] = list(frame)
+        frame = list(state.get('windowFrame') or frame or []) or None
+        if frame and right:
+            frame[2] = str(int(float(frame[2])) + right)
+        rect = ','.join(frame) if frame else None
         done = subprocess.run(['screencapture', '-x', *(['-R', rect] if rect else []), str(path)],
                               capture_output=True, text=True, timeout=30)
         check.evidence['captures'].append(dict(step=name, rect=rect, path=str(path),
@@ -425,7 +433,7 @@ def run(check):
         wait_for('Continue in Terminal in the menu',
                  lambda: ui.run('label-frame', 'Continue in Terminal', check=False)[0] == 0, timeout=30)
         if picture:
-            capture(picture)
+            capture(picture, right=260)
         ui.run('press-label', 'Continue in Terminal')
 
     def kill_app(child_deadline):
@@ -663,9 +671,11 @@ def run(check):
             'The coordinator refused a command for its terminal')[mark:], timeout=30)[-1]
         require(refused.get('command') == 'continue_in_terminal' and 'Stop the turn' in refused.get('reason', ''),
                 f'Unexpected refusal: {refused}')
-        require(working(), f'The turn ended before the refusal, so the check proves nothing: {conversation()}')
+        # The app answers no request on its socket while the alert shows, so the alert goes first. A turn
+        # that still runs after it also ran at the refusal.
         capture('handoff-03-refused-during-a-turn')
         ui.run('press-label', 'OK')
+        require(working(), f'The turn ended before the refusal, so the check proves nothing: {conversation()}')
         require(alive(child) and stream_processes(app_pid()), 'The refused handoff ended the direct session')
         reply('HANDOFF-BUSY-DONE', after=busy_receipt, timeout=400)
         settle()
@@ -859,7 +869,8 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(claude)} "$
         show_coordinator()
         wait_for('Sign In on the notice', lambda: ui.exists('coordinator.chat.notice.sign-in'), timeout=30)
         notice = ui.texts('coordinator.chat.notice')
-        require('no Claude plan sign-in' in notice and 'Restart Coordinator' in notice, f'Unexpected notice: {notice}')
+        require('without a Claude plan sign-in' in notice and 'Restart Coordinator' in notice,
+                f'Unexpected notice: {notice}')
         capture('sign-in-01-notice-with-sign-in')
 
         def press_sign_in():
@@ -940,6 +951,12 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(claude)} "$
         except Exception as error:  # noqa: BLE001 - one part must not hide the others
             failures.append(name)
             facts = dict(error=repr(error)[:2000], trace=traceback.format_exc()[-2500:])
+            # An alert that stays open stops the app's answers on its socket, and with them each later part.
+            try:
+                ui.pid = app_pid()
+                ui.run('press-label', 'OK', check=False)
+            except Exception:  # noqa: BLE001 - there is often no alert, and no window after a kill
+                pass
             for key, read in (('status', status), ('conversation', conversation), ('lastEvents', lambda: brief(events()[-30:])),
                               ('processes', lambda: stream_processes(app_pid())), ('recovery', recover)):
                 try:
