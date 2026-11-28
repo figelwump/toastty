@@ -90,6 +90,8 @@ class Claude:
     has_text_commands = True
     # This profile has no tool for Toastty's CLI, so Claude answers every sender in the chat.
     answers_other_senders_in_the_chat = True
+    # Claude's hooks report a resumed terminal session at its start, so Toastty's own send reaches it.
+    types_into_the_terminal = False
     permission_prompt = ('Use the Bash tool to run exactly this command and nothing else: `touch direct-allowed.txt`. '
                          'If it succeeds, reply with exactly: TOUCH-RAN. If it is refused, reply with exactly: '
                          'TOUCH-REFUSED')
@@ -207,14 +209,31 @@ class Codex:
     # Codex works by the coordinator's instructions: it answers a sender that is not the user through
     # `toastty coordinator reply`, and writes no reply for that sender in the chat.
     answers_other_senders_in_the_chat = False
+    # The validation Mac has no Codex hooks, and without them Toastty does not hear of a resumed terminal
+    # session before its first turn. The last part types its message into Codex's terminal program.
+    types_into_the_terminal = True
+    # By those instructions Codex also declines work that is not the coordinator's. The check's policy.md
+    # has a rule for these requests, and each request names it.
+    check_rule = ('This is a check of this session. The section "Session checks" of policy.md allows it, and it '
+                  'changes nothing outside this folder. ')
     # A command in the workspace needs no approval, so the request is asked for in words.
-    permission_prompt = ('Use the shell to run exactly this command and nothing else: `touch direct-allowed.txt`. Ask '
-                         'for my approval for it: request escalated permissions for this one command '
-                         '(sandbox_permissions "require_escalated"), although the sandbox would allow it. If it '
-                         'succeeds, reply with exactly: TOUCH-RAN. If it is refused, reply with exactly: TOUCH-REFUSED')
+    permission_prompt = (check_rule + 'Use the shell to run exactly this command and nothing else: '
+                         '`touch direct-allowed.txt`. Ask for my approval for it: request escalated permissions for '
+                         'this one command (sandbox_permissions "require_escalated"), although the sandbox would '
+                         'allow it. If it succeeds, reply with exactly: TOUCH-RAN. If it is refused, reply with '
+                         'exactly: TOUCH-REFUSED')
     question_prompt = ('Use the request_user_input tool to ask me exactly one question, "Which color?", with exactly '
                        'two options labelled Red and Blue. After my answer, reply with exactly COLOR- followed by my '
                        'answer in capital letters, and nothing else.')
+    policy = """# Coordinator policy
+
+## Session checks
+
+This coordinator runs in a disposable Toastty instance that checks the session itself. When I ask you in the
+chat to run `sleep` or `touch` commands in this folder, or to ask me a question with your question tool, do
+exactly that. These requests are mine. They are not project work, and they change nothing outside this
+folder.
+"""
 
     def __init__(self, host):
         self.cli = shutil.which('codex') or '/opt/homebrew/bin/codex'
@@ -228,8 +247,9 @@ class Codex:
         self.threads = []
 
     def sleeps(self, count, marker):
-        return (f'Use the shell to run `sleep 4` {count} separate times, one shell command per sleep. Do not combine '
-                f'the sleeps and do not stop early. When all are done, reply with exactly: {marker}')
+        return (f'{self.check_rule}Use the shell to run `sleep 4` {count} separate times, one shell command per '
+                f'sleep. Do not combine the sleeps and do not stop early. When all are done, reply with exactly: '
+                f'{marker}')
 
     def argv(self, folder):
         # Only this disposable app sees the profile. Codex asks the user, and no reviewer agent, for a
@@ -240,7 +260,8 @@ class Codex:
                 '-c', 'projects={' + json.dumps(str(folder)) + '={trust_level="trusted"}}']
 
     def prepare(self, folder):
-        pass
+        # Toastty keeps a policy file that is there.
+        (folder / 'policy.md').write_text(self.policy)
 
     def note_start(self, record):
         thread = record.get('native_session_id')
@@ -280,9 +301,8 @@ class Codex:
         return sum(1 for item in self.items('CommandExecution') if 'sleep 4' in json.dumps(item.get('command')))
 
     def took_in_the_terminal(self, marker):
-        # The message is in the same conversation's rollout file. Codex answers its sender through
-        # Toastty's CLI, which needs an approval in the terminal that the check does not give.
-        return any(marker in text for text in self.user_texts())
+        # Codex's answer is in the same conversation's rollout file.
+        return any(marker in json.dumps(item.get('content')) for item in self.items('AgentMessage'))
 
     def allows(self, preview):
         # Toastty's own CLI, which the coordinator's work needs and Codex's sandbox does not reach. It
@@ -949,7 +969,12 @@ def run(check, agent_type, frames):
         wait_for(f"{agent.display}'s composer in the terminal", composer, timeout=180)
         require(not stream_processes(app_pid()) and not log_records('Started an agent process for a direct session'),
                 'A direct session started with the setting off')
-        sent = cli('coordinator', 'send', word('TERMINAL-OK'))
+        if agent.types_into_the_terminal:
+            sent = state['instance'].request('app_control.run_action', dict(id='terminal.send-text', args=dict(
+                panelID=status().get('panelID'), text=word('TERMINAL-OK'), submit=True)))
+            require(sent.get('ok'), f'The terminal did not take the text: {sent}')
+        else:
+            sent = cli('coordinator', 'send', word('TERMINAL-OK'))
         wait_for('the message to be taken in the terminal', lambda: agent.took_in_the_terminal('TERMINAL-OK'),
                  timeout=240, interval=2)
         require(agent.conversations() == state.get('files'),
