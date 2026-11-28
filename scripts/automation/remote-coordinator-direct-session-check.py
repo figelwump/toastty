@@ -707,8 +707,11 @@ def run(check, agent_type, frames):
                           'the timer digest', timeout=150)
         settle()
         after_wake = status()
-        require(after_wake['wake']['nextWakeAt'] is None and after_wake['wake']['pendingTaskCount'] == 0,
-                f'The digest did not clear the timer: {after_wake}')
+        # The timer that fired is gone. A coordinator with Toastty's CLI may set its next check in the
+        # same turn, as its instructions say.
+        require(timer.get('nextWakeAt') and after_wake['wake']['nextWakeAt'] != timer['nextWakeAt']
+                and after_wake['wake']['pendingTaskCount'] == 0,
+                f'The digest did not clear the timer {timer}: {after_wake}')
         step('a timer wake started a turn', timer=timer, digest=wake_event['payload'].get('text', '')[:400],
              deniedRequests=list(state['denied']))
 
