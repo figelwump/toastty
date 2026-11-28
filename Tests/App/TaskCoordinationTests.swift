@@ -379,6 +379,64 @@ struct TaskCoordinationTests {
         #expect(try messages(fixture, to: task) == ["first", "second", "third"])
     }
 
+    @Test(arguments: [false, true])
+    func confirmingAnEmptyTaskPromptResumesDeliveryOneMessagePerTurn(explicitlyQueued: Bool) async throws {
+        let fixture = try Fixture()
+        let task = try await fixture.startedTask()
+        let session = try sessionID(task)
+        let panel = try panelID(task)
+        let coordinator = fixture.coordinator!
+        let start = Date()
+        fixture.sessions.report(session, .working, at: start)
+        fixture.sessions.report(session, .ready, at: start.addingTimeInterval(1))
+        fixture.sessions.userInputAt[panel] = start.addingTimeInterval(2)
+        fixture.sessions.inputAt[panel] = start.addingTimeInterval(2)
+        if explicitlyQueued {
+            #expect(try coordinator.queueMessage(taskID: task.id, text: "first", from: "sender").message.isWaiting)
+            #expect(try coordinator.queueMessage(taskID: task.id, text: "second", from: "sender").message.isWaiting)
+        } else {
+            #expect(try await sendSaved(fixture, to: task, "first").isWaiting)
+            #expect(try await sendSaved(fixture, to: task, "second").isWaiting)
+        }
+        #expect(try messages(fixture, to: task).isEmpty)
+        let notice = try #require(coordinator.queuedDraftNotices[panel])
+        #expect(notice.count == 2)
+
+        // Input delivered after the dialog opened must invalidate it, even
+        // when it does not count as a person's typing.
+        fixture.sessions.inputAt[panel] = start.addingTimeInterval(3)
+        #expect(!coordinator.releaseQueuedDraft(notice.confirmation))
+        coordinator.evaluateWatches()
+        let beforeRebind = try #require(coordinator.queuedDraftNotices[panel])
+        fixture.sessions.confirm(session)
+        #expect(!coordinator.releaseQueuedDraft(beforeRebind.confirmation))
+        coordinator.evaluateWatches()
+        let current = try #require(coordinator.queuedDraftNotices[panel])
+        fixture.sessions.sessionsShowingInteraction.insert(session)
+        #expect(!coordinator.releaseQueuedDraft(current.confirmation))
+        #expect(try messages(fixture, to: task).isEmpty)
+        fixture.sessions.sessionsShowingInteraction.remove(session)
+        coordinator.evaluateWatches()
+
+        // A refused delivery keeps the message queued. A later poll can't
+        // reuse the user's confirmation after a failed attempt.
+        fixture.sessions.deliveryResult = .unavailable
+        #expect(coordinator.releaseQueuedDraft(current.confirmation))
+        #expect(try messages(fixture, to: task).isEmpty)
+        fixture.sessions.deliveryResult = .delivered
+        coordinator.evaluateWatches()
+        #expect(try messages(fixture, to: task).isEmpty)
+        #expect(coordinator.releaseQueuedDraft(current.confirmation))
+        coordinator.evaluateWatches()
+        #expect(try messages(fixture, to: task) == ["first"])
+        #expect(coordinator.queuedDraftNotices[panel] == nil)
+        #expect(!coordinator.releaseQueuedDraft(current.confirmation))
+        fixture.sessions.report(session, .working, at: start.addingTimeInterval(4))
+        fixture.sessions.report(session, .ready, at: start.addingTimeInterval(5))
+        coordinator.evaluateWatches()
+        #expect(try messages(fixture, to: task) == ["first", "second"])
+    }
+
     /// An error ended the agent's turn, and the agent waits at its prompt.
     /// A message that had to wait goes there, such as one that tells the
     /// agent to continue. A `--queue` message waits for a turn that ends

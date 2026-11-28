@@ -155,6 +155,30 @@ final class LiveTaskSessions: TaskSessionProviding {
         ].compactMap { $0 }.max()
     }
 
+    func localPromptDraft(in session: TaskSessionInfo) -> TaskLocalPromptDraft? {
+        let panelID = session.panelID
+        let turnStart = session.latestTurnStartedAt ?? .distantPast
+        let probe = exitController?.remoteInputProbe
+        guard let typedAt = sessionRuntimeStore?.lastPromptInputAt(panelID: panelID), typedAt > turnStart,
+              (probe?.lastRemoteUserInputAt(panelID: panelID) ?? .distantPast) <= turnStart,
+              (probe?.lastUnconfirmedRemoteDeliveryAt(panelID: panelID) ?? .distantPast) <= turnStart else {
+            return nil
+        }
+        let epoch: RemoteInputEpoch?
+        if case .localDraft(let draftEpoch)? = conversationAccess?.inputAvailability(
+            panelID: panelID, sessionID: session.sessionID
+        ) {
+            epoch = draftEpoch
+        } else {
+            epoch = nil
+        }
+        return TaskLocalPromptDraft(
+            typedAt: typedAt,
+            lastTerminalInputAt: sessionRuntimeStore?.lastLocalInputAt(panelID: panelID),
+            epoch: epoch
+        )
+    }
+
     func promptView(in session: TaskSessionInfo) -> TaskPromptView {
         var view = TaskPromptView()
         if session.agent == .claude, claudeHasNativeDialog(session.panelID) {

@@ -795,6 +795,12 @@ worktree.
   survives a restart of the agent and of Toastty, and goes to the agent that
   works on the task then.
 
+  When a possible Mac draft holds queued messages, the task terminal shows
+  how many are waiting. If you have cleared the prompt, choose **Send Anyway**
+  and confirm. Toastty checks for a change to the terminal input or agent
+  before it sends a message. A permission prompt, a question or an agent
+  dialog still blocks delivery.
+
   The sender learns what happened from `toastty task get <task-id>`: each
   message under `queuedMessages` has its `messageID`, `from`, `queuedAt`, and
   `state`: `queued`, `sent`, `sentUnconfirmed` or `dropped`, with the time in
