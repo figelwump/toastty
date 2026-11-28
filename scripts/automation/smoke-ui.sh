@@ -715,6 +715,8 @@ if [[ "$GHOSTTY_INTEGRATION_DISABLED" != "1" && -d "$GHOSTTY_XCFRAMEWORK_PATH" ]
     echo "target panel id: ${TERMINAL_TARGET_PANEL_ID}" >&2
     echo "expected cwd: ${EXPECTED_CWD_CANONICAL}" >&2
     echo "last terminal_state response: ${TERMINAL_STATE_RESPONSE}" >&2
+    send_request "automation.terminal_visible_text" \
+      "{\"contains\":\"${CWD_ASSERTION_DIR}\",\"panelID\":\"${TERMINAL_TARGET_PANEL_ID}\"}" >&2 || true
     exit 1
   fi
 

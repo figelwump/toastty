@@ -195,6 +195,13 @@ jobs:
         if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
         env:
           GHOSTTY_RESOURCES_DIR: ${{ github.workspace }}/artifacts/ci-macos/ghostty-share/ghostty
+          # The disposable runner has no user's foreground app to preserve.
+          # Exercise keyboard delivery and shell integration with macOS's
+          # current default shell, independent of the runner account shell.
+          TOASTTY_SMOKE_RESTORE_FRONT_APP: 0
+          SHELL: /bin/zsh
+          TOASTTY_LOG_LEVEL: debug
+          TOASTTY_LOG_STDERR: 1
         run: |
           test -s "$GHOSTTY_RESOURCES_DIR/shell-integration/zsh/ghostty-integration"
           TERMINFO="$GHOSTTY_RESOURCES_DIR/../terminfo" /usr/bin/infocmp xterm-ghostty >/dev/null

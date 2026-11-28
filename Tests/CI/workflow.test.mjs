@@ -147,6 +147,8 @@ test('hosted Mac runs Ghostty-backed Debug tests, a Release build, and GUI smoke
   assert.match(smoke.if, /steps\.debug-build\.outcome == 'success'/);
   assert.ok(job.steps.indexOf(tests) < job.steps.indexOf(smoke));
   assert.match(smoke.env.GHOSTTY_RESOURCES_DIR, /ghostty-share\/ghostty$/);
+  assert.equal(smoke.env.TOASTTY_SMOKE_RESTORE_FRONT_APP, 0);
+  assert.equal(smoke.env.SHELL, '/bin/zsh');
   for (const action of ['restore', 'save']) {
     const cache = job.steps.find((step) => step.uses?.startsWith(`actions/cache/${action}@`));
     assert.ok(cache.with.path.trim().split('\n').includes('artifacts/ci-macos/ghostty-share'));
