@@ -67,6 +67,9 @@ toastty_smoke_bootstrap() {
   if [[ "$TOASTTY_SMOKE_PLATFORM" == "linux" ]]; then
     return 0
   fi
+  if [[ "${TOASTTY_MACOS_SMOKE_PREBUILT:-0}" == "1" ]]; then
+    return 0
+  fi
   "$ROOT_DIR/scripts/dev/bootstrap-worktree.sh" >/dev/null
 }
 
@@ -117,6 +120,13 @@ toastty_smoke_build() {
   if [[ "$TOASTTY_SMOKE_PLATFORM" == "linux" ]]; then
     "$ROOT_DIR/scripts/linux/build.sh" --product toastty-linux --product toastty --product toastty-agent-shim
     return
+  fi
+  if [[ "${TOASTTY_MACOS_SMOKE_PREBUILT:-0}" == "1" ]]; then
+    if [[ ! -x "$(toastty_smoke_app_binary "$derived_path")" || ! -x "$(toastty_smoke_cli_binary "$derived_path")" ]]; then
+      echo "error: missing prebuilt Toastty app or CLI under $derived_path" >&2
+      return 1
+    fi
+    return 0
   fi
   xcodebuild \
     -workspace "$ROOT_DIR/toastty.xcworkspace" \

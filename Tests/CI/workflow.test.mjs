@@ -145,7 +145,9 @@ test('hosted Mac runs Ghostty-backed Debug tests, a Release build, and GUI smoke
   assert.match(job.steps.find((step) => step.name.includes('Release app')).run, /-configuration Release[\s\S]+build$/m);
   const smoke = job.steps.find((step) => step.name === 'Smoke test the macOS GUI');
   assert.match(smoke.if, /steps\.debug-build\.outcome == 'success'/);
-  assert.ok(job.steps.indexOf(tests) < job.steps.indexOf(smoke));
+  assert.ok(job.steps.indexOf(job.steps.find((step) => step.id === 'debug-build')) < job.steps.indexOf(smoke));
+  assert.ok(job.steps.indexOf(smoke) < job.steps.indexOf(tests));
+  assert.equal(smoke.env.TOASTTY_MACOS_SMOKE_PREBUILT, 1);
   assert.match(smoke.env.GHOSTTY_RESOURCES_DIR, /ghostty-share\/ghostty$/);
   assert.equal(smoke.env.TOASTTY_SMOKE_RESTORE_FRONT_APP, 0);
   assert.equal(smoke.env.SHELL, '/bin/zsh');

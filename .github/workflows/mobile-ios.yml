@@ -174,27 +174,12 @@ jobs:
             ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
             build-for-testing
 
-      - name: Run macOS XCTest
-        if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
-        run: |
-          xcodebuild \
-            -workspace toastty.xcworkspace \
-            -scheme ToasttyApp \
-            -configuration Debug \
-            -destination 'platform=macOS,arch=arm64' \
-            -derivedDataPath "$DERIVED_PATH" \
-            -resultBundlePath artifacts/ci-macos/TestResults.xcresult \
-            -parallel-testing-enabled NO \
-            ARCHS=arm64 \
-            ONLY_ACTIVE_ARCH=YES \
-            test-without-building
-
-      # The smoke scripts run xcodebuild build, which can replace the app
-      # bundle containing the test plug-in produced by build-for-testing.
       - name: Smoke test the macOS GUI
         if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
         env:
           GHOSTTY_RESOURCES_DIR: ${{ github.workspace }}/artifacts/ci-macos/ghostty-share/ghostty
+          # A rebuild would replace the Debug app's XCTest plug-in.
+          TOASTTY_MACOS_SMOKE_PREBUILT: 1
           # The disposable runner has no user's foreground app to preserve.
           # Exercise keyboard delivery and shell integration with macOS's
           # current default shell, independent of the runner account shell.
@@ -212,6 +197,21 @@ jobs:
             echo "::endgroup::"
           done
           exit "$result"
+
+      - name: Run macOS XCTest
+        if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
+        run: |
+          xcodebuild \
+            -workspace toastty.xcworkspace \
+            -scheme ToasttyApp \
+            -configuration Debug \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$DERIVED_PATH" \
+            -resultBundlePath artifacts/ci-macos/TestResults.xcresult \
+            -parallel-testing-enabled NO \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
+            test-without-building
 
       - name: Build unsigned macOS Release app
         if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
