@@ -785,18 +785,20 @@ def run(check, only=()):
              mainThreadCPUSeconds=cpu, wallSeconds=wall, mainThreadCPUSecondsOfFiveIdleSeconds=idle)
 
         # A sentence before a tool call: it shows while Claude writes it, and is a note of the turn's work
-        # from the tool call on. The answer after the tool call is a new live text. The tool call reads a
-        # file: Claude Code can run a shell command in the background, and then starts one more turn by
-        # itself when the command ends.
+        # from the tool call on. The answer after the tool call is a new live text. The session has no
+        # tool but the shell, and only `sleep` needs no approval. If Claude runs the command in the
+        # background all the same, Claude Code starts one more turn by itself when the command ends: its
+        # text is not a text of this turn.
         ended_before = len(log_records(ends))
-        got, shown = live_answer('First write one sentence that says you will read a file. Then read the file '
-                                 '`policy.md` with your Read tool, and use no other tool. Then reply with exactly: '
-                                 'DIRECT-NOTE-END')
-        reply('DIRECT-NOTE-END', after=got)
+        got, shown = live_answer('First write one sentence that says you will wait two seconds. Then run `sleep 2` with '
+                                 'the Bash tool, in the foreground: do not run it in the background. Then reply with '
+                                 'exactly: DIRECT-NOTE-END')
+        last = reply('DIRECT-NOTE-END', after=got)
         wait_for('the prompt to open again', prompt_open, timeout=120)
-        texts = [e for e in events() if e['kind'] == 'assistant_message' and e['sequence'] > got['sequence']]
+        texts = [e for e in events() if e['kind'] == 'assistant_message'
+                 and got['sequence'] < e['sequence'] <= last['sequence']]
         note_ends = wait_for('both live texts to end', lambda: len(log_records(ends)) >= ended_before + 2
-                             and log_records(ends)[ended_before:], timeout=30, interval=0.2)
+                             and log_records(ends)[ended_before:ended_before + 2], timeout=30, interval=0.2)
         require([e['payload'].get('phase') for e in texts] == ['commentary', 'final'],
                 f'Expected a note and an answer: {brief(texts)}')
         require(all(r.get('reason') == 'row' for r in note_ends) and len({r.get('serial') for r in note_ends}) == 2,
