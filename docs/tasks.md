@@ -1533,6 +1533,15 @@ What is different from the terminal:
   moment of the answer.
 - **The terminal of the coordinator's panel is a plain shell.** Keys typed
   there are not a draft and do not reach the agent.
+- **The Mac's chat shows an answer while Claude writes it.** The text
+  stands where the finished message will stand, and the message takes its
+  place without a change on screen. Claude often writes a sentence before
+  it calls a tool. That text shows too, and folds into the turn's work as a
+  note when the tool call starts. After a Stop, the text so far is a note
+  of the stopped turn. When the process ends in mid-text, the text goes:
+  no message holds it. The text is not part of the conversation until
+  Claude Code writes the message, so a paired iPhone shows a message when
+  it is complete. Offer cards show with the complete message.
 
 Before the first message, Toastty checks three things and fails the start
 with the reason when one does not hold:
@@ -1566,7 +1575,8 @@ Limits of the prototype:
   Claude Code why: a request whose preview does not fit in full (more
   than 16 KB), a question that the answer form cannot show, and a tool
   that needs a form of its own. A plan's approval works as Allow.
-- Text appears one whole message at a time, as with the terminal.
+- On a paired iPhone, text appears one whole message at a time, as with
+  the terminal.
 - A Claude Code command that answers with text works as a message, for
   example `/model`, `/model opus`, `/context`, `/compact` and `/mcp` (a
   summary). `/login` and `/permissions` open a screen of Claude Code's
