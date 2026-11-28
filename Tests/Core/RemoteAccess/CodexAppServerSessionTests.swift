@@ -509,6 +509,9 @@ struct CodexAppServerSessionTests {
         Self.ingest(session.receive(line: approval, at: Self.start), into: &projector)
         let interaction = try #require(projector.pendingInteractions.first)
         #expect(interaction.permission?.toolName == "File change")
+        // Codex's reason shows once, as the request's description.
+        #expect(interaction.prompt == "Codex asks to change files")
+        #expect(interaction.permission?.description == "needs to write outside the workspace")
         #expect(interaction.permission?.preview == "add /work/notes.txt\n+hello")
         #expect(interaction.options.map(\.id) == ["allow", "deny"])
 

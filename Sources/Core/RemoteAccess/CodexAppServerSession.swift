@@ -811,10 +811,10 @@ public struct CodexAppServerSession: DirectSessionDriver {
             let summary: String
             if let command = Self.nonEmptyString(params["command"]) {
                 preview = Self.nonEmptyString(params["cwd"]).map { "\(command)\n\nin \($0)" } ?? command
-                summary = reason.map { "Codex asks to run a command: \($0)" } ?? "Codex asks to run a command"
+                summary = "Codex asks to run a command"
             } else if let host = Self.nonEmptyString(network?["host"]) {
                 preview = [Self.nonEmptyString(network?["protocol"]), host].compactMap { $0 }.joined(separator: " ")
-                summary = reason.map { "Codex asks for network access: \($0)" } ?? "Codex asks for network access"
+                summary = "Codex asks for network access"
             } else {
                 return [.write(Self.resultLine(requestID, ["decision": Decision.decline.jsonValue]))]
             }
@@ -848,7 +848,7 @@ public struct CodexAppServerSession: DirectSessionDriver {
                 return [.write(Self.resultLine(requestID, ["decision": Decision.decline.jsonValue]))]
             }
             let reason = Self.nonEmptyString(params["reason"])
-            let summary = reason.map { "Codex asks to change files: \($0)" } ?? "Codex asks to change files"
+            let summary = "Codex asks to change files"
             guard let permission = Self.permissionForm(
                 toolName: "File change", summary: summary, description: reason, preview: preview,
                 offered: [.accept, .cancel]
@@ -953,7 +953,9 @@ public struct CodexAppServerSession: DirectSessionDriver {
         let decision = RemoteInteractionQuestion(
             id: ClaudePermissionDecision.questionID,
             header: toolName,
-            question: [summary, preview].filter { $0.isEmpty == false }.joined(separator: "\n\n"),
+            // A client without a view for a permission request shows only
+            // this text, so it has Codex's reason and the full preview.
+            question: [summary, description ?? "", preview].filter { $0.isEmpty == false }.joined(separator: "\n\n"),
             options: options
         )
         guard RemoteQuestionAnswerValidation.supports([decision]) else { return nil }
