@@ -219,10 +219,21 @@ perform_action() {
 capture_screenshot() {
   local step="$1"
   local fixture_name="${2:-$FIXTURE}"
+  local payload
+  payload="{\"step\":\"${step}\",\"fixture\":\"${fixture_name}\"}"
+  if [[ "$TOASTTY_SMOKE_PLATFORM" == "macos" ]]; then
+    # A fixture reload can leave another NSWindow visible while the fixture
+    # becomes the selected window. Compare pixels from the fixture itself.
+    local state_path window_id
+    state_path="$(capture_state)"
+    window_id="$(jq -er '.windows[0].id' "$state_path")"
+    payload="$(jq -c --arg window "$window_id" '. + {window: $window}' <<<"$payload")"
+    sleep 0.15
+  fi
   local response
   response="$(send_request \
     "automation.capture_screenshot" \
-    "{\"step\":\"${step}\",\"fixture\":\"${fixture_name}\"}" \
+    "$payload" \
     "$SCREENSHOT_REQUEST_TIMEOUT")"
   local path
   path="$(extract_string_field "$response" "path")"

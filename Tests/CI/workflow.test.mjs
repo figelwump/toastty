@@ -149,8 +149,7 @@ test('hosted Mac runs Ghostty-backed Debug tests, a Release build, and GUI smoke
   assert.ok(job.steps.indexOf(smoke) < job.steps.indexOf(tests));
   assert.equal(smoke.env.TOASTTY_MACOS_SMOKE_PREBUILT, 1);
   assert.match(smoke.env.GHOSTTY_RESOURCES_DIR, /ghostty-share\/ghostty$/);
-  assert.equal(smoke.env.TOASTTY_SMOKE_RESTORE_FRONT_APP, 0);
-  assert.equal(smoke.env.SHELL, '/bin/zsh');
+  assert.match(smoke.run, /if \[\[ "\$smoke" == smoke-ui \]\]; then[\s\S]+SHELL=\/bin\/zsh TOASTTY_SMOKE_RESTORE_FRONT_APP=0/);
   for (const action of ['restore', 'save']) {
     const cache = job.steps.find((step) => step.uses?.startsWith(`actions/cache/${action}@`));
     assert.ok(cache.with.path.trim().split('\n').includes('artifacts/ci-macos/ghostty-share'));
@@ -158,12 +157,14 @@ test('hosted Mac runs Ghostty-backed Debug tests, a Release build, and GUI smoke
   for (const script of ['smoke-ui', 'workspace-tabs-smoke', 'workspace-scope-smoke', 'shortcut-hints-smoke']) {
     assert.ok(smoke.run.includes(script));
   }
-  const upload = job.steps.find((step) => step.uses?.startsWith('actions/upload-artifact@'));
+  const smokeUpload = job.steps.find((step) => step.name === 'Upload macOS smoke artifacts');
+  assert.ok(job.steps.indexOf(smoke) < job.steps.indexOf(smokeUpload));
+  assert.ok(job.steps.indexOf(smokeUpload) < job.steps.indexOf(tests));
+  assert.match(smokeUpload.if, /steps\.debug-build\.outcome == 'success'/);
+  assert.equal(smokeUpload.with.path, 'artifacts/dev-runs/ci-*/artifacts/');
+  const upload = job.steps.find((step) => step.name === 'Upload macOS build and test results');
   assert.equal(upload.if, 'always()');
-  assert.deepEqual(upload.with.path.trim().split('\n'), [
-    'artifacts/ci-macos/*.xcresult',
-    'artifacts/dev-runs/ci-*/artifacts/',
-  ]);
+  assert.equal(upload.with.path, 'artifacts/ci-macos/*.xcresult');
 });
 
 test('Linux uses native 24.04 and 26.04 runners and keeps both results', () => {

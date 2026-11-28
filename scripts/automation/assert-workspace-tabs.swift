@@ -195,11 +195,18 @@ private func headerTabSnapshot(path: String, expectedTabCount: Int) throws -> He
         image.height,
         max(accentSearchTopY + 1, scaled(tabTopInsetPoints + 10, scale: scale))
     )
-    let accent = try longestAccentRun(
-        in: image,
-        yRange: accentSearchTopY..<accentSearchBottomY,
-        startSearchX: 0
-    )
+    let accent: (rowY: Int, run: ClosedRange<Int>)
+    do {
+        accent = try longestAccentRun(
+            in: image,
+            yRange: accentSearchTopY..<accentSearchBottomY,
+            startSearchX: 0
+        )
+    } catch {
+        throw WorkspaceTabAssertionError.assertionFailed(
+            "\(URL(fileURLWithPath: path).lastPathComponent) (\(image.width)×\(image.height)): \(error)"
+        )
+    }
     let rowY = min(
         image.height - 1,
         max(accent.rowY + scaled(10, scale: scale), scaled(tabHeightPoints - 6, scale: scale))

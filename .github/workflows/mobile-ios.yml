@@ -180,11 +180,6 @@ jobs:
           GHOSTTY_RESOURCES_DIR: ${{ github.workspace }}/artifacts/ci-macos/ghostty-share/ghostty
           # A rebuild would replace the Debug app's XCTest plug-in.
           TOASTTY_MACOS_SMOKE_PREBUILT: 1
-          # The disposable runner has no user's foreground app to preserve.
-          # Exercise keyboard delivery and shell integration with macOS's
-          # current default shell, independent of the runner account shell.
-          TOASTTY_SMOKE_RESTORE_FRONT_APP: 0
-          SHELL: /bin/zsh
           TOASTTY_LOG_LEVEL: debug
           TOASTTY_LOG_STDERR: 1
         run: |
@@ -193,10 +188,26 @@ jobs:
           result=0
           for smoke in smoke-ui workspace-tabs-smoke workspace-scope-smoke shortcut-hints-smoke; do
             echo "::group::$smoke"
-            RUN_ID="ci-$smoke" scripts/automation/"$smoke".sh || result=1
+            if [[ "$smoke" == smoke-ui ]]; then
+              # Keep keyboard delivery and shell integration independent of
+              # the disposable runner's interactive shell and foreground app.
+              SHELL=/bin/zsh TOASTTY_SMOKE_RESTORE_FRONT_APP=0 \
+                RUN_ID="ci-$smoke" scripts/automation/"$smoke".sh || result=1
+            else
+              RUN_ID="ci-$smoke" scripts/automation/"$smoke".sh || result=1
+            fi
             echo "::endgroup::"
           done
           exit "$result"
+
+      - name: Upload macOS smoke artifacts
+        if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/dev-runs/ci-*/artifacts/
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Run macOS XCTest
         if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
@@ -226,14 +237,12 @@ jobs:
             ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO \
             build
 
-      - name: Upload macOS test and smoke artifacts
+      - name: Upload macOS build and test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: macos-tests-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            artifacts/ci-macos/*.xcresult
-            artifacts/dev-runs/ci-*/artifacts/
+          path: artifacts/ci-macos/*.xcresult
           if-no-files-found: warn
           retention-days: 14
 
