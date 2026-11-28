@@ -138,7 +138,7 @@ public struct ToasttyInteractionAnswerState: Equatable, Sendable {
         return status
     }
 
-    /// The decision this phone sent for a permission request, if any.
+    /// The decision this device sent for a permission request, if any.
     public var sentOptionID: String? {
         retryRequest?.answers.first?.selectedOptionIDs.first
     }

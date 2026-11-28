@@ -115,9 +115,11 @@ struct ToasttyInteractionCard: View {
                 }
             } else {
                 submitButton(state)
-                Label("You can also answer on the desktop", systemImage: "desktopcomputer")
-                    .conversationFont(.caption)
-                    .foregroundStyle(ConversationDesignTokens.mutedText)
+                if options.answeringDevice == .phone {
+                    Label("You can also answer on the desktop", systemImage: "desktopcomputer")
+                        .conversationFont(.caption)
+                        .foregroundStyle(ConversationDesignTokens.mutedText)
+                }
             }
         }
     }
@@ -338,7 +340,7 @@ struct ToasttyInteractionCard: View {
     }
 
     private var readOnlyMessage: String {
-        guard showQuestionTerminal == nil, let reason = presentation.responseClosedReason else {
+        guard options.answeringDevice == .phone, let reason = presentation.responseClosedReason else {
             return options.readOnlyInteractionMessage
         }
         return switch reason {

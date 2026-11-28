@@ -33,7 +33,7 @@ enum CoordinatorChatPresentation {
         case .directAgentStarting:
             "The agent is starting."
         case .awaitingAnswerOutsideChat:
-            "The coordinator asks for a permission, and this chat cannot give it yet. Answer on a paired iPhone, or stop the turn."
+            "The coordinator asks for something that this chat cannot answer. Answer on a paired iPhone, or stop the turn."
         case .terminalDraft:
 "You typed in the coordinator's terminal, and that text may still be in its prompt. Messages wait until you send it there. If you only answered a question there, choose Send Anyway."
         case .deliveryNotConfirmed:
