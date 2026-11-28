@@ -119,6 +119,14 @@ final class ClaudeDirectSession: DirectConversationSession {
     /// The process still runs, also after `stop`: it ends a moment later.
     var processIsRunning: Bool { process?.processIdentifier != nil }
 
+    /// Ends, at once, a process that `stop` did not end: Claude Code can
+    /// stay after its input closed, for example while a background command
+    /// of its own runs. Its conversation must have no second writer.
+    func killProcess() {
+        guard isStopped, let pid = process?.processIdentifier else { return }
+        kill(pid, SIGKILL)
+    }
+
     var acceptsInput: Bool {
         isAdmitted && isStopped == false && didEnd == false && model.phase == .ready
     }

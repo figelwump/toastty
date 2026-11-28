@@ -1181,7 +1181,9 @@ final class CoordinatorController: ObservableObject {
             return StartResult(location: location, createdWorkspace: createdWorkspace, startedAgent: false, sessionID: session.sessionID)
         }
         // A start under way, or the resume after a relaunch, gets the agent.
-        guard isStarting == false, awaitsRestore(location) == false else {
+        // So does the end of a sign-in that runs in the terminal: a start
+        // before it would fail, and would end the wait for it.
+        guard isStarting == false, awaitsRestore(location) == false, signInWatch == nil else {
             return StartResult(location: location, createdWorkspace: createdWorkspace, startedAgent: false, sessionID: nil)
         }
         let sessionID = try await startAgent(location, replacingBusyTerminal: false, agent: agent)
@@ -1939,7 +1941,7 @@ final class CoordinatorController: ObservableObject {
     static let signInTimeout: Duration = .seconds(900)
     /// How long the direct session's process may take to end before its
     /// conversation moves to the terminal.
-    static let directSessionEndTimeout: Duration = .seconds(8)
+    static let directSessionEndTimeout: Duration = .seconds(5)
 
     /// The coordinator's terminal, when its shell can take a command now:
     /// the sign-in command, or the launch that moves the conversation
@@ -1988,9 +1990,11 @@ final class CoordinatorController: ObservableObject {
         guard isStarting == false, session == nil else {
             throw CoordinatorError("The coordinator's agent runs or starts already.")
         }
-        let config = try startConfiguration(agent: nil)
-        guard config.agent == AgentKind.claude.rawValue, let launcher else {
-            throw CoordinatorError("Toastty can start a sign-in only for Claude Code.")
+        // The start that failed was Claude's, also when tasks.toml names
+        // another agent and the user chose Claude in its place.
+        let config = try startConfiguration(agent: AgentKind.claude.rawValue)
+        guard let launcher else {
+            throw CoordinatorError("The agent launcher is not available.")
         }
         let terminal = try terminalForHandoff()
         do {
@@ -2043,7 +2047,9 @@ final class CoordinatorController: ObservableObject {
             self.signInWatch = nil
             guard let location = self.location, location.panelID == panelID else { return }
             ToasttyLog.info("The sign-in command ended; starting the coordinator's agent", category: .tasks)
-            guard (try? await self.startAgent(location, replacingBusyTerminal: false, agent: nil)) != nil else { return }
+            guard (try? await self.startAgent(
+                location, replacingBusyTerminal: false, agent: AgentKind.claude.rawValue
+            )) != nil else { return }
             // The sign-in showed the terminal. The agent does not run
             // there, so the chat shows again.
             if self.directSession != nil, self.location?.panelID == panelID {
@@ -2095,7 +2101,8 @@ final class CoordinatorController: ObservableObject {
                     + "then choose Continue in Terminal again."
             )
         }
-        let config = try startConfiguration(agent: nil)
+        // The agent that runs is Claude, also when tasks.toml names another.
+        let config = try startConfiguration(agent: AgentKind.claude.rawValue)
         guard let launcher else {
             throw CoordinatorError("The agent launcher is not available.")
         }
@@ -2125,10 +2132,18 @@ final class CoordinatorController: ObservableObject {
         // open prompt Claude Code ends when its input closes.
         endDirectSession(direct)
         do {
-            let deadline = ContinuousClock.now + Self.directSessionEndTimeout
+            // Two processes must not write one transcript. A process that
+            // stays after its input closed and after SIGTERM is killed.
+            var deadline = ContinuousClock.now + Self.directSessionEndTimeout
+            var killed = false
             while direct.processIsRunning {
-                guard ContinuousClock.now < deadline else {
-                    throw CoordinatorError("The coordinator's Claude Code process did not end.")
+                if ContinuousClock.now >= deadline {
+                    guard killed == false else {
+                        throw CoordinatorError("The coordinator's Claude Code process did not end.")
+                    }
+                    direct.killProcess()
+                    killed = true
+                    deadline = ContinuousClock.now + .seconds(2)
                 }
                 try await Task.sleep(for: .milliseconds(50))
             }

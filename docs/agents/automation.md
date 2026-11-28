@@ -515,8 +515,7 @@ It checks, in this order:
   refused while a turn runs, and the turn finishes. At the open prompt the
   Claude Code process ends, the same conversation resumes in a Claude Code
   in the coordinator's terminal, and a message sent right after the click
-  waits in the queue and runs there. The menu of a terminal coordinator has
-  no Continue in Terminal.
+  waits in the queue and runs there.
 - The way back: after a kill of the app, the relaunched app goes on with
   that conversation as a direct session, and Claude knows what was said in
   the terminal.
@@ -543,7 +542,8 @@ It checks, in this order:
 A wake's turn may ask for a command that the profile does not allow; the
 check denies such a request, as a user would. It writes
 `remote-coordinator-direct-session-check.json`, the app logs and Claude's
-transcripts under the run's artifacts directory.
+transcripts under the run's artifacts directory, and still pictures of the
+two window parts under `remote-coordinator-direct-session-check-frames/`.
 
 ### Prompt reopen
 

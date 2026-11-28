@@ -434,9 +434,19 @@ public struct ClaudeStreamSession: Sendable {
         if isRootMessage, object["type"] as? String == "assistant",
            requirements.requiresPlanSignIn, object["error"] as? String == "authentication_failed" {
             failedForMissingSignIn = true
+            // The turn failed. Its sender hears that first: a digest that
+            // started it is told again after the sign-in.
+            let answeredIDs = (object["user_message_uuids"] as? [String]) ?? []
+            isTurnRunning = false
+            outputs.append(.turnEnded(TurnEnd(
+                clientRequestIDs: answeredIDs.compactMap { sentMessages[$0]?.clientRequestID },
+                failed: true,
+                interrupted: false,
+                queuedTurnCount: 0
+            )))
             return outputs + fail(
-                "Claude Code lost its Claude plan sign-in: a request of the coordinator's turn was refused. "
-                    + "Toastty stopped it. Sign in with `claude auth login`, then start the coordinator again."
+                "Claude Code lost its Claude plan sign-in: it refused a message of the coordinator's turn, "
+                    + "which has no answer. Toastty stopped it. Sign in with `claude auth login`, then start the coordinator again."
             )
         }
         let message = object["message"] as? [String: Any]

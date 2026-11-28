@@ -1563,11 +1563,11 @@ Toastty waits up to 15 minutes for the end of the command. After that,
 choose Restart Coordinator, or Open Coordinator to go on with a saved
 conversation.
 
-A sign-out in another Claude Code also reaches a direct session that runs:
-Claude Code answers the next message itself with "Not logged in". Toastty
-then stops the process and shows the same notice with Sign In. The message
-of that turn is in the conversation, and it has no answer: send it again
-after the sign-in.
+When Claude Code has no valid sign-in for a turn of a direct session that
+runs, it answers the message itself with "Not logged in". Toastty then
+stops the process and shows the notice with Sign In. The message of that
+turn is in the conversation, and it has no answer: send it again after the
+sign-in. A wake digest that started the turn is sent again by Toastty.
 
 #### Continue in Terminal
 
@@ -1585,11 +1585,15 @@ not change.
 - Messages that wait in the coordinator's queue stay there. They go to the
   Claude Code in the terminal when its prompt opens, in order.
 - The way back: with the setting still on, the next launch of Toastty goes
-  on with the same conversation as a direct session, and so does Open
-  Coordinator after you end the Claude Code in the terminal. Restart
+  on with the same conversation as a direct session, when the Claude Code
+  in the terminal ran at the quit. When you ended it before, Open
+  Coordinator goes on with the conversation as a direct session. Restart
   Coordinator starts a new conversation as a direct session at once. After
   `/clear` in the terminal, the terminal's new conversation is the saved
   one, and the next launch resumes it in the terminal.
+- Toastty types the launch into the shell's prompt. Text that you left
+  there, without Return, would become part of that command: clear the
+  line first. The same holds for Sign In.
 
 A Claude Code that reads no sign-in, hooks or skills, as `--bare` does,
 fails these checks. An agent profile whose arguments ask for such a mode

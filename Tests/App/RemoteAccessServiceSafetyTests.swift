@@ -5499,16 +5499,41 @@ extension RemoteAccessServiceSafetyTests {
         // conversation goes on in the panel's terminal.
         let fixture = try RemoteBootstrapFixture(agent: .claude, pairNativeDevice: true)
         defer { fixture.removeRuntimeFiles() }
+        var typed: [String] = []
+        fixture.terminalRuntimeRegistry.setAutomationPromptStateHandlerForTesting { _ in .idleAtPrompt }
+        fixture.terminalRuntimeRegistry.setAutomationSendTextHandlerForTesting { text, _, _, _ in
+            typed.append(text)
+            return true
+        }
         fixture.sessionRuntimeStore.markDirectSession(sessionID: fixture.sessionID)
         let session = DirectSessionStandIn(panelID: fixture.panelID, sessionID: fixture.sessionID, service: fixture.service)
         fixture.service.attachDirectSession(session)
         #expect(fixture.service.hostReadsTurnState(inPanel: fixture.panelID))
+        guard case .openPrompt(let epoch) = fixture.summary.inputAvailability else {
+            Issue.record("Expected the direct session to open the prompt, got \(fixture.summary.inputAvailability)")
+            return
+        }
 
         fixture.service.detachDirectSession(session)
 
         // A turn end of the terminal's agent is a report that can come
         // early: the prompt opens after its time to settle, not at once.
         #expect(fixture.service.hostReadsTurnState(inPanel: fixture.panelID) == false)
+
+        // Until the terminal's agent starts, the panel's session is still
+        // the direct one, and its terminal is a plain shell. A phone's
+        // message is not typed into that shell, and not given to the
+        // process that ended.
+        let device = try #require(fixture.service.devices.first { $0.authKind == .native })
+        let sent = fixture.service.performRemoteSend(RemoteMessageSendRequest(
+            conversationID: fixture.conversationID,
+            clientRequestID: "phone-during-the-handoff",
+            expectedInputEpoch: epoch,
+            text: "Check the build"
+        ), device: device)
+        #expect(sent != .accepted(epoch: epoch))
+        #expect(typed.isEmpty)
+        #expect(session.written.isEmpty)
     }
 
     @Test func aDirectSessionsTranscriptFileGivesTheHistoryOnly() async throws {

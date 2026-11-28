@@ -199,6 +199,64 @@ struct CoordinatorTerminalHandoffTests {
         #expect(try fixture.base.status().startFailureNeedsSignIn)
     }
 
+    @Test func openDuringTheSignInStartsNothingAndKeepsTheWait() async throws {
+        let fixture = try Fixture()
+        await #expect(throws: CoordinatorError.self) { try await fixture.controller.open() }
+        let panelID = try fixture.panelID()
+        try fixture.controller.signIn()
+        fixture.router.promptStateByPanelID[panelID] = .busy
+
+        // Open Coordinator, or a click on its row, while the browser
+        // sign-in runs: a start now would fail and end the wait.
+        let opened = try await fixture.controller.open()
+        #expect(opened.startedAgent == false)
+        #expect(try fixture.base.status().awaitsSignIn)
+
+        // The sign-in ends, and the coordinator starts.
+        let hooks = fixture.reportStartsFromTheHooks()
+        defer { hooks.cancel() }
+        try fixture.signInToClaude()
+        fixture.router.promptStateByPanelID[panelID] = .idleAtPrompt
+        await fixture.base.waitUntil("the start after the sign-in", timeout: .seconds(10)) {
+            (try? fixture.base.status())?.agentState == .running
+        }
+        #expect(try fixture.base.status().agentIsDirectSession)
+    }
+
+    @Test func signInAndTheStartAfterItUseClaudeWhenTheUserChoseItInPlaceOfTheConfiguredAgent() async throws {
+        // tasks.toml names Codex, which is not installed. The user chose
+        // Claude at the start's question.
+        let fixture = try Fixture()
+        fixture.base.tasks.config.coordinator = TasksConfig.Coordinator(agent: "codex")
+        try fixture.base.uninstall("codex")
+        await #expect(throws: CoordinatorError.self) { try await fixture.controller.open(agent: "claude") }
+        let panelID = try fixture.panelID()
+        #expect(try fixture.base.status().startFailureNeedsSignIn)
+
+        try fixture.controller.signIn()
+        let command = try #require(fixture.router.sentTextByPanelID[panelID])
+        #expect(command.hasSuffix("/bin/claude auth login\n"))
+
+        let hooks = fixture.reportStartsFromTheHooks()
+        defer { hooks.cancel() }
+        fixture.router.promptStateByPanelID[panelID] = .busy
+        try await Task.sleep(for: CoordinatorController.signInPollInterval * 2)
+        try fixture.signInToClaude()
+        fixture.router.promptStateByPanelID[panelID] = .idleAtPrompt
+        await fixture.base.waitUntil("the start after the sign-in", timeout: .seconds(10)) {
+            (try? fixture.base.status())?.agentState == .running
+        }
+        #expect(try fixture.base.session().agent == .claude)
+        #expect(try fixture.base.status().agentIsDirectSession)
+
+        // Continue in Terminal types Claude's launch, not Codex's.
+        try Data("{}\n".utf8).write(to: fixture.transcript)
+        try await fixture.controller.continueInTerminal()
+        let launch = try #require(fixture.router.sentTextByPanelID[panelID])
+        #expect(launch.contains("/bin/claude"))
+        #expect(launch.contains("--resume \(fixture.nativeSessionID)"))
+    }
+
     @Test func aRestartEndsTheWaitForTheSignIn() async throws {
         let fixture = try Fixture()
         await #expect(throws: CoordinatorError.self) { try await fixture.controller.open() }

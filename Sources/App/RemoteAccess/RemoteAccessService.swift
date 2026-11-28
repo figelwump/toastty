@@ -3794,6 +3794,16 @@ final class RemoteAccessService: ObservableObject {
         return session
     }
 
+    /// The panel's agent is a direct session, and its process is not
+    /// attached now: between the end of the process and the start of the
+    /// agent that follows it, as during Continue in Terminal. A message for
+    /// it must not go to the panel's terminal, which is a plain shell.
+    private func lacksItsDirectSession(panelID: UUID) -> Bool {
+        guard directSession(forPanel: panelID) == nil,
+              let active = sessionRuntimeStore.sessionRegistry.activeSession(for: panelID) else { return false }
+        return sessionRuntimeStore.isDirectSession(sessionID: active.sessionID)
+    }
+
     /// Takes what a direct session observed. The observations go into the
     /// projection as the transcript file's do. A user message that carries
     /// the ID of a send is that send's receipt.
@@ -3901,6 +3911,7 @@ final class RemoteAccessService: ObservableObject {
         if let session = directSession(forPanel: panelID) {
             return session.send(text: text, clientRequestID: clientRequestID, deliveryMode: deliveryMode)
         }
+        guard lacksItsDirectSession(panelID: panelID) == false else { return .unavailable }
         return terminalRuntimeRegistry.sendRemoteText(
             text,
             submit: true,
@@ -4183,6 +4194,8 @@ final class RemoteAccessService: ObservableObject {
         let isSurfaceReadyForInput: Bool
         if let session = directSession(forPanel: panelID) {
             isSurfaceReadyForInput = session.acceptsInput
+        } else if lacksItsDirectSession(panelID: panelID) {
+            isSurfaceReadyForInput = false
         } else {
             let promptState = terminalRuntimeRegistry.promptState(panelID: panelID)
             isSurfaceReadyForInput = promptState != .unavailable && promptState != .exited

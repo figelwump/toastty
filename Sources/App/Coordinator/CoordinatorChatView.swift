@@ -291,8 +291,8 @@ struct CoordinatorChatView: View {
         switch notice {
         case .agentNotRunning(let reason):
             reason ?? "The coordinator's agent is not running. A message you send waits for it."
-        case .agentNeedsSignIn:
-            "Claude Code has no Claude plan sign-in, so the coordinator did not start. Toastty sent it no message."
+        case .agentNeedsSignIn(let reason):
+            reason
         case .awaitingSignIn:
             "The sign-in runs in the coordinator's terminal. The coordinator starts when it ends."
         case .agentStarting:

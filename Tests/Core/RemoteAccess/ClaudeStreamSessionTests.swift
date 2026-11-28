@@ -86,6 +86,11 @@ struct ClaudeStreamSessionTests {
             return
         }
         #expect(reason.contains("lost its Claude plan sign-in"))
+        // The turn ended as a failed turn of that message first, so its
+        // sender, such as a wake digest, can send it again.
+        #expect(outputs.contains(.turnEnded(.init(
+            clientRequestIDs: ["m1"], failed: true, interrupted: false, queuedTurnCount: 0
+        ))))
         #expect(session.phase == .failed(reason))
         #expect(session.failedForMissingSignIn)
         // No further message goes to a process without a sign-in.

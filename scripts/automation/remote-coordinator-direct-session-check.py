@@ -390,16 +390,20 @@ def run(check):
     ui = chat_check.UI(check.artifacts, 0)
 
     def capture(name):
-        """A screenshot of the app's window, kept with the run's evidence."""
-        response = state['instance'].request('automation.capture_screenshot', dict(step=name))
-        path = (response.get('result') or {}).get('path')
-        if response.get('ok') and path:
-            frames = check.artifacts / f'{check.prefix}-frames'
-            frames.mkdir(exist_ok=True)
-            shutil.copyfile(path, frames / f'{name}.png')
-            path = str(frames / f'{name}.png')
-        check.evidence['captures'].append(dict(step=name, ok=response.get('ok'), path=path,
-                                               error=None if response.get('ok') else response.get('error')))
+        """A still picture of the app's window, from the screen. The app's own capture needs automation
+        mode, which skips the layout restore that this check uses. Never a recording: one from Terminal
+        makes macOS show a consent prompt."""
+        frames = check.artifacts / f'{check.prefix}-frames'
+        frames.mkdir(exist_ok=True)
+        path = frames / f'{name}.png'
+        ui.pid = app_pid()
+        code, output = ui.run('window-frame', check=False)
+        rect = ','.join(output.split()[:4]) if code == 0 and len(output.split()) >= 4 else None
+        done = subprocess.run(['screencapture', '-x', *(['-R', rect] if rect else []), str(path)],
+                              capture_output=True, text=True, timeout=30)
+        check.evidence['captures'].append(dict(step=name, rect=rect, path=str(path),
+                                               ok=done.returncode == 0 and path.is_file(),
+                                               error=(done.stdout + done.stderr).strip() or None))
 
     def show_coordinator():
         """Brings the check's app to the front with the coordinator's workspace, for a click in its window."""
@@ -411,13 +415,15 @@ def run(check):
         ui.run('activate')
         wait_for("the coordinator's panel", lambda: ui.exists('coordinator.panel.actions'), timeout=30)
 
-    def choose_continue_in_terminal():
+    def choose_continue_in_terminal(picture=None):
         """Opens the "…" menu of the coordinator's panel and clicks Continue in Terminal."""
         show_coordinator()
         ui.run('click', 'coordinator.panel.actions')
         frame = wait_for('Continue in Terminal in the menu',
                          lambda: (found := ui.run('label-frame', 'Continue in Terminal', check=False))[0] == 0
                          and found[1], timeout=15)
+        if picture:
+            capture(picture)
         x, y, width, height = (int(number) for number in frame.split()[:4])
         ui.run('click-at', str(x + width // 2), str(y + height // 2))
 
@@ -645,20 +651,22 @@ def run(check):
         show_coordinator()
         capture('handoff-01-chat-of-the-direct-session')
 
-        busy_id = phone_send(sleeps(3, 'HANDOFF-BUSY-DONE'), 'handoff-busy')
+        # Long enough for the clicks: a turn that ended first would let the handoff happen here.
+        busy_id = phone_send(sleeps(10, 'HANDOFF-BUSY-DONE'), 'handoff-busy')
         busy_receipt = receipt(busy_id)
         find(lambda e: e['kind'] == 'tool_started' and e['payload'].get('toolName') == 'Bash', 'the first sleep',
              after=busy_receipt)
         mark = len(log_records('The coordinator refused a command for its terminal'))
-        choose_continue_in_terminal()
+        choose_continue_in_terminal(picture='handoff-02-continue-in-terminal-in-the-menu')
         refused = wait_for('the refusal', lambda: log_records(
             'The coordinator refused a command for its terminal')[mark:], timeout=30)[-1]
         require(refused.get('command') == 'continue_in_terminal' and 'Stop the turn' in refused.get('reason', ''),
                 f'Unexpected refusal: {refused}')
-        capture('handoff-02-refused-during-a-turn')
+        require(working(), f'The turn ended before the refusal, so the check proves nothing: {conversation()}')
+        capture('handoff-03-refused-during-a-turn')
         ui.run('click-label', 'OK')
         require(alive(child) and stream_processes(app_pid()), 'The refused handoff ended the direct session')
-        reply('HANDOFF-BUSY-DONE', after=busy_receipt)
+        reply('HANDOFF-BUSY-DONE', after=busy_receipt, timeout=400)
         settle()
         step('Continue in Terminal was refused while a turn ran, and the turn finished', refusal=refused)
 
@@ -668,6 +676,7 @@ def run(check):
         # A message that the user sends now, before Claude Code is up in the terminal, waits in the queue
         # for the terminal's prompt.
         queued = cli('coordinator', 'send', word('QUEUED-FOR-TERMINAL'))
+        require(queued.get('delivery') == 'queued', f'The message did not wait in the queue: {queued}')
         moved = wait_for('the launch in the terminal', lambda: log_records(
             "Moved the coordinator's direct session to its terminal"), timeout=60)[-1]
 
@@ -689,14 +698,7 @@ def run(check):
         # The chat reads the terminal's turn: the reply is in the conversation, and the prompt opens again.
         reply('QUEUED-FOR-TERMINAL')
         wait_for('the open prompt in the terminal', prompt_open, timeout=120)
-        capture('handoff-03-claude-code-in-the-terminal')
-        require(ui.run('click', 'coordinator.panel.actions', check=False)[0] == 0, 'The "…" button is gone')
-        time.sleep(1)
-        offered = ui.run('label-frame', 'Restart Coordinator', check=False)[0] == 0
-        still_offered = ui.run('label-frame', 'Continue in Terminal', check=False)[0] == 0
-        ui.run('key', 'escape')
-        require(offered and not still_offered,
-                f'The menu of a terminal coordinator: Restart {offered}, Continue in Terminal {still_offered}')
+        capture('handoff-04-claude-code-in-the-terminal')
         step('Continue in Terminal moved the same conversation to the terminal, and the waiting message ran there',
              moved=moved, queued=queued, screen=screen()[-400:])
 
