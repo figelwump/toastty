@@ -433,7 +433,7 @@ def run(check):
         wait_for('Continue in Terminal in the menu',
                  lambda: ui.run('label-frame', 'Continue in Terminal', check=False)[0] == 0, timeout=30)
         if picture:
-            capture(picture, right=260)
+            capture(picture, right=110)
         ui.run('press-label', 'Continue in Terminal')
 
     def kill_app(child_deadline):
@@ -673,6 +673,7 @@ def run(check):
                 f'Unexpected refusal: {refused}')
         # The app answers no request on its socket while the alert shows, so the alert goes first. A turn
         # that still runs after it also ran at the refusal.
+        time.sleep(1.5)  # the alert fades in
         capture('handoff-03-refused-during-a-turn')
         ui.run('press-label', 'OK')
         require(working(), f'The turn ended before the refusal, so the check proves nothing: {conversation()}')
@@ -832,7 +833,7 @@ def run(check):
     # stand-in for the real one, which needs a person at a browser: it waits for the check and then
     # leaves Claude Code signed in or not.
     def sign_in():
-        conversation_id = conversation()['conversationID']
+        files = sorted(p.name for p in project.glob('*.jsonl'))
         coordinator_check.wait_for_layout(runtime_home, '"isCoordinator"', '"resumeRecord"')
         state['instance'].kill()
         time.sleep(3)
@@ -910,10 +911,14 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(claude)} "$
         mark_log()
         (account / 'login-ends').write_text('')
         resumed = started_direct(resumes=True)
-        require(conversation()['conversationID'] == conversation_id, 'The start after the sign-in has another conversation')
+        require('--resume' in resumed['process']['command'], f'The start after the sign-in did not resume: {resumed}')
         wait_for('the chat to show again', lambda: ui.exists('coordinator.chat.composer'), timeout=30)
         require(not ui.exists('coordinator.chat.notice.sign-in'), 'The notice with Sign In stayed')
         ask(word('AFTER-SIGN-IN-OK'), 'AFTER-SIGN-IN-OK', 'after-sign-in')
+        # The same conversation of Claude Code: no new transcript file. Toastty's own ID of the conversation
+        # is new after a start that failed, as after each failed start.
+        require(sorted(p.name for p in project.glob('*.jsonl')) == files,
+                f'The start after the sign-in began another conversation: {sorted(p.name for p in project.glob("*.jsonl"))}')
         capture('sign-in-04-the-coordinator-runs-after-the-sign-in')
         step('after the sign-in the coordinator started by itself and went on with its conversation',
              resumed=resumed['process']['command'][-200:], plan=resumed['log'].get('plan'))

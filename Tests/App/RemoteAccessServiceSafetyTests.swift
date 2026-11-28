@@ -5537,6 +5537,61 @@ extension RemoteAccessServiceSafetyTests {
     }
 
     @MainActor
+    @Test func aMessageIsNotTypedForAnAgentThatTheConversationDoesNotFollowYet() async throws {
+        // Continue in Terminal: the direct session ends at its open prompt,
+        // and Claude Code starts in the panel's terminal. The conversation
+        // follows the new session a moment after it starts. Until then its
+        // prompt state is the old session's.
+        let fixture = try RemoteBootstrapFixture(
+            agent: .claude,
+            claudePromptStabilizationDelay: .milliseconds(10),
+            pairNativeDevice: true
+        )
+        defer { fixture.removeRuntimeFiles() }
+        var typed: [String] = []
+        fixture.terminalRuntimeRegistry.setAutomationPromptStateHandlerForTesting { _ in .idleAtPrompt }
+        fixture.terminalRuntimeRegistry.setAutomationSendTextHandlerForTesting { text, _, _, _ in
+            typed.append(text)
+            return true
+        }
+        fixture.sessionRuntimeStore.markDirectSession(sessionID: fixture.sessionID)
+        let session = DirectSessionStandIn(panelID: fixture.panelID, sessionID: fixture.sessionID, service: fixture.service)
+        fixture.service.attachDirectSession(session)
+        fixture.service.detachDirectSession(session)
+        // The ended session's last state reads as an open prompt again.
+        await SessionRuntimeStoreTestSupport.waitUntil {
+            if case .openPrompt = fixture.summary.inputAvailability { return true }
+            return false
+        }
+        guard case .openPrompt(let epoch) = fixture.summary.inputAvailability else {
+            Issue.record("Expected the old session's open prompt, got \(fixture.summary.inputAvailability)")
+            return
+        }
+
+        let selection = try #require(fixture.store.state.selectedWorkspaceSelection())
+        fixture.sessionRuntimeStore.startSession(
+            sessionID: "terminal-\(UUID().uuidString)",
+            agent: .claude,
+            panelID: fixture.panelID,
+            windowID: selection.windowID,
+            workspaceID: selection.workspaceID,
+            codexStatusTrackingSource: .externallyReported,
+            cwd: "/repo",
+            repoRoot: "/repo",
+            at: Date()
+        )
+        let device = try #require(fixture.service.devices.first { $0.authKind == .native })
+        let sent = fixture.service.performRemoteSend(RemoteMessageSendRequest(
+            conversationID: fixture.conversationID,
+            clientRequestID: "phone-before-the-terminal-agent-is-up",
+            expectedInputEpoch: epoch,
+            text: "Check the build"
+        ), device: device)
+        #expect(sent == .rejected(reason: .notBound))
+        #expect(typed.isEmpty)
+    }
+
+    @MainActor
     @Test func aDirectSessionsTranscriptFileGivesTheHistoryOnly() async throws {
         let fixture = try RemoteBootstrapFixture(agent: .claude, pairNativeDevice: true)
         defer { fixture.removeRuntimeFiles() }

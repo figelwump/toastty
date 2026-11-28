@@ -4219,9 +4219,21 @@ final class RemoteAccessService: ObservableObject {
         return RemoteInputCoordinator.DeliveryContext(
             deviceHasSendScope: deviceHasSendScope,
             sessionWritesEnabled: sessionWritesEnabled,
-            isBoundToLiveSurface: activeSessionIDByConversationID[conversationID] != nil,
+            isBoundToLiveSurface: followsThePanelsSession(conversationID, panelID: panelID),
             isSurfaceReadyForInput: isSurfaceReadyForInput
         )
+    }
+
+    /// Whether the conversation's projection follows the managed session
+    /// that is the panel's active one. An agent that starts in the panel
+    /// replaces that session at once, and the projection follows when the
+    /// registry's change has settled. In between, the prompt state is the
+    /// old session's and says nothing about the new agent: after Continue
+    /// in Terminal it is the direct session's open prompt, while Claude
+    /// Code is not up in the terminal yet.
+    private func followsThePanelsSession(_ conversationID: RemoteConversationID, panelID: UUID) -> Bool {
+        guard let sessionID = activeSessionIDByConversationID[conversationID] else { return false }
+        return sessionRuntimeStore.sessionRegistry.activeSession(for: panelID)?.sessionID == sessionID
     }
 
     // MARK: - Queue, steer, and stop
