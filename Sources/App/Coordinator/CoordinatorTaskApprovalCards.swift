@@ -17,7 +17,10 @@ struct CoordinatorTaskApprovalCards: View {
             if record.pendingApprovalRequest != nil || record.fleetAnswerGrant != nil {
                 return coordinator.finishedReason(record) == nil
             }
-            return record.unconfirmedApprovalAnswer(at: now) != nil
+            return record.lastApprovalAnswer.map {
+                $0.delivery == .sentUnconfirmed
+                    && now.timeIntervalSince($0.answeredAt) < TaskApprovalAnswer.questionLifetime
+            } ?? false
         }
         if let record = records.first(where: { $0.id == selectedTaskID }) ?? records.first {
             VStack(alignment: .leading, spacing: 8) {
@@ -26,7 +29,7 @@ struct CoordinatorTaskApprovalCards: View {
                         ForEach(records) { Text($0.title).tag($0.id) }
                     }
                 }
-                Card(record: record, coordinator: coordinator, webhooks: webhooks, textScale: textScale, now: now)
+                Card(record: record, coordinator: coordinator, webhooks: webhooks, textScale: textScale)
                     .id(record.id)
             }
         }
@@ -37,7 +40,6 @@ struct CoordinatorTaskApprovalCards: View {
         let coordinator: TaskCoordinator
         let webhooks: TaskWebhookService
         let textScale: Double
-        let now: Date
         @State private var candidate: GrantCandidate?
         @State private var error: String?
 
@@ -53,7 +55,7 @@ struct CoordinatorTaskApprovalCards: View {
                     .foregroundStyle(ConversationDesignTokens.secondaryText)
                 if let request = record.pendingApprovalRequest, let questionID = request.approvalID {
                     questionCard(request, questionID: questionID)
-                } else if let answer = record.unconfirmedApprovalAnswer(at: now) {
+                } else if let answer = record.lastApprovalAnswer, answer.delivery == .sentUnconfirmed {
                     answerLabel(answer)
                 }
                 if let grant = record.fleetAnswerGrant {
@@ -179,11 +181,5 @@ private extension TaskRecord {
             return nil
         }
         return request
-    }
-
-    func unconfirmedApprovalAnswer(at now: Date) -> TaskApprovalAnswer? {
-        guard let answer = lastApprovalAnswer, answer.delivery == .sentUnconfirmed,
-              now.timeIntervalSince(answer.answeredAt) < TaskApprovalAnswer.questionLifetime else { return nil }
-        return answer
     }
 }
