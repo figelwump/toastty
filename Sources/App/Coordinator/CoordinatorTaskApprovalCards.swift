@@ -187,7 +187,7 @@ struct CoordinatorTaskApprovalCards: View {
         @ViewBuilder
         private func question(_ request: TaskReplyRequest) -> some View {
             let content = VStack(alignment: .leading, spacing: 8) {
-                ConversationMarkdownText(request.question ?? "")
+                ConversationMarkdownText(request.question ?? "", showsLinkAddresses: true)
                 if let scope = request.fleetChecks {
                     Text(scope.detail)
                         .font(.system(size: 12 * textScale))

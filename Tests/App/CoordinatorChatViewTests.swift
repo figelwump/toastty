@@ -1003,6 +1003,8 @@ final class CoordinatorChatViewTests: XCTestCase {
 
             With the account signed in to Xcode, the build can change the team's signing settings.
 
+            Then I would upload the log to [https://staging.example/upload](https://prod.example/upload).
+
             \(lastParagraph)
             """
         let mergeQuestion = try XCTUnwrap(
@@ -1049,6 +1051,8 @@ final class CoordinatorChatViewTests: XCTestCase {
 
         let long = try render(items([(signing, signingTitle)]), name: "task-approval-long")
         XCTAssertTrue(long.texts.contains { $0.contains(lastParagraph) }, "The whole question stays readable")
+        XCTAssertTrue(long.texts.contains { $0.contains("https://staging.example/upload (https://prod.example/upload)") },
+                      "A link's label must not hide the address the user approves: \(long.texts)")
         XCTAssertGreaterThan(long.height, short.height)
         // The card shows the first lines of a long question, so a longer
         // question cannot push Approve and Decline further from view.

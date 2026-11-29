@@ -96,15 +96,16 @@ before ending the turn. The user reads the question as Markdown on a card in
 Coordinator chat. Put the yes-or-no question first, give the details in a
 second paragraph, and put commands, paths and branch names in backticks. In
 double quotes the shell runs a backtick span as a command, so write such a
-question to a file with a quoted heredoc first:
+question to a new temporary file with a quoted heredoc, in the same command:
 
 ```bash
-cat > "${TMPDIR:-/tmp}/toastty-question.md" <<'EOF'
+question_file=$(mktemp)
+cat > "$question_file" <<'EOF'
 Remove the worktree `toastty-old-crash`?
 
 I would run `git worktree remove ../toastty-old-crash` and delete its local branch.
 EOF
-toastty task needs-reply --approval --question "$(cat "${TMPDIR:-/tmp}/toastty-question.md")"
+toastty task needs-reply --approval --question "$(cat "$question_file")"
 ```
 
 For website release verification that only reads
