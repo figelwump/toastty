@@ -1,13 +1,20 @@
 import CoreState
 import Foundation
+import RemoteProtocol
 import Testing
 
 struct TaskWebhookEventDetectorTests {
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
     private let task = UUID()
 
-    private func state(_ group: String, _ attention: String? = nil, merged: Bool = false, title: String = "Fix it") -> TaskWebhookTaskState {
-        TaskWebhookTaskState(key: .init(group: group, attention: attention, merged: merged), title: title, projectRoot: "/repo")
+    private func state(
+        _ group: String, _ attention: String? = nil, merged: Bool = false, title: String = "Fix it", critical: TaskCritical? = nil
+    ) -> TaskWebhookTaskState {
+        TaskWebhookTaskState(key: .init(group: group, attention: attention, merged: merged, critical: critical), title: title, projectRoot: "/repo")
+    }
+
+    private func outage(_ service: String = "api.example.com") -> TaskCritical {
+        TaskCritical(reason: .productionDown, service: service, since: t0)
     }
 
     private func primed(_ initial: TaskWebhookTaskState) -> TaskWebhookEventDetector {
@@ -81,6 +88,48 @@ struct TaskWebhookEventDetectorTests {
         let changes = detector.observe([task: state("running"), other: state("needsYou", "pickWorkspace")], now: t0.addingTimeInterval(1))
         #expect(changes.map(\.taskID) == [other])
         #expect(changes.map(\.events) == [[.needsYou]])
+    }
+
+    @Test func theCriticalLevelFiresAtOnceWhenItStartsAndWhenItClears() {
+        var detector = primed(state("running"))
+        // The record decides the level: no settle window.
+        let on = detector.observe([task: state("running", critical: outage())], now: t0.addingTimeInterval(1))
+        #expect(on.map(\.events) == [[.critical]])
+        #expect(on.first?.state.key.critical == outage())
+        #expect(detector.observe([task: state("running", critical: outage())], now: t0.addingTimeInterval(9)).isEmpty)
+
+        // The task asks while it is critical: the stage settles as always,
+        // and its event carries the level.
+        _ = detector.observe([task: state("needsYou", "awaitingReply", critical: outage())], now: t0.addingTimeInterval(10))
+        let asks = detector.observe([task: state("needsYou", "awaitingReply", critical: outage())], now: t0.addingTimeInterval(13))
+        #expect(asks.map(\.events) == [[.needsYou]])
+        #expect(asks.first?.state.key.critical == outage())
+
+        // Another outage fires again; the same one set again does not.
+        let other = detector.observe([task: state("needsYou", "awaitingReply", critical: outage("db.example.com"))], now: t0.addingTimeInterval(14))
+        #expect(other.map(\.events) == [[.critical]])
+
+        // It clears at once, with no level in the state.
+        let off = detector.observe([task: state("needsYou", "awaitingReply")], now: t0.addingTimeInterval(15))
+        #expect(off.map(\.events) == [[.critical]])
+        #expect(off.first?.state.key.critical == nil)
+
+        // Done clears the mark: both events, the level's first.
+        _ = detector.observe([task: state("running", critical: outage())], now: t0.addingTimeInterval(16))
+        #expect(detector.observe([task: state("done")], now: t0.addingTimeInterval(17)).map(\.events) == [[.critical, .done]])
+    }
+
+    @Test func aCriticalChangeNeitherHurriesNorDelaysAStageThatSettles() {
+        var detector = primed(state("running"))
+        _ = detector.observe([task: state("needsYou", "awaitingReply")], now: t0.addingTimeInterval(1))
+        // The level counts at once, with the stage that counted before.
+        let on = detector.observe([task: state("needsYou", "awaitingReply", critical: outage())], now: t0.addingTimeInterval(2))
+        #expect(on.map(\.events) == [[.critical]])
+        #expect(on.first?.state.key.group == "running")
+        // The stage still counts from its own start.
+        let asks = detector.observe([task: state("needsYou", "awaitingReply", critical: outage())], now: t0.addingTimeInterval(4))
+        #expect(asks.map(\.events) == [[.needsYou]])
+        #expect(asks.first?.state.key.critical == outage())
     }
 
     @Test func aSavedBaselineSurvivesARelaunch() throws {
@@ -205,6 +254,61 @@ struct TaskWebhookSettingsTests {
         #expect(task?["question"] as? String == "Approve the design?")
         #expect(task?.keys.contains("mergedAt") == true)
         #expect(task?["mergedAt"] is NSNull)
-        #expect(Set(task?.keys ?? [:].keys) == ["id", "title", "projectRoot", "externalRef", "stage", "question", "pullRequestURL", "mergedAt"])
+        #expect(task?["critical"] is NSNull)
+        #expect(Set(task?.keys ?? [:].keys)
+            == ["id", "title", "projectRoot", "externalRef", "stage", "question", "pullRequestURL", "mergedAt", "critical"])
+    }
+
+    @Test func everyEventOfACriticalTaskCarriesTheLevelNextToTheStage() throws {
+        let since = Date(timeIntervalSince1970: 1_800_000_000)
+        let state = TaskWebhookTaskState(
+            key: .init(
+                group: "needsYou", attention: "awaitingReply",
+                critical: TaskCritical(reason: .productionDown, service: "api.example.com", since: since)
+            ),
+            title: "Update the Computer",
+            question: "Roll back to 0.10.2?"
+        )
+        for type in [TaskWebhookEventType.needsYou, .critical] {
+            let payload = TaskWebhookPayload(
+                eventID: UUID(), type: type, occurredAt: since, webhook: "grok", taskID: UUID(), state: state
+            )
+            let object = try JSONSerialization.jsonObject(with: try payload.encoded()) as? [String: Any]
+            #expect(object?["type"] as? String == type.payloadType)
+            let task = object?["task"] as? [String: Any]
+            #expect(task?["stage"] as? [String: String] == ["group": "needsYou", "attention": "awaitingReply"])
+            #expect(task?["critical"] as? [String: String] == [
+                "reason": "productionDown", "service": "api.example.com", "since": "2027-01-15T08:00:00Z",
+            ])
+        }
+        #expect(TaskWebhookEventType.critical.payloadType == "task.critical")
+    }
+
+    @Test func criticalEventsAreAnOptInKeptApartFromTheTaskEvents() throws {
+        let base = webhook()
+        #expect(base.receives(.needsYou))
+        #expect(base.receives(.critical) == false)
+        let critical = webhook { $0.criticalEvents = true }
+        #expect(critical.receives(.critical))
+        // Approval covers it: adding it needs the user's approval again.
+        #expect(critical.settingsDigest != base.settingsDigest)
+        #expect(critical.eventNames == ["needs_you", "merged", "done", "archived", "deleted", "critical"])
+        #expect(critical.eventTitles.last == "Critical")
+        // The saved webhook keeps it out of `events`, so a build that does
+        // not know the event still reads the file; a webhook saved before
+        // it has none.
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(critical)
+        let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(object["events"] as? [String] == ["needs_you", "merged", "done", "archived", "deleted"])
+        #expect(object["criticalEvents"] as? Bool == true)
+        var older = object
+        older["criticalEvents"] = nil
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(TaskWebhook.self, from: try JSONSerialization.data(withJSONObject: older))
+        #expect(decoded.criticalEvents == false)
+        #expect(decoded.settingsDigest == base.settingsDigest)
     }
 }

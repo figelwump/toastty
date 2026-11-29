@@ -264,7 +264,7 @@ final class TaskWebhookService: ObservableObject {
         var queued = false
         for change in changes {
             for type in change.events {
-                for webhook in active where webhook.events.contains(type)
+                for webhook in active where webhook.receives(type)
                     && webhook.matches(projectRoot: change.state.projectRoot, externalRefID: change.state.externalRef?.id) {
                     enqueue(type: type, taskID: change.taskID, state: change.state, webhook: webhook, at: at)
                     queued = true
@@ -526,6 +526,9 @@ final class TaskWebhookService: ObservableObject {
         /// Whether the webhook gets `coordinator.reply` events. Set with
         /// `events`: `--events` names the whole list.
         var coordinatorReplies: Bool?
+        /// Whether the webhook gets `task.critical` events. Set with
+        /// `events`, as `coordinatorReplies` is.
+        var criticalEvents: Bool?
         var roots: [String]?
         /// `.some(nil)` clears the filter.
         var externalRefPrefix: String??
@@ -704,12 +707,15 @@ final class TaskWebhookService: ObservableObject {
 
     private func apply(_ settings: Settings, to webhook: inout TaskWebhook) throws {
         if let events = settings.events {
-            guard events.isEmpty == false else {
+            let critical = settings.criticalEvents ?? false
+            guard events.isEmpty == false || critical else {
                 throw TaskWebhookValidationError(
                     "A webhook needs at least one task event, such as needs_you. \(TaskWebhook.coordinatorReplyEventName) comes in addition to them."
                 )
             }
-            webhook.events = TaskWebhookEventType.allCases.filter(events.contains)
+            // `critical` is kept apart from `events`; see `criticalEvents`.
+            webhook.events = TaskWebhookEventType.allCases.filter { $0 != .critical && events.contains($0) }
+            webhook.criticalEvents = critical
             webhook.coordinatorReplies = settings.coordinatorReplies ?? false
         }
         if let roots = settings.roots {
@@ -858,7 +864,7 @@ extension TaskWebhookService {
             var attention: String?
             if case .needsYou(let reason) = item.stage { attention = reason.name }
             states[record.id] = TaskWebhookTaskState(
-                key: .init(group: "\(item.stage.group)", attention: attention, merged: item.hasMerged),
+                key: .init(group: "\(item.stage.group)", attention: attention, merged: item.hasMerged, critical: item.critical),
                 title: record.title,
                 projectRoot: record.projectRoot,
                 externalRef: record.externalRef,

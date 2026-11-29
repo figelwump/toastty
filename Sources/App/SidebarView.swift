@@ -1021,6 +1021,7 @@ struct SidebarView: View {
                         coordinatorRow
                         if let bucketed {
                             tasksHeader(needsYouCount: bucketed.needsYouCount, readyToReviewCount: bucketed.readyToReviewCount)
+                            criticalTasks
                         }
                     }
                 }
@@ -1161,6 +1162,30 @@ struct SidebarView: View {
             },
             webhooks: taskBoard.coordinator?.webhooks
         )
+    }
+
+    /// Every critical task, in red, above the cards and outside both
+    /// segments, so no scroll, segment or card state hides an outage. It
+    /// lists the tasks of every window.
+    @ViewBuilder
+    private var criticalTasks: some View {
+        let critical = TaskBoardPresentation.criticalTasks(taskBoardSnapshot.allItems)
+        if critical.isEmpty == false {
+            SidebarCriticalTasks(tasks: critical.map { $0.task }) { taskID in
+                guard let item = critical.first(where: { $0.task.id == taskID })?.item else { return }
+                cancelWorkspaceRename()
+                if let taskSpaceID = item.taskSpaceWorkspaceID, store.state.workspacesByID[taskSpaceID] != nil {
+                    TaskActions.openTaskSpace(
+                        workspaceID: taskSpaceID,
+                        fallbackWindowID: windowID,
+                        store: store,
+                        sessionRuntimeStore: sessionRuntimeStore
+                    )
+                } else {
+                    openTasksView(selecting: item.id)
+                }
+            }
+        }
     }
 
     /// The coordinator's row, when this window holds its workspace. It is

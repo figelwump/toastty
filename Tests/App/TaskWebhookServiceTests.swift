@@ -2,6 +2,7 @@ import CoreState
 import CryptoKit
 import Foundation
 import Network
+import RemoteProtocol
 import Security
 import Testing
 @testable import ToasttyApp
@@ -113,9 +114,11 @@ struct TaskWebhookServiceTests {
         return service
     }
 
-    private func state(_ group: String, _ attention: String? = nil, merged: Bool = false) -> TaskWebhookTaskState {
+    private func state(
+        _ group: String, _ attention: String? = nil, merged: Bool = false, critical: TaskCritical? = nil
+    ) -> TaskWebhookTaskState {
         TaskWebhookTaskState(
-            key: .init(group: group, attention: attention, merged: merged),
+            key: .init(group: group, attention: attention, merged: merged, critical: critical),
             title: "Webhook design",
             projectRoot: "/repos/toastty",
             externalRef: TaskExternalRef(id: "grok:7"),
@@ -314,6 +317,54 @@ struct TaskWebhookServiceTests {
         await waitUntil("the idle event is sent") { transport.count == 1 }
         #expect(transport.requests.first?.url?.host == "all.example.com")
         #expect(transport.body(0)["type"] as? String == "task.idle")
+    }
+
+    @Test func criticalEventsGoOnlyToWebhooksThatOptInAndEveryEventCarriesTheLevel() async throws {
+        let clock = Clock()
+        let transport = FakeTransport()
+        let current = States([task: state("running")])
+        let service = makeService(transport: transport, clock: clock) { current.value }
+        let plain = try service.add(name: "plain", settings: settings("https://plain.example.com/w"), secret: secret, requester: .init())
+        var optIn = settings("https://pager.example.com/w")
+        optIn.events = [.needsYou]
+        optIn.criticalEvents = true
+        let pager = try service.add(name: "pager", settings: optIn, secret: secret, requester: .init())
+        #expect(pager.eventNames == ["needs_you", "critical"])
+        for webhook in [plain, pager] {
+            try service.approve(id: webhook.id, shownDigest: webhook.settingsDigest)
+        }
+        service.pass()
+        func host(_ index: Int) -> String? { transport.requests[index].url?.host }
+        func critical(_ index: Int) -> Any? { (transport.body(index)["task"] as? [String: Any])?["critical"] as Any? }
+
+        // The level turns on: only the webhook that opted in hears of it.
+        let outage = TaskCritical(reason: .productionDown, service: "api.example.com", since: clock.now)
+        current.value[task] = state("running", critical: outage)
+        service.pass()
+        await waitUntil("the critical event is sent") { transport.count == 1 }
+        #expect(host(0) == "pager.example.com")
+        #expect(transport.body(0)["type"] as? String == "task.critical")
+        #expect(critical(0) as? [String: String] == [
+            "reason": "productionDown", "service": "api.example.com", "since": "2027-01-15T08:00:00Z",
+        ])
+
+        // The task asks: both webhooks get needs_you, with the level.
+        current.value[task] = state("needsYou", "awaitingReply", critical: outage)
+        service.pass()
+        await waitUntil("both needs_you events are sent") { transport.count == 3 }
+        #expect(Set([host(1), host(2)]) == ["plain.example.com", "pager.example.com"])
+        for index in [1, 2] {
+            #expect(transport.body(index)["type"] as? String == "task.needs_you")
+            #expect((critical(index) as? [String: String])?["service"] == "api.example.com")
+        }
+
+        // It clears: one more critical event, with no level.
+        current.value[task] = state("needsYou", "awaitingReply")
+        service.pass()
+        await waitUntil("the clearing event is sent") { transport.count == 4 }
+        #expect(host(3) == "pager.example.com")
+        #expect(transport.body(3)["type"] as? String == "task.critical")
+        #expect(critical(3) is NSNull)
     }
 
     @Test func failedSendsRetryWithBackoffAndANewerStageReplacesAnOldOne() async throws {

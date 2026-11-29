@@ -7,6 +7,7 @@ extension AppControlActionID {
         switch self {
         case .taskCreate, .taskRetry, .taskRecoverFable, .taskDelete, .taskSetWorkspace, .taskSetRelease, .taskStartWork, .taskSend, .taskWatch, .taskUnwatch,
              .taskMerge, .taskRequestMerge, .taskCancelMerge, .taskCleanUp, .taskReadyForReview, .taskNeedsReply, .taskAnswer, .taskWaiting,
+             .taskProductionDown,
              .taskMarkDone, .taskArchive, .taskRelease, .taskReleaseComplete, .taskAdopt, .windowTasksShow, .windowTasksHide, .windowSidebarSetSegment,
              .webhookAdd, .webhookSet, .webhookRemove, .webhookTest: true
         default: false
@@ -153,6 +154,26 @@ extension AppControlExecutor {
                 wakeAt = date
             }
             let updated = try perform { try coordinator.setWaiting(taskID: record.id, reason: reason, wakeAt: wakeAt) }
+            return .init(didMutateState: true, result: Self.taskSnapshot(updated))
+        case .taskProductionDown:
+            let record = try ownOrVisibleTask(args: args, coordinator: coordinator)
+            let service = args.taskString("service")
+            let clear = try args.taskBool("clear") == true
+            guard clear != (service != nil) else {
+                throw AutomationSocketError.invalidPayload("task.production-down takes service, the service that is down, or clear alone")
+            }
+            let setter = try productionDownCaller(of: record, coordinator: coordinator)
+            let updated: TaskRecord
+            if let service {
+                guard let setter else {
+                    throw AutomationSocketError.invalidPayload(
+                        "Only the task's own agent or the coordinator can mark its production service down."
+                    )
+                }
+                updated = try perform { try coordinator.setProductionDown(taskID: record.id, service: service, setBy: setter) }
+            } else {
+                updated = try perform { try coordinator.clearProductionDown(taskID: record.id) }
+            }
             return .init(didMutateState: true, result: Self.taskSnapshot(updated))
         case .taskMarkDone:
             let record = try visibleTask(args: args, coordinator: coordinator)
@@ -474,6 +495,25 @@ extension AppControlExecutor {
             return own
         }
         return try visibleTask(args: args, coordinator: coordinator)
+    }
+
+    /// Who may set or clear the task's production-down mark: the
+    /// coordinator's session, for any task it can see, and an agent session
+    /// in the task's own task space. Another agent session may do neither;
+    /// it tells the coordinator instead. `nil` for a caller outside every
+    /// agent session, such as the user at a terminal, which may only clear
+    /// the mark.
+    private func productionDownCaller(of record: TaskRecord, coordinator: TaskCoordinator) throws -> TaskProductionDown.Setter? {
+        guard let session = callerManagedSession() else { return nil }
+        if session.sessionID == coordinatorController?.session?.sessionID {
+            return .coordinator
+        }
+        if coordinator.task(inWorkspace: session.workspaceID)?.id == record.id {
+            return .taskAgent
+        }
+        throw AutomationSocketError.invalidPayload(
+            "Only the task's own agent or the coordinator can set or clear its production-down mark. Tell the coordinator."
+        )
     }
 
     /// `task.adopt`, once the caller's access to the workspace is checked.
@@ -1002,6 +1042,15 @@ extension AppControlExecutor {
         return result
     }
 
+    /// `critical` as `{reason, service, since}`.
+    static func criticalSnapshot(_ critical: TaskCritical) -> AutomationJSONValue {
+        .object([
+            "reason": .string(critical.reason.rawValue),
+            "service": .string(critical.service),
+            "since": .string(ISO8601DateFormatter().string(from: critical.since)),
+        ])
+    }
+
     static func approvalAnswerSnapshot(_ answer: TaskApprovalAnswer) -> [String: AutomationJSONValue] {
         [
             "id": .string(answer.id.uuidString),
@@ -1086,6 +1135,12 @@ extension AppControlExecutor {
             "waiting": record.waiting.map {
                 .object(["on": .string($0.on), "since": date($0.since), "wakeAt": date($0.wakeAt), "wokenAt": date($0.wokenAt)])
             } ?? .null,
+            "productionDown": record.productionDown.map {
+                .object(["service": .string($0.service), "since": date($0.since), "setBy": .string($0.setBy.rawValue)])
+            } ?? .null,
+            // Next to the stage, never in it: the stage still says what the
+            // task waits for.
+            "critical": TaskCritical.level(of: record, stage: stage?.stage).map(criticalSnapshot) ?? .null,
             // Messages from task.send with queue, or without it when they
             // had to wait, and their outcome.
             "queuedMessages": .array((record.queuedMessages ?? []).map { message in
