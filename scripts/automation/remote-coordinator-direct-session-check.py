@@ -82,15 +82,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--gui-session', action='store_true',
                         help='rerun through Terminal in the GUI session, where the Claude login is readable')
+    parser.add_argument('--parts', default='',
+                        help='run only these parts after the start, by name and in the usual order, for a fault '
+                             'in one part: for example "continue_in_terminal,back_to_a_direct_session"')
     options = parser.parse_args()
     if options.gui_session:
         # This process serves the clicks of the two parts that use the real window.
-        chat_check.run_in_gui_session([], name='remote-coordinator-direct-session-check', script=__file__)
+        chat_check.run_in_gui_session(['--parts', options.parts] if options.parts else [],
+                                      name='remote-coordinator-direct-session-check', script=__file__)
     check = coordinator_check.Check('claude')
     check.prefix = 'remote-coordinator-direct-session-check'
     check.evidence['startedAt'] = datetime.now(timezone.utc).isoformat()
     try:
-        run(check)
+        run(check, [name.strip() for name in options.parts.split(',') if name.strip()])
         check.evidence['status'] = 'passed'
     except Exception as error:  # noqa: BLE001 - always keep the evidence
         check.evidence['failure'] = repr(error)
@@ -100,7 +104,7 @@ def main():
     print('[coordinator-check] passed (direct session)', flush=True)
 
 
-def run(check):
+def run(check, only=()):
     host = {key: value for key, value in os.environ.items()
             if not key.startswith('TOASTTY_')
             and key not in ('CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT')}
@@ -655,7 +659,6 @@ def run(check):
     # session's process and resumes the same conversation in a Claude Code in the coordinator's terminal.
     def continue_in_terminal():
         child = stream_processes(app_pid())[0]['pid']
-        files = sorted(p.name for p in project.glob('*.jsonl'))
         conversation_id = conversation()['conversationID']
         show_coordinator()
         capture('handoff-01-chat-of-the-direct-session')
@@ -681,6 +684,8 @@ def run(check):
         reply('HANDOFF-BUSY-DONE', after=busy_receipt, timeout=400)
         settle()
         step('Continue in Terminal was refused while a turn ran, and the turn finished', refusal=refused)
+        # After a turn, so that the conversation has its transcript file also when this part runs alone.
+        files = sorted(p.name for p in project.glob('*.jsonl'))
 
         mark_log()
         choose_continue_in_terminal()
@@ -976,7 +981,8 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(claude)} "$
         for body in (phone_message, mac_message, idle_wake, busy_turn, steered_turn, stopped_turn, permission_request,
                      question, text_command, compaction, continue_in_terminal, back_to_a_direct_session,
                      closed_workspace, crash_at_the_prompt, crash_during_a_turn, terminal_again, sign_in):
-            part(body)
+            if not only or body.__name__ in only:
+                part(body)
         require(not failures, f'Parts that failed: {failures}')
     finally:
         try:

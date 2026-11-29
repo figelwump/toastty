@@ -713,6 +713,13 @@ final class SessionRuntimeStore: ObservableObject {
         snapshotID: String,
         at date: Date
     ) -> Bool {
+        // A direct session reports its own turns and requests, and nothing
+        // reads the feed of its hooks. Kept, that feed would stay after the
+        // session as the conversation's: its last turn end would read as a
+        // terminal agent's, and the start report of the agent that goes on
+        // with the conversation in the terminal (Continue in Terminal)
+        // would count as a rewrite of it.
+        guard directSessionIDs.contains(managedSessionID) == false else { return false }
         guard let activeSession = sessionRegistry.activeSession(sessionID: managedSessionID),
               activeSession.agent == provider,
               ProviderTranscriptSupport.isManagedProvider(provider),

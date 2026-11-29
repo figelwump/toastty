@@ -5537,6 +5537,32 @@ extension RemoteAccessServiceSafetyTests {
     }
 
     @MainActor
+    @Test func aDirectSessionKeepsNoFeedOfItsHooks() throws {
+        // The hooks of a direct session's process report as a terminal
+        // agent's do. A feed kept from them would stay as the
+        // conversation's after the session, and the start report of the
+        // Claude Code that goes on in the terminal would count as a rewrite.
+        func startsAFeed(direct: Bool) throws -> Bool {
+            let fixture = try RemoteBootstrapFixture(agent: .claude)
+            defer { fixture.removeRuntimeFiles() }
+            if direct { fixture.sessionRuntimeStore.markDirectSession(sessionID: fixture.sessionID) }
+            #expect(fixture.confirmCurrentLaunchBinding())
+            let started = fixture.sessionRuntimeStore.resetProviderConversationFeed(
+                managedSessionID: fixture.sessionID,
+                provider: .claude,
+                nativeSessionID: fixture.resumeRecord.nativeSessionID,
+                snapshotID: "claude:\(fixture.resumeRecord.nativeSessionID)",
+                at: Date()
+            )
+            #expect(started == (fixture.sessionRuntimeStore.providerConversationFeed(
+                managedSessionID: fixture.sessionID) != nil))
+            return started
+        }
+        #expect(try startsAFeed(direct: false))
+        #expect(try startsAFeed(direct: true) == false)
+    }
+
+    @MainActor
     @Test func aMessageIsNotTypedForAnAgentThatTheConversationDoesNotFollowYet() throws {
         // Continue in Terminal: the direct session ends at its open prompt,
         // and Claude Code starts in the panel's terminal. The conversation

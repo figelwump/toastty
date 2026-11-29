@@ -2937,16 +2937,8 @@ final class RemoteAccessService: ObservableObject {
 
             let directSession = self.directSession(forPanel: candidate.panelID)
             // A direct session reports its own turns and requests. The
-            // hooks of its process report the same things a second time,
-            // also after the process ended: read then, that feed gives the
-            // session's last turn end again, as a terminal agent's. The
-            // agent that follows a direct session in the panel brings the
-            // conversation's first feed, and not a rewrite of one, which
-            // would start the projection again.
-            if directSession != nil || lacksItsDirectSession(panelID: candidate.panelID) {
-                providerFeedIdentityByConversationID.removeValue(forKey: candidate.conversationID)
-                providerFeedLastFingerprintByConversationID.removeValue(forKey: candidate.conversationID)
-            } else if syncProviderFeed(candidate) {
+            // hooks of its process report the same things a second time.
+            if directSession == nil, syncProviderFeed(candidate) {
                 listChanged = true
             }
 
