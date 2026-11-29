@@ -29,8 +29,13 @@ entry and the folder's Claude project directory afterward. Add --gui-session
 on a host driven over SSH: the Claude login lives in the GUI session's
 keychain.
 
+The last part, the streamed text, launches the app once more in automation
+mode, which can draw its window into a file, and keeps those pictures.
+
 Evidence goes to remote-coordinator-direct-session-check.json, with the app
-logs and Claude's transcripts, under the wrapper's artifacts directory.
+logs, Claude's transcripts and the pictures, under the wrapper's artifacts
+directory. Add --part <name> (such as streamed_text), once or more, to run
+only those parts after the start.
 """
 
 import argparse
@@ -41,6 +46,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import threading
@@ -82,19 +88,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--gui-session', action='store_true',
                         help='rerun through Terminal in the GUI session, where the Claude login is readable')
-    parser.add_argument('--parts', default='',
-                        help='run only these parts after the start, by name and in the usual order, for a fault '
-                             'in one part: for example "continue_in_terminal,back_to_a_direct_session"')
+    parser.add_argument('--part', action='append', default=[], metavar='NAME',
+                        help='run only this part after the start, such as streamed_text; give it once for each part')
     options = parser.parse_args()
     if options.gui_session:
         # This process serves the clicks of the two parts that use the real window.
-        chat_check.run_in_gui_session(['--parts', options.parts] if options.parts else [],
-                                      name='remote-coordinator-direct-session-check', script=__file__)
+        chat_check.run_in_gui_session([argument for name in options.part for argument in ('--part', name)],
+                                      name='remote-coordinator-direct-session-check', script=__file__, timeout=3600)
     check = coordinator_check.Check('claude')
     check.prefix = 'remote-coordinator-direct-session-check'
     check.evidence['startedAt'] = datetime.now(timezone.utc).isoformat()
     try:
-        run(check, [name.strip() for name in options.parts.split(',') if name.strip()])
+        run(check, options.part)
         check.evidence['status'] = 'passed'
     except Exception as error:  # noqa: BLE001 - always keep the evidence
         check.evidence['failure'] = repr(error)
@@ -928,6 +933,157 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(claude)} "$
         step('after the sign-in the coordinator started by itself and went on with its conversation',
              resumed=resumed['process']['command'][-200:], plan=resumed['log'].get('plan'))
 
+    # 15. Streamed text. The app runs once more, in automation mode, which can draw its window into a
+    #     file, with a new coordinator whose chat is on screen. The chat shows Claude's answer while
+    #     Claude writes it, in several draws, and the answer's row takes its place. A sentence before
+    #     a tool call becomes a note. A stop keeps the text so far as a note of the stopped turn. The
+    #     end of the process takes the unfinished text away.
+    def streamed_text():
+        shows = "The chat shows the coordinator's answer while its agent writes it"
+        ends = "The chat stopped showing the coordinator's live answer"
+        frames = check.artifacts / f'{check.prefix}-frames'
+        frames.mkdir(exist_ok=True)
+        captures = []
+
+        def capture(name, live=None):
+            """Draws the window into a file. With `live`, also says whether that live answer still showed
+            after the picture was taken: a picture of the text while Claude writes it must not show its row."""
+            response = state['instance'].request('automation.capture_screenshot', dict(step=name))
+            path = (response.get('result') or {}).get('path')
+            taken = dict(step=name, ok=response.get('ok'), path=path,
+                         error=None if response.get('ok') else response.get('error'))
+            if live is not None:
+                taken['liveAnswerStillShowed'] = not any(r.get('serial') == live['serial'] for r in log_records(ends))
+            captures.append(taken)
+            return taken
+
+        def main_thread_cpu():
+            """The CPU seconds of the app's main thread: the first thread that `ps -M` lists."""
+            rows = subprocess.check_output(['ps', '-M', '-p', str(app_pid())], text=True).splitlines()
+            times = re.findall(r'(\d+):(\d\d\.\d\d)', rows[1])[-2:]
+            return round(sum(int(minutes) * 60 + float(seconds) for minutes, seconds in times), 2)
+
+        def live_answer(sent):
+            """Waits for the chat to show the live answer of the turn that `sent` started.
+
+            Claude Code can start a turn by itself, such as when a background command ends, and it then
+            takes the message after that turn. A text that ended before the message's receipt is that
+            turn's text, not this one's."""
+            before = len(log_records(shows))
+            request_id = phone_send(sent, 'story')
+            got = receipt(request_id)
+            earlier = {r.get('serial') for r in log_records(ends)}
+            shown = wait_for('the live answer in the chat',
+                             lambda: [r for r in log_records(shows)[before:] if r.get('serial') not in earlier],
+                             timeout=180, interval=0.1)[0]
+            return got, shown
+
+        def ended(shown):
+            return wait_for('the end of the live answer in the chat',
+                            lambda: [r for r in log_records(ends) if r.get('serial') == shown['serial']],
+                            timeout=60, interval=0.2)[0]
+
+        state['instance'].kill()
+        time.sleep(3)
+        mark_log()
+        launch(dict(direct, TOASTTY_AUTOMATION='1', TOASTTY_RUN_ID='streamed-text', TOASTTY_ARTIFACTS_DIR=str(frames)))
+        # Without --no-select: the coordinator's workspace is the selected one, so its chat reads the conversation.
+        opened = cli('coordinator', 'open')
+        require(opened.get('exists'), f'Open made no coordinator: {opened}')
+        wait_for('the direct session to take messages', lambda: log_records('A direct session takes messages'),
+                 timeout=180, interval=1)
+        wait_for('the open prompt', prompt_open, timeout=120)
+        capture('streamed-text-0-before')
+
+        story = ('Use no tools. Write a story of about 300 words about a lighthouse keeper, in four paragraphs. '
+                 'Put one **bold** word in each paragraph. After the story write the one word ')
+        idle_start = main_thread_cpu()
+        time.sleep(5)
+        idle = round(main_thread_cpu() - idle_start, 2)
+        cpu_start, wall_start = main_thread_cpu(), time.time()
+        got, shown = live_answer(story + 'DIRECT-STORY-END')
+        time.sleep(1)
+        first = capture('streamed-text-1-while-claude-writes', live=shown)
+        require(first.get('liveAnswerStillShowed'), f'The answer was complete before the first picture: {first}')
+        time.sleep(1.5)
+        capture('streamed-text-2-more-text', live=shown)
+        answer = reply('DIRECT-STORY-END', after=got)
+        end = ended(shown)
+        cpu, wall = round(main_thread_cpu() - cpu_start, 2), round(time.time() - wall_start, 1)
+        require(end.get('reason') == 'row', f'The live answer did not end with its row: {end}')
+        require(int(end.get('draws', 0)) >= 3, f'The text did not grow in the chat while Claude wrote it: {end}')
+        wait_for('the prompt to open again', prompt_open, timeout=120)
+        time.sleep(1)
+        capture('streamed-text-3-the-finished-answer')
+        step('the chat showed the answer while Claude wrote it, and its row took its place', live=end,
+             answerCharacters=len(answer['payload'].get('text', '')), phase=answer['payload'].get('phase'),
+             mainThreadCPUSeconds=cpu, wallSeconds=wall, mainThreadCPUSecondsOfFiveIdleSeconds=idle)
+
+        # A sentence before a tool call: it shows while Claude writes it, and is a note of the turn's work
+        # from the tool call on. The answer after the tool call is a new live text. The session has no
+        # tool but the shell, and only `sleep` needs no approval. If Claude runs the command in the
+        # background all the same, Claude Code starts one more turn by itself when the command ends: its
+        # text is not a text of this turn.
+        ended_before = len(log_records(ends))
+        got, shown = live_answer('First write one sentence that says you will wait two seconds. Then run `sleep 2` with '
+                                 'the Bash tool, in the foreground: do not run it in the background. Then reply with '
+                                 'exactly: DIRECT-NOTE-END')
+        last = reply('DIRECT-NOTE-END', after=got)
+        wait_for('the prompt to open again', prompt_open, timeout=120)
+        texts = [e for e in events() if e['kind'] == 'assistant_message'
+                 and got['sequence'] < e['sequence'] <= last['sequence']]
+        note_ends = wait_for('both live texts to end', lambda: len(log_records(ends)) >= ended_before + 2
+                             and log_records(ends)[ended_before:ended_before + 2], timeout=30, interval=0.2)
+        require([e['payload'].get('phase') for e in texts] == ['commentary', 'final'],
+                f'Expected a note and an answer: {brief(texts)}')
+        require(all(r.get('reason') == 'row' for r in note_ends) and len({r.get('serial') for r in note_ends}) == 2,
+                f'Each text must end with its own row: {note_ends}')
+        time.sleep(1)
+        capture('streamed-text-4-a-note-is-folded-in-the-turn')
+        step('a sentence before a tool call showed and became a note', live=note_ends, texts=brief(texts))
+
+        # A stop while the text streams.
+        got, shown = live_answer(story.replace('300', '900') + 'SHOULD-NOT-FINISH-STORY')
+        time.sleep(1.5)
+        before_stop = capture('streamed-text-5-before-the-stop', live=shown)
+        require(before_stop.get('liveAnswerStillShowed'), f'The answer was complete before the stop: {before_stop}')
+        turn_epoch = wait_for('the turn to run', working, timeout=60)['inputControl']['turnEpoch']
+        code, stopped = gateway.call('POST', '/api/conversation.interrupt', dict(
+            protocolVersion='1.0', conversationID=conversation()['conversationID'], expectedTurnEpoch=turn_epoch))
+        require(code == 200 and stopped.get('result') == dict(status='accepted'), f'Stop was not taken: {stopped}')
+        end = ended(shown)
+        wait_for('the prompt to open after the stop', prompt_open, timeout=90)
+        time.sleep(1)
+        capture('streamed-text-6-after-the-stop')
+        notes = [e for e in events() if e['kind'] == 'assistant_message' and e['sequence'] > got['sequence']]
+        require(len(notes) == 1 and notes[0]['payload'].get('phase') == 'commentary'
+                and 'SHOULD-NOT-FINISH-STORY' not in notes[0]['payload'].get('text', ''),
+                f'The stopped text is not one note of the stopped turn: {brief(notes)}')
+        require(end.get('reason') == 'row', f'The stopped text did not end with its note\'s row: {end}')
+        step('a stop kept the text so far as a note of the stopped turn', live=end,
+             noteCharacters=len(notes[0]['payload'].get('text', '')))
+
+        # The process ends while the text streams, as in a crash of Claude Code. No message holds the
+        # text, so the chat stops showing it, and no row comes for it.
+        got, shown = live_answer(story.replace('300', '900') + 'SHOULD-NOT-FINISH-EITHER')
+        time.sleep(1.5)
+        before_end = capture('streamed-text-7-before-the-process-ends', live=shown)
+        require(before_end.get('liveAnswerStillShowed'), f'The answer was complete before the kill: {before_end}')
+        child = stream_processes(app_pid())[0]['pid']
+        os.kill(child, 9)
+        end = ended(shown)
+        wait_for('the coordinator to show that its agent does not run',
+                 lambda: status().get('agentState') == 'notRunning', timeout=60)
+        time.sleep(1)
+        capture('streamed-text-8-after-the-process-ended')
+        cut = [e for e in events() if e['kind'] == 'assistant_message' and e['sequence'] > got['sequence']]
+        require(end.get('reason') == 'no_text' and not cut,
+                f'The text of a process that ended must go, with no row: {end} {brief(cut)}')
+        check.evidence['captures'] = captures
+        require(all(c['ok'] for c in captures), f'A picture was not taken: {captures}')
+        step('the end of the process took the unfinished text out of the chat', live=end,
+             startFailure=status().get('startFailure'), captures=[c['path'] for c in captures])
+
     failures = []
 
     def brief(listed):
@@ -978,9 +1134,12 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(claude)} "$
     try:
         # Without a start there is nothing to check.
         start()
-        for body in (phone_message, mac_message, idle_wake, busy_turn, steered_turn, stopped_turn, permission_request,
-                     question, text_command, compaction, continue_in_terminal, back_to_a_direct_session,
-                     closed_workspace, crash_at_the_prompt, crash_during_a_turn, terminal_again, sign_in):
+        parts = (phone_message, mac_message, idle_wake, busy_turn, steered_turn, stopped_turn, permission_request,
+                 question, text_command, compaction, continue_in_terminal, back_to_a_direct_session,
+                 closed_workspace, crash_at_the_prompt, crash_during_a_turn, terminal_again, sign_in, streamed_text)
+        unknown = set(only) - {body.__name__ for body in parts}
+        require(not unknown, f'No such part: {sorted(unknown)}')
+        for body in parts:
             if not only or body.__name__ in only:
                 part(body)
         require(not failures, f'Parts that failed: {failures}')

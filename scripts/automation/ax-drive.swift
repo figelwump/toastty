@@ -116,6 +116,19 @@ func texts(_ element: AXUIElement, depth: Int = 0) -> [String] {
 /// or a crash report.
 let systemPromptOwners: Set<String> = ["UserNotificationCenter", "CoreServicesUIAgent", "SecurityAgent"]
 
+func mouseDownHitsTarget(at point: CGPoint, windows: [[String: Any]]) -> Bool {
+    // This command-line driver needs an AppKit connection to hit-test windows.
+    _ = NSApplication.shared
+    guard let primaryScreen = NSScreen.screens.first else { return false }
+    // Quartz and Accessibility use the top of the primary screen as y=0.
+    let appKitPoint = CGPoint(x: point.x, y: primaryScreen.frame.maxY - point.y)
+    let number = NSWindow.windowNumber(at: appKitPoint, belowWindowWithWindowNumber: 0)
+    return number > 0 && windows.contains {
+        ($0[kCGWindowNumber as String] as? Int) == number &&
+        ($0[kCGWindowOwnerPID as String] as? Int).map { pid_t($0) } == pid
+    }
+}
+
 /// Stops when a system prompt covers the point. A click there would answer
 /// that prompt, which is the user's to answer, and would not reach the app.
 /// With `orAnotherApp`, also stops when another app's window covers the
@@ -136,6 +149,11 @@ func requireNoSystemPrompt(at point: CGPoint, orAnotherApp: Bool = false) {
             exit(4)
         }
         if orAnotherApp, owner != "Window Server", owner != "Dock" {
+            // Notification Center's window can span the display. Only skip it
+            // when macOS says the mouse-down would reach the intended app.
+            if owner == "Notification Center", mouseDownHitsTarget(at: point, windows: windows) {
+                continue
+            }
             print("COVERED \(Int(point.x)),\(Int(point.y)) is under a window of \(owner) (pid \(ownerPID ?? 0))")
             exit(5)
         }

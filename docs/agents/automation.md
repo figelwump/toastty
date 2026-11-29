@@ -538,6 +538,22 @@ It checks, in this order:
   sign-in that works, the coordinator starts by itself, goes on with the
   saved conversation and takes a message. The script's `auth login` is a
   stand-in: the real one needs a person at a browser.
+- Streamed text: the app runs once more, in automation mode, with a new
+  coordinator whose chat is on screen. The chat shows a long answer while
+  Claude writes it, in three draws or more, and the answer's row takes the
+  text's place. A sentence before a tool call shows and becomes a note. A
+  stop during a long answer keeps the text so far as one note of the
+  stopped turn. A kill of the Claude Code process during a long answer
+  takes the text away, and no row comes. The part reads this from the app's log
+  ("The chat shows the coordinator's answer while its agent writes it",
+  "The chat stopped showing the coordinator's live answer") and from the
+  conversation's events. It keeps pictures of the window before, during
+  and after each answer under `remote-coordinator-direct-session-check-frames`,
+  and the main thread's CPU time for the turn.
+
+Add `--part <name>` to the command, once for each part, to run only those
+parts after the start: `--gui-session --part streamed_text` runs the start
+and the streamed text, in about 3 minutes after the build.
 
 A wake's turn may ask for a command that the profile does not allow; the
 check denies such a request, as a user would. It writes
@@ -545,11 +561,10 @@ check denies such a request, as a user would. It writes
 transcripts under the run's artifacts directory, and still pictures of the
 two window parts under `remote-coordinator-direct-session-check-frames/`.
 
-For a fault in one part, `--parts` runs only the named parts after the
-start, for example `--gui-session --parts
-continue_in_terminal,back_to_a_direct_session`. The names are the parts'
-function names in the script. A part can need the state that the part
-before it leaves.
+The names for `--part` are the parts' function names in the script, for
+example `--gui-session --part continue_in_terminal --part
+back_to_a_direct_session`. A part can need the state that the part before
+it leaves.
 
 ### Coordinator direct session: the Mac's permission card
 
@@ -731,7 +746,11 @@ The validation Mac is shared, and two GUI checks must not run at once. Check
 for `validate.sh`, `test.sh` and `remote-*-check.py` processes there right
 before you start. The check also stops when another check or another run's
 Toastty runs, and `ax-drive` refuses a click that another app's window covers
-(exit code 5).
+(exit code 5). Notification Center can report a window the size of the
+display while showing alerts in one corner. When that window covers the
+point, `ax-drive` checks which app macOS would send the mouse-down to. It
+proceeds only when the hit test confirms the intended app. A click that
+would hit the alert still exits with code 5.
 
 It writes `remote-coordinator-attachments-check.json`, the app logs and
 Claude's transcripts. `--stills` adds full-screen stills with `screencapture`;

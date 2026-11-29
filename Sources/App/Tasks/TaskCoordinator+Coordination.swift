@@ -481,7 +481,7 @@ extension TaskCoordinator {
     /// hold, delivers fired messages that have not gone out yet, then
     /// types the queued messages that an open prompt can take. A watch's
     /// line goes first: its agent ended its turn to wait for it.
-    func evaluateWatches() {
+    func evaluateWatches(releasingDraft: TaskQueuedDraftNotice.Confirmation? = nil) {
         let at = now()
         automaticPromptDeliveryTurnEnds = automaticPromptDeliveryTurnEnds.filter {
             sessions?.session($0.key)?.isActive == true
@@ -491,7 +491,7 @@ extension TaskCoordinator {
         // message starts would clear the question. A `task send` message
         // was meant for the agent's turn, so it goes before a watch's line.
         deliverApprovalAnswers(at: at)
-        deliverQueuedMessages(at: at, steer: true)
+        deliverQueuedMessages(at: at, steer: true, releasingDraft: releasingDraft)
         // Building the board walks every task, so only a pass with a pending
         // watch that needs it does so, and only once. Archived is read from
         // the record.
@@ -544,7 +544,8 @@ extension TaskCoordinator {
                 waitWatches[id] = nil
             }
         }
-        deliverQueuedMessages(at: at, steer: false)
+        deliverQueuedMessages(at: at, steer: false, releasingDraft: releasingDraft)
+        refreshQueuedDraftNotices(at: at)
     }
 
     /// The open prompt a watch, wake, merge or queued message can use, one
@@ -557,12 +558,17 @@ extension TaskCoordinator {
     /// took the prompt. `rest` says what shows that the agent rests at its
     /// prompt.
     func automaticPromptTurnEnd(
-        for session: TaskSessionInfo, yieldsToSteer: Bool = true, rest: TaskPromptRest = .reported
+        for session: TaskSessionInfo,
+        yieldsToSteer: Bool = true,
+        rest: TaskPromptRest = .reported,
+        confirmedEmptyDraft: Bool = false
     ) -> Date? {
         guard let sessions, rest.holds(for: session.status?.kind),
-              !recoveringFableTaskPanels.values.contains(session.panelID),
-              promptOccupant(of: session) == nil,
-              yieldsToSteer == false || hasWaitingSteerMessage(for: session) == false else { return nil }
+              !recoveringFableTaskPanels.values.contains(session.panelID) else { return nil }
+        if let occupant = promptOccupant(of: session), occupant != .typedText || !confirmedEmptyDraft {
+            return nil
+        }
+        if yieldsToSteer, hasWaitingSteerMessage(for: session) { return nil }
         let turnEnd = session.lastTurnEndedAt ?? .distantPast
         if let steeredAt = sessions.lastSteerTypedAt(panelID: session.panelID), steeredAt > turnEnd { return nil }
         if let previous = automaticPromptDeliveryTurnEnds[session.sessionID], turnEnd <= previous { return nil }
@@ -821,6 +827,59 @@ extension TaskCoordinator {
         record.archivedAt != nil ? "the task was archived" : nil
     }
 
+    /// A due wake or merge prompt takes precedence over a `--queue` send.
+    private func queuedMessageCanUsePrompt(_ record: TaskRecord, steer: Bool, at: Date) -> Bool {
+        steer || (
+            record.replyRequest == nil && !wasInterruptedAtQuit(record)
+                && mergeDeliveryTasks[record.id] == nil && record.waiting?.wakeIsDue(at: at) != true
+        )
+    }
+
+    private func queuedDraftNotice(for record: TaskRecord, at: Date) -> TaskQueuedDraftNotice? {
+        let waiting = record.waitingMessages
+        guard let message = waiting.first(where: \.isSteer) ?? waiting.first,
+              (message.isSteer ? Self.steerDropReason(record) : finishedReason(record)) == nil,
+              queuedMessageCanUsePrompt(record, steer: message.isSteer, at: at),
+              let session = liveAgentSession(of: record),
+              session.workspaceID == record.taskSpaceWorkspaceID,
+              store.state.workspacesByID[session.workspaceID]?.taskID == record.id,
+              let draft = sessions?.localPromptDraft(in: session),
+              let turnEnd = automaticPromptTurnEnd(
+                  for: session, yieldsToSteer: !message.isSteer,
+                  rest: message.isSteer ? .reportedOrStopped : .reported, confirmedEmptyDraft: true
+              ),
+              promptOccupant(of: session) == .typedText else { return nil }
+        return TaskQueuedDraftNotice(count: waiting.count, confirmation: .init(
+            taskID: record.id, messageID: message.id, panelID: session.panelID, sessionID: session.sessionID,
+            nativeConversationID: session.nativeConversationID, turnStartedAt: session.latestTurnStartedAt,
+            turnEndedAt: turnEnd, draft: draft
+        ))
+    }
+
+    private func refreshQueuedDraftNotices(at: Date) {
+        var notices: [UUID: TaskQueuedDraftNotice] = [:]
+        for record in records.records where !record.waitingMessages.isEmpty {
+            guard let notice = queuedDraftNotice(for: record, at: at) else { continue }
+            notices[notice.confirmation.panelID] = notice
+        }
+        if queuedDraftNotices != notices { queuedDraftNotices = notices }
+    }
+
+    /// The user's confirmation applies only to this draft and this send.
+    /// Delivery goes back through the queue, including the normal prompt
+    /// reservation and checks for provider interactions. If the terminal
+    /// refuses delivery, the user can check the prompt and confirm again.
+    func releaseQueuedDraft(_ confirmation: TaskQueuedDraftNotice.Confirmation) -> Bool {
+        let at = now()
+        guard let record = records.record(id: confirmation.taskID),
+              queuedDraftNotice(for: record, at: at)?.confirmation == confirmation else {
+            refreshQueuedDraftNotices(at: at)
+            return false
+        }
+        evaluateWatches(releasingDraft: confirmation)
+        return true
+    }
+
     /// Types the oldest waiting message of each task whose agent has an
     /// open prompt that no other message of Toastty's took, and drops the
     /// waiting messages of a task that finished. `steer` picks the
@@ -835,7 +894,9 @@ extension TaskCoordinator {
     /// user, since the turn a message starts clears the question, as a wake
     /// waits; and while a quit cut off the agent's turn, since that turn
     /// still needs to go on and a new turn hides that it was cut off.
-    private func deliverQueuedMessages(at: Date, steer: Bool) {
+    private func deliverQueuedMessages(
+        at: Date, steer: Bool, releasingDraft: TaskQueuedDraftNotice.Confirmation?
+    ) {
         for record in records.records where record.queuedMessages?.isEmpty == false {
             let waiting = record.waitingMessages
             guard waiting.isEmpty == false else {
@@ -858,15 +919,17 @@ extension TaskCoordinator {
                 ])
                 continue
             }
-            // A merge prompt or a due wake that waits for the same prompt
-            // goes before a `--queue` message.
-            if steer == false {
-                guard record.replyRequest == nil, wasInterruptedAtQuit(record) == false,
-                      mergeDeliveryTasks[record.id] == nil, record.waiting?.wakeIsDue(at: at) != true else { continue }
+            guard queuedMessageCanUsePrompt(record, steer: steer, at: at),
+                  let session = liveAgentSession(of: record) else { continue }
+            let confirmedEmptyDraft = if let release = releasingDraft, release.taskID == record.id,
+                                         release.messageID == message.id {
+                queuedDraftNotice(for: record, at: at)?.confirmation == release
+            } else {
+                false
             }
-            guard let session = liveAgentSession(of: record),
-                  let turnEnd = automaticPromptTurnEnd(
-                      for: session, yieldsToSteer: steer == false, rest: steer ? .reportedOrStopped : .reported
+            guard let turnEnd = automaticPromptTurnEnd(
+                      for: session, yieldsToSteer: !steer, rest: steer ? .reportedOrStopped : .reported,
+                      confirmedEmptyDraft: confirmedEmptyDraft
                   ) else { continue }
             // Marked first, as a wake is, so that a quit between the typing
             // and the save never types it again.
