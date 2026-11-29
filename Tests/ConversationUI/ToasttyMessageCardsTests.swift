@@ -126,6 +126,15 @@ final class ToasttyMessageCardsTests: XCTestCase {
         XCTAssertFalse(spoken.contains("review-506"), spoken)
     }
 
+    /// Reply on a card quotes the whole message, and the reply's strip
+    /// shows the words before the block, not its data.
+    func testTheQuoteOfACardsMessageIsItsTextBeforeTheBlock() {
+        XCTAssertEqual(ToasttyMessageQuote.excerpt(of: Self.message(Self.cardJSON)), "Fix the dot is ready for your review.")
+        // A message that starts with its block keeps the old excerpt.
+        let blockFirst = "```toastty-cards\n\(Self.cardJSON)\n```"
+        XCTAssertTrue(ToasttyMessageQuote.excerpt(of: blockFirst).contains("review-506"))
+    }
+
     // MARK: - A review that waits
 
     func testAReviewOffersTheMergeOfTheTasksMergeControl() throws {
