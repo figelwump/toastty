@@ -253,6 +253,7 @@ public enum LinuxTheme {
     /* Task marks (macOS TaskStageMark) */
     :root {
       --toastty-review: #6e9fe6;
+      --toastty-running: #8960d2;
       --toastty-question: #e8a635;
       --toastty-to-ship: #b98ce0;
       --toastty-done: #7cc47f;
@@ -269,6 +270,8 @@ public enum LinuxTheme {
     .task-mark.needs-input { min-width: 7px; min-height: 7px; background-color: var(--toastty-approval);
       box-shadow: 0 0 0 3px color-mix(in srgb, var(--toastty-approval) 22%, transparent); }
     .task-mark.quiet { min-width: 6px; min-height: 6px; border: 1.2px solid var(--toastty-quiet); border-radius: 2px; }
+    /* A running task can be waiting on another task without a busy agent. */
+    .tasks-row.running .task-mark.quiet { min-width: 7px; min-height: 7px; border: none; background-color: var(--toastty-running); }
     .task-mark.to-ship { color: var(--toastty-to-ship); background-color: color-mix(in srgb, var(--toastty-to-ship) 22%, transparent); }
     .task-mark.done { color: var(--toastty-done); background-color: color-mix(in srgb, var(--toastty-done) 20%, transparent); }
     .task-mark.archived { color: var(--toastty-quiet); background-color: alpha(currentColor, 0.1); }

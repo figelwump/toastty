@@ -218,6 +218,7 @@ final class TasksPage {
         let title: String
         let isBold: Bool
         let mark: TaskStageMarkKind
+        let isRunning: Bool
         let releasesAfterMerge: Bool
         let project: String?
         let pullRequest: Int?
@@ -288,6 +289,7 @@ final class TasksPage {
             title: item.title,
             isBold: item.hasUnreadTurn,
             mark: TaskStageMarkKind(item),
+            isRunning: item.stage == .running,
             releasesAfterMerge: TaskBoardPresentation.releaseAfterMergeRequestedAt(item) != nil,
             project: item.projectTitle,
             pullRequest: item.pullRequest?.number,
@@ -349,6 +351,7 @@ final class TasksPage {
 
     private func makeRow(_ row: Row) -> WidgetPtr {
         let line = Gtk.hbox(spacing: 10, classes: ["tasks-row"])
+        Gtk.setClass(line, "running", row.isRunning)
         Gtk.setClass(line, "selected", row.isSelected)
         Gtk.setClass(line, "child", row.isChild)
         Gtk.setClass(line, "context", row.isContext)
