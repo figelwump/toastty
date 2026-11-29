@@ -8,10 +8,10 @@ import RemoteProtocol
 /// saved state.
 ///
 /// A session reports each piece. This class sends the whole text so far at
-/// `RemoteConversationLiveText.updateInterval`, and at once when the text
-/// is new, when it went to the conversation (the device then learns which
-/// row takes its place, before it gets that row), and when it ended without
-/// a row. It sends only while a native client is connected.
+/// `sendInterval`, and at once when the text is new, when it went to the
+/// conversation (the device then learns which row takes its place, before
+/// it gets that row), and when it ended without a row. It sends only while
+/// a native client is connected.
 @MainActor
 final class RemoteLiveTextBroadcaster {
     private struct Conversation {
@@ -41,6 +41,16 @@ final class RemoteLiveTextBroadcaster {
         var frames = 0
         var bytes = 0
         var textBytes = 0
+    }
+
+    /// The least time between two messages of one text: 150 ms for a short
+    /// text, and 30 ms more for each KB, up to 500 ms from 12 KB. Each
+    /// message has the whole text so far, so a text's cost on the wire
+    /// grows with its size times the number of its messages. A chat draws
+    /// at `RemoteConversationLiveText.updateInterval`, which is shorter:
+    /// at that pace an answer of 8.6 KB took 284 messages and 1.09 MB.
+    static func sendInterval(textBytes: Int) -> Duration {
+        .milliseconds(min(500, 150 + textBytes * 30 / 1_024))
     }
 
     /// Sends one message to every native client and returns its size in
@@ -73,7 +83,7 @@ final class RemoteLiveTextBroadcaster {
         }
         // The devices have this text with its rows: nothing changes more.
         guard text.isInTranscript == false, conversation.send == nil, let sentAt = conversation.sentAt else { return }
-        let due = sentAt + RemoteConversationLiveText.updateInterval(textBytes: text.text.utf8.count)
+        let due = sentAt + Self.sendInterval(textBytes: text.text.utf8.count)
         if ContinuousClock.now >= due {
             sendNow(&conversation, for: conversationID)
         } else {

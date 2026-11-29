@@ -52,11 +52,11 @@ public struct RemoteConversationLiveText: Equatable, Sendable {
     /// text stops growing on the device until its row comes.
     public static let maximumTextBytes = 48 * 1024
 
-    /// The least time between two updates of one text: 100 ms, and more
-    /// for a long text. The agent's text comes in pieces of a few words,
-    /// often 30 in a few milliseconds. The Mac sends a text to a device at
-    /// this pace, and a chat draws it at this pace: each draw reads the
-    /// text as Markdown and lays it out again.
+    /// The least time between two draws of one text in a chat: 100 ms, and
+    /// more for a long text. The agent's text comes in pieces of a few
+    /// words, often 30 in a few milliseconds, and each draw reads the text
+    /// as Markdown and lays it out again. The Mac sends a text to a device
+    /// at a slower pace of its own.
     public static func updateInterval(textBytes: Int) -> Duration {
         .milliseconds(100 + 50 * min(textBytes / 4_000, 4))
     }

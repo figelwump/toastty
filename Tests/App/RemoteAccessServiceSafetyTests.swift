@@ -5494,7 +5494,7 @@ extension RemoteAccessServiceSafetyTests {
         fixture.server.removeAllBroadcasts()
         session.agentWrites(delta(" is"))
         #expect(fixture.server.liveTexts.isEmpty)
-        try await Task.sleep(for: RemoteConversationLiveText.updateInterval(textBytes: 0) + .milliseconds(150))
+        try await Task.sleep(for: RemoteLiveTextBroadcaster.sendInterval(textBytes: 0) + .milliseconds(150))
         #expect(fixture.server.liveTexts.map(\.text?.text) == ["The sky is"])
 
         // Claude Code writes the message. The frame that names the row

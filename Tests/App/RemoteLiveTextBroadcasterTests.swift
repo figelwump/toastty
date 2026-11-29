@@ -42,14 +42,20 @@ struct RemoteLiveTextBroadcasterTests {
             if piece % 20 == 19 { try await Task.sleep(for: .milliseconds(20)) }
         }
         let elapsed = ContinuousClock.now - started
-        let interval = RemoteConversationLiveText.updateInterval(textBytes: 0)
+        let interval = RemoteLiveTextBroadcaster.sendInterval(textBytes: 0)
         // One frame at the start, then at most one for each interval.
         #expect(wire.sent.count <= Int(elapsed / interval) + 2, "\(wire.sent.count) frames in \(elapsed)")
         #expect(wire.sent.count >= 2)
         #expect(wire.texts.first == "word0 ")
         // The last pieces go out too, after the interval.
-        try await Task.sleep(for: RemoteConversationLiveText.updateInterval(textBytes: text.utf8.count) + .milliseconds(200))
+        try await Task.sleep(for: RemoteLiveTextBroadcaster.sendInterval(textBytes: text.utf8.count) + .milliseconds(200))
         #expect(wire.texts.last == text)
+        // The pace slows as the text grows, so that a long answer costs
+        // less on the wire, and never stops.
+        #expect(RemoteLiveTextBroadcaster.sendInterval(textBytes: 0) == .milliseconds(150))
+        #expect(RemoteLiveTextBroadcaster.sendInterval(textBytes: 8_192) == .milliseconds(390))
+        #expect(RemoteLiveTextBroadcaster.sendInterval(textBytes: 48 * 1_024) == .milliseconds(500))
+        #expect(RemoteLiveTextBroadcaster.sendInterval(textBytes: 0) > RemoteConversationLiveText.updateInterval(textBytes: 0))
         // Each frame is the start of the next one: latest wins.
         for (earlier, later) in zip(wire.sent, wire.sent.dropFirst()) {
             #expect(later.text?.text.hasPrefix(earlier.text?.text ?? "") == true)
@@ -134,9 +140,9 @@ struct RemoteLiveTextBroadcasterTests {
         #expect(long.hasPrefix(first.text))
         #expect(first.text.isEmpty == false)
 
-        try await Task.sleep(for: .milliseconds(400))
+        try await Task.sleep(for: .milliseconds(700))
         wire.broadcaster.note(Self.partial(long + " and more"), for: Self.conversationID)
-        try await Task.sleep(for: .milliseconds(400))
+        try await Task.sleep(for: .milliseconds(700))
         #expect(wire.sent.count == 1)
         // The frame that names the row still goes out.
         wire.broadcaster.note(Self.partial(long + " and more", fingerprints: ["long-1"]), for: Self.conversationID)
@@ -148,7 +154,7 @@ struct RemoteLiveTextBroadcasterTests {
         let exact = String(repeating: "a", count: RemoteConversationLiveText.maximumTextBytes)
         wire.broadcaster.note(Self.partial(exact, serial: 2), for: Self.conversationID)
         #expect(wire.sent.last?.text?.isTruncated == false)
-        try await Task.sleep(for: .milliseconds(400))
+        try await Task.sleep(for: .milliseconds(700))
         wire.broadcaster.note(Self.partial(exact + "b", serial: 2), for: Self.conversationID)
         #expect(wire.sent.count == 4)
         #expect(wire.sent.last?.text?.isTruncated == true)
