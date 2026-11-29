@@ -938,7 +938,8 @@ enum ToasttyConversationFixture {
 
     static func pagedPresentation(
         for conversationID: UUID,
-        hasLoadedOlder: Bool
+        hasLoadedOlder: Bool,
+        historyTruncated: Bool = false
     ) -> ToasttyConversationPresentationState {
         let fixture = presentation(for: conversationID)
         let tailRows = Array(fixture.rows.suffix(6))
@@ -946,7 +947,7 @@ enum ToasttyConversationFixture {
             rows: hasLoadedOlder ? fixture.rows : tailRows,
             phase: fixture.phase,
             revision: hasLoadedOlder ? .prepended : .initial,
-            historyTruncated: false,
+            historyTruncated: historyTruncated,
             hasOlder: hasLoadedOlder == false,
             prependAnchorID: hasLoadedOlder ? tailRows.first?.id : nil
         )
