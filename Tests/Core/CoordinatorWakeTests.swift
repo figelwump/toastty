@@ -470,17 +470,18 @@ struct CoordinatorWakeStateTests {
 
         // The level holds while the stage changes: the line still shows
         // it, and only the stage decides the wake.
-        feed.observe([first: state("idle", critical: outage)], at: at(60))
+        let api = state("idle", title: "Add the API")
+        feed.observe([first: state("idle", critical: outage), second: api], at: at(60))
         #expect(feed.wake.changes.map(\.wakes) == [false])
         #expect(feed.wake.changes.first?.criticalStarted == false)
-        feed.observe([first: state("needsYou", "awaitingReply", critical: outage)], at: at(70))
+        feed.observe([first: state("needsYou", "awaitingReply", critical: outage), second: api], at: at(70))
         let asks = try #require(feed.wake.digest(now: at(70)))
         #expect(asks.contains("): needsYou (awaitingReply) at 2027-01-15T08:01:10Z; critical: productionDown, api.example.com down since"))
         feed.wake.markDelivered(asks, at: at(70))
 
         // It clears: the line says so and wakes nothing on its own; the
         // next digest tells it.
-        feed.observe([first: state("needsYou", "awaitingReply")], at: at(120))
+        feed.observe([first: state("needsYou", "awaitingReply"), second: api], at: at(120))
         #expect(feed.wake.changes.map(\.wakes) == [false])
         #expect(feed.wake.digest(now: at(121)) == nil)
         feed.wake.setRequestedWake(at(180))
