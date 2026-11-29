@@ -76,13 +76,17 @@ public struct ToasttyTranscriptRow: Identifiable, Equatable, Sendable {
 public struct ToasttyInteractionPresentation: Equatable, Sendable {
     public var interaction: RemotePendingInteraction
     public var responseClosedReason: RemoteQuestionAnswerRejectionReason?
+    /// Who gave `interaction.answers`, when the host's resolution says so.
+    public var answeredBy: RemoteInteractionAnswerer?
 
     public init(
         interaction: RemotePendingInteraction,
-        responseClosedReason: RemoteQuestionAnswerRejectionReason? = nil
+        responseClosedReason: RemoteQuestionAnswerRejectionReason? = nil,
+        answeredBy: RemoteInteractionAnswerer? = nil
     ) {
         self.interaction = interaction
         self.responseClosedReason = responseClosedReason
+        self.answeredBy = answeredBy
     }
 }
 

@@ -576,8 +576,20 @@ struct CoordinatorChatSendPathTests {
         #expect(fixture.chat.pendingRequestsWithoutForm.isEmpty)
         #expect(fixture.chat.notice == nil)
 
-        // Allow once, as the card's button sends it: Claude gets it, and the
-        // card keeps the decision this Mac sent after the request ends.
+        // The card of each request, as the chat draws it.
+        func card(_ id: RemotePendingInteraction.ID) -> ToasttyInteractionPresentation? {
+            fixture.chat.presentation.rows.compactMap { row -> ToasttyInteractionPresentation? in
+                guard case .interaction(let card) = row.content, card.interaction.id == id else { return nil }
+                return card
+            }.last
+        }
+        func decisionAnswer(_ choice: ClaudePermissionDecision) -> [RemoteInteractionAnswer] {
+            [RemoteInteractionAnswer(questionID: decision, selectedOptionIDs: [choice.optionID])]
+        }
+
+        // Allow once, as the card's button sends it: Claude gets it. The
+        // request's resolution names the decision and this Mac, so the
+        // answered card shows them, and the chat keeps no state for it.
         fixture.chat.editQuestionAnswer(allowed.key, .selectOnly(
             questionID: decision, optionID: ClaudePermissionDecision.allowOnce.optionID
         ))
@@ -585,10 +597,10 @@ struct CoordinatorChatSendPathTests {
         #expect(session.written.last?.contains(#""request_id":"req-1""#) == true)
         #expect(session.written.last?.contains(#""behavior":"allow""#) == true)
         try await fixture.waitUntil("the allowed request's end") {
-            fixture.chat.interactionAnswerStates[allowed.key]?.status == .resolved([])
+            card(allowed.key)?.interaction.state == .resolved && fixture.chat.interactionAnswerStates[allowed.key] == nil
         }
-        #expect(fixture.chat.interactionAnswerStates[allowed.key]?.sentOptionID
-            == ClaudePermissionDecision.allowOnce.optionID)
+        #expect(card(allowed.key)?.interaction.answers == decisionAnswer(.allowOnce))
+        #expect(card(allowed.key)?.answeredBy == .mac)
         #expect(fixture.chat.notice == nil)
 
         // Deny on the next request. A second answer to it is refused.
@@ -607,11 +619,11 @@ struct CoordinatorChatSendPathTests {
         fixture.chat.submitQuestionAnswer(denied.key)
         #expect(session.written.filter { $0.contains(#""type":"control_response""#) }.count == responses)
         try await fixture.waitUntil("the denied request's end") {
-            fixture.chat.interactionAnswerStates[denied.key]?.status == .resolved([])
+            card(denied.key)?.interaction.state == .resolved && fixture.chat.interactionAnswerStates[denied.key] == nil
         }
-        #expect(fixture.chat.interactionAnswerStates[denied.key]?.sentOptionID == ClaudePermissionDecision.deny.optionID)
-        #expect(fixture.chat.interactionAnswerStates[allowed.key]?.sentOptionID
-            == ClaudePermissionDecision.allowOnce.optionID)
+        #expect(card(denied.key)?.interaction.answers == decisionAnswer(.deny))
+        #expect(card(denied.key)?.answeredBy == .mac)
+        #expect(card(allowed.key)?.interaction.answers == decisionAnswer(.allowOnce))
 
         // Claude asks again for one tool call. The newer request replaces
         // the older, whose card no longer takes an answer; the answer goes
@@ -639,6 +651,19 @@ struct CoordinatorChatSendPathTests {
         fixture.chat.submitQuestionAnswer(again)
         #expect(session.written.last?.contains(#""request_id":"req-4""#) == true)
         #expect(session.written.contains { $0.contains(#""request_id":"req-3""#) } == false)
+        // Only the newer card names the decision. The replaced card stays
+        // superseded and names no answer and nobody.
+        func againCards() -> [ToasttyInteractionPresentation] {
+            fixture.chat.presentation.rows.compactMap { row in
+                guard case .interaction(let card) = row.content, card.interaction.id == again else { return nil }
+                return card
+            }
+        }
+        try await fixture.waitUntil("the newer card's decision") {
+            againCards().map(\.interaction.state) == [.superseded, .resolved]
+        }
+        #expect(againCards().map(\.interaction.answers) == [nil, decisionAnswer(.allowOnce)])
+        #expect(againCards().map(\.answeredBy) == [nil, .mac])
         session.agentWrites(end)
     }
 

@@ -11,9 +11,12 @@ struct ToasttyPermissionRequestContent: View {
     /// Present only while this device can still answer.
     let answerState: ToasttyInteractionAnswerState?
     let sentOptionID: String?
+    /// Who gave the decision that the resolution names, when it says so.
+    let answeredBy: RemoteInteractionAnswerer?
     let readOnlyMessage: String
     let onChoose: (String) -> Void
     @Environment(\.toasttyTranscriptOptions) private var options
+    @Environment(\.toasttyReaderDeviceID) private var readerDeviceID
 
     private static let previewMaximumHeight: CGFloat = 220
 
@@ -140,11 +143,28 @@ struct ToasttyPermissionRequestContent: View {
         }
     }
 
-    /// No provider fact says which answer Claude took when another device
-    /// answered at the same moment, so a device reports only what it sent.
+    /// A resolution that names the decision gives the line: the answer
+    /// that Claude took, and where it was given. Without it, no fact says
+    /// which answer Claude took when another device answered at the same
+    /// moment, so the device reports only what it sent.
     @ViewBuilder
     private var outcome: some View {
-        if let sentLabel {
+        if let takenOption {
+            let allowed = ClaudeDecisionKind(optionID: takenOption.id) != .deny
+            Label(
+                ToasttyInteractionOutcomeText.line(
+                    ToasttyInteractionOutcomeText.decision(optionID: takenOption.id, label: takenOption.label),
+                    place: ToasttyInteractionOutcomeText.place(
+                        of: answeredBy, reader: options.answeringDevice, readerDeviceID: readerDeviceID
+                    )
+                ),
+                systemImage: allowed ? "checkmark.circle.fill" : "xmark.circle.fill"
+            )
+            .conversationFont(.caption, weight: .semibold)
+            .foregroundStyle(allowed ? ConversationDesignTokens.green : ConversationDesignTokens.red)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("toastty-mobile-permission-decision-\(interaction.id.rawValue)")
+        } else if let sentLabel {
             let device = options.answeringDevice == .phone
                 ? (name: "iPhone", icon: "iphone") : (name: "this Mac", icon: "desktopcomputer")
             Label("Sent from \(device.name): \(sentLabel)", systemImage: device.icon)
@@ -156,6 +176,14 @@ struct ToasttyPermissionRequestContent: View {
                 .conversationFont(.caption, weight: .semibold)
                 .foregroundStyle(ConversationDesignTokens.amberText)
         }
+    }
+
+    /// The option that Claude got, from a resolved request's resolution.
+    private var takenOption: RemotePendingInteraction.Option? {
+        guard interaction.state == .resolved,
+              let answer = interaction.answers?.first(where: { $0.questionID == decision.id }),
+              answer.selectedOptionIDs.count == 1 else { return nil }
+        return decision.options.first { $0.id == answer.selectedOptionIDs[0] }
     }
 
     private var sentLabel: String? {
@@ -171,7 +199,7 @@ struct ToasttyPermissionRequestContent: View {
     }
 }
 
-private enum ClaudeDecisionKind {
+enum ClaudeDecisionKind {
     case allowOnce, alwaysAllow, deny
 
     init(optionID: String) {

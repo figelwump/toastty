@@ -468,20 +468,9 @@ final class CoordinatorChatModel: ObservableObject {
                 updated[interaction.id] = ToasttyInteractionAnswerState(key: key, questions: questions)
             }
         }
-        // A permission request's resolution names no decision, so the card
-        // of one that this Mac answered keeps the decision it sent, while
-        // the card shows.
-        let answered = interactionAnswerStates.filter { updated[$0.key] == nil && $0.value.sentOptionID != nil }
-        if answered.isEmpty == false {
-            let shownPermissions = Set(presentation.rows.compactMap { row -> RemotePendingInteraction.ID? in
-                guard case .interaction(let card) = row.content, card.interaction.kind == .permission else { return nil }
-                return card.interaction.id
-            })
-            for (id, var state) in answered where shownPermissions.contains(id) {
-                state.status = .resolved([])
-                updated[id] = state
-            }
-        }
+        // An answered request keeps no state here: a direct session's
+        // resolution names the decision and who gave it, and the card
+        // shows that.
         if updated != interactionAnswerStates { interactionAnswerStates = updated }
     }
 
@@ -506,7 +495,8 @@ final class CoordinatorChatModel: ObservableObject {
         switch subscription.answerQuestion(request) {
         case .submitted, .duplicate:
             state.status = .awaitingClaude
-            // The card names the decision that this Mac sent.
+            // Until the request's resolution comes, the card names the
+            // decision that this Mac sent.
             state.retryRequest = request
         case .rejected(reason: .invalidAnswers):
             state.status = .failed("Review every answer and try again.")

@@ -43,6 +43,12 @@ struct ConversationEventCodingTests {
             interactionID: RemotePendingInteraction.ID(rawValue: "codex:approval:appr_1"),
             resolution: .superseded
         )),
+        .interactionResolved(ConversationInteractionResolvedPayload(
+            interactionID: RemotePendingInteraction.ID(rawValue: "claude:call:toolu_1"),
+            resolution: .resolved,
+            answers: [RemoteInteractionAnswer(questionID: "decision", selectedOptionIDs: ["always:0"])],
+            answeredBy: .device(id: UUID(uuidString: "cccccccc-cccc-cccc-cccc-cccccccccccc")!, name: "Work iPhone")
+        )),
         .subagentSummary(ConversationSubagentSummaryPayload(
             subagentID: "thread-1",
             displayName: "audit_worker",
@@ -90,6 +96,54 @@ struct ConversationEventCodingTests {
             "session_binding_changed",
             "send_delivery_unconfirmed",
         ])
+    }
+
+    @Test func aResolutionDecodesWithoutAnAnswererAndWithOneItDoesNotKnow() throws {
+        let decoder = ConversationEventCoding.makeDecoder()
+        func resolution(_ answeredBy: String?) throws -> ConversationInteractionResolvedPayload {
+            let field = answeredBy.map { #","answeredBy":\#($0)"# } ?? ""
+            let json = #"{"interactionID":"claude:call:toolu_1","resolution":"resolved","answers":[{"questionID":"decision","selectedOptionIDs":["deny"]}]\#(field)}"#
+            return try decoder.decode(ConversationInteractionResolvedPayload.self, from: Data(json.utf8))
+        }
+        let deny = [RemoteInteractionAnswer(questionID: "decision", selectedOptionIDs: ["deny"])]
+
+        // An older host: no field. The key is also left out when unknown.
+        #expect(try resolution(nil).answeredBy == nil)
+        let encoded = try ConversationEventCoding.makeEncoder().encode(try resolution(nil))
+        #expect(String(decoding: encoded, as: UTF8.self).contains("answeredBy") == false)
+
+        // The Mac, and a paired device.
+        #expect(try resolution(#"{"kind":"mac"}"#).answeredBy == .mac)
+        let deviceID = UUID(uuidString: "cccccccc-cccc-cccc-cccc-cccccccccccc")!
+        let device = try #require(try resolution(
+            #"{"kind":"device","deviceID":"CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCCCC","deviceName":"Phone"}"#
+        ).answeredBy)
+        #expect(device == .device(id: deviceID, name: "Phone"))
+        #expect(device.isDevice(deviceID))
+        // A reader compares the ID as a UUID, whatever its letter case.
+        #expect(RemoteInteractionAnswerer(kind: "device", deviceID: deviceID.uuidString.lowercased()).isDevice(deviceID))
+        #expect(device.isDevice(UUID()) == false)
+        #expect(RemoteInteractionAnswerer.mac.isDevice(deviceID) == false)
+
+        // A newer host: a kind this reader does not know stays readable, and
+        // a shape it cannot decode costs only the answerer, not the answers.
+        #expect(try resolution(#"{"kind":"watch","extra":1}"#).answeredBy?.kind == "watch")
+        for unknown in [#""mac""#, #"{"deviceID":7}"#, "[]", "null"] {
+            let decoded = try resolution(unknown)
+            #expect(decoded.answeredBy == nil)
+            #expect(decoded.answers == deny)
+            #expect(decoded.resolution == .resolved)
+        }
+    }
+
+    @Test func anAnswerersDeviceNameIsCleanedAndBounded() throws {
+        let name = "Phone\u{202E}\n" + String(repeating: "x", count: 200)
+        let answerer = RemoteInteractionAnswerer.device(id: UUID(), name: name)
+        #expect(answerer.deviceName == "Phone" + String(repeating: "x", count: 59))
+        // A name that came over the wire gets the same treatment.
+        let json = #"{"kind":"device","deviceName":"A\u0007B"}"#
+        let decoded = try JSONDecoder().decode(RemoteInteractionAnswerer.self, from: Data(json.utf8))
+        #expect(decoded.deviceName == "AB")
     }
 
     @Test func timestampsEncodeAsFractionalISO8601() throws {

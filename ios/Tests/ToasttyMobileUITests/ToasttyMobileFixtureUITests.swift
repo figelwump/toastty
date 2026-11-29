@@ -397,6 +397,44 @@ final class ToasttyMobileFixtureUITests: XCTestCase {
         attachScreenshot(named: "fixture-permission-sent", of: app)
     }
 
+    /// A direct session's resolution names the decision that Claude took
+    /// and who gave it. The card shows that, also when the Mac's answer
+    /// came before this phone's.
+    func testPermissionFixtureShowsTheDecisionThatItsResolutionNames() {
+        let prefix = "toastty-mobile-permission-option-fixture-question-interaction-"
+        let cases = [
+            (answerer: "phone", option: "always:0",
+             line: "Always allowed: Bash(xcodebuild -workspace:*) · on this iPhone"),
+            (answerer: "mac", option: "allow", line: "Denied · on the Mac"),
+        ]
+        for testCase in cases {
+            let app = launchFixtureApp(environment: [
+                "TOASTTY_MOBILE_FIXTURE_SCENARIO": "interaction-answer",
+                "TOASTTY_MOBILE_FIXTURE_PERMISSION": "1",
+                "TOASTTY_MOBILE_FIXTURE_PERMISSION_ANSWERER": testCase.answerer,
+            ])
+            openGatedSendConversation(in: app)
+            let transcript = app.scrollViews["toastty-mobile-transcript"]
+            for _ in 0..<4 { transcript.swipeDown() }
+            let button = app.buttons["\(prefix)\(testCase.option)"]
+            XCTAssertTrue(button.waitForExistence(timeout: 5), testCase.answerer)
+            for _ in 0..<8 where button.isHittable == false { transcript.swipeUp() }
+            XCTAssertTrue(button.isHittable, testCase.answerer)
+            button.tap()
+
+            let decision = app.staticTexts["toastty-mobile-permission-decision-fixture-question-interaction"]
+            XCTAssertTrue(decision.waitForExistence(timeout: 5), testCase.answerer)
+            XCTAssertEqual(decision.label, testCase.line)
+            XCTAssertFalse(app.buttons["\(prefix)deny"].exists)
+            XCTAssertFalse(
+                app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Sent from")).firstMatch.exists,
+                "The card shows the resolution's line in place of what this phone sent"
+            )
+            attachScreenshot(named: "fixture-permission-decision-\(testCase.answerer)", of: app)
+            app.terminate()
+        }
+    }
+
     func testFixtureCurrentBuildDeepLinksRouteWorkspaceAndConversation() throws {
         let app = XCUIApplication()
         app.launchEnvironment["TOASTTY_MOBILE_USE_FIXTURE"] = "1"
