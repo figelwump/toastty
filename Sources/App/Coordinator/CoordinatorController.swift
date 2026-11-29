@@ -1203,9 +1203,9 @@ final class CoordinatorController: ObservableObject {
     }
 
     /// The failure as an alert with a button that starts with `choice`. It
-    /// is a sheet on the window, so that the main actor, and with it
-    /// Toastty's socket, keeps working while the alert waits for an answer;
-    /// an app-modal alert would hold the main actor in this task.
+    /// is a sheet on the window, or an app-modal alert from
+    /// `ModalDialogQueue` without a window, so that the main actor, and with
+    /// it Toastty's socket, keeps working while the alert waits for an answer.
     static func presentAgentChoice(
         title: String,
         message: String,
@@ -1220,7 +1220,8 @@ final class CoordinatorController: ObservableObject {
         alert.addConfiguredButton(withTitle: "Cancel", behavior: .cancelAction)
         alert.window.setAccessibilityIdentifier("coordinator.agent-not-installed")
         guard let window = windowID.flatMap(AgentLaunchUI.window(for:)) ?? NSApp.keyWindow ?? NSApp.mainWindow else {
-            return alert.runModal() == .alertFirstButtonReturn
+            // Without a window, the alert is app-modal and opens in its turn.
+            return await ModalDialogQueue.run { alert.runModal() } == .alertFirstButtonReturn
         }
         let response = await withCheckedContinuation { continuation in
             alert.beginSheetModal(for: window) { continuation.resume(returning: $0) }

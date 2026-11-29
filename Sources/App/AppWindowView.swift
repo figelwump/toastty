@@ -419,9 +419,11 @@ struct AppWindowView: View {
             )
             // A task space whose task asks the close question asks it in
             // place of this confirmation. A save in progress still refuses.
+            // The question opens in its turn in `ModalDialogQueue`, which
+            // keeps main-actor work running while it asks.
             if closeTarget.allowsDestructiveConfirmation,
                sessionRuntimeStore.taskSpaceCloseQuestion(workspaceID: request.workspaceID) != nil {
-                Task { @MainActor in
+                ModalDialogQueue.perform {
                     askTaskSpaceCloseQuestion(closeTarget)
                 }
                 return

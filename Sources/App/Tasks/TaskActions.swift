@@ -46,7 +46,10 @@ enum TaskActions {
                 )
                 return
             }
-            guard let options = confirmArchive(record: record, check: check) else { return }
+            // The task waits for the answer without holding the main queue.
+            guard let options = await ModalDialogQueue.run({ confirmArchive(record: record, check: check) }) else {
+                return
+            }
             do {
                 try await coordinator.archive(taskID: taskID, options: options)
             } catch {
