@@ -206,6 +206,10 @@ struct ToasttyConversationScreen: View {
                     offers: isCoordinatorRoot ? offerCards : nil,
                     newMessages: newMessages
                 )
+                // The coordinator's cards draw from the tasks' records, in
+                // the scope of the task action presenter, which asks before
+                // a merge.
+                .modifier(ToasttyOptionalCoordinatorCards(controller: isCoordinatorRoot ? controller : nil))
                 // The phone has a transcript only while the conversation is
                 // open, and each opening loads it again; another tab, or a
                 // screen pushed over it, closes it. Each load gets a new

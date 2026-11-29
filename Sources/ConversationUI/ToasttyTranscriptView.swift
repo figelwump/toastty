@@ -2578,6 +2578,7 @@ private struct ToasttyTranscriptRowView: View {
     @Environment(ToasttyMessageHoverState.self) private var messageHover: ToasttyMessageHoverState?
     @Environment(\.toasttyMessageReply) private var messageReply
     @Environment(\.toasttyDrawsOfferCards) private var drawsOfferCards
+    @Environment(\.toasttyDrawsMessageCards) private var drawsMessageCards
     /// Counts copies, so a second copy restarts the copied mark's timer.
     @State private var messageCopyCount = 0
 
@@ -2699,9 +2700,10 @@ private struct ToasttyTranscriptRowView: View {
         // keeps their room, so nothing moves when its row comes.
         let copiesMessage = hasCopyButton && isLive == false
         let repliesToMessage = hasReplyButton && isLive == false
-        // The offers of a message are cards with their own labels. The
+        // The offers and cards of a message have their own labels. The
         // message's label names them and leaves out their data.
-        let spokenText = isUser == false && drawsOfferCards ? ToasttyOfferGroupView.spokenText(of: text) : text
+        let spokenText = isUser == false && (drawsOfferCards || drawsMessageCards)
+            ? ToasttyOfferGroupView.spokenText(of: text) : text
         let accessibilityLabel = spokenText + (metadata.map { ", " + $0 } ?? "")
 
         if isUser {
@@ -2729,8 +2731,9 @@ private struct ToasttyTranscriptRowView: View {
                             ? ConversationDesignTokens.secondaryText
                             : ConversationDesignTokens.primaryText
                     )
-                    // The agent's own message: its offers draw as cards.
-                    .environment(\.toasttyOfferRow, ToasttyOfferRow(rowID: row.id, timestamp: row.timestamp))
+                    // The agent's own message: its offers and cards draw as
+                    // cards.
+                    .environment(\.toasttyOfferRow, ToasttyOfferRow(rowID: row.id, timestamp: row.timestamp, text: text))
 
                     if let metadata {
                         Text(metadata)

@@ -7,6 +7,9 @@ struct ToasttyMarkdownText: View {
     var textColor: Color = ConversationDesignTokens.primaryText
     @Environment(\.conversationLinkPresenter) private var linkPresenter
     @Environment(\.toasttyDrawsOfferCards) private var drawsOfferCards
+    @Environment(\.toasttyDrawsMessageCards) private var drawsMessageCards
+    /// The agent's own message that this text is: only there do offers and
+    /// cards draw as cards.
     @Environment(\.toasttyOfferRow) private var offerRow
 
     var body: some View {
@@ -64,7 +67,7 @@ struct ToasttyMarkdownText: View {
                 text: content, textColor: ConversationDesignTokens.secondaryText,
                 spacingBefore: 12, decoration: .quote
             )
-        case .paragraph, .code, .table, .offers:
+        case .paragraph, .code, .table, .offers, .cards:
             return ToasttySelectableParagraph(text: content, textColor: textColor, spacingBefore: 12)
         }
     }
@@ -112,13 +115,19 @@ struct ToasttyMarkdownText: View {
             } else {
                 codeBlock(block.content, language: CoordinatorOfferGroup.codeLanguage)
             }
+        case .cards(let group):
+            if drawsMessageCards, offerRow != nil {
+                ToasttyMessageCardGroupView(group: group)
+            } else {
+                codeBlock(block.content, language: CoordinatorMessageCardGroup.codeLanguage)
+            }
         case .code(let language):
             codeBlock(block.content, language: language)
         }
     }
 
-    /// A code block, also the text of an offers block in a chat that draws
-    /// no offer cards.
+    /// A code block, also the text of an offers or cards block in a chat
+    /// that draws no cards.
     private func codeBlock(_ content: AttributedString, language: String?) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if let language, language.isEmpty == false {
@@ -195,7 +204,7 @@ struct ToasttyMarkdownText: View {
                 )
             }
             switch block.style {
-            case .code, .offers: return block
+            case .code, .offers, .cards: return block
             default: break
             }
             return ToasttyMarkdownBlock(
@@ -261,7 +270,7 @@ enum ToasttyMarkdownSegment: Identifiable, Equatable {
             switch block.style {
             case .paragraph, .heading, .list, .blockQuote:
                 run.append(block)
-            case .code, .table, .offers:
+            case .code, .table, .offers, .cards:
                 if !run.isEmpty { segments.append(.text(run)) }
                 run = []
                 segments.append(.other(block))

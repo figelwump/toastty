@@ -1417,6 +1417,22 @@ relaunch resumes does not show it.
   cards of the older list take no answer. You can still answer an offer in
   your own words. The coordinator's chat on a paired iPhone shows the same
   cards (see [The Coordinator tab](remote-access.md#the-coordinator-tab)).
+- <a id="review-cards"></a>**Review cards.** When the coordinator brings you a
+  pull request that is ready for review, its notes show as a card with a
+  blue band: the task's chip, its pull request and the state of its checks,
+  then the coordinator's words. **Merge PR** does what the task's own Merge
+  button does, **Open PR** opens the pull request as a link in the chat
+  does, and **Reply** replies to the message. The card reads the task when
+  it draws, so it follows the task: Merge PR shows only while the task's
+  Merge control offers the merge, and it checks the task again when you
+  click. After the pull request merges, or the task is done or archived, the
+  card closes to one line, such as "PR #506 merged", which opens to the
+  notes. A card for a task that Toastty does not know, or of a kind that
+  this version does not know, shows its text in a plain box with no
+  buttons. The coordinator writes the cards as one `toastty-cards` block of
+  JSON in its message (`{"cards": [{"id", "task", "kind", "text"}]}`); a
+  block that is not valid shows as its text. A paired iPhone shows the same
+  cards, and asks before it merges, as its task bar does.
 - **Terminal.** The **Terminal** button in the full view's panel header
   shows the terminal in place of the chat, and **Chat** switches back. Use the
   terminal for logins, folder trust, permissions, and unsupported questions.
@@ -1548,7 +1564,8 @@ What is different from the terminal:
   of the stopped turn. When the process ends in mid-text, the text goes:
   no message holds it. The text is not part of the conversation until
   Claude Code writes the message, so a paired iPhone shows a message when
-  it is complete. Offer cards show with the complete message.
+  it is complete. Offer cards and review cards show with the complete
+  message.
 
 Before the first message, Toastty checks three things and fails the start
 with the reason when one does not hold:

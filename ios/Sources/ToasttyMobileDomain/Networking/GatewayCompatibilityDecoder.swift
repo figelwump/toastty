@@ -171,7 +171,8 @@ public struct GatewayCompatibilityDecoder: Sendable {
             return RemoteTaskPullRequest(
                 number: number,
                 url: url,
-                state: pullRequest.lossyString("state").flatMap(RemoteTaskPullRequestState.init(rawValue:))
+                state: pullRequest.lossyString("state").flatMap(RemoteTaskPullRequestState.init(rawValue:)),
+                checks: pullRequest.lossyString("checks").flatMap(RemoteTaskPullRequestChecks.init(rawValue:))
             )
         }
         let parentTaskID = (try? object.optionalUUID("parentTaskID")) ?? nil

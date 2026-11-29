@@ -654,12 +654,14 @@ enum ToasttyConversationFixture {
         attachedImages: CoordinatorAttachedImages = .none,
         wakeTurns: Int = 0,
         offers: Bool = false,
+        cards: Bool = false,
         responses: Int = 0
     ) -> ToasttyConversationPresentationState {
         ToasttyConversationPresentationAdapter.makeState(
             events: coordinatorEvents(
                 for: conversationID, hasLongMessage: hasLongMessage, quietTurns: quietTurns,
-                attachedImages: attachedImages != .none, wakeTurns: wakeTurns, offers: offers, responses: responses
+                attachedImages: attachedImages != .none, wakeTurns: wakeTurns, offers: offers, cards: cards,
+                responses: responses
             )
                 .map(CompatibleConversationEvent.known),
             projectionRunID: RemoteProjectionRunID(rawValue: projectionRunID),
@@ -743,6 +745,34 @@ enum ToasttyConversationFixture {
         Answer on the cards, or ask me about one.
         """
 
+    /// The wake for the tasks that the review cards name.
+    static let coordinatorCardsDigest = """
+        \(CoordinatorMessageHeader.digestPrefix): this message is from Toastty, not from the user.
+        - [compact-session-rows](toastty://task/\(ToasttyMobileFixture.reviewTaskID.uuidString)): needsYou (review) at 2026-08-11T16:10:00Z
+        Read `toastty task list` for details.
+        """
+
+    /// The coordinator's review cards, as its instructions tell it to write
+    /// them: one with the Merge of its task, one whose pull request GitHub
+    /// holds, one whose pull request merged, and one for a task that the
+    /// Mac does not have.
+    static let coordinatorCardsMessage = """
+        [compact-session-rows](toastty://task/\(ToasttyMobileFixture.reviewTaskID.uuidString)) is ready for your review.
+
+        ```toastty-cards
+        {"cards": [
+          {"id": "review-36", "task": "\(ToasttyMobileFixture.reviewTaskID.uuidString)", "kind": "review",
+           "text": "Session rows take one line each in the sidebar, as the mockup shows. The report checks the narrow sidebar and a long title.\\n\\nNot covered: the iPad sidebar."},
+          {"id": "review-45", "task": "\(ToasttyMobileFixture.questionTaskID.uuidString)", "kind": "review",
+           "text": "The badge counts tasks now. GitHub reports a failing check, so it waits."},
+          {"id": "review-259", "task": "\(ToasttyMobileFixture.shippedTaskID.uuidString)", "kind": "review",
+           "text": "The parent's row rolls up its children."},
+          {"id": "review-gone", "task": "\(unlistedTaskID.uuidString)", "kind": "review",
+           "text": "A task that the Mac no longer has."}
+        ]}
+        ```
+        """
+
     /// The fixture coordinator chat's quiet wake turns.
     enum CoordinatorQuietTurns: Equatable {
         case none
@@ -795,6 +825,7 @@ enum ToasttyConversationFixture {
         attachedImages: Bool = false,
         wakeTurns: Int = 0,
         offers: Bool = false,
+        cards: Bool = false,
         responses: Int = 0
     ) -> [ConversationEvent] {
         // Event `n` is `n - 1` times two minutes after the first.
@@ -896,6 +927,10 @@ enum ToasttyConversationFixture {
         if offers {
             payloads.append(.userMessage(.init(text: coordinatorOffersDigest, origin: .remote)))
             payloads.append(.assistantMessage(.init(text: coordinatorOffersMessage, phase: .final)))
+        }
+        if cards {
+            payloads.append(.userMessage(.init(text: coordinatorCardsDigest, origin: .remote)))
+            payloads.append(.assistantMessage(.init(text: coordinatorCardsMessage, phase: .final)))
         }
         payloads += (0..<max(0, responses)).map { index -> ConversationEventPayload in
             .assistantMessage(.init(text: incomingResponseText(index + 1), phase: .final))

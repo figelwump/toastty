@@ -121,10 +121,13 @@ public struct ToasttyOfferCards: Equatable, Sendable {
     }
 }
 
-/// The agent's message that a block of offers is in.
+/// The agent's message that a block of offers or cards is in.
 struct ToasttyOfferRow: Equatable {
     var rowID: ToasttyTranscriptRowID
     var timestamp: Date
+    /// The whole message, for Reply on a card, also when the transcript
+    /// draws the message as several rows.
+    var text = ""
 }
 
 extension EnvironmentValues {
@@ -142,8 +145,9 @@ extension EnvironmentValues {
 // MARK: - What the reader chose and opened
 
 /// The choices that the user made on offer cards and did not send yet, and
-/// the cards and folds that are open. The transcript holds one, so the
-/// choices stay while a card's row is off screen.
+/// the cards and folds that are open, also of the coordinator's other
+/// cards. The transcript holds one, so the choices stay while a card's row
+/// is off screen.
 @MainActor @Observable
 final class ToasttyOfferSelections {
     struct Key: Hashable {
@@ -155,6 +159,16 @@ final class ToasttyOfferSelections {
     var openOffers: Set<Key> = []
     var groupsShowingMore: Set<ToasttyTranscriptRowID> = []
     var groupsShowingSkips: Set<ToasttyTranscriptRowID> = []
+
+    /// One of the coordinator's cards (`ToasttyMessageCardView`).
+    struct CardKey: Hashable {
+        var rowID: ToasttyTranscriptRowID
+        var cardID: String
+    }
+
+    /// The cards that show all of their text, and the closed cards that
+    /// show it at all.
+    var cardsShowingAll: Set<CardKey> = []
 
     /// A click on Yes or Skip chooses it. A click on the chosen one takes
     /// the choice back.
@@ -399,18 +413,27 @@ struct ToasttyOfferGroupView: View {
     }
 
     /// A message as its accessibility label says it: the text around the
-    /// offers, and the count of the offers in place of their data. A
-    /// message without offers is its text.
+    /// offers and cards, and their count in place of their data. A message
+    /// without offers or cards is its text.
     static func spokenText(of text: String) -> String {
-        guard text.contains(CoordinatorOfferGroup.fenceMarker) else { return text }
+        guard ToasttyLiveMessage.cardFenceMarkers.contains(where: { text.contains($0) }) else { return text }
         let blocks = ToasttyMarkdownText.blocks(text)
-        guard blocks.contains(where: { if case .offers = $0.style { true } else { false } }) else { return text }
+        guard blocks.contains(where: { block in
+            switch block.style {
+            case .offers, .cards: true
+            default: false
+            }
+        }) else { return text }
         return blocks.compactMap { block in
-            if case .offers(let group) = block.style {
+            switch block.style {
+            case .offers(let group):
                 if group.offers.isEmpty { return nil }
                 return group.offers.count == 1 ? "1 offer" : "\(group.offers.count) offers"
+            case .cards(let group):
+                return group.cards.count == 1 ? "1 card" : "\(group.cards.count) cards"
+            default:
+                return String(block.content.characters)
             }
-            return String(block.content.characters)
         }.joined(separator: "\n")
     }
 

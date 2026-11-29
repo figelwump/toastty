@@ -27,33 +27,43 @@ public final class ToasttyLiveMessage: ObservableObject {
         if shown != text { text = shown }
     }
 
+    /// The fences of the blocks that a chat draws as cards: the
+    /// coordinator's offers and its cards.
+    nonisolated static let cardFenceMarkers = [
+        CoordinatorOfferGroup.fenceMarker,
+        CoordinatorMessageCardGroup.fenceMarker,
+    ]
+
     /// The part of an unfinished answer that a chat shows.
     ///
-    /// It ends before a block of the coordinator's offers: a code block
-    /// whose language is exactly `CoordinatorOfferGroup.codeLanguage`. The
-    /// offers draw as cards that take answers, and an answer names the
-    /// transcript row of its offer, so the cards come with the row. A last
-    /// line that can still become that block's first line waits for its
-    /// end.
+    /// It ends before a block that the chat draws as cards: a code block
+    /// whose language is exactly `CoordinatorOfferGroup.codeLanguage` or
+    /// `CoordinatorMessageCardGroup.codeLanguage`. The cards act on the
+    /// transcript row of their message, such as an answer that names the
+    /// row of its offer or a reply that quotes it, so the cards come with
+    /// the row. A last line that can still become such a block's first line
+    /// waits for its end.
     public nonisolated static func shownText(of partialText: String) -> String {
         var text = Substring(partialText)
-        let marker = CoordinatorOfferGroup.fenceMarker
-        var search = text.startIndex
-        var endsAtOffers = false
-        while let found = text.range(of: marker, range: search ..< text.endIndex) {
-            // The language ends with the line. A longer word is another
-            // language, and the block is an ordinary code block.
-            let rest = text[found.upperBound...].drop { $0 == " " || $0 == "\t" }
-            if rest.first?.isNewline ?? true {
-                text = text[..<found.lowerBound]
-                endsAtOffers = true
-                break
+        var end: String.Index?
+        for marker in cardFenceMarkers {
+            var search = text.startIndex
+            while let found = text.range(of: marker, range: search ..< (end ?? text.endIndex)) {
+                // The language ends with the line. A longer word is another
+                // language, and the block is an ordinary code block.
+                let rest = text[found.upperBound...].drop { $0 == " " || $0 == "\t" }
+                if rest.first?.isNewline ?? true {
+                    end = found.lowerBound
+                    break
+                }
+                search = found.upperBound
             }
-            search = found.upperBound
         }
-        if endsAtOffers == false {
+        if let end {
+            text = text[..<end]
+        } else {
             let lastLine = text[(text.lastIndex(where: \.isNewline).map(text.index(after:)) ?? text.startIndex)...]
-            if lastLine.hasPrefix("`"), marker.hasPrefix(lastLine) {
+            if lastLine.hasPrefix("`"), cardFenceMarkers.contains(where: { $0.hasPrefix(lastLine) }) {
                 text = text[..<lastLine.startIndex]
             }
         }

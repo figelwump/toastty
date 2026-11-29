@@ -114,6 +114,9 @@ final class CoordinatorChatModel: ObservableObject {
     /// The answers in the conversation alone, as of the last change of its
     /// events.
     private var conversationOfferAnswers = ToasttyOfferAnswers()
+    /// The tasks that the coordinator's cards in the conversation name. The
+    /// chat reads only these tasks' records for the cards.
+    @Published private(set) var cardTaskIDs: Set<UUID> = []
     /// The files attached to the composer's message, kept here with the
     /// text. Their changes are the model's changes.
     let attachmentDraft: DraftAttachments
@@ -620,6 +623,8 @@ final class CoordinatorChatModel: ObservableObject {
         }
         conversationOfferAnswers = ToasttyOfferAnswers(events: loaded == nil ? [] : events)
         updateOfferAnswers()
+        let cardTaskIDs = ToasttyMessageCards.taskIDs(in: loaded == nil ? [] : events)
+        if cardTaskIDs != self.cardTaskIDs { self.cardTaskIDs = cardTaskIDs }
         presentation = ToasttyConversationPresentationState(
             rows: rows,
             sendItems: sendItems(),

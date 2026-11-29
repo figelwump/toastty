@@ -950,6 +950,15 @@ the end of Home's **All** says that the coordinator starts on the Mac, with
   in the coordinator's own queue on the Mac, such as those sent from the
   Mac's chat, show on the phone's cards when the coordinator has them. Other
   sessions' chats show an offers block as its text.
+- **Review cards.** A pull request that the coordinator brings for review
+  shows as a card, as in the Mac's chat (see
+  [Review cards](tasks.md#review-cards)). The card reads the task from the
+  Mac's task board. **Merge PR** shows while the task's Merge control
+  offers the merge and the phone may act on tasks; it asks first, as the
+  task bar does, and the Mac checks the task and its pull request again.
+  **Open PR** opens the pull request, and **Reply** replies to the message.
+  The Mac shares the state of the pull request's checks with the task;
+  an older Mac does not, and the card then shows no checks.
 - **Mention a task.** As in the Mac's coordinator chat, type `@` at the
   start of the field, or after a space, an opening bracket or a quote, or
   choose **Mention a Task** in the paperclip menu, and a list of your tasks

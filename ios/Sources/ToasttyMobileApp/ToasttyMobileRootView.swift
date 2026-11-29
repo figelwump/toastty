@@ -995,6 +995,7 @@ struct ToasttyMobileRootView: View {
                 attachedImages: fixtureCoordinatorAttachedImages,
                 wakeTurns: Self.fixtureCoordinatorWakeTurns,
                 offers: Self.fixtureCoordinatorOffers,
+                cards: Self.fixtureCoordinatorCards,
                 responses: fixtureIncoming?.responses ?? 0
             )
         }
@@ -1091,7 +1092,8 @@ struct ToasttyMobileRootView: View {
             quietTurns: fixtureCoordinatorQuietTurns,
             attachedImages: fixtureCoordinatorAttachedImages,
             wakeTurns: Self.fixtureCoordinatorWakeTurns,
-            offers: Self.fixtureCoordinatorOffers
+            offers: Self.fixtureCoordinatorOffers,
+            cards: Self.fixtureCoordinatorCards
         ).rows
         return CoordinatorChatReadPoint.marker(in: rows, after: sessionController.homeController.snapshot.coordinatorChatRead)
     }
@@ -1106,6 +1108,11 @@ struct ToasttyMobileRootView: View {
     /// coordinator chat with a message that offers tasks and a rule.
     static let fixtureCoordinatorOffers =
         ProcessInfo.processInfo.environment["TOASTTY_MOBILE_FIXTURE_COORDINATOR_OFFERS"] == "1"
+
+    /// `TOASTTY_MOBILE_FIXTURE_COORDINATOR_CARDS=1` ends the fixture
+    /// coordinator chat with a message of review cards.
+    static let fixtureCoordinatorCards =
+        ProcessInfo.processInfo.environment["TOASTTY_MOBILE_FIXTURE_COORDINATOR_CARDS"] == "1"
 
     /// The fixture coordinator chat's answers to its offers: those in its
     /// events, then those of the messages that wait, as the live chat

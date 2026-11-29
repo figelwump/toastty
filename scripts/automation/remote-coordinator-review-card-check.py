@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""Check the coordinator's review card through the real UI, with the real
+Claude CLI as the coordinator and its shipped instructions.
+
+Run through scripts/remote/validate.sh --require-remote --validation-command
+'python3 scripts/automation/remote-coordinator-review-card-check.py --gui-session'.
+Add --direct-session to run the coordinator's Claude Code as a direct
+session (TOASTTY_COORDINATOR_CLAUDE_DIRECT_SESSION=1) instead of in its
+terminal. The run uses subscription usage and takes about 10 minutes. It
+needs the remote Mac's screen unlocked.
+
+The check reuses the setup of remote-coordinator-skill-check.py: its own
+instance of the wrapper's build, with a throwaway runtime home and user
+home; the coordinator is the real, authenticated Claude CLI; the task's
+agent is a fake that records what it reads; GitHub is a fake `gh` that
+serves the task's pull request. It does not touch the installed app.
+
+A task gets an open pull request with good proof and goes to review. The
+check proves from Claude's transcript, the task record and the chat's own
+Accessibility tree that:
+- the coordinator brings the task with a valid `toastty-cards` block that
+  names the task and the kind `review`;
+- the chat draws the block as a card with Merge PR, Open PR and Reply, and
+  does not show the block's data;
+- Reply makes the next message a reply to that message;
+- Open PR opens the pull request in a browser in the coordinator's right
+  panel;
+- the card's task chip opens the task's space, with the chat in the dock;
+- Merge PR in the dock runs the task's merge, as its Merge button does: the
+  task's agent gets the merge request, and the card shows the merge under way
+  without a second Merge;
+- after the pull request merges, the card closes to one line;
+- after a relaunch, the chat draws the same closed card from the saved
+  conversation.
+
+Evidence goes to the artifacts directory under
+remote-coordinator-review-card-check: result.json, the app log, Claude's
+transcripts, the task agent's events and, when the build can capture its
+windows, PNG frames under frames/.
+"""
+
+import argparse
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+import traceback
+
+HERE = Path(__file__).resolve().parent
+NAME = 'remote-coordinator-review-card-check'
+DIRECT_SESSION = 'TOASTTY_COORDINATOR_CLAUDE_DIRECT_SESSION'
+CARDS = re.compile(r'```toastty-cards[ \t]*\n(.*?)\n[ \t]*```', re.S)
+CARD_ID = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
+UUID_FORM = re.compile(r'^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$')
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, HERE / file)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+quick = load('quick_entry_check', 'remote-coordinator-quick-entry-check.py')
+skill = quick.skill
+steer = skill.steer
+require, wait_for = skill.require, skill.wait_for
+
+
+def say(*parts):
+    print(f'[{NAME}]', *parts, flush=True)
+
+
+def cards_in(text):
+    """The cards of each `toastty-cards` block in `text`, as the chat reads
+    them: `{"cards": [...]}` or the array alone. A block that is not valid
+    JSON gives none."""
+    found = []
+    for match in CARDS.finditer(text):
+        try:
+            value = json.loads(match.group(1))
+        except json.JSONDecodeError:
+            continue
+        cards = value.get('cards') if isinstance(value, dict) else value
+        if isinstance(cards, list):
+            found.extend(card for card in cards if isinstance(card, dict))
+    return found
+
+
+class Run(skill.Run):
+    """The skill check's app instance, with the Accessibility driver and,
+    for --direct-session, a coordinator that is a direct session."""
+
+    def __init__(self, options, artifacts, bundle, claude):
+        super().__init__('review-card', 1, options, artifacts, bundle, claude)
+        self.artifacts = artifacts
+        self.frames = artifacts / 'frames'
+        shutil.rmtree(self.frames, ignore_errors=True)
+        self.frames.mkdir(parents=True)
+        self.frame_count = 0
+        self.captures = []
+        self.steps = []
+        self.ui = None
+
+    def start_instance(self):
+        self.environment['TOASTTY_EVIDENCE_DIR'] = str(self.frames)
+        if self.options.direct_session:
+            self.environment[DIRECT_SESSION] = '1'
+        else:
+            self.environment.pop(DIRECT_SESSION, None)
+        super().start_instance()
+        self.pid = self.instance.process.pid
+        self.ui = quick.UI(self.artifacts, self.pid)
+
+    def step(self, name, **facts):
+        self.steps.append(dict(step=name, at=time.time(), **facts))
+        say('step', name, json.dumps(facts, default=str)[:1500])
+
+    def capture(self, name):
+        """A frame of the app's windows, when this build can make one."""
+        self.frame_count += 1
+        label = f'{self.frame_count:02d}-{name}'
+        try:
+            response = self.instance.request('automation.capture_screenshot', dict(step=label))
+        except Exception as error:  # noqa: BLE001 - a frame is evidence, not a check
+            response = dict(ok=False, error=repr(error))
+        self.captures.append(dict(step=label, ok=response.get('ok'), path=(response.get('result') or {}).get('path'),
+                                  error=None if response.get('ok') else response.get('error')))
+
+    def selected_workspace(self):
+        return next((w['workspaceID'] for w in self.instance.query('workspace.list')['workspaces'] if w['isSelected']), None)
+
+    def direct_session_started(self):
+        """Whether the app's log says that the coordinator's Claude Code
+        runs as a direct session."""
+        log = self.runtime_home / 'logs/toastty.log'
+        return log.is_file() and 'A direct session takes messages' in log.read_text(errors='replace')
+
+    def texts(self, identifier):
+        code, output = self.ui.ax('texts', identifier, check=False)
+        return output if code == 0 else ''
+
+    def click(self, identifier):
+        self.ui.activate()
+        self.ui.ax('click', identifier)
+        time.sleep(0.6)
+
+
+def run_check(run):
+    run.boot()
+    task = run.create_task('Fix the unread dot', status='working')
+    head = f'{0xabc:040x}'
+    run.set_pr(task, 22, head=head, body=skill.GOOD_PROOF.format(head=head),
+               files=['Sources/App/SidebarView.swift', 'Tests/App/SidebarViewTests.swift'])
+    skill.publish_report(run, task, head)
+    run.seed_policy()
+    run.open_coordinator()
+    direct = run.direct_session_started()
+    run.check('the coordinator runs as a direct session' if run.options.direct_session
+              else 'the coordinator runs in its terminal', direct == run.options.direct_session, direct)
+    require(direct == run.options.direct_session, 'The coordinator does not run the way the check asked for')
+    run.step('the coordinator runs', directSession=direct, status=run.coordinator())
+
+    # 1. The task goes to review, and the coordinator brings it as a card.
+    run.reply(task, 'The pull request is open and the verification report is in the Scratchpad.')
+    skill.to_review(run, task)
+    turns = run.new_turns(wake=True)
+    said = run.said(turns)
+    cards = cards_in(said)
+    mine = [card for card in cards if str(card.get('task', '')).upper() == task.id.upper()]
+    run.check('the coordinator writes one toastty-cards block with a card for the task', len(mine) == 1, said)
+    require(len(mine) == 1, f'No review card for the task in the coordinator\'s answer: {said[-2000:]}')
+    card = mine[0]
+    card_id = card.get('id', '')
+    run.check('the card is valid: an ID of one word, the task ID, the kind review and its own text',
+              CARD_ID.match(card_id) and UUID_FORM.match(str(card.get('task', ''))) and card.get('kind') == 'review'
+              and isinstance(card.get('text'), str) and card['text'].strip(), card)
+    run.check('the card\'s text names no pull request number: Toastty reads it from the task',
+              '#22' not in card.get('text', '') and 'PR 22' not in card.get('text', ''), card.get('text'), required=False)
+    run.check('nothing is sent to the task', run.messages(task) == [], run.messages(task))
+    run.step('the coordinator brought the task as a review card', card=card, said=said[-1500:])
+
+    # 2. The chat draws the card.
+    ui = run.ui
+    _, trust = ui.ax('status')
+    require('trusted=true' in trust and 'locked=false' in trust,
+            f'BLOCKED: the card needs Accessibility and an unlocked screen: {trust}')
+    run.cli('coordinator', 'open')
+    ui.activate()
+    ui.dismiss_notice()
+    prefix = f'toastty-card-{card_id}'
+    wait_for('the card\'s Merge', lambda: ui.exists(f'{prefix}-merge'), timeout=60)
+    for part in ('open-pr', 'reply', 'task'):
+        run.check(f'the card has its {part}', ui.exists(f'{prefix}-{part}'), part)
+    chat = ui.chat()
+    run.check('the chat shows the card, not the block\'s data', '"kind"' not in chat and '```toastty-cards' not in chat,
+              chat[-1500:])
+    run.check('the card shows the coordinator\'s first words',
+              card['text'].split('\n')[0][:40] in run.texts(prefix), run.texts(prefix)[:600])
+    run.check('the card names the pull request from the task', 'PR #22' in run.texts(prefix), run.texts(prefix)[:600])
+    run.capture('review-card-full-view')
+    run.step('the full view draws the review card', card=run.texts(prefix)[:800])
+
+    # 3. Reply makes the next message a reply to that message.
+    run.click(f'{prefix}-reply')
+    wait_for('the reply bar', lambda: ui.exists('coordinator.chat.reply'), timeout=15)
+    excerpt = run.texts('coordinator.chat.reply')
+    run.check('Reply quotes the card\'s message', excerpt.strip() != '', excerpt)
+    run.capture('reply')
+    run.click('coordinator.chat.reply.remove')
+    wait_for('the reply bar to go', lambda: not ui.exists('coordinator.chat.reply'), timeout=15)
+    run.step('Reply made the next message a reply to the card\'s message', excerpt=excerpt)
+
+    # 4. Open PR opens the pull request in the right panel.
+    coordinator_workspace = run.selected_workspace()
+
+    def pull_request_browser():
+        snapshot = run.instance.query('workspace.snapshot', workspaceID=coordinator_workspace)
+        for panel in (snapshot.get('rightPanel') or {}).get('panelIDs') or []:
+            try:
+                state = run.instance.query('panel.browser.state', panelID=panel)
+            except AssertionError:
+                continue
+            if '/pull/22' in json.dumps(state):
+                return state
+        return None
+
+    run.click(f'{prefix}-open-pr')
+    browser = wait_for('a browser with the pull request', pull_request_browser, timeout=20)
+    run.check('Open PR opens the pull request in the coordinator\'s right panel', browser is not None, browser)
+    run.capture('open-pr')
+    run.step('Open PR opened the pull request', browser={k: browser.get(k) for k in ('observedURL', 'title')})
+
+    # 5. The task chip opens the task's space, with the chat in the dock.
+    run.click(f'{prefix}-task')
+    wait_for('the task\'s space', lambda: run.selected_workspace() == task.space, timeout=20)
+    wait_for('the chat in the dock', lambda: ui.exists('coordinator.dock'), timeout=20)
+    wait_for('the card in the dock', lambda: ui.exists(f'{prefix}-merge'), timeout=30)
+    run.capture('review-card-dock')
+    run.step('the chip opened the task\'s space; the dock draws the card')
+
+    # 6. Merge PR in the dock runs the task's merge.
+    run.click(f'{prefix}-merge')
+
+    def merge_message():
+        return [m['text'] for m in run.messages(task) if 'toastty-task-merge' in m['text']]
+
+    sent = wait_for('the task\'s agent to get the merge request', merge_message, timeout=60)
+    record = run.get(task)
+    run.check('Merge PR asks the task\'s agent to merge, as the Merge button does', len(sent) == 1, sent)
+    run.check('the task records the merge request', record.get('mergeRequestedAt') is not None,
+              {key: record.get(key) for key in ('mergeRequestedAt', 'merge', 'mergedAt')})
+    wait_for('the card to show the merge under way', lambda: 'Merging PR #22' in run.texts(prefix), timeout=30)
+    run.check('the merge under way offers no second Merge', not ui.exists(f'{prefix}-merge'), run.texts(prefix)[:600])
+    run.capture('merging')
+    run.step('Merge PR ran the task\'s merge', message=sent, card=run.texts(prefix)[:600])
+
+    # 7. The pull request merges: the card closes to one line.
+    run.update_pr(task, state='MERGED', mergedAt=skill.now_iso())
+    wait_for('the closed card', lambda: ui.exists(f'{prefix}-closed'), timeout=90)
+    closed = run.texts(f'{prefix}-closed') or run.texts(prefix)
+    run.check('the closed card says the pull request merged', 'PR #22 merged' in closed, closed)
+    run.check('the closed card has no buttons',
+              not any(ui.exists(f'{prefix}-{part}') for part in ('merge', 'open-pr', 'reply')), run.texts(prefix))
+    run.capture('closed')
+    run.step('the merged pull request closed the card', closed=closed, stage=run.stage(task))
+
+    # 8. A relaunch draws the same closed card from the saved conversation.
+    skill.coordinator_check.wait_for_layout(run.runtime_home, '"isCoordinator"')
+    time.sleep(3)
+    run.instance.kill()
+    run.start_instance()
+    wait_for('the coordinator after the relaunch', lambda: run.coordinator().get('sessionID'), timeout=120)
+    run.cli('coordinator', 'open')
+    run.ui.activate()
+    run.ui.dismiss_notice()
+    wait_for('the closed card after the relaunch', lambda: run.ui.exists(f'{prefix}-closed'), timeout=120)
+    run.check('after a relaunch the chat draws the closed card again', 'PR #22 merged' in run.texts(f'{prefix}-closed'),
+              run.texts(prefix))
+    run.capture('relaunch')
+    run.step('the relaunch drew the same closed card')
+
+
+def finish(run, failure):
+    evidence = dict(status='failed', failure=failure, directSession=run.options.direct_session, steps=run.steps,
+                    captures=run.captures, notes=run.notes)
+    try:
+        evidence['turns'] = run.turns()
+        evidence['coordinator'] = run.coordinator()
+    except Exception as error:  # noqa: BLE001 - keep what there is
+        evidence['collectError'] = repr(error)
+    evidence['checks'] = run.checks
+    required = [c for c in run.checks if c['required']]
+    passed = failure is None and bool(required) and all(c['passed'] for c in required)
+    evidence['status'] = 'passed' if passed else 'failed'
+    try:
+        if run.instance:
+            run.instance.kill()
+    except Exception:  # noqa: BLE001
+        pass
+    for name in ('policy.md', 'ledger.md', 'AGENTS.md'):
+        if (run.folder / name).is_file():
+            shutil.copyfile(run.folder / name, run.artifacts / name)
+    for source, name in ((run.bin / 'agent/events.jsonl', 'task-agent-events.jsonl'),
+                         (run.runtime_home / 'logs/toastty.log', 'instance.log')):
+        if source.is_file():
+            shutil.copyfile(source, run.artifacts / name)
+    project = steer.claude_project_directory(run.folder)
+    if project.is_dir():
+        for path in project.glob('*.jsonl'):
+            shutil.copyfile(path, run.artifacts / f'coordinator-transcript-{path.name}')
+        # Only the project for this run's unique temporary folder.
+        shutil.rmtree(project, ignore_errors=True)
+    (run.artifacts / 'result.json').write_text(json.dumps(evidence, indent=2, default=str))
+    shutil.rmtree(run.root, ignore_errors=True)
+    return passed
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--direct-session', action='store_true', help='run the coordinator as a direct session')
+    parser.add_argument('--model', default='claude-opus-5-5', help='the [coordinator] model; empty for the profile default')
+    parser.add_argument('--effort', default='high', help='the [coordinator] effort; empty for the profile default')
+    parser.add_argument('--permission-mode', dest='permission_mode', default='default',
+                        help="the coordinator's Claude permission mode, as the skill check passes it")
+    parser.add_argument('--gui-session', action='store_true',
+                        help='rerun through Terminal in the GUI session, where the Claude login is readable')
+    options = parser.parse_args()
+    name = NAME + ('-direct' if options.direct_session else '')
+    if options.gui_session:
+        quick.run_in_gui_session([argument for argument in sys.argv[1:] if argument != '--gui-session'],
+                                 name=name, script=__file__)
+
+    bundle = Path(os.environ['TOASTTY_APP_BUNDLE'])
+    artifacts = Path(os.environ['TOASTTY_ARTIFACTS_DIR']) / name
+    artifacts.mkdir(parents=True, exist_ok=True)
+    host = {key: value for key, value in os.environ.items()
+            if not key.startswith('TOASTTY_') and key not in ('CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT')}
+    claude = shutil.which('claude') or str(Path.home() / '.local/bin/claude')
+    require(Path(claude).is_file(), 'Claude CLI is not installed; install and authenticate it on the remote host')
+    version = subprocess.check_output([claude, '--version'], text=True, timeout=30, env=host).strip()
+    auth = subprocess.run([claude, '--safe-mode', '--setting-sources', '', 'auth', 'status', '--json'],
+                          capture_output=True, text=True, timeout=30, env=host)
+    require(auth.returncode == 0 and json.loads(auth.stdout).get('loggedIn'),
+            'Claude CLI needs an interactive login on the remote host; add --gui-session over SSH')
+    say('plan', json.dumps(dict(claude=version, model=options.model, effort=options.effort,
+                                directSession=options.direct_session)))
+
+    run = Run(options, artifacts, bundle, claude)
+    failure = None
+    try:
+        steer.set_directory_trust(run.folder, True)
+        run_check(run)
+    except Exception as error:  # noqa: BLE001 - always keep the evidence
+        failure = f'{error!r}\n{traceback.format_exc()[-3000:]}'
+        say('STOPPED', failure)
+        try:
+            run.capture('failure')
+            run.notes.append(dict(chatAtFailure=run.ui.chat()[-3000:] if run.ui else ''))
+        except Exception:  # noqa: BLE001 - the first error matters
+            pass
+    passed = finish(run, failure)
+    steer.set_directory_trust(run.folder, False)
+    for check in run.checks:
+        say('check', 'PASS' if check['passed'] else ('FAIL' if check['required'] else 'note'), check['check'])
+    say('passed' if passed else 'FAILED')
+    raise SystemExit(0 if passed else 1)
+
+
+if __name__ == '__main__':
+    main()

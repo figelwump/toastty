@@ -1,0 +1,87 @@
+import CoreState
+import Foundation
+import RemoteProtocol
+import Testing
+@testable import ToasttyApp
+
+/// The Mac's side of the coordinator's cards: whether a card's Merge may
+/// run when the user clicks it, and the checks that a card's task carries.
+///
+/// Failure modes covered: a Merge that runs for a task that is gone or is
+/// a watched task space; for another pull request than the card showed;
+/// for a task whose Merge control no longer offers the merge with one
+/// click (a blocker, a merge under way, a merged pull request) or whose
+/// task space closed; checks of a closed or merged pull request shown.
+@MainActor
+struct CoordinatorMessageCardHostTests {
+    private static let taskID = UUID(uuidString: "DB714709-3A70-4557-9319-0A10D54A7FC6")!
+    private static let workspaceID = UUID(uuidString: "EEA35145-558A-4C0B-9DE1-B60ED4C81D60")!
+    private static let merge = RemoteTaskActionItem(action: .merge, title: "Merge PR #506")
+
+    private static func task(
+        hasRecord: Bool = true,
+        pullRequest: Int? = 506,
+        taskSpaceWorkspaceID: UUID? = workspaceID,
+        mergeControl: RemoteTaskMergeControl? = RemoteTaskMergeControl(kind: .merge, title: "Merge PR #506", action: merge)
+    ) -> RemoteTaskSummary {
+        RemoteTaskSummary(
+            id: taskID, hasRecord: hasRecord, title: "Fix the dot", group: .needsYou, mark: .review,
+            statusLine: "Merging PR #506…", stageTitle: "Needs you", stageReason: "review",
+            taskSpaceWorkspaceID: taskSpaceWorkspaceID,
+            pullRequest: pullRequest.map {
+                RemoteTaskPullRequest(number: $0, url: URL(string: "https://github.com/example/toastty/pull/\($0)")!, state: .open)
+            },
+            activityAt: Date(timeIntervalSince1970: 0),
+            mergeControl: mergeControl
+        )
+    }
+
+    @Test func theMergeRunsWhileTheRecordOffersItForTheSamePullRequest() {
+        #expect(CoordinatorMessageCardHost.mergeCheck(shown: Self.task(), current: Self.task()) == .merge(workspaceID: Self.workspaceID))
+    }
+
+    @Test func theMergeRefusesWhatTheRecordNoLongerOffers() {
+        let shown = Self.task()
+        let refusals: [(RemoteTaskSummary?, String)] = [
+            (nil, "Toastty no longer has this task."),
+            (Self.task(hasRecord: false), "Toastty no longer has this task."),
+            (Self.task(pullRequest: 507), "The task's pull request is now PR #507."),
+            (Self.task(pullRequest: nil), "The task no longer has a pull request."),
+            (Self.task(mergeControl: RemoteTaskMergeControl(
+                kind: .openPullRequest, title: "Open PR #506", detail: "Checks failing", menu: [Self.merge]
+            )), "The task does not offer this merge now: Merging PR #506…"),
+            (Self.task(mergeControl: RemoteTaskMergeControl(kind: .merging, title: "Merging PR #506…")),
+             "The task does not offer this merge now: Merging PR #506…"),
+            (Self.task(mergeControl: RemoteTaskMergeControl(kind: .done, title: "Done · PR #506")),
+             "The task does not offer this merge now: Merging PR #506…"),
+            (Self.task(taskSpaceWorkspaceID: nil, mergeControl: nil), "The task does not offer this merge now: Merging PR #506…"),
+        ]
+        for (current, message) in refusals {
+            #expect(CoordinatorMessageCardHost.mergeCheck(shown: shown, current: current) == .refuse(message))
+        }
+    }
+
+    /// The card shows GitHub's checks while the pull request is open.
+    @Test func aTasksPullRequestCarriesItsChecksWhileOpen() {
+        func item(_ state: TaskPullRequestState?) -> TaskBoardItem {
+            TaskBoardItem(
+                id: .task(Self.taskID),
+                title: "Fix the dot",
+                stage: .needsYou(.review),
+                agent: .idle,
+                pullRequest: WorkspacePullRequestLink(annotationURL: "https://github.com/example/toastty/pull/506"),
+                pullRequestState: state,
+                activityAt: Date(timeIntervalSince1970: 0)
+            )
+        }
+        let open = TaskPullRequestState(state: .open, mergeability: PullRequestMergeability(mergeState: .clean, checks: .passing))
+        #expect(RemoteTaskBoardProjection.pullRequest(item(open))?.checks == .passing)
+        let failing = TaskPullRequestState(state: .open, mergeability: PullRequestMergeability(mergeState: .unstable, checks: .failing))
+        #expect(RemoteTaskBoardProjection.pullRequest(item(failing))?.checks == .failing)
+        let noChecks = TaskPullRequestState(state: .open, mergeability: PullRequestMergeability(mergeState: .clean))
+        #expect(RemoteTaskBoardProjection.pullRequest(item(noChecks))?.checks == nil)
+        let merged = TaskPullRequestState(state: .merged, mergeability: PullRequestMergeability(mergeState: .clean, checks: .passing))
+        #expect(RemoteTaskBoardProjection.pullRequest(item(merged))?.checks == nil)
+        #expect(RemoteTaskBoardProjection.pullRequest(item(nil))?.checks == nil)
+    }
+}

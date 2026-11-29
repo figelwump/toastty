@@ -350,6 +350,16 @@ enum RemoteTaskBoardProjection {
             case .closed: .closed
             }
         }
-        return RemoteTaskPullRequest(number: link.number, url: url, state: state)
+        let checks: RemoteTaskPullRequestChecks? = item.pullRequestState.flatMap { answer in
+            guard answer.state == .open else { return nil }
+            return answer.mergeability?.checks.map { checks in
+                switch checks {
+                case .passing: .passing
+                case .running: .running
+                case .failing: .failing
+                }
+            }
+        }
+        return RemoteTaskPullRequest(number: link.number, url: url, state: state, checks: checks)
     }
 }

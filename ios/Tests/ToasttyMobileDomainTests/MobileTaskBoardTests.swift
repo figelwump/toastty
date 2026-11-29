@@ -178,7 +178,10 @@ final class MobileTaskBoardTests: XCTestCase {
                 "id": id.uuidString, "hasRecord": true, "title": "Task", "group": group,
                 "statusLine": "Line", "stageTitle": "Stage", "stageReason": "Why",
                 "activityAt": "2026-11-06T12:00:00.000Z",
-                "pullRequest": ["number": 7, "url": "https://github.com/example/toastty/pull/7", "state": "queued"],
+                "pullRequest": [
+                    "number": 7, "url": "https://github.com/example/toastty/pull/7", "state": "queued",
+                    "checks": group == "needs_you" ? "passing" : "skipped",
+                ],
             ]
             task["mark"] = mark
             return task
@@ -197,6 +200,8 @@ final class MobileTaskBoardTests: XCTestCase {
         XCTAssertNil(board.task(id: known)?.mark)
         XCTAssertEqual(board.task(id: known)?.pullRequest?.number, 7)
         XCTAssertNil(board.task(id: known)?.pullRequest?.state)
+        // The checks that a review card shows.
+        XCTAssertEqual(board.task(id: known)?.pullRequest?.checks, .passing)
         XCTAssertEqual(board.doneCount, 2)
     }
 

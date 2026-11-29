@@ -1314,6 +1314,80 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         attachScreenshot(named: "coordinator-reply-edit", of: app)
     }
 
+    // MARK: - Review cards
+
+    /// The coordinator's review cards draw from the tasks on the Mac's
+    /// board, as in the Mac's chat. A card shows its task's Merge only while
+    /// the task's Merge control offers it; Merge asks first, as the task bar
+    /// does, and the card then shows the merge under way. A merged pull
+    /// request closes its card to one line, and a task that the Mac does not
+    /// have gets a plain card with no buttons. Reply quotes the message, and
+    /// Open PR opens the pull request.
+    func testReviewCardsDrawFromTheTasksAndMergeAsTheTaskBarDoes() {
+        let app = launch(coordinator: "quiet", environment: ["TOASTTY_MOBILE_FIXTURE_COORDINATOR_CARDS": "1"])
+        app.tabBars.buttons["Coordinator"].tap()
+        XCTAssertTrue(app.staticTexts["toastty-mobile-coordinator-title"].waitForExistence(timeout: 5))
+        let merge = app.buttons["toastty-card-review-36-merge"]
+        XCTAssertTrue(merge.waitForExistence(timeout: 5))
+        XCTAssertEqual(merge.label, "Merge PR #36")
+        XCTAssertFalse(textView(containing: "\"cards\"", in: app).exists, "The block shows as cards, not as its text")
+        XCTAssertTrue(scrollIntoUncoveredTranscript(merge, in: app))
+        XCTAssertTrue(app.buttons["toastty-card-review-36-open-pr"].exists)
+        XCTAssertTrue(app.buttons["toastty-card-review-36-reply"].exists)
+        attachScreenshot(named: "coordinator-review-card", of: app)
+
+        // GitHub holds the next one: no Merge, and the card says why.
+        let blocked = app.staticTexts["toastty-card-review-45-status"]
+        XCTAssertTrue(scrollIntoUncoveredTranscript(blocked, in: app))
+        XCTAssertEqual(blocked.label, "Checks failing")
+        XCTAssertFalse(app.buttons["toastty-card-review-45-merge"].exists)
+        XCTAssertTrue(app.buttons["toastty-card-review-45-open-pr"].exists)
+        // A merged pull request closes its card; an unknown task has no
+        // buttons.
+        let closed = app.staticTexts["toastty-card-review-259-closed"]
+        XCTAssertTrue(scrollIntoUncoveredTranscript(closed, in: app))
+        XCTAssertEqual(closed.label, "PR #259 merged")
+        XCTAssertFalse(app.buttons["toastty-card-review-259-merge"].exists)
+        let unknown = app.descendants(matching: .any)["toastty-card-review-gone-unknown-task"]
+        XCTAssertTrue(scrollIntoUncoveredTranscript(unknown, in: app))
+        for button in ["merge", "open-pr", "reply"] {
+            XCTAssertFalse(app.buttons["toastty-card-review-gone-\(button)"].exists, button)
+        }
+        attachScreenshot(named: "coordinator-review-cards-closed-and-plain", of: app)
+
+        // Reply quotes the card's message.
+        let reply = app.buttons["toastty-card-review-36-reply"]
+        XCTAssertTrue(scrollIntoUncoveredTranscript(reply, in: app))
+        reply.tap()
+        let excerpt = app.staticTexts["toastty-mobile-composer-reply-excerpt"]
+        XCTAssertTrue(excerpt.waitForExistence(timeout: 5))
+        XCTAssertTrue(excerpt.label.hasPrefix("compact-session-rows is ready for your review."), excerpt.label)
+        attachScreenshot(named: "coordinator-review-card-reply", of: app)
+        dropTheKeyboard(in: app)
+
+        // Merge asks first, then runs the task's merge.
+        XCTAssertTrue(scrollIntoUncoveredTranscript(merge, in: app))
+        merge.tap()
+        let confirm = app.alerts.buttons["Merge PR #36"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        attachScreenshot(named: "coordinator-review-card-merge-confirm", of: app)
+        confirm.tap()
+        let status = app.staticTexts["toastty-card-review-36-status"]
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertEqual(status.label, "Merging PR #36…")
+        XCTAssertFalse(merge.exists, "The merge under way offers no second Merge")
+        XCTAssertTrue(scrollIntoUncoveredTranscript(status, in: app))
+        attachScreenshot(named: "coordinator-review-card-merging", of: app)
+
+        // Open PR opens the pull request as a link in the chat does.
+        let openPR = app.buttons["toastty-card-review-36-open-pr"]
+        XCTAssertTrue(scrollIntoUncoveredTranscript(openPR, in: app))
+        openPR.tap()
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 15), "Open PR opens the pull request")
+        app.activate()
+    }
+
     // MARK: - Offer cards
 
     /// The coordinator's offers show as cards, as in the Mac's chat. A card
