@@ -10,7 +10,9 @@ import RemoteProtocol
 protocol CoordinatorAgentLaunching: AnyObject {
     /// Launches into the given terminal without moving focus and with no
     /// first message. A Codex agent reads all of the coordinator's
-    /// instructions (`CoordinatorFolder.codexProjectDocMaxBytes`).
+    /// instructions (`CoordinatorFolder.codexProjectDocMaxBytes`). With
+    /// `resume`, the agent goes on with that conversation, as a relaunch
+    /// resumes it.
     func launchCoordinator(
         profileID: String,
         workspaceID: UUID,
@@ -18,7 +20,8 @@ protocol CoordinatorAgentLaunching: AnyObject {
         cwd: String,
         environment: [String: String],
         model: String?,
-        reasoningEffort: String?
+        reasoningEffort: String?,
+        resume: ManagedAgentResumeRecord?
     ) async throws -> AgentLaunchResult
 
     /// What the profile would run, resolved as a launch resolves it,
@@ -94,7 +97,8 @@ extension AgentLaunchService: CoordinatorAgentLaunching {
         cwd: String,
         environment: [String: String],
         model: String?,
-        reasoningEffort: String?
+        reasoningEffort: String?,
+        resume: ManagedAgentResumeRecord?
     ) async throws -> AgentLaunchResult {
         try await launchAsync(
             profileID: profileID,
@@ -105,7 +109,8 @@ extension AgentLaunchService: CoordinatorAgentLaunching {
             model: model,
             reasoningEffort: reasoningEffort,
             focusPolicy: .preserveFirstResponder,
-            codexProjectDocMaxBytes: CoordinatorFolder.codexProjectDocMaxBytes
+            codexProjectDocMaxBytes: CoordinatorFolder.codexProjectDocMaxBytes,
+            resume: resume
         )
     }
 }
@@ -217,7 +222,19 @@ final class CoordinatorController: ObservableObject {
     /// session exists, so that the status never shows such a start as an
     /// agent's in the terminal.
     @Published private var startsDirectSession = false
+    /// The start under way goes on with the conversation of an agent that
+    /// ended by itself: the chat keeps that conversation's rows meanwhile.
+    @Published private var startsResume = false
     @Published private var failedStart: FailedStart?
+    /// The agent session that runs in the coordinator's terminal, when it
+    /// is no direct session, with its conversation as the terminal saved it
+    /// to resume: read while the agent runs, because the terminal drops it
+    /// when the agent ends.
+    private var terminalAgent: (sessionID: String, conversation: ManagedAgentResumeRecord?)?
+    /// The conversation of the terminal agent that ended by itself, which
+    /// `open` goes on with. Until the next start, or until the coordinator
+    /// moves to another workspace or terminal.
+    private var endedTerminalConversation: (location: CoordinatorLocation, record: ManagedAgentResumeRecord)?
     /// For one session of the coordinator, checked as it starts or
     /// resumes: the argv of its Codex profile when that argv could not take
     /// the raised `project_doc_max_bytes`.
@@ -299,11 +316,13 @@ final class CoordinatorController: ObservableObject {
     private struct FailedStart {
         var workspaceID: UUID
         var reason: String
-        /// The direct session's process ended by itself after its start.
-        var directSessionEnded = false
-        /// Open can go on with that direct session's conversation: Toastty
-        /// has its transcript.
-        var canResumeDirectSession = false
+        /// The agent ended by itself after its start: the direct session's
+        /// process, or the agent in the coordinator's terminal. Its name,
+        /// such as "Claude Code".
+        var endedAgentName: String?
+        /// Open can go on with that agent's conversation: Toastty has its
+        /// transcript.
+        var canResume = false
     }
 
     /// A terminal chosen for a start. `replacedPanelID` is the coordinator's
@@ -646,6 +665,7 @@ final class CoordinatorController: ObservableObject {
             .sink { [weak self] registry in
                 MainActor.assumeIsolated {
                     self?.noteTurnEnd(in: registry)
+                    self?.noteTerminalAgentEnd(in: registry)
                     self?.checkInstructionsLimit(in: registry)
                     self?.endDirectSessionWithoutManagedSession(in: registry)
                 }
@@ -659,6 +679,13 @@ final class CoordinatorController: ObservableObject {
                let previousWorkspaceID = previousState.selectedWorkspaceID(in: coordinator.windowID),
                previousWorkspaceID != coordinator.workspaceID {
                 self?.workspaceBeforeFullView = previousWorkspaceID
+            }
+            // The terminal saves the running agent's conversation after the
+            // agent reported it, which is no change of the session store.
+            if let self, self.terminalAgent?.conversation == nil,
+               let coordinator = nextState.coordinator, let panelID = coordinator.panelID,
+               let running = self.sessionRuntimeStore.sessionRegistry.activeSession(for: panelID) {
+                self.noteTerminalAgent(running, panelID: panelID, workspaceID: coordinator.workspaceID)
             }
             if previousState.coordinator != nextState.coordinator {
                 self?.syncConversationSubscription()
@@ -858,19 +885,26 @@ final class CoordinatorController: ObservableObject {
         return failedStart.reason
     }
 
-    /// The direct session's process ended by itself, and no agent runs or
-    /// starts since. The chat keeps that conversation's rows until the
-    /// next start.
-    var directSessionEndedByItself: Bool {
+    /// The name of the coordinator's agent, such as "Claude Code", when it
+    /// ended by itself and no agent runs or starts since: a direct
+    /// session's process, or the agent in the coordinator's terminal.
+    var endedAgentName: String? {
         guard let failedStart, failedStart.workspaceID == location?.workspaceID,
-              failedStart.directSessionEnded else { return false }
-        return session == nil && isStarting == false
+              let name = failedStart.endedAgentName else { return nil }
+        return session == nil && isStarting == false ? name : nil
     }
 
-    /// The direct session's process ended by itself, and Resume can go on
-    /// with its conversation (`UserCommand.resume`).
-    var canResumeEndedDirectSession: Bool {
-        directSessionEndedByItself && failedStart?.canResumeDirectSession == true
+    /// The coordinator's agent ended by itself, and Resume can go on with
+    /// its conversation (`UserCommand.resume`).
+    var canResumeEndedAgent: Bool {
+        endedAgentName != nil && failedStart?.canResume == true
+    }
+
+    /// The chat keeps the rows of the conversation that has left Toastty's
+    /// list: its agent ended by itself, or Resume goes on with it now. Until
+    /// the next start, or until the resumed agent's conversation is back.
+    var keepsEndedConversation: Bool {
+        endedAgentName != nil || (isStarting && startsResume)
     }
 
     /// The agent session in the coordinator's terminal, while one runs.
@@ -938,6 +972,8 @@ final class CoordinatorController: ObservableObject {
     /// that a relaunch resumes is not new.
     var hasNewConversation: Bool {
         guard let location else { return false }
+        // A start that resumes an ended agent's conversation goes on with it.
+        if isStarting, startsResume { return false }
         guard let session else {
             return isStarting || hasSavedConversation(location) == false
         }
@@ -1471,11 +1507,15 @@ final class CoordinatorController: ObservableObject {
             if startingWorkspaceID == workspaceID {
                 startingWorkspaceID = nil
                 startsDirectSession = false
+                startsResume = false
             }
             drain()
         }
         do {
-            return try await launchAgent(location, replacingBusyTerminal: replacingBusyTerminal, agent: agent)
+            let sessionID = try await launchAgent(location, replacingBusyTerminal: replacingBusyTerminal, agent: agent)
+            // The new agent's conversation is the one to go on with now.
+            endedTerminalConversation = nil
+            return sessionID
         } catch {
             let reason = Self.startFailureReason(for: error)
             if self.location?.workspaceID == workspaceID {
@@ -1511,6 +1551,10 @@ final class CoordinatorController: ObservableObject {
                 replacingBusyTerminal: replacingBusyTerminal
             )
         }
+        // `open` goes on with the conversation of a terminal agent that
+        // ended by itself. `restart` starts a new conversation.
+        let resume = replacingBusyTerminal ? nil : endedTerminalConversationToResume(location)
+        startsResume = resume != nil
         let terminal = try terminalForStart(location, directory: directory, replacingBusyTerminal: replacingBusyTerminal)
         let result: AgentLaunchResult
         do {
@@ -1524,7 +1568,8 @@ final class CoordinatorController: ObservableObject {
                     // yet, whose shell lacks it.
                     environment: CoordinatorFolder.gitEnvironment(for: folder.directoryURL),
                     model: config.model,
-                    reasoningEffort: config.effort
+                    reasoningEffort: config.effort,
+                    resume: resume
                 )
             }
         } catch {
@@ -1536,15 +1581,103 @@ final class CoordinatorController: ObservableObject {
         // before it is over, and its saved conversation is not this one.
         if let directSession { endDirectSession(directSession) }
         clearDirectSessionRecord()
-        noteStartedSession(result.sessionID)
+        if resume == nil {
+            noteStartedSession(result.sessionID)
+        }
         checkInstructionsLimit(in: sessionRuntimeStore.sessionRegistry)
         ToasttyLog.info("Started the coordinator's agent", category: .tasks, metadata: [
             "session_id": result.sessionID,
             "panel_id": terminal.panelID.uuidString,
             "agent": config.agent,
+            "resumed": resume == nil ? "false" : "true",
             "requested_action": replacingBusyTerminal ? "restart" : "open",
         ])
         return result.sessionID
+    }
+
+    // MARK: - The end of the agent in the coordinator's terminal
+
+    /// Reads the session store's change before it is stored. While the
+    /// agent of the coordinator's terminal runs, it keeps that agent's
+    /// conversation. When the agent ends by itself, the chat keeps the
+    /// conversation's rows with a notice, as for a direct session, and
+    /// `open` goes on with the conversation.
+    ///
+    /// A direct session reports its own end (`directSessionEnded`). A
+    /// start ends an agent on purpose, and a closed terminal takes the
+    /// coordinator's agent with it: neither is an end by itself.
+    private func noteTerminalAgentEnd(in registry: SessionRegistry) {
+        guard let location, let panelID = location.panelID else {
+            terminalAgent = nil
+            return
+        }
+        if let running = registry.activeSession(for: panelID) {
+            noteTerminalAgent(running, panelID: panelID, workspaceID: location.workspaceID)
+            return
+        }
+        // The store still has the session that ends with this change.
+        guard let ended = sessionRuntimeStore.sessionRegistry.activeSession(for: panelID),
+              let agent = terminalAgent, agent.sessionID == ended.sessionID else { return }
+        terminalAgent = nil
+        guard isStarting == false,
+              store.state.workspacesByID[location.workspaceID]?.panelState(for: panelID) != nil else { return }
+        let conversation = agent.conversation
+        let canResume = conversation.map {
+            ManagedAgentResumeResolver.resumeArguments(for: $0) != nil
+                && FileManager.default.fileExists(atPath: $0.sessionFilePath)
+        } ?? false
+        endedTerminalConversation = canResume ? conversation.map { (location, $0) } : nil
+        failedStart = FailedStart(
+            workspaceID: location.workspaceID,
+            reason: "\(ended.agent.displayName) ended.",
+            endedAgentName: ended.agent.displayName,
+            canResume: canResume
+        )
+        ToasttyLog.warning("The coordinator's terminal agent ended", category: .tasks, metadata: [
+            "session_id": ended.sessionID,
+            "agent": ended.agent.rawValue,
+            "can_resume": canResume ? "true" : "false",
+        ])
+    }
+
+    /// The running agent, when it is no direct session, and the terminal's
+    /// saved conversation while it is that agent's: the native session that
+    /// the agent reported.
+    private func noteTerminalAgent(_ running: SessionRecord, panelID: UUID, workspaceID: UUID) {
+        guard sessionRuntimeStore.isDirectSession(sessionID: running.sessionID) == false,
+              directSession?.sessionID != running.sessionID else {
+            terminalAgent = nil
+            return
+        }
+        var conversation = terminalAgent?.sessionID == running.sessionID ? terminalAgent?.conversation : nil
+        if let record = Self.resumeRecord(in: store.state, workspaceID: workspaceID, panelID: panelID),
+           sessionRuntimeStore.nativeSessionBindingConfirmation(for: running.sessionID)?.nativeSessionID == record.nativeSessionID {
+            conversation = record
+        }
+        terminalAgent = (running.sessionID, conversation)
+    }
+
+    private static func resumeRecord(in state: AppState, workspaceID: UUID, panelID: UUID) -> ManagedAgentResumeRecord? {
+        guard case .terminal(let terminal)? = state.workspacesByID[workspaceID]?.panelState(for: panelID) else { return nil }
+        return terminal.resumeRecord
+    }
+
+    /// The ended terminal agent's conversation that `open` goes on with,
+    /// while the coordinator is where it was and the transcript is there.
+    private func endedTerminalConversationToResume(_ location: CoordinatorLocation) -> ManagedAgentResumeRecord? {
+        guard var record = endedTerminalConversation?.record,
+              endedTerminalConversation?.location.workspaceID == location.workspaceID,
+              endedTerminalConversation?.location.panelID == location.panelID else { return nil }
+        guard FileManager.default.fileExists(atPath: record.sessionFilePath) else {
+            ToasttyLog.warning("The coordinator's ended conversation has no transcript; starting a new one", category: .tasks, metadata: [
+                "transcript_path": record.sessionFilePath,
+            ])
+            return nil
+        }
+        record.scopedWorkspaceIDs = record.scopedWorkspaceIDs.map {
+            $0.intersection(Set(store.state.workspacesByID.keys))
+        }
+        return record
     }
 
     // MARK: - Direct session
@@ -1858,18 +1991,20 @@ final class CoordinatorController: ObservableObject {
         ToasttyLog.warning("The coordinator's direct session ended", category: .tasks, metadata: [
             "session_id": sessionID,
             "reason": reason,
-            "can_resume": failedStart?.canResumeDirectSession == true ? "true" : "false",
+            "can_resume": failedStart?.canResume == true ? "true" : "false",
         ])
         drain()
     }
 
     private func noteDirectSessionEnded(reason: String) {
+        // The session's end is the direct session's, not a terminal agent's.
+        terminalAgent = nil
         guard let location else { return }
         failedStart = FailedStart(
             workspaceID: location.workspaceID,
             reason: reason,
-            directSessionEnded: true,
-            canResumeDirectSession: directSessionToResume(panelID: location.panelID, workspaceID: location.workspaceID) != nil
+            endedAgentName: AgentKind.claude.displayName,
+            canResume: directSessionToResume(panelID: location.panelID, workspaceID: location.workspaceID) != nil
         )
     }
 
