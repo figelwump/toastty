@@ -1661,10 +1661,10 @@ What Codex cannot do here, or does differently:
   Toastty never sees it. Set `approvals_reviewer = "user"` to get the
   requests in the chat.
 - **Some requests get an answer without you.** Toastty has no form for a
-  request for more sandbox permissions, for an MCP server's question, for a
-  question with no choices or with a secret answer, or for a change that
-  does not fit in full (more than 16 KB). It declines these, and Codex goes
-  on without them.
+  request for more sandbox permissions (alone, or together with a command's
+  approval request), for an MCP server's question, for a question with no
+  choices or with a secret answer, or for a change that does not fit in full
+  (more than 16 KB). It declines these, and Codex goes on without them.
 - **Tool rows differ from the history.** While a turn runs, a row shows the
   command that ran. The rollout file names the model's call instead, so the
   same turn shows other rows after a relaunch. Messages are the same in

@@ -805,6 +805,13 @@ public struct CodexAppServerSession: DirectSessionDriver {
             guard isOwnThread, let itemID else {
                 return [.write(Self.resultLine(requestID, ["decision": Decision.decline.jsonValue]))]
             }
+            // The command can ask for more sandbox permissions with its
+            // approval. As for a request for permissions alone, Toastty has
+            // no form that says exactly what they allow, and an "accept"
+            // would grant them unseen.
+            if let extra = params["additionalPermissions"], extra is NSNull == false {
+                return [.write(Self.resultLine(requestID, ["decision": Decision.decline.jsonValue]))]
+            }
             let reason = Self.nonEmptyString(params["reason"])
             let network = params["networkApprovalContext"] as? [String: Any]
             let preview: String

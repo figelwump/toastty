@@ -555,6 +555,33 @@ struct CodexAppServerSessionTests {
         #expect(session.waitingRequest == nil)
     }
 
+    /// The card shows the command only. An "accept" would also grant the
+    /// extra sandbox permissions, which nobody saw.
+    @Test func aCommandThatAsksForMorePermissionsIsDeclined() throws {
+        var session = Self.readySession()
+        var projector = Self.projector()
+        Self.ingest(session.receive(line: Self.turnStarted("turn-1"), at: Self.start), into: &projector)
+        func request(id: Int, itemID: String, additionalPermissions: String) -> String {
+            #"{"method":"item/commandExecution/requestApproval","id":\#(id),"params":{"threadId":"\#(Self.threadID)","turnId":"turn-1","itemId":"\#(itemID)","command":"touch notes.txt","cwd":"/work","additionalPermissions":\#(additionalPermissions),"availableDecisions":["accept","cancel"]}}"#
+        }
+        let extra = #"{"network":{"enabled":true},"fileSystem":{"entries":[{"access":"write","path":{"type":"path","path":"/Users/me"}}]}}"#
+        let outputs = session.receive(line: request(id: 2, itemID: "exec-2", additionalPermissions: extra), at: Self.start)
+        Self.ingest(outputs, into: &projector)
+        let answer = try Self.requiredObject(Self.written(outputs).first)
+        #expect(answer["id"] as? Int == 2)
+        #expect((answer["result"] as? [String: Any])?["decision"] as? String == "decline")
+        #expect(session.waitingRequest == nil)
+        #expect(projector.pendingInteractions.isEmpty)
+
+        // A request that names no extra permissions still gets its card.
+        Self.ingest(
+            session.receive(line: request(id: 3, itemID: "exec-3", additionalPermissions: "null"), at: Self.start),
+            into: &projector
+        )
+        #expect(projector.pendingInteractions.first?.kind == .permission)
+        #expect(session.waitingRequest != nil)
+    }
+
     @Test func aQuestionIsAnsweredWithTheChosenLabels() throws {
         var session = Self.readySession()
         var projector = Self.projector()
