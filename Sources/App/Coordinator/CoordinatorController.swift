@@ -680,10 +680,12 @@ final class CoordinatorController: ObservableObject {
                previousWorkspaceID != coordinator.workspaceID {
                 self?.workspaceBeforeFullView = previousWorkspaceID
             }
-            // The terminal saves the running agent's conversation after the
-            // agent reported it, which is no change of the session store.
-            if let self, self.terminalAgent?.conversation == nil,
-               let coordinator = nextState.coordinator, let panelID = coordinator.panelID,
+            // The terminal saves the running agent's conversation, and a
+            // change of it such as a new workspace scope, after the session
+            // store's change.
+            if let self, let coordinator = nextState.coordinator, let panelID = coordinator.panelID,
+               let record = Self.resumeRecord(in: nextState, workspaceID: coordinator.workspaceID, panelID: panelID),
+               record != Self.resumeRecord(in: previousState, workspaceID: coordinator.workspaceID, panelID: panelID),
                let running = self.sessionRuntimeStore.sessionRegistry.activeSession(for: panelID) {
                 self.noteTerminalAgent(running, panelID: panelID, workspaceID: coordinator.workspaceID)
             }
@@ -1531,12 +1533,25 @@ final class CoordinatorController: ObservableObject {
     }
 
     private func launchAgent(_ location: CoordinatorLocation, replacingBusyTerminal: Bool, agent: String?) async throws -> String {
-        let config = try startConfiguration(agent: agent)
+        var config = try startConfiguration(agent: agent)
         guard let launcher else {
             throw CoordinatorError("The agent launcher is not available.")
         }
         let direct = directSessionEnabled() && config.agent == AgentKind.claude.rawValue
         startsDirectSession = direct
+        // `open` goes on with the conversation of a terminal agent that
+        // ended by itself, with that agent, also when the setting names
+        // another one now. `restart`, or an agent that the user chose,
+        // starts a new conversation.
+        var resume = direct || replacingBusyTerminal ? nil : endedTerminalConversationToResume(location)
+        if let ended = resume, config.agent != ended.agent.rawValue {
+            if agent == nil {
+                config = try startConfiguration(agent: ended.agent.rawValue)
+            } else {
+                resume = nil
+            }
+        }
+        startsResume = resume != nil
         let directory = try preparedDirectory()
         await prepareRepository()
         // Toastty made this folder and wrote every file in it, so the agent
@@ -1551,11 +1566,13 @@ final class CoordinatorController: ObservableObject {
                 replacingBusyTerminal: replacingBusyTerminal
             )
         }
-        // `open` goes on with the conversation of a terminal agent that
-        // ended by itself. `restart` starts a new conversation.
-        let resume = replacingBusyTerminal ? nil : endedTerminalConversationToResume(location)
-        startsResume = resume != nil
         let terminal = try terminalForStart(location, directory: directory, replacingBusyTerminal: replacingBusyTerminal)
+        // The terminal holds the conversation again, as after a relaunch:
+        // the launch then keeps the conversation that a paired phone knows,
+        // with its settings. A launch that fails drops it again.
+        if let resume {
+            _ = store.send(.updateTerminalPanelResumeRecord(panelID: terminal.panelID, resumeRecord: resume))
+        }
         let result: AgentLaunchResult
         do {
             result = try await TaskCoordinator.launchWhenTerminalIsReady(timeout: terminalReadinessTimeout) {
@@ -1573,6 +1590,9 @@ final class CoordinatorController: ObservableObject {
                 )
             }
         } catch {
+            if let resume, Self.resumeRecord(in: store.state, workspaceID: location.workspaceID, panelID: terminal.panelID) == resume {
+                _ = store.send(.updateTerminalPanelResumeRecord(panelID: terminal.panelID, resumeRecord: nil))
+            }
             abandonReplacement(terminal)
             throw error
         }
@@ -1641,8 +1661,9 @@ final class CoordinatorController: ObservableObject {
     }
 
     /// The running agent, when it is no direct session, and the terminal's
-    /// saved conversation while it is that agent's: the native session that
-    /// the agent reported.
+    /// saved conversation. A launch drops the record of an earlier process,
+    /// so a record of the running agent's kind is its conversation: the one
+    /// it reported (through its hooks or its log), or the one it resumes.
     private func noteTerminalAgent(_ running: SessionRecord, panelID: UUID, workspaceID: UUID) {
         guard sessionRuntimeStore.isDirectSession(sessionID: running.sessionID) == false,
               directSession?.sessionID != running.sessionID else {
@@ -1651,7 +1672,7 @@ final class CoordinatorController: ObservableObject {
         }
         var conversation = terminalAgent?.sessionID == running.sessionID ? terminalAgent?.conversation : nil
         if let record = Self.resumeRecord(in: store.state, workspaceID: workspaceID, panelID: panelID),
-           sessionRuntimeStore.nativeSessionBindingConfirmation(for: running.sessionID)?.nativeSessionID == record.nativeSessionID {
+           record.agent == running.agent {
             conversation = record
         }
         terminalAgent = (running.sessionID, conversation)

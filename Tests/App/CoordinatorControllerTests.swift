@@ -1,5 +1,6 @@
 import CoreState
 import Foundation
+import RemoteProtocol
 import Testing
 @testable import ToasttyApp
 
@@ -466,6 +467,7 @@ struct CoordinatorControllerTests {
     /// in the same terminal. Restart starts a new conversation.
     @Test func openGoesOnWithTheConversationOfAnAgentThatEndedByItself() async throws {
         let fixture = try Fixture()
+        fixture.tasks.config.coordinator = TasksConfig.Coordinator(agent: "claude")
         let first = try await fixture.openAtPrompt()
         let panelID = try #require(first.location.panelID)
         let session = try fixture.session()
@@ -476,6 +478,15 @@ struct CoordinatorControllerTests {
             cwd: fixture.directory.path, capturedAt: Date()
         )
         #expect(fixture.store.send(.updateTerminalPanelResumeRecord(panelID: panelID, resumeRecord: record)))
+        // A paired phone knows the conversation by this ID.
+        let phoneID = RemoteConversationID(rawValue: UUID())
+        #expect(fixture.store.send(.updateTerminalPanelRemoteConversationID(panelID: panelID, remoteConversationID: phoneID)))
+        // A narrower workspace scope, saved after the session store's change.
+        var narrowed = record
+        narrowed.scopedWorkspaceIDs = [first.location.workspaceID]
+        #expect(fixture.store.send(.updateTerminalPanelResumeRecord(panelID: panelID, resumeRecord: narrowed)))
+        // The setting names another agent now; Resume goes on with Claude's.
+        fixture.tasks.config.coordinator = TasksConfig.Coordinator(agent: "codex")
 
         #expect(fixture.sessions.handleCommandFinished(panelID: panelID, exitCode: 0, at: Date()))
         #expect(try fixture.status().agentState == .notRunning)
@@ -489,7 +500,15 @@ struct CoordinatorControllerTests {
         let typed = try #require(fixture.tasks.router.sentTextByPanelID[panelID])
         let resumeArguments = session.agent == .codex ? "resume \(binding.nativeSessionID)" : "--resume \(binding.nativeSessionID)"
         #expect(typed.contains(resumeArguments), "\(typed)")
+        #expect(typed.contains("/bin/claude"), "\(typed)")
         #expect(fixture.controller.endedAgentName == nil)
+        #expect(fixture.sessions.sessionRegistry.activeSession(for: panelID)?.scopedWorkspaceIDs == [first.location.workspaceID])
+        let terminal = fixture.store.state.workspacesByID[first.location.workspaceID]?.panelState(for: panelID)
+        guard case .terminal(let resumedTerminal)? = terminal else {
+            Issue.record("The coordinator's terminal is gone")
+            return
+        }
+        #expect(resumedTerminal.remoteConversationID == phoneID)
         // The resumed conversation is not a new one: no introduction.
         #expect(fixture.controller.hasNewConversation == false)
 
