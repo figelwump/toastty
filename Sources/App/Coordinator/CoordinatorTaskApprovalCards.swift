@@ -12,14 +12,12 @@ struct CoordinatorTaskApprovalCards: View {
     @State private var selectedTaskID: UUID?
 
     var body: some View {
+        let now = Date()
         let records = items.compactMap(\.record).filter { record in
-            if record.replyRequest?.approvalID != nil || record.fleetAnswerGrant != nil {
+            if record.pendingApprovalRequest != nil || record.fleetAnswerGrant != nil {
                 return coordinator.finishedReason(record) == nil
             }
-            return record.lastApprovalAnswer.map {
-                ($0.delivery == .sent || $0.delivery == .sentUnconfirmed)
-                    && Date().timeIntervalSince($0.answeredAt) < TaskApprovalAnswer.questionLifetime
-            } ?? false
+            return record.unconfirmedApprovalAnswer(at: now) != nil
         }
         if let record = records.first(where: { $0.id == selectedTaskID }) ?? records.first {
             VStack(alignment: .leading, spacing: 8) {
@@ -28,7 +26,7 @@ struct CoordinatorTaskApprovalCards: View {
                         ForEach(records) { Text($0.title).tag($0.id) }
                     }
                 }
-                Card(record: record, coordinator: coordinator, webhooks: webhooks, textScale: textScale)
+                Card(record: record, coordinator: coordinator, webhooks: webhooks, textScale: textScale, now: now)
                     .id(record.id)
             }
         }
@@ -39,6 +37,7 @@ struct CoordinatorTaskApprovalCards: View {
         let coordinator: TaskCoordinator
         let webhooks: TaskWebhookService
         let textScale: Double
+        let now: Date
         @State private var candidate: GrantCandidate?
         @State private var error: String?
 
@@ -52,9 +51,9 @@ struct CoordinatorTaskApprovalCards: View {
                 Text(record.title)
                     .font(.system(size: 12 * textScale, weight: .medium))
                     .foregroundStyle(ConversationDesignTokens.secondaryText)
-                if let request = record.replyRequest, let questionID = request.approvalID {
+                if let request = record.pendingApprovalRequest, let questionID = request.approvalID {
                     questionCard(request, questionID: questionID)
-                } else if let answer = record.lastApprovalAnswer, answer.delivery != .cancelled {
+                } else if let answer = record.unconfirmedApprovalAnswer(at: now) {
                     answerLabel(answer)
                 }
                 if let grant = record.fleetAnswerGrant {
@@ -169,5 +168,22 @@ struct CoordinatorTaskApprovalCards: View {
                 self.error = error.localizedDescription
             }
         }
+    }
+}
+
+private extension TaskRecord {
+    /// The receipt stays in the task store for the receiving agent to verify.
+    var pendingApprovalRequest: TaskReplyRequest? {
+        guard let request = replyRequest, let questionID = request.approvalID else { return nil }
+        if let answer = lastApprovalAnswer, answer.questionID == questionID, answer.delivery == .sent {
+            return nil
+        }
+        return request
+    }
+
+    func unconfirmedApprovalAnswer(at now: Date) -> TaskApprovalAnswer? {
+        guard let answer = lastApprovalAnswer, answer.delivery == .sentUnconfirmed,
+              now.timeIntervalSince(answer.answeredAt) < TaskApprovalAnswer.questionLifetime else { return nil }
+        return answer
     }
 }
