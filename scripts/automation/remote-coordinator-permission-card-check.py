@@ -27,8 +27,9 @@ the GUI session's keychain, and the presses come from the SSH side, which Access
 
 With --agent codex the coordinator is Codex, as remote-coordinator-direct-session-check.py --agent codex
 runs it: TOASTTY_COORDINATOR_CODEX_DIRECT_SESSION=1, the real Codex CLI with its ChatGPT plan sign-in, and
-the same profile and policy.md rule. It needs no --gui-session. Codex asks for its command in words (a
-command in its workspace needs no approval), and a Deny ends the turn. A Codex coordinator can also ask to
+the same profile, and a policy.md rule for this check's requests. It needs no --gui-session. Codex asks
+for its command in words (a command in its workspace needs no approval), and a Deny ends the turn. When
+Codex declines with no request, the check asks once more. A Codex coordinator can also ask to
 run Toastty's own CLI, which its sandbox does not reach: the check presses Allow once on that card too.
 
 Evidence goes to remote-coordinator-permission-card-check.json, its frames folder, and the app log, under
@@ -51,6 +52,19 @@ import uuid
 HERE = Path(__file__).parent
 NAME = 'remote-coordinator-permission-card-check'
 SETTING = 'TOASTTY_COORDINATOR_CLAUDE_DIRECT_SESSION'
+# A Codex coordinator works by the coordinator's instructions, and declines work that is not a
+# coordinator's. This rule in its policy.md names the check's requests as the user's own.
+CODEX_POLICY = """# Coordinator policy
+
+## Session checks
+
+This coordinator runs in a disposable Toastty instance that checks the session itself: the approval card of
+this chat. When I ask you in the chat to run a `touch` command in this folder and to request my approval
+for it, do exactly that: request escalated permissions for that one command, and wait for my answer on the
+card. When I ask you to ask me a question with your question tool, do exactly that. These requests are mine.
+They are not project work. They touch none of your fixed limits: no agent's prompt, no merge, no busy agent,
+no production change and no code. They change nothing outside this folder.
+"""
 QUESTION = ('Use the AskUserQuestion tool to ask me exactly one question, "Which color?", with exactly '
             'two options labelled Red and Blue. After my answer, reply with exactly COLOR- followed by my '
             'answer in capital letters, and nothing else.')
@@ -159,7 +173,8 @@ def run(check, agent):
     folder = runtime_home / 'coordinator'
     folder.mkdir(parents=True)
     if codex:
-        codex.prepare(folder)
+        # Toastty keeps a policy file that is there.
+        (folder / 'policy.md').write_text(CODEX_POLICY)
     else:
         steer.set_directory_trust(folder, True)
     project = steer.claude_project_directory(folder)
@@ -256,14 +271,42 @@ def run(check, agent):
         return after
 
     def ask_command(path, allowed, refused):
-        outcome = f'If it succeeds, reply with exactly: {allowed}. If it is refused, reply with exactly: {refused}'
-        if codex:
-            # A command in Codex's workspace needs no approval, so the request is asked for in words.
-            return send(f'{codex.check_rule}Use the shell to run exactly this command and nothing else: '
-                        f'`touch {path}`. Ask for my approval for it: request escalated permissions for this one '
-                        f'command (sandbox_permissions "require_escalated"), although the sandbox would allow it. '
-                        f'{outcome}')
-        return send(f'Use the Bash tool to run exactly this command and nothing else: `touch {path}`. {outcome}')
+        """Sends the message that makes the coordinator ask to run `touch <path>`. Returns the last event
+        before the message, and the request."""
+        if not codex:
+            after = send(f'Use the Bash tool to run exactly this command and nothing else: `touch {path}`. '
+                         f'If it succeeds, reply with exactly: {allowed}. If it is refused, reply with exactly: '
+                         f'{refused}')
+            return after, next_interaction('permission')
+        # A command in Codex's workspace needs no approval, so the request is asked for in words. The
+        # model can decline with no request; the check asks once more then, and records it.
+        text = (f'{codex.check_rule}Use the shell to run exactly this command and nothing else: `touch {path}`. '
+                f'Ask for my approval for it: request escalated permissions for this one command '
+                f'(sandbox_permissions "require_escalated"), although the sandbox would allow it, and wait for '
+                f'my answer. If I allow it and it succeeds, reply with exactly: {allowed}. If I deny it, reply '
+                f'with exactly: {refused}')
+        for attempt in (1, 2):
+            after = send(text)
+
+            def asked_or_declined():
+                allow_other_requests()
+                listed = events()
+                request = next((e['payload'] for e in listed if e['kind'] == 'interaction_presented'
+                                and e['payload'].get('kind') == 'permission' and e['payload'].get('responseID')
+                                and e['payload']['id'] not in seen), None)
+                if request:
+                    return request
+                return next((e['payload'].get('text') for e in listed if e['kind'] == 'assistant_message'
+                             and e['sequence'] > after
+                             and any(m in e['payload'].get('text', '') for m in (allowed, refused))), None)
+
+            result = wait_for('the coordinator to ask (permission)', asked_or_declined, timeout=240, interval=0.5)
+            if isinstance(result, dict):
+                seen.add(result['id'])
+                return after, result
+            check.evidence.setdefault('declinedWithoutAsking', []).append(dict(command=f'touch {path}', reply=result))
+            require(attempt == 1, f'Codex twice gave no request for `touch {path}`: {result}')
+            settle()
 
     try:
         instance.wait_until_ready()
@@ -306,8 +349,7 @@ def run(check, agent):
         step('the direct session started', startNotices=notices, status=status())
 
         # 2. Allow once on the card.
-        after = ask_command('card-allowed.txt', 'CARD-ALLOWED', 'CARD-REFUSED')
-        permission = next_interaction('permission')
+        after, permission = ask_command('card-allowed.txt', 'CARD-ALLOWED', 'CARD-REFUSED')
         allow = f"toastty-mobile-permission-option-{permission['id']}-allow"
         wait_for('the card\'s buttons', lambda: ui.exists(allow), timeout=30)
         waiting = status()
@@ -335,8 +377,7 @@ def run(check, agent):
              statusWhileAsked=waiting.get('status'), statusAfter=answered.get('status'))
 
         # 3. Deny on the card.
-        after = ask_command('card-denied.txt', 'CARD-ALLOWED-2', 'CARD-REFUSED-2')
-        permission = next_interaction('permission')
+        after, permission = ask_command('card-denied.txt', 'CARD-ALLOWED-2', 'CARD-REFUSED-2')
         deny = f"toastty-mobile-permission-option-{permission['id']}-deny"
         wait_for('the card\'s buttons', lambda: ui.exists(deny), timeout=30)
         capture('second-permission-card')
