@@ -291,6 +291,13 @@ public struct ConversationProjector: Sendable {
         RemotePendingInteraction.ID(rawValue: "\(provider.rawValue):call:\(providerCallID)")
     }
 
+    /// The ID of the event that a provider's observation with this
+    /// fingerprint makes, as `ingest` gives it. A host that waits for the
+    /// event of an observation names it with this.
+    public static func eventID(provider: AgentKind, fingerprint: String) -> String {
+        "\(provider.rawValue):\(fingerprint)"
+    }
+
     /// Records a runtime binding change decided by the host (launch, native
     /// resume, runtime exit, projection rebuild). Every binding change mints a
     /// fresh epoch under the supplied binding ID, so no epoch issued before the
@@ -526,7 +533,7 @@ public struct ConversationProjector: Sendable {
         let event = ConversationEvent(
             conversationID: conversationID,
             sequence: nextSequence,
-            eventID: "\(provider.rawValue):\(observation.fingerprint)",
+            eventID: Self.eventID(provider: provider, fingerprint: observation.fingerprint),
             timestamp: observation.timestamp,
             provider: provider,
             providerIdentity: observation.providerIdentity,

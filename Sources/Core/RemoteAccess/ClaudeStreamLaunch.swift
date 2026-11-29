@@ -26,12 +26,15 @@ public enum ClaudeStreamLaunch {
     /// on each line, in both directions. `--replay-user-messages` makes
     /// Claude write each message of the host back when it takes it.
     /// `--permission-prompt-tool stdio` sends each permission request to the
-    /// host and waits for the answer.
+    /// host and waits for the answer. `--include-partial-messages` makes
+    /// Claude write its answer's text while it writes it
+    /// (`ClaudeStreamSession.PartialText`).
     public static let streamArguments = [
         "-p",
         "--input-format", "stream-json",
         "--output-format", "stream-json",
         "--verbose",
+        "--include-partial-messages",
         "--replay-user-messages",
         "--permission-prompt-tool", "stdio",
     ]

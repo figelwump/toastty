@@ -1682,6 +1682,9 @@ final class CoordinatorController: ObservableObject {
                         at: self.now()
                     )
                 },
+                onPartialTextChange: { [weak self] partial in
+                    self?.chat?.noteDirectSessionPartialText(partial, panelID: terminal.panelID)
+                },
                 onEnd: { [weak self] reason in self?.directSessionEnded(sessionID: plan.sessionID, reason: reason) }
             )
             session = started

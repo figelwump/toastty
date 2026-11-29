@@ -71,6 +71,7 @@ public struct ClaudeStreamSession: DirectSessionDriver {
     public typealias Output = DirectSessionOutput
     public typealias AnswerOutcome = DirectSessionAnswerOutcome
     public typealias WaitingRequest = DirectSessionWaitingRequest
+    public typealias PartialText = DirectSessionPartialText
 
     public private(set) var phase: Phase = .starting
     public private(set) var account: Account?
@@ -102,6 +103,17 @@ public struct ClaudeStreamSession: DirectSessionDriver {
     /// `flushHeldText`.
     private var heldText: [ProviderTranscriptObservation] = []
     private var heldTextMessageID: String?
+    /// The text that Claude writes now, or wrote last; see `PartialText`.
+    /// `nil` when the stream gave none, and after a turn that ended before
+    /// Claude Code wrote the text as a message.
+    public private(set) var partialText: PartialText?
+    /// Counts the changes of `partialText`, so a host can tell a change
+    /// without comparing the text.
+    public private(set) var partialTextRevision = 0
+    private var partialTextSerial = 0
+    /// The next text block goes on with a text that is not in the
+    /// transcript yet, after an empty line.
+    private var partialTextNeedsBreak = false
 
     private static let rememberedSentMessages = 256
 
@@ -301,9 +313,12 @@ public struct ClaudeStreamSession: DirectSessionDriver {
             return flushHeldText(as: .commentary) + receiveControlRequest(object, at: date)
         case "control_cancel_request":
             return receiveControlCancel(object, at: date)
+        case "stream_event":
+            receivePartialMessage(object)
+            return []
         default:
-            // Partial text, rate limits, command lifecycle: not needed for
-            // the conversation or its state.
+            // Rate limits, command lifecycle: not needed for the
+            // conversation or its state.
             return []
         }
     }
@@ -453,6 +468,10 @@ public struct ClaudeStreamSession: DirectSessionDriver {
         deniedRequestInTurn = false
         // Claude withdraws the requests of a turn that ended.
         pendingRequests.removeAll()
+        // Claude Code writes each text as a message before the turn's end,
+        // also the text that a stop cut off. Text without a message is in
+        // no transcript.
+        dropPartialTextOutsideTranscript()
         outputs.append(.observations([lifecycleObservation(
             .turnEnded(turnID: nil, reason: interrupted ? .aborted : .completed),
             label: "turn_ended",
@@ -565,7 +584,69 @@ public struct ClaudeStreamSession: DirectSessionDriver {
         }
         heldText.removeAll()
         heldTextMessageID = nil
+        if var partial = partialText, partial.isInTranscript == false {
+            partial.transcriptFingerprints = observations.map(\.fingerprint)
+            setPartialText(partial)
+        }
         return [.observations(observations)]
+    }
+
+    // MARK: - Partial messages
+
+    /// Reads the text deltas of a partial message. Each line is an event
+    /// of the Messages API's stream inside a `stream_event` object. Only
+    /// the text of Claude's own answer counts: a subagent's events name
+    /// their tool call, and thinking and tool input are other delta types.
+    private mutating func receivePartialMessage(_ object: [String: Any]) {
+        guard phase == .ready, Self.nonEmpty(object["parent_tool_use_id"]) == nil,
+              let event = object["event"] as? [String: Any] else { return }
+        switch event["type"] as? String {
+        case "message_start":
+            // Claude Code writes each text block as a message before the
+            // next answer starts. Text with no message is from a request
+            // that failed and that Claude Code makes again.
+            if heldText.isEmpty { dropPartialTextOutsideTranscript() }
+        case "content_block_start":
+            guard let block = event["content_block"] as? [String: Any], block["type"] as? String == "text" else { return }
+            // A second text block of the same answer becomes its own
+            // transcript row. Until then it is a new paragraph.
+            partialTextNeedsBreak = partialText?.isInTranscript == false && partialText?.text.isEmpty == false
+            appendPartialText((block["text"] as? String) ?? "")
+        case "content_block_delta":
+            guard let delta = event["delta"] as? [String: Any], delta["type"] as? String == "text_delta" else { return }
+            appendPartialText((delta["text"] as? String) ?? "")
+        default:
+            break
+        }
+    }
+
+    private mutating func appendPartialText(_ text: String) {
+        guard text.isEmpty == false else { return }
+        if partialText == nil || partialText?.isInTranscript == true {
+            // The text before is in the transcript: this is a new one.
+            partialTextSerial += 1
+            partialText = PartialText(
+                id: .init(session: identity, serial: partialTextSerial), text: "", transcriptFingerprints: []
+            )
+            partialTextNeedsBreak = false
+        }
+        if partialTextNeedsBreak {
+            partialText?.text += "\n\n"
+            partialTextNeedsBreak = false
+        }
+        partialText?.text += text
+        partialTextRevision += 1
+    }
+
+    private mutating func dropPartialTextOutsideTranscript() {
+        partialTextNeedsBreak = false
+        guard let partial = partialText, partial.isInTranscript == false else { return }
+        setPartialText(nil)
+    }
+
+    private mutating func setPartialText(_ partial: PartialText?) {
+        partialText = partial
+        partialTextRevision += 1
     }
 
     private mutating func turnStartedOutputs(at date: Date) -> [Output] {
@@ -648,6 +729,7 @@ public struct ClaudeStreamSession: DirectSessionDriver {
         isTurnRunning = false
         pendingRequests.removeAll()
         heldText.removeAll()
+        setPartialText(nil)
         return [.failed(reason)]
     }
 

@@ -838,6 +838,7 @@ final class LiveSessionsController {
             readPoint: homeController.snapshot.coordinatorChatRead
         )
         activeConversationController?.consumeCoordinatorAttachedImages(isSupported: acceptsCoordinatorAttachmentImages)
+        updateQuietDigests()
         updateCoordinatorQueue()
         await runtime.updateDeviceScopes(scopes)
     }
@@ -1093,6 +1094,12 @@ final class LiveSessionsController {
     /// Reads the quiet turns' keys when the snapshot names a revision this
     /// phone does not have, and gives the open chat the keys it has.
     private func updateQuietDigests() {
+        // Between connections, the capabilities are empty and the snapshot
+        // can still be the old one or the REST seed. Only a live connection
+        // and its stream snapshot can say the Mac no longer shares marks.
+        let hasLiveSnapshot = resolvedFreshness == .live
+            && coordinatorState.connectionGeneration == sessionsState.connectionGeneration
+        guard hasLiveSnapshot || !deviceScopes.contains(.read) else { return }
         let revision = acceptsCoordinatorQuietDigests ? homeController.snapshot.coordinatorQuietDigestsRevision : nil
         if quietDigests.consume(revision: revision) {
             readQuietDigests()

@@ -17,6 +17,12 @@ public protocol DirectSessionDriver: Sendable {
     /// none waits. The driver knows the moment a request starts to wait and
     /// the moment it has its answer; no hook reports the second.
     var waitingRequest: DirectSessionWaitingRequest? { get }
+    /// The text that the agent writes now, or wrote last; see
+    /// `DirectSessionPartialText`.
+    var partialText: DirectSessionPartialText? { get }
+    /// Counts the changes of `partialText`, so a host can tell a change
+    /// from the same text.
+    var partialTextRevision: Int { get }
 
     /// The first lines the host writes. The process answers with what the
     /// driver checks before the agent gets any message.
@@ -148,7 +154,52 @@ public struct DirectSessionWaitingRequest: Equatable, Sendable {
     }
 }
 
+/// Text of the agent's answer while the agent writes it. Claude Code gives
+/// it in the partial messages of its stream (`--include-partial-messages`).
+/// It is live state for a view and no part of the conversation: the
+/// conversation gets the text as today, in a transcript row, when Claude
+/// Code writes the finished message.
+public struct DirectSessionPartialText: Equatable, Sendable {
+    /// Names one text of one session. More of the same text keeps its
+    /// ID. A later process of the same conversation is another session
+    /// and counts its texts from 1 again.
+    public struct ID: Hashable, Sendable {
+        public var session: String
+        public var serial: Int
+
+        public init(session: String, serial: Int) {
+            self.session = session
+            self.serial = serial
+        }
+    }
+
+    public var id: ID
+    /// The text so far. Claude Code gives it in order and whole, so it
+    /// is the start of the finished message's text.
+    public var text: String
+    /// The fingerprints of the transcript observations that carry this
+    /// text, from the moment the session gave them to the
+    /// conversation. Empty while Claude still writes, and while the
+    /// session holds the finished text (`flushHeldText`). A view shows
+    /// the text until a row with one of these fingerprints takes its
+    /// place.
+    public var transcriptFingerprints: [String]
+
+    public init(id: ID, text: String, transcriptFingerprints: [String]) {
+        self.id = id
+        self.text = text
+        self.transcriptFingerprints = transcriptFingerprints
+    }
+
+    public var isInTranscript: Bool { transcriptFingerprints.isEmpty == false }
+}
+
 extension DirectSessionDriver {
+    /// A driver whose agent gives its text one whole message at a time has
+    /// no partial text.
+    public var partialText: DirectSessionPartialText? { nil }
+    public var partialTextRevision: Int { 0 }
+
     /// One JSON object on one line. Sorted keys keep the bytes the same for
     /// the same message.
     static func jsonLine(_ object: [String: Any]) -> String {

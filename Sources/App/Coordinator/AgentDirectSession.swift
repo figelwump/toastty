@@ -83,6 +83,13 @@ final class AgentDirectSession: DirectConversationSession {
     /// last one has its answer or the agent withdrew it.
     private let onWaitingRequestChange: @MainActor (DirectSessionWaitingRequest?) -> Void
     private var reportedWaitingRequest: DirectSessionWaitingRequest?
+    /// Called when the text that the agent writes changes
+    /// (`DirectSessionPartialText`): once for each line of the
+    /// stream that changed it, so the receiver sets the pace at which a
+    /// view draws it. `nil` when there is no such text, and when the
+    /// session stops or ends.
+    private let onPartialTextChange: @MainActor (DirectSessionPartialText?) -> Void
+    private var reportedPartialTextRevision = 0
     /// Called once when the session ends by itself, with the reason. Not
     /// called after `stop`.
     private let onEnd: @MainActor (String) -> Void
@@ -109,6 +116,7 @@ final class AgentDirectSession: DirectConversationSession {
         onTurnStart: @escaping @MainActor () -> Void = {},
         onTurnEnd: @escaping @MainActor (DirectSessionTurnEnd) -> Void,
         onWaitingRequestChange: @escaping @MainActor (DirectSessionWaitingRequest?) -> Void = { _ in },
+        onPartialTextChange: @escaping @MainActor (DirectSessionPartialText?) -> Void = { _ in },
         onEnd: @escaping @MainActor (String) -> Void
     ) {
         self.panelID = panelID
@@ -121,6 +129,7 @@ final class AgentDirectSession: DirectConversationSession {
         self.onTurnStart = onTurnStart
         self.onTurnEnd = onTurnEnd
         self.onWaitingRequestChange = onWaitingRequestChange
+        self.onPartialTextChange = onPartialTextChange
         self.onEnd = onEnd
     }
 
@@ -183,6 +192,8 @@ final class AgentDirectSession: DirectConversationSession {
         isStopped = true
         Self.runningProcesses.removeValue(forKey: ObjectIdentifier(self))
         process?.terminate()
+        // No line of the process is read from here on.
+        onPartialTextChange(nil)
     }
 
     /// Ends the session for a reason that the owner must show.
@@ -192,6 +203,7 @@ final class AgentDirectSession: DirectConversationSession {
         endReason = reason
         Self.runningProcesses.removeValue(forKey: ObjectIdentifier(self))
         process?.terminate()
+        onPartialTextChange(nil)
         ToasttyLog.warning("A direct session ended", category: .tasks, metadata: [
             "session_id": sessionID,
             "reason": reason,
@@ -241,6 +253,17 @@ final class AgentDirectSession: DirectConversationSession {
         onWaitingRequestChange(waiting)
     }
 
+    /// After the observations of the same line went to the host: the
+    /// receiver then knows of the text's transcript rows before the
+    /// conversation's readers hear of them.
+    private func reportPartialText() {
+        guard model.partialTextRevision != reportedPartialTextRevision else { return }
+        reportedPartialTextRevision = model.partialTextRevision
+        // Before the owner admits the session, the conversation gets no
+        // row from it, so no row could take the text's place.
+        onPartialTextChange(isAdmitted ? model.partialText : nil)
+    }
+
     // MARK: - The process
 
     private func receive(_ event: AgentLineProcess.Event) {
@@ -277,10 +300,13 @@ final class AgentDirectSession: DirectConversationSession {
                 }
             }
             reportWaitingRequest()
+            reportPartialText()
         case .exited(let status, let errorOutput):
             Self.runningProcesses.removeValue(forKey: ObjectIdentifier(self))
             guard isStopped == false else { return }
             didEnd = true
+            // Text that Claude Code wrote as no message is in no transcript.
+            onPartialTextChange(nil)
             let detail = errorOutput.trimmingCharacters(in: .whitespacesAndNewlines)
                 .split(separator: "\n").suffix(3).joined(separator: " ")
             let reason = "\(agent.displayName) ended (status \(status))" + (detail.isEmpty ? "." : ": \(detail)")
