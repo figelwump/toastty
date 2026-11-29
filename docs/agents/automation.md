@@ -545,6 +545,12 @@ check denies such a request, as a user would. It writes
 transcripts under the run's artifacts directory, and still pictures of the
 two window parts under `remote-coordinator-direct-session-check-frames/`.
 
+For a fault in one part, `--parts` runs only the named parts after the
+start, for example `--gui-session --parts
+continue_in_terminal,back_to_a_direct_session`. The names are the parts'
+function names in the script. A part can need the state that the part
+before it leaves.
+
 ### Prompt reopen
 
 ```bash
