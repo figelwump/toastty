@@ -473,8 +473,10 @@ struct CoordinatorControllerTests {
         let session = try fixture.session()
         let binding = try #require(fixture.sessions.nativeSessionBindingConfirmation(for: session.sessionID))
         try Data("{}\n".utf8).write(to: URL(filePath: binding.sessionFilePath))
+        // A real agent's native session ID is a UUID: the launch keeps the
+        // phone's conversation ID only for a resume of one.
         let record = ManagedAgentResumeRecord(
-            agent: session.agent, nativeSessionID: binding.nativeSessionID, sessionFilePath: binding.sessionFilePath,
+            agent: session.agent, nativeSessionID: UUID().uuidString.lowercased(), sessionFilePath: binding.sessionFilePath,
             cwd: fixture.directory.path, capturedAt: Date()
         )
         #expect(fixture.store.send(.updateTerminalPanelResumeRecord(panelID: panelID, resumeRecord: record)))
@@ -498,7 +500,7 @@ struct CoordinatorControllerTests {
         #expect(resumed.startedAgent)
         #expect(resumed.location == first.location)
         let typed = try #require(fixture.tasks.router.sentTextByPanelID[panelID])
-        let resumeArguments = session.agent == .codex ? "resume \(binding.nativeSessionID)" : "--resume \(binding.nativeSessionID)"
+        let resumeArguments = session.agent == .codex ? "resume \(record.nativeSessionID)" : "--resume \(record.nativeSessionID)"
         #expect(typed.contains(resumeArguments), "\(typed)")
         #expect(typed.contains("/bin/claude"), "\(typed)")
         #expect(fixture.controller.endedAgentName == nil)
