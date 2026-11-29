@@ -1540,15 +1540,20 @@ What is different from the terminal:
   working again from the moment of the answer.
 - **The terminal of the coordinator's panel is a plain shell.** Keys typed
   there are not a draft and do not reach the agent.
-- **The Mac's chat shows an answer while Claude writes it.** The text
-  stands where the finished message will stand, and the message takes its
-  place without a change on screen. Claude often writes a sentence before
-  it calls a tool. That text shows too, and folds into the turn's work as a
-  note when the tool call starts. After a Stop, the text so far is a note
-  of the stopped turn. When the process ends in mid-text, the text goes:
-  no message holds it. The text is not part of the conversation until
-  Claude Code writes the message, so a paired iPhone shows a message when
-  it is complete. Offer cards show with the complete message.
+- **The chat shows an answer while Claude writes it,** on the Mac and in
+  the iPhone app's Coordinator chat. The text stands where the finished
+  message will stand, and the message takes its place without a change on
+  screen. Claude often writes a sentence before it calls a tool. That text
+  shows too, and folds into the turn's work as a note when the tool call
+  starts. After a Stop, the text so far is a note of the stopped turn. When
+  the process ends in mid-text, the text goes: no message holds it. The
+  text is not part of the conversation until Claude Code writes the
+  message. The Mac gives it to the iPhone app as live text, apart from the
+  conversation's events: a few times each second, the whole text so far.
+  An iPhone that loses its connection drops the text and gets the text of
+  that moment when it connects again. An older iPhone app and the web
+  client show a message when it is complete. Offer cards show with the
+  complete message.
 
 Before the first message, Toastty checks three things and fails the start
 with the reason when one does not hold:
