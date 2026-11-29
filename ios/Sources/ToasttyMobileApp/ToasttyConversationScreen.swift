@@ -1140,6 +1140,7 @@ private struct ToasttyComposerStatus: View {
                 .accessibilityAddTraits(.updatesFrequently)
                 .accessibilityIdentifier("toastty-mobile-composer-status")
                 .modifier(NoticeBackground(enabled: floatsOverChat))
+                .allowsHitTesting(!floatsOverChat)
         } else if let feedback = presentation.inlineFeedback {
             Label(feedback, systemImage: "exclamationmark.circle")
                 .font(.caption.monospaced())
@@ -1150,6 +1151,7 @@ private struct ToasttyComposerStatus: View {
                 .accessibilityAddTraits(.updatesFrequently)
                 .accessibilityIdentifier("toastty-mobile-composer-status")
                 .modifier(NoticeBackground(enabled: floatsOverChat))
+                .allowsHitTesting(!floatsOverChat)
         }
     }
 
@@ -1255,6 +1257,9 @@ private struct ToasttyComposerStatus: View {
         func body(content: Content) -> some View {
             if enabled {
                 content
+                    // Keep enough of the transcript visible while a notice
+                    // floats over it. The label still reads in full.
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .background(ToasttyDesignTokens.elevatedSurface, in: shape)
