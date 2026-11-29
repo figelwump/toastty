@@ -1128,7 +1128,9 @@ decides itself.
 
 What the coordinator may decide is set in one place: its own instructions
 and your policy. Its instructions keep fixed limits, such as never changing
-production outside a release task, and it asks for a merge only when you
+production outside a release task, except that an outage rule of your
+policy lets it approve a task's recovery of a service that is down (see
+[What the coordinator does](#what-the-coordinator-does)), and it asks for a merge only when you
 tell it to or one of your Merging rules covers the change; see [What the coordinator does](#what-the-coordinator-does)
 and [Merges by the coordinator](#merges-by-the-coordinator). A task does not
 check those limits again.
@@ -1666,6 +1668,7 @@ sets its next check.
 | CI runs for more than 30 minutes | Looks at the run, and tells you when it is queued or hangs. |
 | The pull request has merge conflicts | Tells the task to rebase and resolve them. |
 | An agent is busy, with no output for 30 minutes | Never interrupts. Tells you which command seems to hang. |
+| A production service is down, and a task asks to recover it | Only with an outage rule in the Unblocking section of your policy: approves one recovery step for you when the request shows that the service is down (two failed checks a minute apart, and a check of the service itself), the step only returns the service to its last working state (the system's own rollback or recovery, a restart, or a file's owner, mode or setting that the system's own check requires), and it changes no data, deletes nothing, retries nothing that broke the service and deploys no new code. It tells you in the same turn. A second step, another owner's system, or a request that fails a condition goes to you at once. Without the rule, every such request goes to you. |
 | Setup failed | Retries it once, then tells you. |
 | An agent stopped with an error, for example when the computer slept | Tells the task to continue, and tells you. If the agent asked a question or a merge stopped, it handles that first, as for any question or stopped merge. If the task stops with an error again within an hour, it tells you and sends nothing more. It waits for your typing as after a restart. |
 | No agent runs, or a merge or cleanup stopped | Tells you, with the reason. |
