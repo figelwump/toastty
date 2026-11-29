@@ -150,7 +150,8 @@ struct CoordinatorCutOffTurnTests {
 
     /// Claude Code ends by itself during a turn, and Toastty keeps running.
     /// The chat of a direct session keeps the conversation's rows until the
-    /// next start. A terminal coordinator's chat clears them, as before.
+    /// next start, and a request that waited keeps its card with no form.
+    /// A terminal coordinator's chat clears the rows, as before.
     @MainActor
     @Test(arguments: [true, false])
     func theChatKeepsItsRowsWhenADirectSessionEndsByItself(direct: Bool) async throws {
@@ -158,10 +159,29 @@ struct CoordinatorCutOffTurnTests {
         defer { fixture.tearDown() }
         fixture.chat.show(panelID: fixture.panelID)
         try await fixture.waitUntil("the conversation's rows") { fixture.chat.presentation.rows.isEmpty == false }
-        let rows = fixture.chat.presentation.rows
-
-        if direct { fixture.controller.noteDirectSessionEndedForTesting(reason: "Claude Code ended (status 9).") }
         let conversations = fixture.conversations
+        let session = DirectSessionStandIn(
+            panelID: fixture.panelID, sessionID: conversations.sessionID, service: conversations.service
+        )
+        if direct {
+            conversations.service.attachDirectSession(session)
+            conversations.sessionRuntimeStore.markDirectSession(sessionID: conversations.sessionID)
+            session.agentWrites(#"{"type":"system","subtype":"init","session_id":"native-direct","apiKeySource":"none"}"#)
+            session.agentWrites(#"{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"toolu_1","input":{"command":"git push"}}}"#)
+            try await fixture.waitUntil("the request's form") { fixture.chat.interactionAnswerStates.count == 1 }
+            try await fixture.waitUntil("the request's card") { Self.hasPermissionCard(fixture.chat) }
+        }
+        let rows = fixture.chat.presentation.rows
+        // A direct session's terminal is a plain shell, which saved no
+        // conversation to resume, so the conversation leaves the list when
+        // its agent ends. The terminal case compares the same state.
+        #expect(conversations.store.send(.updateTerminalPanelResumeRecord(panelID: fixture.panelID, resumeRecord: nil)))
+
+        // What the end of the process does.
+        if direct {
+            fixture.controller.noteDirectSessionEndedForTesting(reason: "Claude Code ended (status 9).")
+            conversations.service.detachDirectSession(session)
+        }
         conversations.sessionRuntimeStore.stopSession(sessionID: conversations.sessionID, at: Date())
 
         try await fixture.waitUntil("the agent's end") { fixture.controller.status?.agentState == .notRunning }
@@ -171,8 +191,20 @@ struct CoordinatorCutOffTurnTests {
             #expect(fixture.chat.notice == .agentNotRunning(reason: "Claude Code ended (status 9)."))
             #expect(fixture.chat.presentation.rows == rows)
             #expect(fixture.chat.showsIntroduction == false)
+            // Nothing can answer the request now: its card has no form.
+            #expect(fixture.chat.interactionAnswerStates.isEmpty)
+            #expect(fixture.controller.directSessionEndedByItself)
         } else {
             try await fixture.waitUntil("the cleared rows") { fixture.chat.presentation.rows.isEmpty }
+            #expect(fixture.controller.directSessionEndedByItself == false)
+        }
+    }
+
+    @MainActor
+    private static func hasPermissionCard(_ chat: CoordinatorChatModel) -> Bool {
+        chat.presentation.rows.contains { row in
+            guard case .interaction(let card) = row.content else { return false }
+            return card.interaction.kind == .permission
         }
     }
 

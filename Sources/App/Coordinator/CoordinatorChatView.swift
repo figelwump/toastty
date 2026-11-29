@@ -45,6 +45,13 @@ struct CoordinatorChatView: View {
         foldsRunningWork: true,
         answeringDevice: .mac
     )
+    /// While the chat keeps the rows of a direct session whose process
+    /// ended by itself: a request that waited has no one to answer it now.
+    static let endedSessionTranscriptOptions: ToasttyTranscriptOptions = {
+        var options = transcriptOptions
+        options.readOnlyInteractionMessage = "Claude Code ended before this was answered"
+        return options
+    }()
 
     var body: some View {
         let items = board.items()
@@ -63,7 +70,8 @@ struct CoordinatorChatView: View {
                 jumpToLiveEdgeRequest: model.jumpToLiveEdgeRequest,
                 newMessages: model.newMessages,
                 answerStates: model.interactionAnswerStates,
-                offerAnswers: model.offerAnswers
+                offerAnswers: model.offerAnswers,
+                directSessionEnded: controller.directSessionEndedByItself
             )
             .equatable()
             .modifier(TranscriptViewport(settledDockWidth: settledDockWidth))
@@ -413,6 +421,7 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
     let newMessages: ToasttyNewMessagesMarker?
     let answerStates: [RemotePendingInteraction.ID: ToasttyInteractionAnswerState]
     let offerAnswers: ToasttyOfferAnswers
+    let directSessionEnded: Bool
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.model === rhs.model
@@ -423,6 +432,7 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
             && lhs.newMessages == rhs.newMessages
             && lhs.answerStates == rhs.answerStates
             && lhs.offerAnswers == rhs.offerAnswers
+            && lhs.directSessionEnded == rhs.directSessionEnded
     }
 
     var body: some View {
@@ -441,7 +451,9 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
                 set: { model.jumpToLiveEdgeRequest = $0 }
             ),
             canAcknowledgeRead: false,
-            options: CoordinatorChatView.transcriptOptions,
+            options: directSessionEnded
+                ? CoordinatorChatView.endedSessionTranscriptOptions
+                : CoordinatorChatView.transcriptOptions,
             replyToMessage: { model.reply(to: $0) },
             offers: ToasttyOfferCards(answers: offerAnswers, actions: ToasttyOfferActions(
                 send: { model.sendOfferAnswers($0, offeredAt: $1) },
