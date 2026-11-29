@@ -100,4 +100,24 @@ struct CoordinatorMessageCardHostTests {
         #expect(RemoteTaskBoardProjection.pullRequest(item(merged))?.checks == nil)
         #expect(RemoteTaskBoardProjection.pullRequest(item(nil))?.checks == nil)
     }
+
+    /// After a relaunch the board has no answer from GitHub for a finished
+    /// task. Its record keeps the merge, so its card still says that the
+    /// pull request merged.
+    @Test func aRecordedMergeIsAMergedPullRequestWithoutGitHubsAnswer() {
+        var record = TaskRecord(createdAt: Date(), text: "Fix the dot", title: "Fix the dot", slug: "fix-the-dot", source: .cli)
+        record.pullRequestURL = "https://github.com/example/toastty/pull/506"
+        let item = TaskBoardItem(
+            id: .task(record.id), record: record, title: "Fix the dot", stage: .done, agent: .idle,
+            pullRequest: WorkspacePullRequestLink(annotationURL: "https://github.com/example/toastty/pull/506"),
+            activityAt: Date(timeIntervalSince1970: 0)
+        )
+        #expect(RemoteTaskBoardProjection.pullRequest(item)?.state == nil)
+        var merged = item
+        merged.record?.mergedAt = Date(timeIntervalSince1970: 60)
+        #expect(RemoteTaskBoardProjection.pullRequest(merged)?.state == .merged)
+        // GitHub's answer, when there is one, stays the source.
+        merged.pullRequestState = TaskPullRequestState(state: .closed)
+        #expect(RemoteTaskBoardProjection.pullRequest(merged)?.state == .closed)
+    }
 }

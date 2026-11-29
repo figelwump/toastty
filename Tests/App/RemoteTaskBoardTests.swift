@@ -295,7 +295,10 @@ struct RemoteTaskBoardTests {
         #expect(finished.tasks[2] == RemoteFinishedTask(
             id: merged.id, title: "Signup feedback", group: .done, stageTitle: "Done", stageReason: "merged",
             statusLine: "Done", projectTitle: "toastty",
-            pullRequest: RemoteTaskPullRequest(number: 301, url: URL(string: "https://github.com/example/toastty/pull/301")!),
+            // The record keeps the merge, also before GitHub answers.
+            pullRequest: RemoteTaskPullRequest(
+                number: 301, url: URL(string: "https://github.com/example/toastty/pull/301")!, state: .merged
+            ),
             doneAt: stored
         ))
         #expect(finished.tasks[1] == RemoteFinishedTask(

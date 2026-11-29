@@ -200,8 +200,10 @@ def run_check(run):
     chat = ui.chat()
     run.check('the chat shows the card, not the block\'s data', '"kind"' not in chat and '```toastty-cards' not in chat,
               chat[-1500:])
+    # The card draws the Markdown: compare words, not marks.
+    first_words = ' '.join(re.sub(r'[*_`#>\[\]]', '', card['text']).split()[:6])
     run.check('the card shows the coordinator\'s first words',
-              card['text'].split('\n')[0][:40] in run.texts(prefix), run.texts(prefix)[:600])
+              first_words in ' '.join(run.texts(prefix).split()), dict(words=first_words, card=run.texts(prefix)[:600]))
     run.check('the card names the pull request from the task', 'PR #22' in run.texts(prefix), run.texts(prefix)[:600])
     run.capture('review-card-full-view')
     run.step('the full view draws the review card', card=run.texts(prefix)[:800])
