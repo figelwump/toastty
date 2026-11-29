@@ -840,6 +840,307 @@ final class ConversationUIRenderTests: XCTestCase {
         try keep(try Self.snapshot(hostingView), name: "coordinator-new-messages-line")
     }
 
+    // MARK: - The answer that the agent writes
+
+    /// The answer that the agent writes (`ToasttyLiveMessage`) stands where
+    /// its row will stand, with the same size, so nothing moves when the
+    /// row takes its place: in a turn without work and after a turn's
+    /// folded work. While it shows, it is the one place that shows that
+    /// the agent works, in the room of the answer's buttons.
+    func testTheLiveAnswerStandsWhereItsRowWillStand() throws {
+        guard #available(macOS 15.0, *) else {
+            throw XCTSkip("The shared transcript uses scroll APIs from macOS 15.")
+        }
+        let answer = [
+            "The release is ready.",
+            "- The macOS suite passed on the Mac mini.\n- The release notes are drafted.",
+            "Say **ship it** and I start the release task.",
+        ].joined(separator: "\n\n")
+        var earlier: [ToasttyTranscriptRow] = []
+        for index in 1 ... 5 {
+            earlier.append(Self.row(UInt64(earlier.count + 1), .userMessage(text: "Earlier question \(index)", origin: .local)))
+            earlier.append(Self.row(UInt64(earlier.count + 1), .assistantMessage(
+                text: "Earlier answer \(index). The coordinator checked the task and reported its state.", phase: .final
+            )))
+        }
+        let question = Self.row(20, .userMessage(text: "Is the release ready?", origin: .local))
+        let work = [
+            Self.row(21, .assistantMessage(text: "I check the release task.", phase: .commentary)),
+            Self.row(22, .toolStarted(callID: "release", name: "Bash", detail: "toastty task get")),
+            Self.row(23, .toolFinished(callID: "release", name: "Bash", outcome: .succeeded, detail: nil)),
+        ]
+        let answerRow = Self.row(30, .assistantMessage(text: answer, phase: .final))
+        let size = CGSize(width: 560, height: 520)
+
+        struct Shown {
+            var answerFrame: CGRect
+            var spinnerFrames: [CGRect]
+        }
+        func show(_ rows: [ToasttyTranscriptRow], live: String?, working: Bool, name: String) throws -> Shown {
+            let message = ToasttyLiveMessage()
+            if let live { message.show(partialText: live) }
+            let transcript = ToasttyTranscriptView(
+                state: ToasttyConversationPresentationState(
+                    rows: rows, phase: .live, revision: .initial, historyTruncated: false
+                ),
+                isSubmitting: false,
+                readAcknowledgementEpoch: working ? .working : .ready,
+                workingIndicator: working ? ToasttyTranscriptWorkingIndicator(turnElapsed: .init(
+                    secondsAtReceipt: 16, receivedAtMonotonicTime: ProcessInfo.processInfo.systemUptime
+                )) : nil,
+                jumpToLiveEdgeRequest: .constant(0),
+                canAcknowledgeRead: false,
+                options: Self.coordinatorOptions,
+                replyToMessage: { _ in },
+                liveMessage: live == nil ? nil : message
+            )
+            let (hostingView, window) = Self.host(transcript, size: size)
+            defer { window.close() }
+            window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+            window.orderFront(nil)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+            hostingView.layoutSubtreeIfNeeded()
+            try keep(try Self.snapshot(hostingView), name: name)
+            func frame(_ view: NSView) -> CGRect {
+                let frame = view.convert(view.bounds, to: hostingView)
+                return hostingView.isFlipped ? frame : CGRect(
+                    x: frame.minX, y: size.height - frame.maxY, width: frame.width, height: frame.height
+                )
+            }
+            let text = try XCTUnwrap(
+                Self.descendants(of: hostingView, as: ToasttyTranscriptTextView.self)
+                    .first { $0.string.contains("The release is ready") },
+                "The answer's text is not drawn in \(name)"
+            )
+            return Shown(
+                answerFrame: frame(text),
+                spinnerFrames: Self.descendants(of: hostingView, as: ToasttyLayerAnimationNSView.self).map(frame)
+            )
+        }
+
+        for (name, turn) in [("plain", earlier + [question]), ("after-work", earlier + [question] + work)] {
+            // Half of the answer, then all of it, then its row.
+            let half = try show(turn, live: String(answer.prefix(70)), working: true, name: "live-answer-\(name)-1-half")
+            let whole = try show(turn, live: answer, working: true, name: "live-answer-\(name)-2-whole")
+            let row = try show(turn + [answerRow], live: nil, working: false, name: "live-answer-\(name)-3-row")
+
+            XCTAssertEqual(whole.answerFrame.minY, row.answerFrame.minY, accuracy: 0.5, "\(name): the answer moves when its row comes")
+            XCTAssertEqual(whole.answerFrame.height, row.answerFrame.height, accuracy: 0.5, "\(name): the answer's size changes")
+            XCTAssertEqual(whole.answerFrame.minX, row.answerFrame.minX, accuracy: 0.5)
+            // One spinner, under the text: the turn's own line shows none.
+            for live in [half, whole] {
+                XCTAssertEqual(live.spinnerFrames.count, 1, "\(name): \(live.spinnerFrames)")
+                XCTAssertGreaterThanOrEqual(try XCTUnwrap(live.spinnerFrames.first).minY, live.answerFrame.maxY)
+                // The working line stands inside the room of the buttons:
+                // the chat's end is the same with it and with the row.
+                XCTAssertLessThan(try XCTUnwrap(live.spinnerFrames.first).maxY, size.height)
+            }
+            XCTAssertEqual(row.spinnerFrames.count, 0)
+        }
+    }
+
+    /// The answer of a quiet wake turn is part of the turn's folded work.
+    /// While the agent writes it, it shows only where its row will show:
+    /// nowhere while the turn's line is closed, and the line goes on
+    /// showing that the agent works.
+    func testTheLiveAnswerOfAQuietWakeTurnStaysFolded() throws {
+        guard #available(macOS 15.0, *) else {
+            throw XCTSkip("The shared transcript uses scroll APIs from macOS 15.")
+        }
+        let header = "[Toastty] Wake: this message is from Toastty, not from the user."
+        let turn = [
+            Self.row(1, .assistantMessage(text: "The release task runs.", phase: .final)),
+            Self.row(2, .hostMessage(.init(summary: "Toastty · 1 update · 1:52 PM", title: "Toastty · 1 update",
+                                           text: header, foldsTurn: true))),
+            Self.row(3, .toolStarted(callID: "quiet", name: "Bash", detail: "toastty coordinator wake --clear --quiet")),
+            Self.row(4, .toolFinished(callID: "quiet", name: "Bash", outcome: .succeeded, detail: nil)),
+        ]
+        let message = ToasttyLiveMessage()
+        message.show(partialText: "Nothing needs you.")
+        let size = CGSize(width: 560, height: 300)
+        let transcript = ToasttyTranscriptView(
+            state: ToasttyConversationPresentationState(rows: turn, phase: .live, revision: .initial, historyTruncated: false),
+            isSubmitting: false,
+            readAcknowledgementEpoch: .working,
+            workingIndicator: ToasttyTranscriptWorkingIndicator(turnElapsed: .init(
+                secondsAtReceipt: 4, receivedAtMonotonicTime: ProcessInfo.processInfo.systemUptime
+            )),
+            jumpToLiveEdgeRequest: .constant(0),
+            canAcknowledgeRead: false,
+            options: Self.coordinatorOptions,
+            liveMessage: message
+        )
+        let (hostingView, window) = Self.host(transcript, size: size)
+        defer { window.close() }
+        let texts = Self.descendants(of: hostingView, as: ToasttyTranscriptTextView.self).map(\.string)
+        XCTAssertTrue(texts.contains { $0.contains("The release task runs") })
+        XCTAssertFalse(texts.contains { $0.contains("Nothing needs you") }, "The quiet turn shows its answer while it is written")
+        // The digest's line shows the work; no working row is at the end.
+        XCTAssertEqual(Self.descendants(of: hostingView, as: ToasttyLayerAnimationNSView.self).count, 1)
+        try keep(try Self.snapshot(hostingView), name: "live-answer-quiet-turn")
+    }
+
+    /// What a piece of the agent's answer costs the main thread, in a chat
+    /// of 60 turns. Only the live row observes the text, so a piece draws
+    /// that row. The other way to show the text, as a row of the
+    /// transcript's state, makes the transcript work through every row for
+    /// each piece; the test runs both and keeps the numbers.
+    func testAPieceOfTheLiveAnswerDrawsItsRowAndNotTheTranscript() throws {
+        guard #available(macOS 15.0, *) else {
+            throw XCTSkip("The shared transcript uses scroll APIs from macOS 15.")
+        }
+        var rows: [ToasttyTranscriptRow] = []
+        for index in 1 ... 60 {
+            rows.append(Self.row(UInt64(rows.count + 1), .userMessage(text: "Question \(index) about the release", origin: .local)))
+            rows.append(Self.row(UInt64(rows.count + 1), .assistantMessage(
+                text: "Answer \(index). The **macOS suite** passed on the Mac mini.\n\n"
+                    + "- The release notes are drafted.\n- The pull request `#\(400 + index)` is ready.\n\n"
+                    + "Say *ship it* and I start the release task.",
+                phase: .final
+            )))
+        }
+        rows.append(Self.row(UInt64(rows.count + 1), .userMessage(text: "Tell me a long story", origin: .local)))
+        // Each piece of the first kind adds a line. Claude's pieces at the
+        // chat model's pace are smaller: a few words, a new line with each
+        // fourth piece or so.
+        let lines = (1 ... 60).map { "Piece \($0) of the story has about a dozen words in it, more or less. " }
+        let words = (1 ... 60).map { "and piece \($0) more, " }
+        let size = CGSize(width: 560, height: 700)
+        let working = ToasttyTranscriptWorkingIndicator(turnElapsed: .init(
+            secondsAtReceipt: 5, receivedAtMonotonicTime: ProcessInfo.processInfo.systemUptime
+        ))
+
+        struct Cost {
+            var transcriptBodies: Int
+            var mainThreadMilliseconds: Double
+            /// The cost of each 15 pieces: the text is longer in each.
+            var quarters: [Double]
+            var lastLineIsOnScreen: Bool
+        }
+        /// Shows each piece through `showPiece` and gives the cost of all.
+        func measure<Content: View>(
+            _ content: Content, pieces: [String] = lines, showPiece: (String) -> Void
+        ) throws -> Cost {
+            let (hostingView, window) = Self.host(content, size: size)
+            defer { window.close() }
+            window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+            window.orderFront(nil)
+            var text = "The story starts here. "
+            showPiece(text)
+            RunLoop.main.run(until: Date().addingTimeInterval(1))
+            let bodies = ToasttyTranscriptBodyCount.value
+            let cpu = Self.threadCPUSeconds()
+            var quarters: [Double] = []
+            var quarterStart = cpu
+            for (index, piece) in pieces.enumerated() {
+                text += piece
+                showPiece(text)
+                // The chat model's shortest time between two draws.
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+                if index % 15 == 14 {
+                    let now = Self.threadCPUSeconds()
+                    quarters.append((now - quarterStart) * 1_000 / 15)
+                    quarterStart = now
+                }
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+            let cost = (Self.threadCPUSeconds() - cpu) * 1_000
+            hostingView.layoutSubtreeIfNeeded()
+            // A long answer draws as several blocks, one text view each,
+            // and a block can end inside a piece. The lowest view has the
+            // answer's end.
+            func bottom(_ view: NSView) -> CGFloat {
+                let frame = view.convert(view.bounds, to: hostingView)
+                return hostingView.isFlipped ? frame.maxY : size.height - frame.minY
+            }
+            let answerViews = Self.descendants(of: hostingView, as: ToasttyTranscriptTextView.self)
+                // Each piece has "iece" or "more", and no other row has.
+                .filter { $0.string.contains("iece") || $0.string.contains("more") }
+                .sorted { bottom($0) < bottom($1) }
+            let lastWords = String(pieces[59].trimmingCharacters(in: .whitespaces).suffix(12))
+            XCTAssertTrue(answerViews.map(\.string).joined().contains(lastWords), "The last piece is not drawn")
+            // The transcript follows its end while the text grows.
+            let end = bottom(try XCTUnwrap(answerViews.last, "The answer is not drawn"))
+            return Cost(
+                transcriptBodies: ToasttyTranscriptBodyCount.value - bodies,
+                mainThreadMilliseconds: cost,
+                quarters: quarters,
+                lastLineIsOnScreen: end <= size.height && end > size.height - 80
+            )
+        }
+
+        let state = ToasttyConversationPresentationState(rows: rows, phase: .live, revision: .initial, historyTruncated: false)
+        let message = ToasttyLiveMessage()
+        let live = try measure(ToasttyTranscriptView(
+            state: state, isSubmitting: false, readAcknowledgementEpoch: .working, workingIndicator: working,
+            jumpToLiveEdgeRequest: .constant(0), canAcknowledgeRead: false, options: Self.coordinatorOptions,
+            liveMessage: message
+        )) { message.show(partialText: $0) }
+
+        // The same answer in a chat of one turn: the cost of the live row
+        // without a long chat around it.
+        let shortMessage = ToasttyLiveMessage()
+        let shortChat = try measure(ToasttyTranscriptView(
+            state: ToasttyConversationPresentationState(
+                rows: Array(rows.suffix(1)), phase: .live, revision: .initial, historyTruncated: false
+            ),
+            isSubmitting: false, readAcknowledgementEpoch: .working, workingIndicator: working,
+            jumpToLiveEdgeRequest: .constant(0), canAcknowledgeRead: false, options: Self.coordinatorOptions,
+            liveMessage: shortMessage
+        )) { shortMessage.show(partialText: $0) }
+
+        let wordsMessage = ToasttyLiveMessage()
+        let liveWords = try measure(ToasttyTranscriptView(
+            state: state, isSubmitting: false, readAcknowledgementEpoch: .working, workingIndicator: working,
+            jumpToLiveEdgeRequest: .constant(0), canAcknowledgeRead: false, options: Self.coordinatorOptions,
+            liveMessage: wordsMessage
+        ), pieces: words) { wordsMessage.show(partialText: $0) }
+
+        let holder = TranscriptStateHolder(state: state)
+        let asRow = try measure(TranscriptStateHost(holder: holder, working: working, options: Self.coordinatorOptions)) { text in
+            holder.state = ToasttyConversationPresentationState(
+                rows: rows + [Self.row(10_000, .assistantMessage(text: text, phase: .final))],
+                phase: .live, revision: .appended, historyTruncated: false
+            )
+        }
+
+        func line(_ name: String, _ cost: Cost) -> String {
+            let quarters = cost.quarters.map { String(format: "%.1f", $0) }.joined(separator: " / ")
+            return "\(name): \(String(format: "%.1f", cost.mainThreadMilliseconds / 60)) ms of the main thread for each piece "
+                + "(\(quarters) ms in the four quarters, as the text grows), "
+                + "\(cost.transcriptBodies) runs of the transcript's body"
+        }
+        let report = """
+        60 pieces of an answer, one draw for each piece, one piece each 100 ms. A piece is a line (the answer grows \
+        to 4 KB, and each draw adds a line), or a few words (1.3 KB, a new line with each fourth draw).
+        \(line("live row, lines, chat of 60 turns (\(rows.count) rows)", live))
+        \(line("live row, words, chat of 60 turns", liveWords))
+        \(line("live row, lines, chat of one turn", shortChat))
+        \(line("row of the transcript's state, lines, chat of 60 turns", asRow))
+        """
+        print("LIVE-ANSWER-COST\n\(report)")
+        let attachment = XCTAttachment(string: report)
+        attachment.name = "live-answer-cost"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        try Self.writeEvidence(Data(report.utf8), name: "live-answer-cost", fileExtension: "txt")
+
+        XCTAssertTrue(live.lastLineIsOnScreen, "The transcript does not follow the growing answer")
+        XCTAssertLessThan(live.mainThreadMilliseconds, asRow.mainThreadMilliseconds)
+        // The pieces added about 50 lines. The transcript's body may run
+        // for a change of its own state, not for each piece or each line.
+        XCTAssertLessThan(live.transcriptBodies, 10, "The transcript's body runs while the answer grows")
+        XCTAssertLessThan(liveWords.transcriptBodies, 10, "The transcript's body runs while the answer grows")
+        XCTAssertTrue(liveWords.lastLineIsOnScreen, "The transcript does not follow the growing answer")
+        XCTAssertGreaterThanOrEqual(asRow.transcriptBodies, 60)
+    }
+
+    private static func threadCPUSeconds() -> Double {
+        var time = timespec()
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time)
+        return Double(time.tv_sec) + Double(time.tv_nsec) / 1_000_000_000
+    }
+
     /// The top of the first pixel row, in points, that differs from the
     /// top-left pixel's color.
     private static func firstDrawnRow(in bitmap: NSBitmapImageRep, scale: CGFloat) -> CGFloat? {
@@ -956,12 +1257,12 @@ final class ConversationUIRenderTests: XCTestCase {
 
     /// Writes the PNG when the runner sets `TOASTTY_CONVERSATION_EVIDENCE_DIR`
     /// (pass it as `TEST_RUNNER_…` to xcodebuild).
-    private static func writeEvidence(_ png: Data, name: String) throws {
+    private static func writeEvidence(_ data: Data, name: String, fileExtension: String = "png") throws {
         guard let directory = ProcessInfo.processInfo.environment["TOASTTY_CONVERSATION_EVIDENCE_DIR"],
               directory.isEmpty == false else { return }
         let directoryURL = URL(fileURLWithPath: directory, isDirectory: true)
         try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
-        try png.write(to: directoryURL.appendingPathComponent("\(name).png"))
+        try data.write(to: directoryURL.appendingPathComponent("\(name).\(fileExtension)"))
     }
 
     private static func descendants<T: NSView>(of view: NSView, as type: T.Type) -> [T] {
@@ -1099,4 +1400,29 @@ final class ConversationUIRenderTests: XCTestCase {
         historyTruncated: true,
         hasOlder: true
     )
+}
+
+/// Holds a transcript's state for a test that changes it while the
+/// transcript shows.
+@MainActor
+private final class TranscriptStateHolder: ObservableObject {
+    @Published var state: ToasttyConversationPresentationState
+
+    init(state: ToasttyConversationPresentationState) {
+        self.state = state
+    }
+}
+
+@available(macOS 15.0, *)
+private struct TranscriptStateHost: View {
+    @ObservedObject var holder: TranscriptStateHolder
+    let working: ToasttyTranscriptWorkingIndicator
+    let options: ToasttyTranscriptOptions
+
+    var body: some View {
+        ToasttyTranscriptView(
+            state: holder.state, isSubmitting: false, readAcknowledgementEpoch: .working, workingIndicator: working,
+            jumpToLiveEdgeRequest: .constant(0), canAcknowledgeRead: false, options: options
+        )
+    }
 }

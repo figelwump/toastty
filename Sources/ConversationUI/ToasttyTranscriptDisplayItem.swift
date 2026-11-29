@@ -8,6 +8,8 @@ enum ToasttyConversationScrollTarget: Hashable {
     /// A row of quiet checks' line, by the row's ID.
     case quietChecks(ToasttyTranscriptRowID)
     case send(String)
+    /// The answer that the agent writes (`ToasttyLiveMessage`).
+    case liveMessage
     case liveEdge
 }
 

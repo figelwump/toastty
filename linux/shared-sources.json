@@ -29,6 +29,7 @@
         "ToasttyAttachedImage.swift",
         "ToasttyConversationPresentation.swift",
         "ToasttyInteractionAnswerState.swift",
+        "ToasttyLiveMessage.swift",
         "ToasttyMarkdownChunking.swift",
         "ToasttyMarkdownSegment.swift",
         "ToasttyMarkdownTable.swift",

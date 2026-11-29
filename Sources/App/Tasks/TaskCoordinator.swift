@@ -1,3 +1,4 @@
+import Combine
 import CoreState
 import Darwin
 import Foundation
@@ -125,6 +126,29 @@ enum TaskPromptOccupant: Equatable {
     case unconfirmedMessage
 }
 
+/// The input a confirmation to release a local draft applies to.
+struct TaskLocalPromptDraft: Equatable {
+    let typedAt: Date
+    let lastTerminalInputAt: Date?
+    let epoch: RemoteInputEpoch?
+}
+
+struct TaskQueuedDraftNotice: Equatable {
+    struct Confirmation: Equatable {
+        let taskID: UUID
+        let messageID: UUID
+        let panelID: UUID
+        let sessionID: String
+        let nativeConversationID: String?
+        let turnStartedAt: Date?
+        let turnEndedAt: Date
+        let draft: TaskLocalPromptDraft
+    }
+
+    let count: Int
+    let confirmation: Confirmation
+}
+
 /// What shows that a task's agent rests at its prompt, for a message that
 /// Toastty types there (`TaskCoordinator.automaticPromptTurnEnd`).
 enum TaskPromptRest {
@@ -200,6 +224,9 @@ protocol TaskSessionProviding: AnyObject {
     /// while the agent did not wait for an approval or an answer, a phone
     /// message, or a delivery without a confirmed Return.
     func lastPromptInputAt(panelID: UUID) -> Date?
+    /// The local input a user can release, if no remote input after the
+    /// latest turn could have left other text at the prompt.
+    func localPromptDraft(in session: TaskSessionInfo) -> TaskLocalPromptDraft?
     /// What the agent's dialogs and its followed conversation show at its
     /// prompt now.
     func promptView(in session: TaskSessionInfo) -> TaskPromptView
@@ -219,6 +246,7 @@ extension TaskSessionProviding {
     func lastOutputAt(sessionID: String) -> Date? { nil }
     func lastUserInputAt(panelID: UUID) -> Date? { nil }
     func lastPromptInputAt(panelID: UUID) -> Date? { nil }
+    func localPromptDraft(in session: TaskSessionInfo) -> TaskLocalPromptDraft? { nil }
     func promptView(in session: TaskSessionInfo) -> TaskPromptView { TaskPromptView() }
 }
 
@@ -312,7 +340,7 @@ struct TaskError: LocalizedError, Equatable {
 /// saved in the record's operation before and after it changes anything
 /// outside the record, so Retry continues from the last finished step.
 @MainActor
-final class TaskCoordinator {
+final class TaskCoordinator: ObservableObject {
     nonisolated static let maximumAttachmentBytes = 50 * 1024 * 1024
 
     let records: TaskRecordStore
@@ -395,6 +423,7 @@ final class TaskCoordinator {
     /// `toastty task watch --wait` watches, which only last while the app runs.
     var waitWatches: [UUID: TaskWaitWatch] = [:]
     var watchMonitor: Task<Void, Never>?
+    @Published var queuedDraftNotices: [UUID: TaskQueuedDraftNotice] = [:]
     /// By session ID, the completed turn whose prompt an automatic message
     /// or uncertain send used. Automatic messages wait for a new prompt.
     var automaticPromptDeliveryTurnEnds: [String: Date] = [:]

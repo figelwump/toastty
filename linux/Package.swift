@@ -82,6 +82,9 @@ let package = Package(
                 "ToasttyFoundationShim",
                 "RemoteProtocol",
                 .product(name: "Crypto", package: "swift-crypto"),
+                .product(name: "OpenCombine", package: "OpenCombine"),
+                .product(name: "OpenCombineFoundation", package: "OpenCombine"),
+                .product(name: "OpenCombineDispatch", package: "OpenCombine"),
             ],
             path: "\(generated)/ConversationUI",
             // The GTK coordinator chat draws the transcript's internal

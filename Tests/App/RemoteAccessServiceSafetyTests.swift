@@ -5379,6 +5379,10 @@ final class DirectSessionStandIn: DirectConversationSession {
     private weak var service: RemoteAccessService?
     private var model = ClaudeStreamSession(identity: "stand-in", at: Date())
     private(set) var written: [String] = []
+    /// Takes the text that Claude writes, as `ClaudeDirectSession` reports
+    /// it: after the observations of the same line went to the service.
+    var onPartialTextChange: ((ClaudeStreamSession.PartialText?) -> Void)?
+    private var reportedPartialTextRevision = 0
 
     init(panelID: UUID, sessionID: String, service: RemoteAccessService) {
         self.panelID = panelID
@@ -5395,6 +5399,10 @@ final class DirectSessionStandIn: DirectConversationSession {
             if case .observations(let observations) = output {
                 service?.ingestDirectSessionObservations(observations, from: self)
             }
+        }
+        if model.partialTextRevision != reportedPartialTextRevision {
+            reportedPartialTextRevision = model.partialTextRevision
+            onPartialTextChange?(model.partialText)
         }
     }
 

@@ -33,6 +33,10 @@ public struct ToasttyTranscriptView: View {
     /// Where the messages that the reader has not seen start, or `nil` to
     /// draw no line.
     let newMessages: ToasttyNewMessagesMarker?
+    /// The agent's answer while the agent writes it, drawn after the last
+    /// row. `nil` draws none. The transcript reads only whether it has one:
+    /// the row that draws the text observes the text.
+    let liveMessage: ToasttyLiveMessage?
     @Binding private var jumpToLiveEdgeRequest: UInt64
 
     @State private var toolBatchDisclosure = ToasttyToolBatchDisclosureState()
@@ -84,7 +88,8 @@ public struct ToasttyTranscriptView: View {
         options: ToasttyTranscriptOptions = ToasttyTranscriptOptions(),
         replyToMessage: (@MainActor (ToasttyMessageReplyRequest) -> Void)? = nil,
         offers: ToasttyOfferCards? = nil,
-        newMessages: ToasttyNewMessagesMarker? = nil
+        newMessages: ToasttyNewMessagesMarker? = nil,
+        liveMessage: ToasttyLiveMessage? = nil
     ) {
         self.state = state
         self.isSubmitting = isSubmitting
@@ -103,6 +108,7 @@ public struct ToasttyTranscriptView: View {
         self.replyToMessage = replyToMessage
         self.offers = offers
         self.newMessages = newMessages
+        self.liveMessage = liveMessage
         _entryScrollPosition = State(initialValue: TranscriptEntryScrollPosition(status: readAcknowledgementEpoch))
         _followsLiveEdge = State(initialValue:
             readAcknowledgementEpoch?.activity != .ready || state.phase == .loading || state.phase == .resyncing
@@ -111,7 +117,7 @@ public struct ToasttyTranscriptView: View {
     }
 
     public var body: some View {
-        #if DEBUG && os(iOS)
+        #if DEBUG
         let _ = ToasttyTranscriptBodyCount.record()
         #endif
         let scrollTaskKey = self.scrollTaskKey
@@ -205,7 +211,8 @@ public struct ToasttyTranscriptView: View {
                     if hadMeasuredScrollGeometry,
                        new.hasLiveEdgeLayoutChange(comparedTo: old),
                        lastScrollTarget != nil,
-                       followsLiveEdge || scrollCoordinator.ownsLiveEdge {
+                       followsLiveEdge || scrollCoordinator.ownsLiveEdge,
+                       liveMessageGrewAtLiveEdge(from: old, to: new) == false {
                         // Layout changes reinforce the current owner through
                         // the same serialized command path as transcript
                         // changes; they never race a separate scroll writer.
@@ -513,7 +520,7 @@ public struct ToasttyTranscriptView: View {
 
     /// Above this block count the transcript falls back to lazy layout.
     private static let eagerLayoutBlockLimit = 150
-    private static let transcriptStackSpacing: CGFloat = 12
+    private static let transcriptStackSpacing = ToasttyTranscriptMetrics.stackSpacing
     private static let responseEntryContextHeight: CGFloat = 32
 
     @ViewBuilder
@@ -552,6 +559,34 @@ public struct ToasttyTranscriptView: View {
                 }
             }
             .id(item.id)
+        }
+
+        // The answer that the agent writes stands where its row will stand:
+        // after the last row.
+        if let liveMessage {
+            switch liveMessagePlace {
+            case .answer:
+                ToasttyLiveMessageRow(
+                    message: liveMessage,
+                    workingIndicator: workingLine == .liveMessage ? workingIndicator : nil
+                )
+                .id(ToasttyConversationScrollTarget.liveMessage)
+            case .work:
+                ToasttyLiveMessageRow(
+                    message: liveMessage,
+                    isDemoted: true,
+                    workingIndicator: workingLine == .liveMessage ? workingIndicator : nil
+                )
+                .padding(.leading, 14)
+                .overlay(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(ConversationDesignTokens.border)
+                        .frame(width: 2)
+                }
+                .id(ToasttyConversationScrollTarget.liveMessage)
+            case .folded:
+                EmptyView()
+            }
         }
 
         // The working row sits between what reached the agent and what waits
@@ -640,8 +675,41 @@ public struct ToasttyTranscriptView: View {
             foldsRunningWork: options.foldsRunningWork,
             sendItems: state.sendItems,
             liveTurn: liveTurnID == nil ? nil : state.turns.last,
-            isLiveTurnExpanded: liveTurnID.map(turnFold.isExpanded) ?? false
+            isLiveTurnExpanded: liveTurnID.map(turnFold.isExpanded) ?? false,
+            liveMessage: liveMessage == nil || liveMessagePlace == .folded ? nil
+                : (options.showsMessageCopyButton || replyToMessage != nil ? .withFooter : .withoutFooter)
         )
+    }
+
+    /// The content grew under an answer that the agent writes, and the
+    /// size-change anchor kept the transcript's end in view. A reinforced
+    /// scroll command would change this view's state for each new line of
+    /// the answer, and so run the transcript's body a few times each
+    /// second for as long as the agent writes. The command is only for a
+    /// transcript that lost its end.
+    private func liveMessageGrewAtLiveEdge(from old: TranscriptScrollMetrics, to new: TranscriptScrollMetrics) -> Bool {
+        liveMessage != nil
+            && new.hasReachedPhysicalLiveEdge
+            && new.contentHeight > old.contentHeight
+            && new.hasViewportChange(comparedTo: old) == false
+    }
+
+    /// Where the answer that the agent writes shows.
+    private enum LiveMessagePlace {
+        /// After the last row, as the answer's row will.
+        case answer
+        /// In the open work of a running turn that folds whole, as the
+        /// answer's row will: a quiet wake turn's answer is part of its
+        /// folded work.
+        case work
+        /// Not at all: the running turn folds whole and is closed, so its
+        /// answer's row will not show either.
+        case folded
+    }
+
+    private var liveMessagePlace: LiveMessagePlace {
+        guard let turn = state.turns.last, turn.id == liveTurnID, turn.foldsWholeTurn else { return .answer }
+        return turnFold.isExpanded(turn.id) ? .work : .folded
     }
 
     /// A host that shows the connection itself keeps the working row while
@@ -1171,10 +1239,12 @@ public struct ToasttyTranscriptView: View {
     }
 }
 
-#if DEBUG && os(iOS)
-/// How many times a transcript's body has run, for the iPhone app's UI
-/// tests. A keystroke in the composer must not run it: with a long chat,
-/// each run cost the main thread enough to make typing slow.
+#if DEBUG
+/// How many times a transcript's body has run, for tests. On the iPhone a
+/// keystroke in the composer must not run it: with a long chat, each run
+/// cost the main thread enough to make typing slow. On the Mac a piece of
+/// the answer that the agent writes must not run it
+/// (`ToasttyLiveMessage`).
 @MainActor
 public enum ToasttyTranscriptBodyCount {
     public private(set) static var value = 0
@@ -2393,10 +2463,17 @@ private struct ToasttyTranscriptRowView: View {
     /// Set when the line of this host's message shows that the agent works
     /// on the turn the message started.
     var lineWorkingIndicator: ToasttyTranscriptWorkingIndicator?
-    let interactionAnswerStates: [RemotePendingInteraction.ID: ToasttyInteractionAnswerState]
-    let editInteractionAnswer: (RemotePendingInteraction.ID, ToasttyInteractionAnswerEdit) -> Void
-    let submitInteractionAnswer: (RemotePendingInteraction.ID) -> Void
-    let interactionAnswerFeedback: ToasttyInteractionAnswerFeedback
+    /// The row is the answer that the agent writes now
+    /// (`ToasttyLiveMessageRow`), and no row of the transcript yet. It
+    /// keeps the room of the answer's buttons and offers none.
+    var isLive = false
+    /// Set when the live answer shows that the agent works, in the room of
+    /// its buttons.
+    var liveWorkingIndicator: ToasttyTranscriptWorkingIndicator?
+    var interactionAnswerStates: [RemotePendingInteraction.ID: ToasttyInteractionAnswerState] = [:]
+    var editInteractionAnswer: (RemotePendingInteraction.ID, ToasttyInteractionAnswerEdit) -> Void = { _, _ in }
+    var submitInteractionAnswer: (RemotePendingInteraction.ID) -> Void = { _ in }
+    var interactionAnswerFeedback: ToasttyInteractionAnswerFeedback = { _, _ in nil }
     @Environment(\.toasttyTranscriptOptions) private var options
     @Environment(ToasttyMessageHoverState.self) private var messageHover: ToasttyMessageHoverState?
     @Environment(\.toasttyMessageReply) private var messageReply
@@ -2493,6 +2570,10 @@ private struct ToasttyTranscriptRowView: View {
     }
 
     private var rowAccessibilityIdentifier: String {
+        if isLive {
+            let live = "toastty-mobile-transcript-live-message"
+            return chunk.map { $0.isFirst ? live : "\(live)-c\($0.index)" } ?? live
+        }
         // Only the first chunk keeps the bare row identifier so accessibility
         // queries for a row stay unambiguous.
         if let chunk, chunk.isFirst == false {
@@ -2512,8 +2593,12 @@ private struct ToasttyTranscriptRowView: View {
     ) -> some View {
         // A long message draws as several rows. Only its last row has the
         // buttons, and they act on the whole message.
-        let copiesMessage = options.showsMessageCopyButton && (chunk?.isLast ?? true)
-        let repliesToMessage = isUser == false && messageReply != nil && (chunk?.isLast ?? true)
+        let hasCopyButton = options.showsMessageCopyButton && (chunk?.isLast ?? true)
+        let hasReplyButton = isUser == false && messageReply != nil && (chunk?.isLast ?? true)
+        // An answer that the agent still writes has no buttons yet. It
+        // keeps their room, so nothing moves when its row comes.
+        let copiesMessage = hasCopyButton && isLive == false
+        let repliesToMessage = hasReplyButton && isLive == false
         // The offers of a message are cards with their own labels. The
         // message's label names them and leaves out their data.
         let spokenText = isUser == false && drawsOfferCards ? ToasttyOfferGroupPresentation.spokenText(of: text) : text
@@ -2562,6 +2647,9 @@ private struct ToasttyTranscriptRowView: View {
                             messageReplyButton(text)
                         }
                     }
+                } else if isLive, hasCopyButton || hasReplyButton {
+                    ToasttyLiveMessageFooter(indicator: liveWorkingIndicator)
+                        .frame(height: ToasttyMessageCopyButtonMetrics.size.height, alignment: .leading)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -2719,6 +2807,96 @@ private struct ToasttyTranscriptRowView: View {
         case .pending: "hourglass"
         case .resolved: "checkmark.circle"
         case .superseded: "arrow.trianglehead.2.clockwise.rotate.90"
+        }
+    }
+}
+
+private enum ToasttyTranscriptMetrics {
+    /// The gap between two blocks of the transcript: two rows, and two
+    /// blocks of one long message.
+    static let stackSpacing: CGFloat = 12
+}
+
+/// The answer that the agent writes now, drawn by the view that draws the
+/// answer's row, so the row can take its place without a change on screen.
+/// Only this view observes the text: a change of the text draws this row
+/// again and no other.
+private struct ToasttyLiveMessageRow: View {
+    @ObservedObject var message: ToasttyLiveMessage
+    /// The answer's row will be part of a turn's open work.
+    var isDemoted = false
+    /// Set when this row shows that the agent works.
+    let workingIndicator: ToasttyTranscriptWorkingIndicator?
+
+    /// No row of a transcript has this ID.
+    private static let rowID = ToasttyTranscriptRowID(
+        projectionRunID: UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)),
+        projectionGeneration: 0,
+        conversationID: UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)),
+        sequence: .max
+    )
+
+    var body: some View {
+        // The same blocks as the answer's row will have: a long answer and
+        // a tall table draw as several blocks, one under the other.
+        let blocks = ToasttyTranscriptBlock.group([ToasttyTranscriptRow(
+            id: Self.rowID,
+            timestamp: .distantPast,
+            provider: .claude,
+            content: .assistantMessage(text: message.text, phase: .unknown)
+        )])
+        VStack(alignment: .leading, spacing: ToasttyTranscriptMetrics.stackSpacing) {
+            ForEach(blocks) { block in
+                switch block.content {
+                case .row(let row):
+                    rowView(row, chunk: nil)
+                case .messageChunk(let chunk):
+                    rowView(chunk.row, chunk: chunk)
+                case .toolBatch:
+                    EmptyView()
+                }
+            }
+        }
+        .accessibilityAddTraits(.updatesFrequently)
+    }
+
+    private func rowView(_ row: ToasttyTranscriptRow, chunk: ToasttyTranscriptMessageChunk?) -> some View {
+        ToasttyTranscriptRowView(
+            row: row,
+            chunk: chunk,
+            isDemoted: isDemoted,
+            subagentIsExpanded: false,
+            toggleSubagentExpansion: {},
+            isLive: true,
+            liveWorkingIndicator: workingIndicator
+        )
+    }
+}
+
+/// What stands in the room of a live answer's buttons: the spinner and the
+/// running turn's time while the answer's row shows that the agent works,
+/// and nothing otherwise. The answer's row then has its buttons there.
+private struct ToasttyLiveMessageFooter: View {
+    let indicator: ToasttyTranscriptWorkingIndicator?
+
+    var body: some View {
+        if let indicator {
+            ToasttyWorkingTime(indicator: indicator) { elapsed in
+                HStack(spacing: 6) {
+                    ToasttySpinner(size: 9)
+                    Text(["working", elapsed].compactMap { $0 }.joined(separator: " · "))
+                        .monospacedDigit()
+                }
+                .conversationFont(.caption2, monospaced: true)
+                .foregroundStyle(ConversationDesignTokens.mutedText)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Agent working")
+                .accessibilityValue(elapsed ?? "")
+                .accessibilityAddTraits(.updatesFrequently)
+                .accessibilityIdentifier("toastty-mobile-transcript-working")
+            }
+        } else {
+            Color.clear.frame(width: 1)
         }
     }
 }

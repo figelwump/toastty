@@ -4076,6 +4076,11 @@ struct PanelCardView: View {
             switch panelState {
             case .terminal(let terminalState):
                 if let terminalRuntimeContext {
+                    if isWorkspaceSelected, isTabSelected,
+                       store.state.workspacesByID[workspaceID]?.taskID != nil,
+                       let coordinator = sessionRuntimeStore.taskCoordinator {
+                        TaskQueuedDraftBanner(panelID: panelID, coordinator: coordinator)
+                    }
                     // The coordinator's chat covers its terminal, which
                     // stays mounted and keeps running under it.
                     let coveredByChat = coordinatorController?.coversTerminal(panelID: panelID) == true
@@ -5107,6 +5112,57 @@ struct PanelCardView: View {
         isHovered = nextHoverState
         if nextHoverState == false {
             isCloseButtonHovered = false
+        }
+    }
+}
+
+private struct TaskQueuedDraftBanner: View {
+    let panelID: UUID
+    @ObservedObject var coordinator: TaskCoordinator
+    @State private var confirmation: TaskQueuedDraftNotice.Confirmation?
+    @State private var confirmsSend = false
+    @State private var releaseWasRejected = false
+
+    var body: some View {
+        if let notice = coordinator.queuedDraftNotices[panelID] {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(notice.count == 1
+                        ? "1 message waiting for the prompt"
+                        : "\(notice.count) messages waiting for the prompt")
+                        .fontWeight(.semibold)
+                        .foregroundStyle(ToastyTheme.primaryText)
+                    Text(releaseWasRejected
+                        ? "The prompt changed. Check it and try again."
+                        : "There may still be a draft in this terminal.")
+                        .foregroundStyle(ToastyTheme.inactiveText)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button("Send Anyway") {
+                    releaseWasRejected = false
+                    confirmation = notice.confirmation
+                    confirmsSend = true
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .fixedSize()
+                .accessibilityIdentifier("task.queued-draft.send-anyway")
+            }
+            .font(.callout)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(ToastyTheme.sidebarTaskReviewMark.opacity(0.14))
+            .onDisappear { releaseWasRejected = false }
+            .alert("Is the terminal prompt empty?", isPresented: $confirmsSend, presenting: confirmation) { release in
+                Button("Cancel", role: .cancel) {}
+                Button("Send queued message") {
+                    releaseWasRejected = !coordinator.releaseQueuedDraft(release)
+                }
+            } message: { _ in
+                Text("Toastty will send the next queued message. The others will follow as the agent finishes each turn.")
+            }
         }
     }
 }
