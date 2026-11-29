@@ -61,7 +61,8 @@ struct RightAuxPanelView: View {
                     webPanelRuntimeRegistry: webPanelRuntimeRegistry,
                     openLocalFileSearch: { openLocalFileSearch(windowID) },
                     createBlankScratchpad: { createBlankScratchpad(workspace.id) },
-                    openBrowser: { openBrowser(windowID) }
+                    openBrowser: { openBrowser(windowID) },
+                    isMaximized: workspaceTab.rightAuxPanelMaximized
                 )
             }
 
@@ -365,6 +366,7 @@ struct RightAuxPanelTabStrip: View {
     let openLocalFileSearch: @MainActor () -> Void
     let createBlankScratchpad: @MainActor () -> Void
     let openBrowser: @MainActor () -> Void
+    let isMaximized: Bool
 
     @State private var hoveredTabID: UUID?
     @State private var hoveredCloseTabID: UUID?
@@ -375,6 +377,9 @@ struct RightAuxPanelTabStrip: View {
     nonisolated private static let spacing: CGFloat = -1
     nonisolated private static let addButtonContainerWidth: CGFloat = 38
     nonisolated private static let addButtonSize: CGFloat = 22
+    nonisolated private static let maximizeButtonContainerWidth: CGFloat = 26
+    nonisolated private static let trailingControlsWidth: CGFloat =
+        maximizeButtonContainerWidth + addButtonContainerWidth
 
     nonisolated static func showsTabStrip(tabCount: Int) -> Bool {
         tabCount > 0
@@ -392,7 +397,7 @@ struct RightAuxPanelTabStrip: View {
     nonisolated static func tabListAvailableWidth(totalWidth: CGFloat) -> CGFloat {
         guard totalWidth.isFinite, totalWidth > 0 else { return 0 }
 
-        return max(0, totalWidth - addButtonContainerWidth)
+        return max(0, totalWidth - trailingControlsWidth)
     }
 
     nonisolated static func showsUnreadDot(unreadPanelIDs: Set<UUID>, panelID: UUID) -> Bool {
@@ -455,11 +460,18 @@ struct RightAuxPanelTabStrip: View {
                 .frame(width: tabListWidth, height: Self.height, alignment: .leading)
                 .clipped()
 
-                addPanelMenu
+                HStack(spacing: 0) {
+                    maximizeButton
+                        .frame(width: Self.maximizeButtonContainerWidth, height: Self.height)
+                    addPanelMenu
+                        .frame(width: Self.addButtonContainerWidth, height: Self.height)
+                }
                     .frame(
-                        width: min(Self.addButtonContainerWidth, max(0, geometry.size.width)),
-                        height: Self.height
+                        width: min(Self.trailingControlsWidth, max(0, geometry.size.width)),
+                        height: Self.height,
+                        alignment: .leading
                     )
+                    .clipped()
                     .background(ToastyTheme.chromeBackground)
                     .overlay(alignment: .leading) {
                         Rectangle()
@@ -476,6 +488,33 @@ struct RightAuxPanelTabStrip: View {
                 .frame(height: 1)
         }
         .accessibilityIdentifier("right-panel.tabs")
+    }
+
+    nonisolated static func maximizeButtonTitle(isMaximized: Bool) -> String {
+        isMaximized ? "Restore Right Panel" : "Maximize Right Panel"
+    }
+
+    private var maximizeButton: some View {
+        let title = Self.maximizeButtonTitle(isMaximized: isMaximized)
+        return Button {
+            _ = store.send(.toggleRightAuxPanelMaximized(workspaceID: workspaceID))
+        } label: {
+            Image(
+                systemName: isMaximized
+                    ? "arrow.down.right.and.arrow.up.left"
+                    : "arrow.up.left.and.arrow.down.right"
+            )
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(isMaximized ? ToastyTheme.accent : ToastyTheme.inactiveText)
+            .frame(width: Self.addButtonSize, height: Self.addButtonSize)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        // The keyboard path works while the right panel has focus, which a
+        // click on this button gives it.
+        .help(ToasttyKeyboardShortcuts.toggleFocusedPanel.helpText(title))
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("right-panel.tabs.maximize")
     }
 
     private var addPanelMenu: some View {

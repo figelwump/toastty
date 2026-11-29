@@ -713,7 +713,7 @@ struct ToasttyCommandMenus: Commands {
                 ) == false
             )
 
-            Button(commandWorkspace?.focusedPanelModeActive == true ? "Restore Layout" : "Focus Panel") {
+            Button(commandWorkspace?.singlePanelViewActive == true ? "Restore Layout" : "Focus Panel") {
                 toggleFocusedPanelFromCommandSelection()
             }
             .keyboardShortcut(

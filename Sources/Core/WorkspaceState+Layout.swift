@@ -10,6 +10,16 @@ public extension WorkspaceState {
         )
     }
 
+    /// The selected tab's right panel fills the workspace and hides the main area.
+    var rightAuxPanelMaximized: Bool {
+        rightAuxPanel.isVisible && rightAuxPanel.isMaximized && focusedPanelModeActive == false
+    }
+
+    /// Focus mode, or a maximized right panel, in the selected tab.
+    var singlePanelViewActive: Bool {
+        focusedPanelModeActive || rightAuxPanelMaximized
+    }
+
     var effectiveFocusModeRootNodeID: UUID? {
         guard focusedPanelModeActive else { return nil }
         return splitTree.effectiveFocusModeRootNodeID(
@@ -41,7 +51,9 @@ public extension WorkspaceState {
             // Focus mode keeps `isVisible` but stops drawing the right panel's content.
             return rightAuxPanel.isVisible && focusedPanelModeActive == false
         }
-        return layoutTree.slotContaining(panelID: panelID) != nil &&
+        // A maximized right panel covers the main area.
+        return rightAuxPanelMaximized == false &&
+            layoutTree.slotContaining(panelID: panelID) != nil &&
             panelIsVisibleInFocusMode(panelID)
     }
 

@@ -16,6 +16,11 @@ public struct RightAuxPanelState: Codable, Equatable, Sendable {
     // Transient UI focus signal. This intentionally does not persist.
     public var focusedPanelID: UUID?
 
+    // Transient: the panel fills the workspace tab and hides the main area. It
+    // changes only the drawn width, never `width`, so the panel returns to its
+    // docked width. Like focus mode, it does not persist.
+    public var isMaximized: Bool
+
     public init(
         isVisible: Bool = false,
         width: Double = Self.defaultWidth,
@@ -23,7 +28,8 @@ public struct RightAuxPanelState: Codable, Equatable, Sendable {
         activeTabID: UUID? = nil,
         tabIDs: [UUID] = [],
         tabsByID: [UUID: RightAuxPanelTabState] = [:],
-        focusedPanelID: UUID? = nil
+        focusedPanelID: UUID? = nil,
+        isMaximized: Bool = false
     ) {
         self.isVisible = isVisible
         self.width = Self.clampedWidth(width)
@@ -32,6 +38,7 @@ public struct RightAuxPanelState: Codable, Equatable, Sendable {
         self.tabIDs = tabIDs
         self.tabsByID = tabsByID
         self.focusedPanelID = focusedPanelID
+        self.isMaximized = isMaximized
         repairTransientState()
     }
 
@@ -109,6 +116,33 @@ public struct RightAuxPanelState: Codable, Equatable, Sendable {
         focusedPanelID = isVisible ? activeTab?.panelID : nil
     }
 
+    /// Keyboard focus moves to the main area, which the maximized panel would
+    /// cover, so maximize ends too.
+    public mutating func releaseFocusToMainArea() {
+        focusedPanelID = nil
+        isMaximized = false
+    }
+
+    /// A tab revealed without focus leaves the keyboard where it was, unless
+    /// the panel is maximized: then nothing else is on screen to hold it.
+    public mutating func focusAfterReveal() {
+        if isMaximized {
+            focusActiveTab()
+        } else {
+            focusedPanelID = nil
+        }
+    }
+
+    public mutating func setVisible(_ visible: Bool) {
+        isVisible = visible
+        if visible {
+            focusActiveTab()
+        } else {
+            focusedPanelID = nil
+            isMaximized = false
+        }
+    }
+
     @discardableResult
     public mutating func removeTab(id tabID: UUID) -> RightAuxPanelTabState? {
         guard let removedTab = tabsByID.removeValue(forKey: tabID),
@@ -128,6 +162,7 @@ public struct RightAuxPanelState: Codable, Equatable, Sendable {
         if tabIDs.isEmpty {
             activeTabID = nil
             focusedPanelID = nil
+            isMaximized = false
         } else if removedTabWasFocused {
             focusActiveTab()
         }
@@ -163,9 +198,14 @@ public struct RightAuxPanelState: Codable, Equatable, Sendable {
         tabIDs = orderedIDs
         tabsByID = repairedTabsByID
 
+        if isVisible == false {
+            isMaximized = false
+        }
+
         if tabIDs.isEmpty {
             activeTabID = nil
             focusedPanelID = nil
+            isMaximized = false
             return
         }
 
@@ -200,6 +240,7 @@ public struct RightAuxPanelState: Codable, Equatable, Sendable {
         tabIDs = try container.decodeIfPresent([UUID].self, forKey: .tabIDs) ?? []
         tabsByID = try container.decodeIfPresent([UUID: RightAuxPanelTabState].self, forKey: .tabsByID) ?? [:]
         focusedPanelID = nil
+        isMaximized = false
         repairTransientState()
     }
 
