@@ -24,7 +24,10 @@ public struct CoordinatorCriticalBar: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
+        // Opaque under the tint: on the iPhone the chat scrolls under the
+        // bar.
         .background(ConversationDesignTokens.red.opacity(0.16))
+        .background(ConversationDesignTokens.background)
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(ConversationDesignTokens.red.opacity(0.55))
@@ -41,22 +44,24 @@ public struct CoordinatorCriticalBar: View {
                 .foregroundStyle(ConversationDesignTokens.red)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(task.critical.headline)
-                        .conversationFont(.subheadline, weight: .semibold)
-                        .foregroundStyle(ConversationDesignTokens.red)
-                        .lineLimit(1)
-                    Text("since \(task.critical.sinceText())")
-                        .conversationFont(.caption)
-                        .foregroundStyle(ConversationDesignTokens.secondaryText)
-                        .lineLimit(1)
-                        .layoutPriority(1)
-                }
-                Text("\(task.title) · \(task.state)")
-                    .conversationFont(.caption)
-                    .foregroundStyle(ConversationDesignTokens.primaryText)
+                // The service keeps the first line; the task's title gives
+                // way on the second.
+                Text(task.critical.headline)
+                    .conversationFont(.subheadline, weight: .semibold)
+                    .foregroundStyle(ConversationDesignTokens.red)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                HStack(spacing: 0) {
+                    Text(task.title)
+                        .foregroundStyle(ConversationDesignTokens.primaryText)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(" · \(task.state) · since \(task.critical.sinceText())")
+                        .foregroundStyle(ConversationDesignTokens.secondaryText)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                .conversationFont(.caption)
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)

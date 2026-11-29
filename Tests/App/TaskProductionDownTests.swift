@@ -229,6 +229,10 @@ struct TaskProductionDownTests {
         #expect(item.critical == nil)
         tasks.coordinator.recordStateTimes()
         #expect(tasks.record(doneByCheckbox.id)?.productionDown == nil)
+        // A task that is Done this way refuses a new mark too.
+        expectRefused("Task Done by its checkbox is Done.") {
+            try harness.mark(doneByCheckbox.id, service: "api.example.com", as: harness.coordinatorSessionID)
+        }
     }
 
     @Test func theBoardListsCriticalTasksFirstWithTheirStateWords() async throws {

@@ -367,6 +367,44 @@ struct TaskWebhookServiceTests {
         #expect(critical(3) is NSNull)
     }
 
+    /// A build that does not know the critical event must still read the
+    /// outbox: waiting critical events are saved apart, and come back in
+    /// their order after a relaunch.
+    @Test func waitingCriticalEventsAreSavedApartAndKeepTheirOrder() async throws {
+        let clock = Clock()
+        let files = Files()
+        let transport = FakeTransport()
+        transport.answer(
+            TaskWebhookSendResult(statusCode: 503), TaskWebhookSendResult(statusCode: 503), TaskWebhookSendResult(statusCode: 503)
+        )
+        let current = States([task: state("running")])
+        let service = makeService(files: files, transport: transport, clock: clock) { current.value }
+        var optIn = settings("https://pager.example.com/w")
+        optIn.events = [.needsYou, .done]
+        optIn.criticalEvents = true
+        let pager = try service.add(name: "pager", settings: optIn, secret: secret, requester: .init())
+        try service.approve(id: pager.id, shownDigest: pager.settingsDigest)
+        service.pass()
+
+        let outage = TaskCritical(reason: .productionDown, service: "api.example.com", since: clock.now)
+        current.value[task] = state("needsYou", "awaitingReply", critical: outage)
+        service.pass()
+        await waitUntil("the first send fails") { transport.count == 1 && service.entries.first?.attempts == 1 }
+        current.value[task] = state("done")
+        service.pass()
+        let order = service.entries.map(\.type)
+        #expect(order == [.critical, .needsYou, .critical, .done])
+
+        let saved = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: files.outbox)) as? [String: Any])
+        let plain = try #require(saved["entries"] as? [[String: Any]])
+        #expect(plain.compactMap { $0["type"] as? String } == ["needs_you", "done"])
+        #expect((saved["criticalEntries"] as? [[String: Any]])?.count == 2)
+
+        let relaunched = makeService(files: files, transport: FakeTransport(), clock: clock) { current.value }
+        #expect(relaunched.entries.map(\.type) == order)
+        #expect(relaunched.entries.map(\.eventID) == service.entries.map(\.eventID))
+    }
+
     @Test func failedSendsRetryWithBackoffAndANewerStageReplacesAnOldOne() async throws {
         let clock = Clock()
         let transport = FakeTransport()

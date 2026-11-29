@@ -82,7 +82,7 @@ public struct CoordinatorWakeState: Codable, Equatable, Sendable {
         /// coordinator was last told, and still holds. It wakes the
         /// coordinator once.
         public var criticalStarted: Bool
-        /// The level that the coordinator was told of cleared, and stays
+        /// The level cleared since the coordinator was last told, and stays
         /// clear. It wakes nothing on its own.
         public var criticalCleared: Bool
 
@@ -192,13 +192,11 @@ public struct CoordinatorWakeState: Codable, Equatable, Sendable {
         }
         let critical = deleted ? nil : key.critical
         let previousCritical = change.previous?.critical
-        // A level the waiting line started is not told yet: its end is no
-        // news either.
-        let toldCritical = waiting?.criticalStarted == true ? nil : previousCritical
         let criticalStarted = critical != nil
             && (critical != previousCritical || (waiting?.criticalStarted == true && waiting?.critical == critical))
+        // Told also when the start was not: a short outage is news.
         let criticalCleared = critical == nil && deleted == false
-            && (toldCritical != nil || waiting?.criticalCleared == true)
+            && (previousCritical != nil || waiting?.criticalCleared == true)
         changes.append(TaskChange(
             taskID: change.taskID,
             title: change.state.title,
@@ -305,6 +303,7 @@ public struct CoordinatorWakeState: Codable, Equatable, Sendable {
             changes[index].newAlerts = newer.alerts.filter { newer.newAlerts.contains($0) || told.newAlerts.contains($0) }
             changes[index].criticalStarted = newer.criticalStarted
                 || (told.criticalStarted && newer.critical != nil && told.critical == newer.critical)
+            changes[index].criticalCleared = newer.criticalCleared || (told.criticalCleared && newer.critical == nil)
         }
         // The told lines are older than every line recorded since.
         changes = restored + changes
@@ -447,8 +446,8 @@ public struct CoordinatorWakeState: Codable, Equatable, Sendable {
     /// `- [title](toastty://task/<id>): <group> (<attention>), merged at <time>`,
     /// then `; <alert>` for each alert the task has, then
     /// `; critical: productionDown, <service> down since <time>` while the
-    /// task is critical, or `; critical cleared` once a level the
-    /// coordinator was told of clears. The stage words are the ones
+    /// task is critical, or `; critical cleared` once the level cleared
+    /// since the last digest. The stage words are the ones
     /// `task list` reports.
     static func line(_ change: TaskChange) -> String {
         var stage = change.deleted ? "deleted" : change.group

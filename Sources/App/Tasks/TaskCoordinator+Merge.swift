@@ -297,7 +297,10 @@ extension TaskCoordinator {
         guard record.archivedAt == nil else {
             throw TaskError("Task \(record.title) is archived.")
         }
-        guard record.doneAt == nil else {
+        // The board knows a task that is Done without a mark of its own,
+        // such as one that shipped or finished through its child tasks.
+        let stage = board?.items().first { $0.taskID == taskID }?.stage
+        guard record.doneAt == nil, record.shippedAt == nil, stage?.isFinished != true else {
             throw TaskError("Task \(record.title) is Done.")
         }
         // One line: rows, the digest and webhook events show it.

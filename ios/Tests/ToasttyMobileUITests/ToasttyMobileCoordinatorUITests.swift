@@ -126,7 +126,8 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         let line = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label BEGINSWITH %@", "Critical · api.example.com down")).firstMatch
         XCTAssertTrue(line.exists)
-        XCTAssertTrue(line.label.contains("early-session-titles · asks you"), line.label)
+        XCTAssertTrue(line.label.contains("early-session-titles"), line.label)
+        XCTAssertTrue(line.label.contains("· asks you · since "), line.label)
         let open = app.buttons["toastty-coordinator-critical-open-D1000000-0000-0000-0000-000000000001"]
         XCTAssertTrue(waitUntilHittable(open))
         attachScreenshot(named: "coordinator-critical-bar", of: app)

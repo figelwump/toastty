@@ -141,7 +141,7 @@ final class TaskWebhookService: ObservableObject {
         webhooks = Self.load(TaskWebhooksSnapshot.self, from: webhooksFileURL)?.webhooks ?? []
         let outbox = Self.load(TaskWebhookOutboxSnapshot.self, from: outboxFileURL)
         detector = outbox?.detector ?? TaskWebhookEventDetector()
-        entries = outbox?.entries ?? []
+        entries = outbox?.allEntries ?? []
         coordinatorWake = outbox?.coordinator
         coordinatorReplies = Self.load(CoordinatorReplies.self, from: coordinatorRepliesFileURL) ?? CoordinatorReplies()
         lastEventSequence = max(entries.compactMap(\.sequence).max() ?? 0, coordinatorReplies.events.map(\.sequence).max() ?? 0)
@@ -850,9 +850,33 @@ private struct TaskWebhooksSnapshot: Codable {
 private struct TaskWebhookOutboxSnapshot: Codable {
     var version: Int
     var detector: TaskWebhookEventDetector
+    /// The waiting events, except the `task.critical` ones.
     var entries: [TaskWebhookOutboxEntry]
+    /// The waiting `task.critical` events, kept apart: a build that does
+    /// not know the event could not read `entries` with them in it, and
+    /// would lose every waiting event and the coordinator's state. It skips
+    /// this key. Absent in a file written before the event, and when none
+    /// waits.
+    var criticalEntries: [TaskWebhookOutboxEntry]?
     /// Absent in a file written before the coordinator had wakes.
     var coordinator: CoordinatorWakeState?
+
+    init(version: Int, detector: TaskWebhookEventDetector, entries all: [TaskWebhookOutboxEntry], coordinator: CoordinatorWakeState?) {
+        self.version = version
+        self.detector = detector
+        entries = all.filter { $0.type != .critical }
+        let critical = all.filter { $0.type == .critical }
+        criticalEntries = critical.isEmpty ? nil : critical
+        self.coordinator = coordinator
+    }
+
+    /// Every waiting event, in the order they wait: by sequence, and an
+    /// event from a build before sequences first.
+    var allEntries: [TaskWebhookOutboxEntry] {
+        (entries + (criticalEntries ?? [])).enumerated()
+            .sorted { ($0.element.sequence ?? Int.min, $0.offset) < ($1.element.sequence ?? Int.min, $1.offset) }
+            .map(\.element)
+    }
 }
 
 extension TaskWebhookService {

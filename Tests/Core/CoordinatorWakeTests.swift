@@ -489,14 +489,30 @@ struct CoordinatorWakeStateTests {
         #expect(feed.events == [[.idle], [.critical], [.idle], [.needsYou], [.critical]])
     }
 
-    @Test func aCriticalLevelThatClearsBeforeItIsToldTellsNothing() throws {
+    @Test func aShortOutageWakesNothingAndTheNextDigestTellsItCleared() throws {
         var feed = feed([first: state("running")])
         feed.observe([first: state("running", critical: outage)], at: at(5))
-        feed.observe([first: state("running")], at: at(6))
+        // Another service replaces it before a digest, then it clears.
+        feed.observe([first: state("running", critical: TaskCritical(reason: .productionDown, service: "db.example.com", since: at(6)))],
+                     at: at(6))
+        feed.observe([first: state("running")], at: at(7))
         #expect(feed.wake.changes.map(\.wakes) == [false])
-        #expect(feed.wake.changes.first?.criticalCleared == false)
+        #expect(feed.wake.changes.first?.criticalCleared == true)
         feed.wake.setRequestedWake(at(60))
-        #expect(try #require(feed.wake.digest(now: at(60))).contains("critical") == false)
+        #expect(try #require(feed.wake.digest(now: at(60))).contains("): running at 2027-01-15T08:00:07Z; critical cleared"))
+    }
+
+    @Test func aClearThatAFailedDigestToldIsToldAgain() throws {
+        var feed = feed([first: state("running", critical: outage)])
+        feed.observe([first: state("needsYou", "awaitingReply", critical: outage)], at: at(5))
+        feed.wake.markDelivered("digest", at: at(5))
+        feed.observe([first: state("needsYou", "awaitingReply")], at: at(10))
+        feed.wake.setRequestedWake(at(20))
+        let delivered = feed.wake.markDelivered(try #require(feed.wake.digest(now: at(20))), at: at(20))
+        // The turn fails while the task moves on.
+        feed.observe([first: state("running")], at: at(30))
+        feed.wake.tellAgain(delivered, failedAt: at(40))
+        #expect(feed.wake.changes.map(\.criticalCleared) == [true])
     }
 
     @Test func aCriticalLevelWhoseDigestFailedWakesAgain() throws {

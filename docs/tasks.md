@@ -2206,8 +2206,8 @@ Read `toastty task list` for details.
   for a task whose pull request merged, and the time Toastty counted the
   change. After it, `; <alert>` for each alert the task has now, then
   `; critical: <reason>, <service> down since <time>` while the task is
-  critical, or `; critical cleared` once a level the coordinator was told
-  of cleared. A task that became critical comes first in the digest. A
+  critical, or `; critical cleared` once the level cleared since the last
+  digest. A task that became critical comes first in the digest. A
   deleted task shows `deleted`. A task that changed again before
   the digest was typed has its newest stage only. A title is cut after 80
   characters, and control characters in it are not typed.
