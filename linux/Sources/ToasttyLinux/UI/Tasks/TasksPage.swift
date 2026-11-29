@@ -104,6 +104,7 @@ final class TasksPage {
         Signal.connect(close, "clicked") { [weak self] in self?.close() }
         installMenuActions()
         installKeys()
+        installRowClicks()
     }
 
     private var isTornDown = false
@@ -393,21 +394,8 @@ final class TasksPage {
             Gtk.append(line, label)
         }
 
+        // The primary click is the list's gesture (installRowClicks).
         let subject = row.subject
-        let workspaceID = row.taskSpaceWorkspaceID
-        // The first click selects; the second click of a double click also
-        // opens the task space.
-        let click = gtk_gesture_click_new()!
-        gtk_gesture_single_set_button(cast(click), guint(GDK_BUTTON_PRIMARY))
-        Signal.connectPress(click) { [weak self] count, _, _ in
-            guard let self else { return }
-            gtk_gesture_set_state(cast(click), GTK_EVENT_SEQUENCE_CLAIMED)
-            self.select(subject)
-            if count == 2, let workspaceID {
-                self.ui.openTaskSpace(workspaceID, windowID: self.windowID)
-            }
-        }
-        gtk_widget_add_controller(line, cast(click))
         let secondary = gtk_gesture_click_new()!
         gtk_gesture_single_set_button(cast(secondary), guint(GDK_BUTTON_SECONDARY))
         Signal.connectPress(secondary) { [weak self] _, x, y in
@@ -415,6 +403,43 @@ final class TasksPage {
         }
         gtk_widget_add_controller(line, cast(secondary))
         return line
+    }
+
+    /// The first click on a row selects it; the second click of a double
+    /// click also opens its task space. The gesture lives on the list, which
+    /// survives row rebuilds: selecting rebuilds every row, so a gesture on
+    /// the row would count the second press as a new first press, and an
+    /// unselected task took two double clicks to open. A double click opens
+    /// only when both presses hit the same task, in case the list reordered
+    /// between them.
+    private func installRowClicks() {
+        let click = gtk_gesture_click_new()!
+        gtk_gesture_single_set_button(cast(click), guint(GDK_BUTTON_PRIMARY))
+        var firstPress: TaskBoardItem.Subject?
+        Signal.connectPress(click) { [weak self] count, x, y in
+            guard let self, let subject = self.rowSubject(atX: x, y: y) else { return }
+            gtk_gesture_set_state(cast(click), GTK_EVENT_SEQUENCE_CLAIMED)
+            if count == 1 { firstPress = subject }
+            self.rowClicked(subject, count: count == 2 && firstPress != subject ? 1 : Int(count))
+        }
+        gtk_widget_add_controller(listBox, cast(click))
+    }
+
+    /// The row under a point in the list's coordinates.
+    private func rowSubject(atX x: Double, y: Double) -> TaskBoardItem.Subject? {
+        var widget = gtk_widget_pick(listBox, x, y, GTK_PICK_DEFAULT)
+        while let current = widget, current != listBox {
+            if let subject = rowWidgets.first(where: { $0.value == current })?.key { return subject }
+            widget = gtk_widget_get_parent(current)
+        }
+        return nil
+    }
+
+    private func rowClicked(_ subject: TaskBoardItem.Subject, count: Int) {
+        select(subject)
+        if count == 2, let workspaceID = ui.board.items().first(where: { $0.id == subject })?.taskSpaceWorkspaceID {
+            ui.openTaskSpace(workspaceID, windowID: windowID)
+        }
     }
 
     static func rowName(_ subject: TaskBoardItem.Subject) -> String {
@@ -914,10 +939,7 @@ final class TasksPage {
 
     /// A click on a row, as the row's gesture handles it.
     func automationClick(_ subject: TaskBoardItem.Subject, count: Int) {
-        select(subject)
-        if count == 2, let workspaceID = ui.board.items().first(where: { $0.id == subject })?.taskSpaceWorkspaceID {
-            ui.openTaskSpace(workspaceID, windowID: windowID)
-        }
+        rowClicked(subject, count: count)
     }
 
     /// Runs a row's context menu item by its title.
