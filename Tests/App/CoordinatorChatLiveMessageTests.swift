@@ -221,8 +221,8 @@ struct CoordinatorChatLiveMessageTests {
         #expect(ToasttyLiveMessage.shownText(of: "Ready.\n\n```toastty-ca") == "Ready.")
         #expect(ToasttyLiveMessage.shownText(of: "Ready.\n\n" + cards + "\n\nAnd offers:\n\n" + offers) == "Ready.")
         #expect(ToasttyLiveMessage.shownText(of: "Offers.\n\n" + offers + "\n\nReady.\n\n" + cards) == "Offers.")
-        #expect(ToasttyLiveMessage.shownText(of: "An example:\n\n```toastty-cards-example\n{}\n```")
-            == "An example:\n\n```toastty-cards-example\n{}\n```")
+        #expect(ToasttyLiveMessage.shownText(of: "An example:\n\n```toastty-cards-example\n{}\n```\n\nMore.")
+            == "An example:\n\n```toastty-cards-example\n{}\n```\n\nMore.")
         // Any other code block shows as Claude writes it.
         #expect(ToasttyLiveMessage.shownText(of: "Run:\n\n```bash\nls") == "Run:\n\n```bash\nls")
         #expect(ToasttyLiveMessage.shownText(of: "Use `ls` here") == "Use `ls` here")
