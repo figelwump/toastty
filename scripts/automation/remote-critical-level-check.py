@@ -139,12 +139,13 @@ def main():
 
     def capture_surfaces(moment):
         """The sidebar with the project selected, the Tasks view, and the coordinator's chat."""
-        cli('action', 'run', 'window.tasks.hide', '--window', window_id)
+        # Hiding a Tasks view that does not show is refused; that is fine.
+        run_cli('action', 'run', 'window.tasks.hide', '--window', window_id)
         cli('action', 'run', 'workspace.select', '--workspace', project_id)
         capture(f'{moment}-sidebar')
         cli('action', 'run', 'window.tasks.show', '--window', window_id)
         capture(f'{moment}-tasks-view')
-        cli('action', 'run', 'window.tasks.hide', '--window', window_id)
+        run_cli('action', 'run', 'window.tasks.hide', '--window', window_id)
         cli('coordinator', 'open')
         capture(f'{moment}-coordinator')
 
@@ -259,6 +260,12 @@ def main():
         # The coordinator marks another task; Done clears it.
         by_coordinator = cli('task', 'production-down', other_id, '--service', 'db.example.app', session=coordinator_session)
         require(by_coordinator['productionDown']['setBy'] == 'coordinator', f'The coordinator set it: {by_coordinator}')
+        # Toastty samples the tasks about once a second: let it see the level.
+        if webhooks_blocked is None:
+            wait_for('the other task critical event', lambda: [e for e in received(pager, 'task.critical', other_id)
+                                                               if e['task'].get('critical')], timeout=30)
+        else:
+            time.sleep(3)
         cli('task', 'mark-done', other_id)
         done = task(other_id)
         require(done['critical'] is None and done['productionDown'] is None, f'Done should clear the mark: {done}')
