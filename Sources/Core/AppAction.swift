@@ -123,6 +123,7 @@ public enum AppAction: Equatable, Sendable {
     )
     case setRightAuxPanelVisibility(workspaceID: UUID, isVisible: Bool)
     case toggleRightAuxPanel(workspaceID: UUID)
+    case toggleRightAuxPanelMaximized(workspaceID: UUID)
     case setRightAuxPanelWidth(workspaceID: UUID, width: Double)
     case selectRightAuxPanelTab(workspaceID: UUID, tabID: UUID, focus: Bool)
     case selectAdjacentRightAuxPanelTab(workspaceID: UUID, direction: PanelTabNavigationDirection)
@@ -273,6 +274,8 @@ public extension AppAction {
             return "setRightAuxPanelVisibility"
         case .toggleRightAuxPanel:
             return "toggleRightAuxPanel"
+        case .toggleRightAuxPanelMaximized:
+            return "toggleRightAuxPanelMaximized"
         case .setRightAuxPanelWidth:
             return "setRightAuxPanelWidth"
         case .selectRightAuxPanelTab:

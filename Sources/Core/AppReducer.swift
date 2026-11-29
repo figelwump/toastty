@@ -432,7 +432,7 @@ public struct AppReducer {
 
             guard let tabID = workspace.tabID(containingPanelID: panelID) else { return false }
             workspace.selectedTabID = tabID
-            workspace.rightAuxPanel.focusedPanelID = nil
+            workspace.rightAuxPanel.releaseFocusToMainArea()
             guard workspace.updateTab(id: tabID, { tab in
                 tab.focusedPanelID = panelID
                 tab.selectedPanelIDs.removeAll()
@@ -767,6 +767,7 @@ public struct AppReducer {
             }
 
             targetTab.focusedPanelID = panelID
+            targetTab.rightAuxPanel.releaseFocusToMainArea()
             targetTab.selectedPanelIDs.removeAll()
             if historyTabID == targetTabID {
                 targetTab.recentlyClosedPanels.removeLast()
@@ -802,25 +803,18 @@ public struct AppReducer {
         case .setRightAuxPanelVisibility(let workspaceID, let isVisible):
             guard var workspace = state.workspacesByID[workspaceID] else { return false }
             guard workspace.rightAuxPanel.isVisible != isVisible else { return false }
-            workspace.rightAuxPanel.isVisible = isVisible
-            if isVisible {
-                workspace.rightAuxPanel.focusActiveTab()
-            } else {
-                workspace.rightAuxPanel.focusedPanelID = nil
-            }
+            workspace.rightAuxPanel.setVisible(isVisible)
             commitWorkspace(workspace, workspaceID: workspaceID, state: &state)
             return true
 
         case .toggleRightAuxPanel(let workspaceID):
             guard var workspace = state.workspacesByID[workspaceID] else { return false }
-            workspace.rightAuxPanel.isVisible.toggle()
-            if workspace.rightAuxPanel.isVisible {
-                workspace.rightAuxPanel.focusActiveTab()
-            } else {
-                workspace.rightAuxPanel.focusedPanelID = nil
-            }
+            workspace.rightAuxPanel.setVisible(workspace.rightAuxPanel.isVisible == false)
             commitWorkspace(workspace, workspaceID: workspaceID, state: &state)
             return true
+
+        case .toggleRightAuxPanelMaximized(let workspaceID):
+            return toggleRightAuxPanelMaximized(workspaceID: workspaceID, state: &state)
 
         case .setRightAuxPanelWidth(let workspaceID, let width):
             guard var workspace = state.workspacesByID[workspaceID] else { return false }
@@ -891,7 +885,7 @@ public struct AppReducer {
         case .clearRightAuxPanelFocus(let workspaceID):
             guard var workspace = state.workspacesByID[workspaceID] else { return false }
             guard workspace.rightAuxPanel.focusedPanelID != nil else { return false }
-            workspace.rightAuxPanel.focusedPanelID = nil
+            workspace.rightAuxPanel.releaseFocusToMainArea()
             commitWorkspace(workspace, workspaceID: workspaceID, state: &state)
             return true
 
@@ -904,6 +898,13 @@ public struct AppReducer {
 
             if selectedTab.focusedPanelModeActive {
                 return exitFocusedPanelMode(workspaceID: workspaceID, state: &state)
+            }
+            // With the keyboard in the right panel, the command maximizes the
+            // right panel, or restores it to its docked width.
+            if selectedTab.rightAuxPanelMaximized ||
+                (workspace.focusableRightAuxPanelID != nil &&
+                    selectedTab.rightAuxPanel.focusedPanelID == workspace.focusableRightAuxPanelID) {
+                return toggleRightAuxPanelMaximized(workspaceID: workspaceID, state: &state)
             }
 
             let splitTree = WorkspaceSplitTree(root: selectedTab.layoutTree)
@@ -1087,7 +1088,7 @@ public struct AppReducer {
             }
 
             workspace.focusedPanelID = panelID
-            workspace.rightAuxPanel.focusedPanelID = nil
+            workspace.rightAuxPanel.releaseFocusToMainArea()
             workspace.selectedPanelIDs.removeAll()
             commitWorkspace(workspace, workspaceID: workspaceID, state: &state)
             return true
@@ -1539,6 +1540,35 @@ public struct AppReducer {
         return true
     }
 
+    /// Maximize fills the workspace tab with the right panel and gives it the
+    /// keyboard. Restore returns it to its docked width: maximize never
+    /// changes `width`.
+    @discardableResult
+    private static func toggleRightAuxPanelMaximized(workspaceID: UUID, state: inout AppState) -> Bool {
+        guard var workspace = state.workspacesByID[workspaceID],
+              let selectedTabID = workspace.resolvedSelectedTabID,
+              var selectedTab = workspace.tab(id: selectedTabID) else {
+            return false
+        }
+
+        if selectedTab.rightAuxPanel.isMaximized {
+            selectedTab.rightAuxPanel.isMaximized = false
+        } else {
+            guard selectedTab.rightAuxPanel.isVisible,
+                  selectedTab.rightAuxPanel.activeTab != nil else {
+                return false
+            }
+            selectedTab.focusedPanelModeActive = false
+            selectedTab.focusModeRootNodeID = nil
+            selectedTab.selectedPanelIDs.removeAll()
+            selectedTab.rightAuxPanel.isMaximized = true
+            selectedTab.rightAuxPanel.focusActiveTab()
+        }
+        workspace.tabsByID[selectedTabID] = selectedTab
+        commitWorkspace(workspace, workspaceID: workspaceID, state: &state)
+        return true
+    }
+
     @discardableResult
     private static func splitFocusedSlot(
         workspaceID: UUID,
@@ -1631,7 +1661,7 @@ public struct AppReducer {
                 tab.focusModeRootNodeID = splitResult.newSplitNodeID
             }
             tab.focusedPanelID = newPanelID
-            tab.rightAuxPanel.focusedPanelID = nil
+            tab.rightAuxPanel.releaseFocusToMainArea()
             tab.selectedPanelIDs.removeAll()
             if let previousTabID = workspace.resolvedSelectedTabID, previousTabID != tabID {
                 workspace.tabsByID[previousTabID]?.selectedPanelIDs.removeAll()
@@ -1721,7 +1751,7 @@ public struct AppReducer {
                 }
 
                 workspace.focusedPanelID = targetPanelID
-                workspace.rightAuxPanel.focusedPanelID = nil
+                workspace.rightAuxPanel.releaseFocusToMainArea()
                 workspace.selectedPanelIDs.removeAll()
                 _ = workspace.unreadPanelIDs.remove(targetPanelID)
                 workspace.unreadWorkspaceNotificationCount = 0
@@ -1761,7 +1791,7 @@ public struct AppReducer {
             }
 
             workspace.focusedPanelID = targetPanelID
-            workspace.rightAuxPanel.focusedPanelID = nil
+            workspace.rightAuxPanel.releaseFocusToMainArea()
             workspace.selectedPanelIDs.removeAll()
             _ = workspace.unreadPanelIDs.remove(targetPanelID)
             workspace.unreadWorkspaceNotificationCount = 0
@@ -1856,6 +1886,16 @@ public struct AppReducer {
         guard var workspace = state.workspacesByID[workspaceID] else {
             ToasttyLog.debug(
                 "Resize split rejected: workspace missing",
+                category: .reducer,
+                metadata: ["workspace_id": workspaceID.uuidString]
+            )
+            return false
+        }
+        // A maximized right panel draws at full width, so a resize would only
+        // change the docked width that restore returns to.
+        guard workspace.rightAuxPanelMaximized == false else {
+            ToasttyLog.debug(
+                "Resize split rejected: right panel maximized",
                 category: .reducer,
                 metadata: ["workspace_id": workspaceID.uuidString]
             )
@@ -2523,7 +2563,7 @@ public struct AppReducer {
                 workspace.focusModeRootNodeID = splitResult.newSplitNodeID
             }
             workspace.focusedPanelID = panelID
-            workspace.rightAuxPanel.focusedPanelID = nil
+            workspace.rightAuxPanel.releaseFocusToMainArea()
             workspace.selectedPanelIDs.removeAll()
             commitWorkspace(workspace, workspaceID: workspaceID, state: &state)
             return true
@@ -2575,7 +2615,7 @@ public struct AppReducer {
         case .reveal:
             targetTab.rightAuxPanel.activeTabID = rightAuxTabID
             targetTab.rightAuxPanel.isVisible = true
-            targetTab.rightAuxPanel.focusedPanelID = nil
+            targetTab.rightAuxPanel.focusAfterReveal()
         case .focus:
             targetTab.rightAuxPanel.activeTabID = rightAuxTabID
             targetTab.rightAuxPanel.isVisible = true
@@ -2602,7 +2642,7 @@ public struct AppReducer {
 
         mainTab.rightAuxPanel.activeTabID = location.rightAuxTabID
         mainTab.rightAuxPanel.isVisible = true
-        mainTab.rightAuxPanel.focusedPanelID = nil
+        mainTab.rightAuxPanel.focusAfterReveal()
         workspace.tabsByID[location.mainTabID] = mainTab
         commitWorkspace(workspace, workspaceID: workspaceID, state: &state)
         return true

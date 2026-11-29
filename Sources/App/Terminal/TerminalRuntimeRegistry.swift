@@ -777,7 +777,14 @@ final class TerminalRuntimeRegistry: ObservableObject {
         _ requested: TerminalInputFocusPolicy,
         panelID: UUID
     ) -> TerminalInputFocusPolicy {
-        coveringInputFocus?(panelID) == nil ? requested : .preserveFirstResponder
+        guard coveringInputFocus?(panelID) == nil else { return .preserveFirstResponder }
+        // Input that takes the keyboard shows its split first: a maximized
+        // right panel would otherwise hide the terminal that gets the keys.
+        if requested == .focusTarget,
+           let workspaceID = workspaceIDCoveredByMaximizedRightPanel(panelID: panelID) {
+            _ = store?.send(.focusPanel(workspaceID: workspaceID, panelID: panelID))
+        }
+        return requested
     }
 
     private func deliverTextWithoutLocalDraftTracking(
@@ -1306,11 +1313,26 @@ private extension TerminalRuntimeRegistry {
         ) { [weak self] in
             guard let self,
                   let panelID = resolvePanelID(),
-                  self.isCoveredByTasksView(panelID: panelID) == false else {
+                  self.isCoveredByTasksView(panelID: panelID) == false,
+                  self.workspaceIDCoveredByMaximizedRightPanel(panelID: panelID) == nil else {
                 return false
             }
             return self.focusPanelIfPossible(panelID: panelID)
         }
+    }
+
+    /// The workspace whose maximized right panel covers the panel's split,
+    /// which stays mounted at no width: its terminal must not take the
+    /// keyboard while hidden.
+    private func workspaceIDCoveredByMaximizedRightPanel(panelID: UUID) -> UUID? {
+        guard let state = store?.state,
+              let workspaceID = state.workspaceSelection(containingPanelID: panelID)?.workspaceID,
+              let workspace = state.workspacesByID[workspaceID],
+              let tabID = workspace.tabID(containingPanelID: panelID),
+              workspace.tab(id: tabID)?.rightAuxPanelMaximized == true else {
+            return nil
+        }
+        return workspaceID
     }
 
     /// Whether the Tasks view covers the panel's window, so typing must not

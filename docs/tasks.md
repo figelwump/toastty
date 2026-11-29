@@ -1584,6 +1584,9 @@ runs, it answers the message itself with "Not logged in". Toastty then
 stops the process and shows the notice with Sign In. The message of that
 turn is in the conversation, and it has no answer: send it again after the
 sign-in. A wake digest that started the turn is sent again by Toastty.
+The notice has Sign In where the notice of a process that ended for
+another reason has Resume: a start with no sign-in would fail again, and
+the start after the sign-in goes on with the same conversation.
 
 #### Continue in Terminal
 
