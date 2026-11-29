@@ -952,7 +952,9 @@ final class LiveSessionsControllerTests: XCTestCase {
         let runtime = LiveRuntimeSpy()
         let first = RemoteCoordinatorQuietDigests(revision: "revision-1", keys: ["key-1"])
         let second = RemoteCoordinatorQuietDigests(revision: "revision-2", keys: ["key-1", "key-2"])
-        await runtime.scriptQuietDigests([.success(first), .failure(.network(reason: .timedOut)), .success(second)])
+        await runtime.scriptQuietDigests([
+            .success(first), .failure(.network(reason: .timedOut)), .success(second), .success(second)
+        ])
         let home = HomeScreenController(
             runtimeMode: .live(gatewayURL: URL(string: "https://toastty.test.ts.net")!),
             snapshot: MobileHomeSnapshot(hostName: "toastty.test.ts.net", workspaces: []),
@@ -963,7 +965,7 @@ final class LiveSessionsControllerTests: XCTestCase {
         subject.consumeCoordinatorState(ConnectionCoordinator.State(
             connectionGeneration: 7, phase: .live, capabilities: [.tasks]
         ))
-        func announce(_ revision: String?) {
+        func announce(_ revision: String?, generation: UInt64 = 7, phase: SessionsRuntimePhase = .live) {
             var list = snapshot(titles: ["Alpha"])
             let alpha = list.conversations[0]
             list.workspaces = [RemoteWorkspaceSummary(
@@ -972,7 +974,7 @@ final class LiveSessionsControllerTests: XCTestCase {
                 coordinatorQuietDigestsRevision: revision
             )]
             list.tasks = RemoteTaskBoard(doneCount: 0)
-            subject.consumeSessionsState(SessionsRuntime.State(connectionGeneration: 7, snapshot: list, phase: .live))
+            subject.consumeSessionsState(.init(connectionGeneration: generation, snapshot: list, phase: phase))
         }
         func waitForKeys(_ keys: Set<String>?, of controller: LiveConversationController) async throws {
             let deadline = ContinuousClock.now.advanced(by: .seconds(3))
@@ -1003,18 +1005,49 @@ final class LiveSessionsControllerTests: XCTestCase {
         let readsForTheFirstRevision = await runtime.quietDigestReadCount()
         XCTAssertEqual(readsForTheFirstRevision, 1)
 
+        await subject.background(lifecycleSequence: 1)
+        subject.consumeCoordinatorState(.init(connectionGeneration: 8, phase: .suspended))
+        XCTAssertEqual(controller.quietDigestKeys, Set(first.keys), "Suspension keeps the quiet turns folded")
+        await subject.foreground(lifecycleSequence: 2)
+        subject.consumeCoordinatorState(.init(connectionGeneration: 9, phase: .connecting))
+        XCTAssertEqual(controller.quietDigestKeys, Set(first.keys), "The return starts folded before hello")
+        announce(nil, generation: 9, phase: .awaitingFreshSnapshot)
+        subject.consumeCoordinatorState(.init(
+            connectionGeneration: 9, phase: .awaitingFreshSessionSnapshot, capabilities: [.tasks, .coordinatorQuietDigests]
+        ))
+        XCTAssertEqual(controller.quietDigestKeys, Set(first.keys), "The REST seed does not clear the last live marks")
+        subject.consumeCoordinatorState(.init(
+            connectionGeneration: 9, phase: .live, capabilities: [.tasks, .coordinatorQuietDigests]
+        ))
+        XCTAssertEqual(controller.quietDigestKeys, Set(first.keys), "The chat waits for the live snapshot to arrive")
+        announce(first.revision, generation: 9)
+        XCTAssertEqual(controller.quietDigestKeys, Set(first.keys))
+
         // A mark comes: a new revision. The read fails, and the chat keeps
         // the keys it has. The next snapshot tries again.
-        announce(second.revision)
+        announce(second.revision, generation: 9)
         try await Task.sleep(for: .milliseconds(100))
         let readsAfterTheFailure = await runtime.quietDigestReadCount()
         XCTAssertEqual(readsAfterTheFailure, 2)
         XCTAssertEqual(controller.quietDigestKeys, Set(first.keys))
-        announce(second.revision)
+        announce(second.revision, generation: 9)
+        try await waitForKeys(Set(second.keys), of: controller)
+
+        // Losing read access clears the marks even while disconnected.
+        subject.consumeCoordinatorState(.init(connectionGeneration: 10, phase: .suspended))
+        await subject.updateDeviceScopes([.send])
+        XCTAssertNil(controller.quietDigestKeys)
+        await subject.updateDeviceScopes([.read])
+        subject.consumeCoordinatorState(.init(
+            connectionGeneration: 11, phase: .live, capabilities: [.tasks, .coordinatorQuietDigests]
+        ))
+        announce(second.revision, generation: 11)
         try await waitForKeys(Set(second.keys), of: controller)
 
         // The Mac stops sharing them: nothing folds.
-        announce(nil)
+        subject.consumeCoordinatorState(.init(connectionGeneration: 12, phase: .live, capabilities: [.tasks]))
+        XCTAssertEqual(controller.quietDigestKeys, Set(second.keys), "Wait for the new connection's snapshot")
+        announce(nil, generation: 12)
         XCTAssertNil(controller.quietDigestKeys)
         subject.stopObserving()
     }
