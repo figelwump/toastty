@@ -1317,6 +1317,13 @@ public actor ConnectionCoordinator {
                 strategy: .resnapshot
             )
 
+        case .conversationLiveText(let liveText):
+            guard activeConversationIDs.contains(liveText.conversationID),
+                  let runtime = conversationRuntimes[liveText.conversationID] else {
+                return
+            }
+            await runtime.applyLiveText(liveText.text, connectionGeneration: generation)
+
         case .ignoredUnknown:
             return
         }
@@ -2509,6 +2516,10 @@ public actor ConnectionCoordinator {
         if let activeSubscription {
             self.activeSubscription = nil
             await activeSubscription.close()
+        }
+        // Live text is state of the connection that ends here.
+        for runtime in conversationRuntimes.values {
+            await runtime.dropLiveText()
         }
         activeCapabilities.removeAll()
         attemptFailure = nil

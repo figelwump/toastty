@@ -71,6 +71,12 @@ public actor ConversationRuntime {
         public var isLoadingOlder: Bool
         public var phase: ConversationRuntimePhase
         public var composerAuthority: ConversationComposerAuthority
+        /// The text of the agent's answer while the agent writes it, from
+        /// the Mac's live text messages. It is no part of `events`. It is
+        /// in this state so that a reader gets it in order with the
+        /// events: the message that names the text's rows comes before
+        /// the rows.
+        public var liveText: RemoteConversationLiveText.Text?
         public let sendReconciliation: SendReconciliation
 
         public init(
@@ -87,6 +93,7 @@ public actor ConversationRuntime {
             isLoadingOlder: Bool = false,
             phase: ConversationRuntimePhase = .idle,
             composerAuthority: ConversationComposerAuthority = ConversationComposerAuthority(),
+            liveText: RemoteConversationLiveText.Text? = nil,
             sendReconciliation: SendReconciliation
         ) {
             self.conversationID = conversationID
@@ -102,6 +109,7 @@ public actor ConversationRuntime {
             self.isLoadingOlder = isLoadingOlder
             self.phase = phase
             self.composerAuthority = composerAuthority
+            self.liveText = liveText
             self.sendReconciliation = sendReconciliation
         }
 
@@ -128,6 +136,10 @@ public actor ConversationRuntime {
     private var catchUpBoundaryWaiter: (@Sendable () async -> Void)?
     private var projectionRunBeforeResnapshot: RemoteProjectionRunID?
     private var coordinatorComposerSnapshot: CoordinatorComposerSnapshot?
+    /// The connection that gave `state.liveText`. A text does not outlive
+    /// its connection: the next one gives the text that the agent writes
+    /// then.
+    private var liveTextGeneration: UInt64 = 0
 
     public init(
         conversationID: RemoteConversationID,
@@ -194,6 +206,7 @@ public actor ConversationRuntime {
             // Buffered frames belong to the connection that received them.
             // Never carry them across a generation boundary.
             bufferedLivePages.removeAll(keepingCapacity: true)
+            if liveTextGeneration < connectionGeneration { state.liveText = nil }
         }
         state.connectionGeneration = connectionGeneration
         state.isLoadingOlder = false
@@ -409,6 +422,28 @@ public actor ConversationRuntime {
         return .none
     }
 
+    /// Takes the text that the agent writes now, or `nil` when it has
+    /// none. Latest wins. The text is independent of the events' catch-up:
+    /// it is state of the connection, not of a sequence.
+    public func applyLiveText(
+        _ text: RemoteConversationLiveText.Text?,
+        connectionGeneration: UInt64
+    ) async {
+        guard connectionGeneration >= state.connectionGeneration,
+              connectionGeneration >= liveTextGeneration else { return }
+        liveTextGeneration = connectionGeneration
+        guard state.liveText != text else { return }
+        state.liveText = text
+        await publish()
+    }
+
+    /// The connection ended: its live text ends with it.
+    public func dropLiveText() async {
+        guard state.liveText != nil else { return }
+        state.liveText = nil
+        await publish()
+    }
+
     /// Completes a catch-up only when every retained sequence through the
     /// latest advertised sequence has been observed.
     @discardableResult
@@ -573,6 +608,7 @@ public actor ConversationRuntime {
         state.connectionGeneration = connectionGeneration
         state.phase = .suspended
         state.isLoadingOlder = false
+        state.liveText = nil
         bufferedLivePages.removeAll(keepingCapacity: true)
         await publish()
         return true

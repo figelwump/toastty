@@ -52,6 +52,16 @@ protocol RemoteAccessGatewayServing: AnyObject {
     func disconnectWebSockets(for deviceID: UUID)
     func disconnectAllWebSockets()
     func broadcast(_ message: RemoteGatewayStreamMessage)
+    /// Gives each native client the live text of one conversation: state
+    /// of which only the newest value counts. Returns the bytes of the
+    /// message, or 0 when no native client is connected.
+    @discardableResult
+    func broadcastLiveText(_ liveText: RemoteConversationLiveText) -> Int
+}
+
+extension RemoteAccessGatewayServing {
+    @discardableResult
+    func broadcastLiveText(_: RemoteConversationLiveText) -> Int { 0 }
 }
 
 /// Loopback-only TCP listener for the remote-access gateway.
@@ -85,6 +95,13 @@ final class RemoteAccessGatewayServer: RemoteAccessGatewayServing {
         /// A slow client that lets this grow past the bound is dropped rather
         /// than buffered without limit.
         var pendingSendCount = 0
+        /// Live text frames that wait for the one before them to leave,
+        /// at most one for each conversation: a newer frame takes the
+        /// place of the one that waits. See `sendLiveFrame`.
+        var waitingLiveFrames: [(conversationID: RemoteConversationID, frame: Data)] = []
+        /// Live text frames handed to Network.framework that have not
+        /// completed sending. They do not count in `pendingSendCount`.
+        var liveFramesInFlight = 0
 
         init(connection: NWConnection) {
             self.connection = connection
@@ -260,9 +277,34 @@ final class RemoteAccessGatewayServer: RemoteAccessGatewayServing {
             return
         }
         let frame = RemoteWebSocketFraming.encodeServerTextFrame(text)
+        // A client must hear which row takes a live text's place before
+        // it gets that row, so the conversation's waiting live frame goes
+        // first.
+        var conversationID: RemoteConversationID?
+        if case .conversationEvents(let page) = message { conversationID = page.conversationID }
         for connection in connections.values where connection.isWebSocket && connection.isClosing == false {
+            if let conversationID { sendWaitingLiveFrame(of: conversationID, to: connection) }
             sendFrame(frame, to: connection)
         }
+    }
+
+    @discardableResult
+    func broadcastLiveText(_ liveText: RemoteConversationLiveText) -> Int {
+        let clients = connections.values.filter {
+            $0.isWebSocket && $0.isClosing == false && $0.authKind == .native
+        }
+        guard clients.isEmpty == false,
+              let payload = try? ConversationEventCoding.makeEncoder().encode(
+                  RemoteGatewayStreamMessage.conversationLiveText(liveText)
+              ),
+              let text = String(data: payload, encoding: .utf8) else {
+            return 0
+        }
+        let frame = RemoteWebSocketFraming.encodeServerTextFrame(text)
+        for connection in clients {
+            sendLiveFrame(frame, of: liveText.conversationID, to: connection)
+        }
+        return payload.count
     }
 
     // MARK: - Connection lifecycle
@@ -668,6 +710,48 @@ final class RemoteAccessGatewayServer: RemoteAccessGatewayServing {
         connection.connection.send(content: frame, completion: .contentProcessed { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.connections[connectionID]?.pendingSendCount -= 1
+            }
+        })
+    }
+
+    // Live text is state of which only the newest value counts, and a
+    // client that reads slowly must not lose its connection or wait for
+    // its events because of it. So a connection has one live frame on its
+    // way at a time, and the newest frame of each conversation waits
+    // behind it. These frames stay out of `pendingSendCount`: they never
+    // make the server drop a client.
+
+    private func sendLiveFrame(_ frame: Data, of conversationID: RemoteConversationID, to connection: GatewayConnection) {
+        guard connection.isClosing == false else { return }
+        if let index = connection.waitingLiveFrames.firstIndex(where: { $0.conversationID == conversationID }) {
+            connection.waitingLiveFrames[index].frame = frame
+        } else if connection.liveFramesInFlight > 0 {
+            connection.waitingLiveFrames.append((conversationID, frame))
+        } else {
+            writeLiveFrame(frame, to: connection)
+        }
+    }
+
+    /// Sends the conversation's waiting live frame now, in front of a
+    /// frame that must come after it.
+    private func sendWaitingLiveFrame(of conversationID: RemoteConversationID, to connection: GatewayConnection) {
+        guard connection.isClosing == false,
+              let index = connection.waitingLiveFrames.firstIndex(where: { $0.conversationID == conversationID }) else {
+            return
+        }
+        writeLiveFrame(connection.waitingLiveFrames.remove(at: index).frame, to: connection)
+    }
+
+    private func writeLiveFrame(_ frame: Data, to connection: GatewayConnection) {
+        let connectionID = connection.id
+        connection.liveFramesInFlight += 1
+        connection.connection.send(content: frame, completion: .contentProcessed { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let connection = self.connections[connectionID] else { return }
+                connection.liveFramesInFlight -= 1
+                guard connection.liveFramesInFlight == 0, connection.isClosing == false,
+                      connection.waitingLiveFrames.isEmpty == false else { return }
+                self.writeLiveFrame(connection.waitingLiveFrames.removeFirst().frame, to: connection)
             }
         })
     }

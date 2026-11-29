@@ -720,6 +720,75 @@ final class ConversationRuntimeTests: XCTestCase {
         XCTAssertEqual(record.deliveryState, .deliveryUnconfirmed)
     }
 
+    func testLiveTextIsLatestWinsStateOutsideTheEvents() async {
+        let runtime = ConversationRuntime(conversationID: conversationID)
+        await loadInitial(runtime, runID: runID(1), events: [event(1)])
+        let id = RemoteConversationLiveText.ID(session: "process-1", serial: 1)
+
+        await runtime.applyLiveText(.init(id: id, text: "The sky"), connectionGeneration: 1)
+        await runtime.applyLiveText(.init(id: id, text: "The sky is"), connectionGeneration: 1)
+        var state = await runtime.currentState()
+        XCTAssertEqual(state.liveText?.text, "The sky is")
+        // The events, their cursor and the phase are as before.
+        XCTAssertEqual(state.events.map(\.sequence), [1])
+        XCTAssertEqual(state.cursor?.afterSequence, 1)
+        XCTAssertEqual(state.phase, .live)
+
+        // The frame that names the row comes first, then the row: one
+        // state has both.
+        await runtime.applyLiveText(
+            .init(id: id, text: "The sky is blue.", rowEventIDs: ["event-event-2"]), connectionGeneration: 1
+        )
+        let directive = await runtime.applyLive(
+            page(runID: runID(1), events: [event(2)], latestSequence: 2), connectionGeneration: 1
+        )
+        XCTAssertEqual(directive, .none)
+        state = await runtime.currentState()
+        XCTAssertEqual(eventIDs(in: state.events), ["event-event-1", "event-event-2"])
+        XCTAssertEqual(state.liveText?.rowEventIDs, ["event-event-2"])
+
+        // The ended form takes the text away.
+        await runtime.applyLiveText(.init(id: .init(session: "process-1", serial: 2), text: "Half"), connectionGeneration: 1)
+        await runtime.applyLiveText(nil, connectionGeneration: 1)
+        state = await runtime.currentState()
+        XCTAssertNil(state.liveText)
+        XCTAssertEqual(state.events.count, 2)
+    }
+
+    func testLiveTextDoesNotOutliveItsConnection() async {
+        let runtime = ConversationRuntime(conversationID: conversationID)
+        await loadInitial(runtime, runID: runID(1), events: [event(1)])
+        let text = RemoteConversationLiveText.Text(id: .init(session: "process-1", serial: 1), text: "Half a sen")
+
+        // The connection ended.
+        await runtime.applyLiveText(text, connectionGeneration: 1)
+        await runtime.dropLiveText()
+        var state = await runtime.currentState()
+        XCTAssertNil(state.liveText)
+
+        // The conversation closed, or the app went to the background.
+        await runtime.applyLiveText(text, connectionGeneration: 1)
+        _ = await runtime.suspend(connectionGeneration: 2)
+        state = await runtime.currentState()
+        XCTAssertNil(state.liveText)
+        // A frame of the connection that ended comes late: ignored.
+        await runtime.applyLiveText(text, connectionGeneration: 1)
+        state = await runtime.currentState()
+        XCTAssertNil(state.liveText)
+
+        // The next connection's text can come before its catch-up began,
+        // and the catch-up keeps it.
+        await runtime.applyLiveText(text, connectionGeneration: 3)
+        _ = await runtime.beginCatchUp(connectionGeneration: 3)
+        state = await runtime.currentState()
+        XCTAssertEqual(state.liveText, text)
+        // A catch-up of a later connection drops the text of the one
+        // before.
+        _ = await runtime.beginCatchUp(connectionGeneration: 4)
+        state = await runtime.currentState()
+        XCTAssertNil(state.liveText)
+    }
+
     private func loadInitial(
         _ runtime: ConversationRuntime,
         runID: RemoteProjectionRunID,

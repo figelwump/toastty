@@ -39,6 +39,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -63,6 +64,117 @@ SETTING = 'TOASTTY_COORDINATOR_CLAUDE_DIRECT_SESSION'
 SECOND_TOKEN = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip('=')
 NO_APPROVAL_TOKEN = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip('=')
 WAKE = '[Toastty] Wake'
+
+
+class DeviceStream:
+    """A paired device's subscription stream, as the iPhone app reads it: every frame with its time and size.
+
+    The Mac gives the text that the coordinator's agent writes on this stream, as `conversation_live_text`
+    frames, and the conversation's events as `conversation_events` frames."""
+
+    def __init__(self, port, token, name='phone'):
+        self.name, self.frames, self.lock, self.closed = name, [], threading.Lock(), False
+        self.socket = socket.create_connection(('127.0.0.1', port), timeout=30)
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.socket.sendall((
+            f'GET /api/subscribe HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+            f'Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer {token}\r\n'
+            f'Tailscale-User-Login: {steer.IDENTITY}\r\n\r\n').encode())
+        self.buffer = b''
+        while b'\r\n\r\n' not in self.buffer:
+            self._fill()
+        head, self.buffer = self.buffer.split(b'\r\n\r\n', 1)
+        require(head.startswith(b'HTTP/1.1 101'), f'The stream of {name} did not open: {head[:200]!r}')
+        self.socket.settimeout(None)
+        self.thread = threading.Thread(target=self._read, daemon=True)
+        self.thread.start()
+
+    def _fill(self):
+        data = self.socket.recv(1 << 16)
+        if not data:
+            raise ConnectionError('the stream closed')
+        self.buffer += data
+
+    def _take(self, count):
+        while len(self.buffer) < count:
+            self._fill()
+        taken, self.buffer = self.buffer[:count], self.buffer[count:]
+        return taken
+
+    def _read(self):
+        try:
+            while True:
+                first, second = self._take(2)
+                length = second & 0x7F
+                if length == 126:
+                    length = int.from_bytes(self._take(2), 'big')
+                elif length == 127:
+                    length = int.from_bytes(self._take(8), 'big')
+                payload = self._take(length)
+                if first & 0x0F == 0x8:
+                    return
+                if first & 0x0F != 0x1:
+                    continue
+                message = json.loads(payload)
+                frame = dict(at=time.time(), bytes=len(payload), type=message.get('type'))
+                if frame['type'] == 'conversation_live_text':
+                    live = message.get('liveText') or {}
+                    frame.update(conversationID=live.get('conversationID'), id=live.get('id'), text=live.get('text'),
+                                 rowEventIDs=live.get('rowEventIDs') or [], truncated=live.get('truncated', False))
+                elif frame['type'] == 'conversation_events':
+                    page = message.get('page') or {}
+                    frame.update(conversationID=page.get('conversationID'),
+                                 eventIDs=[e.get('eventID') for e in page.get('events', [])])
+                with self.lock:
+                    self.frames.append(frame)
+        except (OSError, ConnectionError, ValueError):
+            pass
+        finally:
+            self.closed = True
+
+    def taken(self, since=0):
+        """The frames so far, from index `since`."""
+        with self.lock:
+            return list(self.frames[since:])
+
+    def count(self):
+        with self.lock:
+            return len(self.frames)
+
+    def live(self, since=0):
+        return [f for f in self.taken(since) if f['type'] == 'conversation_live_text']
+
+    def close(self):
+        try:
+            self.socket.close()
+        except OSError:
+            pass
+
+
+def live_text_facts(frames, serial):
+    """What a device got for the live text `serial`: its frames, and the row that took its place.
+
+    Checks the wire's rules: each frame has the whole text so far, the frame that names the text's row comes
+    before the events frame with that row, and no later frame brings the text back."""
+    texts = [(index, f) for index, f in enumerate(frames)
+             if f['type'] == 'conversation_live_text' and (f.get('id') or {}).get('serial') == serial]
+    require(texts, f'No live text frame for the text {serial}: {[f["type"] for f in frames][-40:]}')
+    for (_, earlier), (_, later) in zip(texts, texts[1:]):
+        require(later['text'].startswith(earlier['text']),
+                f'A live text frame is not the start of the next one: {earlier["text"][-80:]!r} / {later["text"][-80:]!r}')
+    named = next(((index, f) for index, f in texts if f['rowEventIDs']), None)
+    facts = dict(serial=serial, frames=len(texts), frameBytes=sum(f['bytes'] for _, f in texts),
+                 textBytes=len(texts[-1][1]['text'].encode()), seconds=round(texts[-1][1]['at'] - texts[0][1]['at'], 2),
+                 firstFrameCharacters=len(texts[0][1]['text']), namedItsRow=named is not None)
+    if named:
+        row = next((index for index, f in enumerate(frames) if f['type'] == 'conversation_events'
+                    and set(f['eventIDs']) & set(named[1]['rowEventIDs'])), None)
+        require(row is not None, f'The row that the live text named did not come: {named[1]["rowEventIDs"]}')
+        require(named[0] < row, f'The row came before the frame that names it: frame {named[0]}, row {row}')
+        require(all(index <= named[0] or f['rowEventIDs'] for index, f in texts),
+                'A frame without the row came after the frame that names the row')
+        facts.update(rowEventIDs=named[1]['rowEventIDs'], framesBetweenTheNameAndTheRow=row - named[0] - 1)
+    return facts
 
 
 def word(marker):
@@ -694,19 +806,30 @@ def run(check, only=()):
         wait_for("Claude Code's composer in the terminal", composer, timeout=180)
         require(not stream_processes(app_pid()) and not log_records('Started a Claude Code process for a direct session'),
                 'A direct session started with the setting off')
+        # A device that listens while the coordinator works in a terminal gets no live text.
+        device = DeviceStream(port, steer.TOKEN, 'a phone during the terminal turn')
         sent = cli('coordinator', 'send', word('TERMINAL-OK'))
         wait_for('the reply in the terminal', lambda: any(
             r.get('type') == 'assistant' and 'TERMINAL-OK' in json.dumps((r.get('message') or {}).get('content'))
             for r in transcript_records()), timeout=240, interval=2)
         require(sorted(p.name for p in project.glob('*.jsonl')) == state.get('files'),
                 f'The terminal started another conversation: {sorted(p.name for p in project.glob("*.jsonl"))}')
-        step('with the setting off the same conversation went on in the terminal', sent=sent, screen=screen()[-600:])
+        wait_for('the events of the terminal turn on the device',
+                 lambda: any(f['type'] == 'conversation_events' for f in device.taken()), timeout=30, interval=0.5)
+        frames = device.taken()
+        device.close()
+        require(not [f for f in frames if f['type'] == 'conversation_live_text'],
+                'A coordinator in a terminal sent live text to a device')
+        step('with the setting off the same conversation went on in the terminal', sent=sent, screen=screen()[-600:],
+             deviceFrames=sorted({f['type'] for f in frames}))
 
     # 15. Streamed text. The app runs once more, in automation mode, which can draw its window into a
     #     file, with a new coordinator whose chat is on screen. The chat shows Claude's answer while
     #     Claude writes it, in several draws, and the answer's row takes its place. A sentence before
     #     a tool call becomes a note. A stop keeps the text so far as a note of the stopped turn. The
-    #     end of the process takes the unfinished text away.
+    #     end of the process takes the unfinished text away. Paired phones listen on the gateway's stream
+    #     through all of it: each gets the text as live text frames, hears which row takes the text's place
+    #     before it gets that row, and hears when a text ends with no row.
     def streamed_text():
         shows = "The chat shows the coordinator's answer while its agent writes it"
         ends = "The chat stopped showing the coordinator's live answer"
@@ -752,6 +875,39 @@ def run(check, only=()):
                             lambda: [r for r in log_records(ends) if r.get('serial') == shown['serial']],
                             timeout=60, interval=0.2)[0]
 
+        phones = []
+
+        def on_the_wire(shown, ends_with='row'):
+            """What each listening phone got for the live text that the chat showed as `shown`: its frames
+            and bytes. With `row`, the frame that names the text's row came before the row. With `ended`,
+            the text ended with the form that says that the conversation has no live text."""
+            serial = int(shown['serial'])
+
+            def complete(phone):
+                frames = phone.taken()
+                texts = [i for i, f in enumerate(frames) if f['type'] == 'conversation_live_text'
+                         and (f.get('id') or {}).get('serial') == serial]
+                if not texts:
+                    return False
+                if ends_with == 'ended':
+                    return any(f['type'] == 'conversation_live_text' and f.get('id') is None
+                               for f in frames[texts[-1] + 1:])
+                rows = {row for i in texts for row in frames[i]['rowEventIDs']}
+                return any(f['type'] == 'conversation_events' and rows & set(f['eventIDs']) for f in frames)
+
+            wait_for(f'the live text {serial} on each phone, ending with {ends_with}',
+                     lambda: all(complete(phone) for phone in phones), timeout=30, interval=0.2)
+            facts = {}
+            for phone in phones:
+                frames = phone.taken()
+                got = live_text_facts(frames, serial)
+                require(got['namedItsRow'] == (ends_with == 'row'),
+                        f'{phone.name}: the live text {serial} should end with {ends_with}: {got}')
+                facts[phone.name] = got
+            sent_records = [r for r in log_records("Sent a direct session's live text to paired devices")
+                            if r.get('serial') == shown['serial']]
+            return dict(phones=facts, sentByTheMac=sent_records)
+
         state['instance'].kill()
         time.sleep(3)
         mark_log()
@@ -763,6 +919,8 @@ def run(check, only=()):
                  timeout=180, interval=1)
         wait_for('the open prompt', prompt_open, timeout=120)
         capture('streamed-text-0-before')
+        # Two paired phones listen from here on.
+        phones.extend([DeviceStream(port, steer.TOKEN, 'first phone'), DeviceStream(port, SECOND_TOKEN, 'second phone')])
 
         story = ('Use no tools. Write a story of about 300 words about a lighthouse keeper, in four paragraphs. '
                  'Put one **bold** word in each paragraph. After the story write the one word ')
@@ -774,6 +932,13 @@ def run(check, only=()):
         time.sleep(1)
         first = capture('streamed-text-1-while-claude-writes', live=shown)
         require(first.get('liveAnswerStillShowed'), f'The answer was complete before the first picture: {first}')
+        # A phone that connects while Claude writes gets the text so far at once.
+        connected_at = time.time()
+        late = DeviceStream(port, NO_APPROVAL_TOKEN, 'phone that connects during the text')
+        phones.append(late)
+        first_frame = wait_for('the text so far on the phone that just connected', late.live, timeout=10, interval=0.05)[0]
+        require((first_frame.get('id') or {}).get('serial') == int(shown['serial']) and first_frame.get('text'),
+                f'The phone that connected during the text did not get that text: {first_frame}')
         time.sleep(1.5)
         capture('streamed-text-2-more-text', live=shown)
         answer = reply('DIRECT-STORY-END', after=got)
@@ -781,12 +946,30 @@ def run(check, only=()):
         cpu, wall = round(main_thread_cpu() - cpu_start, 2), round(time.time() - wall_start, 1)
         require(end.get('reason') == 'row', f'The live answer did not end with its row: {end}')
         require(int(end.get('draws', 0)) >= 3, f'The text did not grow in the chat while Claude wrote it: {end}')
+        wire = on_the_wire(shown)
+        require(all(got['frames'] >= 3 for got in wire['phones'].values()),
+                f'The text did not grow on the phones while Claude wrote it: {wire}')
+        require(wire['phones'][late.name]['firstFrameCharacters'] > wire['phones']['first phone']['firstFrameCharacters'],
+                f'The phone that connected during the text did not start with the text so far: {wire}')
         wait_for('the prompt to open again', prompt_open, timeout=120)
         time.sleep(1)
         capture('streamed-text-3-the-finished-answer')
         step('the chat showed the answer while Claude wrote it, and its row took its place', live=end,
              answerCharacters=len(answer['payload'].get('text', '')), phase=answer['payload'].get('phase'),
              mainThreadCPUSeconds=cpu, wallSeconds=wall, mainThreadCPUSecondsOfFiveIdleSeconds=idle)
+        step('the phones got the answer as live text, and the name of its row before the row', wire=wire,
+             secondsFromConnectToTheTextSoFar=round(first_frame['at'] - connected_at, 3),
+             charactersOnConnect=len(first_frame['text']))
+
+        # A long answer: what the whole text in each frame costs on the wire.
+        got, shown = live_answer(story.replace('300', '1500').replace('four', 'twelve') + 'DIRECT-LONG-END')
+        answer = reply('DIRECT-LONG-END', after=got, timeout=480)
+        end = ended(shown)
+        require(end.get('reason') == 'row', f'The long answer did not end with its row: {end}')
+        wire = on_the_wire(shown)
+        wait_for('the prompt to open again', prompt_open, timeout=120)
+        step('a long answer went to the phones as live text', live=end, wire=wire,
+             answerCharacters=len(answer['payload'].get('text', '')))
 
         # A sentence before a tool call: it shows while Claude writes it, and is a note of the turn's work
         # from the tool call on. The answer after the tool call is a new live text. The session has no
@@ -809,7 +992,9 @@ def run(check, only=()):
                 f'Each text must end with its own row: {note_ends}')
         time.sleep(1)
         capture('streamed-text-4-a-note-is-folded-in-the-turn')
-        step('a sentence before a tool call showed and became a note', live=note_ends, texts=brief(texts))
+        # On the phones too, each of the two texts ends with its own row.
+        wire = [on_the_wire(r) for r in note_ends]
+        step('a sentence before a tool call showed and became a note', live=note_ends, texts=brief(texts), wire=wire)
 
         # A stop while the text streams.
         got, shown = live_answer(story.replace('300', '900') + 'SHOULD-NOT-FINISH-STORY')
@@ -830,7 +1015,7 @@ def run(check, only=()):
                 f'The stopped text is not one note of the stopped turn: {brief(notes)}')
         require(end.get('reason') == 'row', f'The stopped text did not end with its note\'s row: {end}')
         step('a stop kept the text so far as a note of the stopped turn', live=end,
-             noteCharacters=len(notes[0]['payload'].get('text', '')))
+             noteCharacters=len(notes[0]['payload'].get('text', '')), wire=on_the_wire(shown))
 
         # The process ends while the text streams, as in a crash of Claude Code. No message holds the
         # text, so the chat stops showing it, and no row comes for it.
@@ -848,6 +1033,17 @@ def run(check, only=()):
         cut = [e for e in events() if e['kind'] == 'assistant_message' and e['sequence'] > got['sequence']]
         require(end.get('reason') == 'no_text' and not cut,
                 f'The text of a process that ended must go, with no row: {end} {brief(cut)}')
+        # The phones hear that the conversation has no live text.
+        wire = on_the_wire(shown, ends_with='ended')
+        check.evidence['deviceFrames'] = {
+            phone.name: [dict(at=round(f['at'], 3), type=f['type'], bytes=f['bytes'],
+                              **({'serial': (f.get('id') or {}).get('serial'), 'characters': len(f.get('text') or ''),
+                                  'rowEventIDs': f['rowEventIDs']} if f['type'] == 'conversation_live_text' else {}),
+                              **({'eventIDs': f['eventIDs']} if f['type'] == 'conversation_events' else {}))
+                         for f in phone.taken()] for phone in phones}
+        for phone in phones:
+            phone.close()
+        step('the phones heard that the text ended with no row', wire=wire)
         check.evidence['captures'] = captures
         require(all(c['ok'] for c in captures), f'A picture was not taken: {captures}')
         step('the end of the process took the unfinished text out of the chat', live=end,
