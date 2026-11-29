@@ -767,6 +767,7 @@ public struct AppReducer {
             }
 
             targetTab.focusedPanelID = panelID
+            targetTab.rightAuxPanel.releaseFocusToMainArea()
             targetTab.selectedPanelIDs.removeAll()
             if historyTabID == targetTabID {
                 targetTab.recentlyClosedPanels.removeLast()
@@ -1885,6 +1886,16 @@ public struct AppReducer {
         guard var workspace = state.workspacesByID[workspaceID] else {
             ToasttyLog.debug(
                 "Resize split rejected: workspace missing",
+                category: .reducer,
+                metadata: ["workspace_id": workspaceID.uuidString]
+            )
+            return false
+        }
+        // A maximized right panel draws at full width, so a resize would only
+        // change the docked width that restore returns to.
+        guard workspace.rightAuxPanelMaximized == false else {
+            ToasttyLog.debug(
+                "Resize split rejected: right panel maximized",
                 category: .reducer,
                 metadata: ["workspace_id": workspaceID.uuidString]
             )

@@ -1455,7 +1455,9 @@ struct WorkspaceView: View {
         } else {
             hiddenTerminalSlots = []
         }
-        let splitResizeDescriptors = splitDividerResizeDescriptors(
+        // A maximized right panel covers the main area, and the dividers'
+        // AppKit mouse monitor ignores SwiftUI clipping: install none.
+        let splitResizeDescriptors = tab.rightAuxPanelMaximized ? [] : splitDividerResizeDescriptors(
             workspaceID: workspace.id,
             tab: tab,
             isWorkspaceSelected: isWorkspaceSelected,

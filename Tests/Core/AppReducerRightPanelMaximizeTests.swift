@@ -149,6 +149,33 @@ extension AppReducerTests {
         #expect(decoded.width == workspace.rightAuxPanel.width)
     }
 
+    @Test
+    func reopeningClosedSplitEndsMaximizeAndResizeKeepsDockedWidth() throws {
+        var state = AppState.bootstrap()
+        let reducer = AppReducer()
+        let workspaceID = try #require(state.windows.first?.selectedWorkspaceID)
+        #expect(reducer.send(.splitFocusedSlot(workspaceID: workspaceID, orientation: .horizontal), state: &state))
+        let closedPanelID = try #require(state.workspacesByID[workspaceID]?.focusedPanelID)
+        #expect(reducer.send(.closePanel(panelID: closedPanelID), state: &state))
+        _ = try createRightPanelBrowser(workspaceID: workspaceID, state: &state, reducer: reducer)
+        #expect(reducer.send(.setRightAuxPanelWidth(workspaceID: workspaceID, width: 500), state: &state))
+        #expect(reducer.send(.toggleRightAuxPanelMaximized(workspaceID: workspaceID), state: &state))
+
+        // Keyboard resize with the right panel focused would change the width restore returns to.
+        #expect(reducer.send(.resizeFocusedSlotSplit(workspaceID: workspaceID, direction: .left, amount: 25), state: &state) == false)
+        var workspace = try #require(state.workspacesByID[workspaceID])
+        #expect(workspace.rightAuxPanel.width == 500)
+        #expect(workspace.rightAuxPanelMaximized)
+
+        #expect(reducer.send(.reopenLastClosedPanel(workspaceID: workspaceID), state: &state))
+        workspace = try #require(state.workspacesByID[workspaceID])
+        #expect(workspace.rightAuxPanel.isMaximized == false)
+        #expect(workspace.rightAuxPanel.focusedPanelID == nil)
+        #expect(workspace.panelIsDisplayedInSelectedTab(try #require(workspace.focusedPanelID)))
+
+        try StateValidator.validate(state)
+    }
+
     private func createRightPanelBrowser(
         workspaceID: UUID,
         state: inout AppState,
