@@ -2,15 +2,17 @@
 """Check a task's critical level (`task production-down`) in a real app.
 
 Run through scripts/remote/validate.sh --require-remote --validation-command
-'python3 scripts/automation/remote-critical-level-check.py --gui-session'.
-Webhooks keep their keys in the login Keychain, which an app started over
-SSH cannot read, so `--gui-session` reruns the check from Terminal in the
-GUI session. The approval of the two test webhooks clicks the real sheet,
-so the mini's screen must be unlocked; when it cannot, the check records
-why, goes on without the webhook steps, and fails at the end. Captures need
-a build where `automation.capture_screenshot` writes to
-`TOASTTY_EVIDENCE_DIR` outside automation mode; without one, each capture
-is recorded as missing, not failed.
+'python3 scripts/automation/remote-critical-level-check.py', on a build with
+two evidence-only changes that never merge: `automation.capture_screenshot`
+writes to `TOASTTY_EVIDENCE_DIR` outside automation mode, and
+`TOASTTY_EVIDENCE_IN_MEMORY_WEBHOOK_SECRETS=1` keeps webhook keys in memory.
+On the mini, the login Keychain call that a webhook makes blocks the app,
+over SSH and in the GUI session alike. Without the first change each
+capture is recorded as missing; without the second the webhook steps time
+out. The approval of the two test webhooks clicks the real sheet through
+Accessibility, which SSH has, so the screen must be unlocked. When a
+webhook step cannot run, the check records why, goes on without the webhook
+steps, and fails at the end.
 
 The check starts its own instance of the wrapper's build, with a throwaway
 runtime home and user home and a fake Claude Code for the coordinator and
@@ -86,7 +88,8 @@ def main():
     subprocess.run(['git', 'init', '-q', str(user_home)], check=True)
     evidence_dir = check.root / 'evidence'
     evidence_dir.mkdir()
-    environment = check.environment('main', runtime_home, user_home, TOASTTY_EVIDENCE_DIR=str(evidence_dir))
+    environment = check.environment('main', runtime_home, user_home, TOASTTY_EVIDENCE_DIR=str(evidence_dir),
+                                    TOASTTY_EVIDENCE_IN_MEMORY_WEBHOOK_SECRETS='1')
     run_cli, cli = check.cli_runner(environment)
     instance = Instance(check.binary, environment, environment['TOASTTY_SOCKET_PATH'], runtime_home,
                         check.artifacts / f'{check.prefix}-app.log')
