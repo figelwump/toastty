@@ -635,19 +635,15 @@ private struct SidebarCriticalTaskRow: View {
                 .foregroundStyle(ToastyTheme.sessionErrorText)
                 .frame(width: 12, height: 17)
                 .accessibilityHidden(true)
+            // The service keeps the first line; the task's title gives way
+            // on the second.
             VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 6) {
-                    Text(task.critical.headline)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(ToastyTheme.sessionErrorText)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    Text(task.critical.sinceText())
-                        .font(ToastyTheme.fontWorkspaceAgentCount)
-                        .foregroundStyle(ToastyTheme.sidebarSessionPathText)
-                        .lineLimit(1)
-                }
-                .frame(minHeight: 17, alignment: .leading)
+                Text(task.critical.headline)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ToastyTheme.sessionErrorText)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(minHeight: 17, alignment: .leading)
                 HStack(spacing: 0) {
                     SidebarView.styledSessionSummaryText(task.title)
                         .foregroundStyle(ToastyTheme.sidebarSessionAgentText)
@@ -655,6 +651,12 @@ private struct SidebarCriticalTaskRow: View {
                         .truncationMode(.middle)
                     SidebarView.styledSessionSummaryText(" · \(task.state)")
                         .foregroundStyle(ToastyTheme.sessionErrorText)
+                        .lineLimit(1)
+                        .fixedSize()
+                    Spacer(minLength: 6)
+                    Text(task.critical.sinceText())
+                        .font(ToastyTheme.fontWorkspaceAgentCount)
+                        .foregroundStyle(ToastyTheme.sidebarSessionPathText)
                         .lineLimit(1)
                         .fixedSize()
                 }

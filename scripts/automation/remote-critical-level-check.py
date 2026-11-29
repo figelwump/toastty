@@ -137,8 +137,29 @@ def main():
         check.evidence['captures'].append(f'{name}.png')
         step('captured', file=f'{name}.png')
 
+    def dismiss_skills_banner():
+        """A new runtime home shows a notice about skills over the top of the
+        window, as remote-coordinator-quick-entry-check.py says; its close
+        button is at its right end."""
+        driver = check.root / 'ax-drive'
+        if not driver.exists():
+            subprocess.run(['swiftc', '-O', str(HERE / 'ax-drive.swift'), '-o', str(driver)], check=True, capture_output=True)
+        pid = str(instance.process.pid)
+        for _ in range(3):
+            frame = subprocess.run([str(driver), pid, 'frame', 'banner.managed-agent-skills-provisioned'],
+                                   capture_output=True, text=True, timeout=30)
+            if frame.returncode != 0:
+                return
+            x, y, width, height = map(float, frame.stdout.split())
+            subprocess.run([str(driver), pid, 'activate'], capture_output=True, timeout=30)
+            subprocess.run([str(driver), pid, 'click-at', str(x + width - 24), str(y + height / 2)],
+                           capture_output=True, timeout=30)
+            time.sleep(0.5)
+        step('skills banner still shows')
+
     def capture_surfaces(moment):
         """The sidebar with the project selected, the Tasks view, and the coordinator's chat."""
+        dismiss_skills_banner()
         # Hiding a Tasks view that does not show is refused; that is fine.
         run_cli('action', 'run', 'window.tasks.hide', '--window', window_id)
         cli('action', 'run', 'workspace.select', '--workspace', project_id)
