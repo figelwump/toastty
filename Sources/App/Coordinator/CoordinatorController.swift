@@ -2830,8 +2830,8 @@ final class CoordinatorController: ObservableObject {
 
     /// What the end of the direct session's process notes, with no
     /// process: tests call this, then take the session away.
-    func noteDirectSessionEndedForTesting(reason: String) {
-        noteDirectSessionEnded(reason: reason)
+    func noteDirectSessionEndedForTesting(reason: String, needsSignIn: Bool = false) {
+        noteDirectSessionEnded(reason: reason, needsSignIn: needsSignIn)
     }
 
     /// The agent's conversation shows an open prompt now.

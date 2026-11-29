@@ -292,6 +292,10 @@ struct CoordinatorTerminalHandoffTests {
         let status = try fixture.base.status()
         #expect(status.agentState == .notRunning)
         #expect(status.startFailure?.contains("lost its Claude plan sign-in") == true)
+        // Toastty could go on with the conversation, so the notice of an
+        // ended session would offer Resume. The sign-in comes first; see
+        // `theNoticeOfASessionThatEndedForALostSignInOffersSignInNotResume`.
+        #expect(fixture.controller.canResumeEndedDirectSession)
 
         // Sign In, and the start after it, go on with the conversation that
         // the session had: this start is Open, not Restart.
@@ -308,6 +312,49 @@ struct CoordinatorTerminalHandoffTests {
         }
         #expect(try fixture.base.status().agentIsDirectSession)
         #expect(try fixture.starts().last?.contains("--resume \(fixture.nativeSessionID)") == true)
+    }
+
+    /// A direct session that ends by itself has a notice with Resume when
+    /// Toastty saved its conversation. When it ended because Claude Code
+    /// has no sign-in, a Resume would fail for the same reason, so the
+    /// notice offers Sign In. The chat keeps the conversation's rows.
+    @Test func theNoticeOfASessionThatEndedForALostSignInOffersSignInNotResume() async throws {
+        let fixture = try CoordinatorChatFixture(
+            savesWorkspaceRecord: true, agent: .claude, initialUserMessages: ["Check the open pull requests"]
+        )
+        defer { fixture.tearDown() }
+        try CoordinatorWorkspaceRecord(
+            workspaceID: try #require(fixture.store.state.coordinatorWorkspaceID),
+            panelID: fixture.panelID,
+            directSession: .init(
+                nativeSessionID: "native-direct",
+                transcriptPath: fixture.conversations.resumeRecord.sessionFilePath,
+                scopedWorkspaceIDs: nil
+            )
+        ).save(to: try #require(fixture.workspaceFileURL))
+        fixture.relaunch()
+        fixture.chat.show(panelID: fixture.panelID)
+        try await fixture.waitUntil("the conversation's rows") { fixture.chat.presentation.rows.isEmpty == false }
+        let conversations = fixture.conversations
+        let session = DirectSessionStandIn(
+            panelID: fixture.panelID, sessionID: conversations.sessionID, service: conversations.service
+        )
+        conversations.service.attachDirectSession(session)
+        conversations.sessionRuntimeStore.markDirectSession(sessionID: conversations.sessionID)
+        let rows = fixture.chat.presentation.rows
+        #expect(conversations.store.send(.updateTerminalPanelResumeRecord(panelID: fixture.panelID, resumeRecord: nil)))
+
+        // What the end of the process for a lost sign-in does.
+        let reason = "Claude Code lost its Claude plan sign-in."
+        fixture.controller.noteDirectSessionEndedForTesting(reason: reason, needsSignIn: true)
+        conversations.service.detachDirectSession(session)
+        conversations.sessionRuntimeStore.stopSession(sessionID: conversations.sessionID, at: Date())
+        try await fixture.waitUntil("the agent's end") { fixture.controller.status?.agentState == .notRunning }
+        try await fixture.waitUntil("the chat without the conversation") { fixture.chat.summary == nil }
+
+        #expect(fixture.controller.canResumeEndedDirectSession)
+        #expect(fixture.chat.notice == .agentNeedsSignIn(reason: reason))
+        #expect(fixture.chat.presentation.rows == rows)
     }
 
     @Test func aRestartEndsTheWaitForTheSignIn() async throws {
