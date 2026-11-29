@@ -363,6 +363,61 @@ struct RemoteAccessGatewayServerTests {
         }
     }
 
+    // The Linux gateway itself does not depend on libcurl's WebSocket
+    // support. Use the existing native socket fixture there so these tests
+    // also exercise the wire protocol on Ubuntu 24.04's system libcurl.
+    #if os(Linux)
+    private typealias GatewayWebSocket = RawWebSocketClient
+    #else
+    private typealias GatewayWebSocket = URLSessionWebSocketTask
+    #endif
+
+    private static func connectGatewayWebSocket(_ request: URLRequest) async throws -> GatewayWebSocket {
+        #if os(Linux)
+        let url = try #require(request.url)
+        let port = try #require(url.port.flatMap { UInt16(exactly: $0) })
+        return try await RawWebSocketClient.connect(
+            port: port, path: url.path, headers: request.allHTTPHeaderFields ?? [:]
+        )
+        #else
+        let socket = URLSession.shared.webSocketTask(with: request)
+        socket.resume()
+        return socket
+        #endif
+    }
+
+    private static func closeGatewayWebSocket(_ socket: GatewayWebSocket) {
+        #if os(Linux)
+        socket.close()
+        #else
+        socket.cancel(with: .goingAway, reason: nil)
+        #endif
+    }
+
+    private static func expectGatewayText(_ socket: GatewayWebSocket) async throws {
+        #if os(Linux)
+        guard case .text = try await socket.receiveFrame() else {
+            Issue.record("Expected native Bearer WebSocket stream")
+            return
+        }
+        #else
+        guard case .string = try await socket.receive() else {
+            Issue.record("Expected native Bearer WebSocket stream")
+            return
+        }
+        #endif
+    }
+
+    private static func expectGatewayPolicyClose(_ sockets: [GatewayWebSocket]) async throws {
+        #if os(Linux)
+        for socket in sockets {
+            #expect(try await socket.receiveFrame() == .close(code: 1008))
+        }
+        #else
+        try await expectPolicyClose(sockets)
+        #endif
+    }
+
     @Test func servesStaticClientAndSessionListOverTCP() async throws {
         let harness = try await Self.startHarness()
         defer { harness.server.stop() }
@@ -452,9 +507,8 @@ struct RemoteAccessGatewayServerTests {
         var subscribe = URLRequest(url: URL(string: "ws://127.0.0.1:\(harness.port)/api/subscribe")!)
         subscribe.setValue("Bearer \(credential)", forHTTPHeaderField: "Authorization")
         subscribe.setValue(login, forHTTPHeaderField: "Tailscale-User-Login")
-        let socket = URLSession.shared.webSocketTask(with: subscribe)
-        socket.resume()
-        defer { socket.cancel(with: .goingAway, reason: nil) }
+        let socket = try await Self.connectGatewayWebSocket(subscribe)
+        defer { Self.closeGatewayWebSocket(socket) }
 
         for _ in 0..<40 where harness.server.webSocketClientCount == 0 {
             try await Task.sleep(nanoseconds: 50_000_000)
@@ -462,10 +516,7 @@ struct RemoteAccessGatewayServerTests {
         #expect(harness.server.webSocketClientCount == 1)
         #expect(harness.server.nativeWebSocketClientCount == 1)
         harness.server.broadcast(.sessionList(Self.makeSnapshot()))
-        guard case .string = try await socket.receive() else {
-            Issue.record("Expected native Bearer WebSocket stream")
-            return
-        }
+        try await Self.expectGatewayText(socket)
     }
 
     @Test func nativeGatewayAuditOmitsCredentialsOfferIdentityAndConversationContent() async throws {
@@ -513,14 +564,11 @@ struct RemoteAccessGatewayServerTests {
         try await Self.awaitListening(harness)
         let login = "self-revoke@example.com"
         let credential = try await Self.pairNativeDevice(harness, tailscaleLogin: login).credential
-        let sockets = (0..<2).map { _ in
-            Self.makeNativeWebSocket(harness, credential: credential, tailscaleLogin: login)
-        }
-        sockets.forEach { $0.resume() }
-        defer {
-            sockets.forEach {
-                $0.cancel(with: URLSessionWebSocketTask.CloseCode.goingAway, reason: nil)
-            }
+        var sockets: [GatewayWebSocket] = []
+        defer { sockets.forEach { Self.closeGatewayWebSocket($0) } }
+        for _ in 0..<2 {
+            let request = Self.nativeWebSocketRequest(harness, credential: credential, tailscaleLogin: login)
+            sockets.append(try await Self.connectGatewayWebSocket(request))
         }
 
         for _ in 0..<40 where harness.server.webSocketClientCount < 2 {
@@ -544,7 +592,7 @@ struct RemoteAccessGatewayServerTests {
         )
         #expect(harness.deviceStore.devices.first(where: { $0.id == revoked.revokedDeviceID })?.isRevoked == true)
 
-        try await Self.expectPolicyClose(sockets)
+        try await Self.expectGatewayPolicyClose(sockets)
         for _ in 0..<40 where harness.server.webSocketClientCount != 0 {
             try await Task.sleep(nanoseconds: 25_000_000)
         }
@@ -561,9 +609,8 @@ struct RemoteAccessGatewayServerTests {
         var request = URLRequest(url: URL(string: "ws://127.0.0.1:\(harness.port)/api/subscribe")!)
         request.setValue(harness.origin, forHTTPHeaderField: "Origin")
         request.setValue(cookie, forHTTPHeaderField: "Cookie")
-        let socket = URLSession.shared.webSocketTask(with: request)
-        socket.resume()
-        defer { socket.cancel(with: .goingAway, reason: nil) }
+        let socket = try await Self.connectGatewayWebSocket(request)
+        defer { Self.closeGatewayWebSocket(socket) }
 
         for _ in 0..<40 where harness.server.webSocketClientCount == 0 {
             try await Task.sleep(nanoseconds: 50_000_000)
@@ -573,7 +620,7 @@ struct RemoteAccessGatewayServerTests {
         #expect(try harness.deviceStore.revokeDevice(deviceID, at: Date()))
         #expect(try harness.deviceStore.revokeDevice(deviceID, at: Date()) == false)
         harness.server.disconnectWebSockets(for: deviceID)
-        try await Self.expectPolicyClose([socket])
+        try await Self.expectGatewayPolicyClose([socket])
         #expect(harness.server.webSocketClientCount == 0)
     }
 
@@ -1033,9 +1080,19 @@ struct RemoteAccessGatewayServerTests {
         credential: String,
         tailscaleLogin: String
     ) -> URLSessionWebSocketTask {
+        URLSession.shared.webSocketTask(with: nativeWebSocketRequest(
+            harness, credential: credential, tailscaleLogin: tailscaleLogin
+        ))
+    }
+
+    private static func nativeWebSocketRequest(
+        _ harness: Harness,
+        credential: String,
+        tailscaleLogin: String
+    ) -> URLRequest {
         var request = URLRequest(url: URL(string: "ws://127.0.0.1:\(harness.port)/api/subscribe")!)
         request.setValue("Bearer \(credential)", forHTTPHeaderField: "Authorization")
         request.setValue(tailscaleLogin, forHTTPHeaderField: "Tailscale-User-Login")
-        return URLSession.shared.webSocketTask(with: request)
+        return request
     }
 }
