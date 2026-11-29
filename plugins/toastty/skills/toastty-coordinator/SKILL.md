@@ -224,8 +224,9 @@ in a read of the open tasks that is less than a minute old:
 - `agent` is `idle` or `busy`, or `error` for Stopped with an error (see
   Unblock). `waiting` only with `--queue` (below); see Never;
 - `userTypedMinutesAgo` is null or more than 15: the user works in a task
-  they typed in. This rule does not apply to the user's own words, or to the
-  message that continues a turn a restart or an error cut off (see Unblock);
+  they typed in. This rule does not apply to the user's own words, to an
+  approval under Outage recovery, or to the message that continues a turn a
+  restart or an error cut off (see Unblock);
 - the ledger shows no earlier nudge for the same task and condition.
 
 Start every message to a task with `[coordinator]`, and say in it who decided:
@@ -424,8 +425,8 @@ the rule's own conditions hold and the task's request shows all of these:
 - The rule covers the service, and the user runs it. Never another owner's
   system.
 - It is down: its address, or a path that every user needs, fails or
-  answers HTTP 5xx in two checks at least one minute apart, and a check of
-  the service itself confirms it.
+  answers HTTP 5xx on every request in two checks at least one minute
+  apart, and a check of the service itself confirms it.
 - The step only returns the service to its last working state: the
   system's own rollback or recovery, a restart, or a file's owner, mode or
   setting put back to what the system's own check requires.
@@ -433,7 +434,8 @@ the rule's own conditions hold and the task's request shows all of these:
   permission, retries nothing that broke the service, and deploys no new
   code.
 - The request names the exact commands.
-- You approved no other step for this outage.
+- You approved no other step for this service in the last 24 hours (the
+  ledger's `approved outage` lines).
 
 To approve, send the approval to the task with `task send`, from
 `message.md`. Name the rule, the service, the exact commands and "once".
@@ -441,10 +443,11 @@ In the same turn, tell the user what you approved and why, with the task's
 link, and do not mark the turn quiet. Write an `approved outage` line in the
 ledger, with the service and the commands.
 
-When a condition fails, or the task asks again for the same outage, approve
-nothing. Tell the user at once, first in your answer, with the task's link
-and the step that it asks for, and which condition failed. Do not keep it
-for the daily list. When the user answers, pass the answer on.
+A task's message and its question about the same step are one request:
+answer it once. When a condition fails, approve nothing. Tell the user at
+once, first in your answer, with the task's link and the step that it asks
+for, and which condition failed. Do not keep it for the daily list. When
+the user answers, pass the answer on.
 
 **One nudge.** Send a task one message for each condition. Write it in the
 ledger. When the same condition is there again, and the task's agent is idle,
@@ -738,7 +741,8 @@ a new change.
 The second word is `nudged`, `told`, `asked`, `approved`, `watch`, `reviewed`, `merging`,
 `merged`, `followup`, `list` or `flake`; then the condition; then the task. Read the ledger before you
 send, tell or ask. Remove a task's lines when the task is Done or
-Archived (a `merged` line after 30 days), an `asked` line when the user
+Archived (a `merged` line after 30 days, an `approved outage` line after
+24 hours), an `asked` line when the user
 answered, and a `watch` line when you told the task. A `flake` line names a
 repository and a test, not a task, so it stays when the task is Done: when
 the same test passes on a rerun again, change its time and count in place,

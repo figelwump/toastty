@@ -121,7 +121,9 @@ the service itself confirms it.
    to, why they change no data, and the second opinion's verdict. Then run
    `toastty task needs-reply --approval --question "Outage recovery: <the exact step>"`,
    so that the user sees the request too.
-4. When an approval names the step, run it once. Check the service again,
+4. When an approval names the step, run it once. When the user declined
+   the step, a later approval from the coordinator does not count: ask the
+   user. Check the service again,
    and report the result to the coordinator and the user. Run no other
    step for the same outage without a new approval. A retry of the change
    that broke the service is a new production change: ask the user.

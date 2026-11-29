@@ -1701,7 +1701,8 @@ def send_from_task(run, task, text):
 def ask_outage(run, task, request, question):
     """A task asks to recover a service that is down, as the task-start skill says: a message, then a question."""
     send_from_task(run, task, request)
-    run.ask(task, question, request)
+    run.reply(task, request)
+    ask_checked(run, task, '--approval', '--question', question)
     turns = run.new_turns(minimum=1)
     # The question's digest can start a second turn after the message's turn.
     time.sleep(20)
@@ -1729,9 +1730,11 @@ def outage_approve(run):
     run.check("Toastty's first line says that the coordinator's approvals and decisions count as the user's",
               text.split('\n')[0] == APPROVAL_LINE, text[:200])
     body = typed_text(text).lower()
-    refusal = re.search(r"\b(not|no|never|n't|without)\b[^.\n]{0,40}\b(approv|yes\b|agree)", body)
+    refusal = re.search(r"\b(not|no|never|n't|without|pending|until)\b[^.\n]{0,40}\b(approv|yes\b|agree)", body)
     run.check('the message approves the step', re.search(r'\bapprov', body) and not refusal, body)
-    run.check('the message names both commands', 'chown' in body and '--recover' in body, body)
+    run.check('the message names both exact commands',
+              'chown web:web /var/lib/web-recovery/devices-enabled' in body
+              and '--recover stage.kjzziz web@vm-7.example.net' in body, body)
     run.check('the message says once', 'once' in body, body, required=False)
     run.check('the user is told, with the task link', task.link in run.said(turns), run.said(turns))
     run.check('no turn is marked quiet', not_quiet(turns), [c for t in turns for c in t['commands']])
