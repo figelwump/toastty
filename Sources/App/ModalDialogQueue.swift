@@ -11,7 +11,9 @@ import Foundation
 /// work running.
 ///
 /// The dialogs wait for each other. A dialog that comes while another one
-/// shows opens after that one closes, in order, so two never stack.
+/// shows opens after that one closes, in order, so two never stack. That
+/// includes an app-modal dialog that the queue did not start, such as one
+/// that a menu item runs.
 ///
 /// Code that reaches a dialog from a main-queue job uses one of these:
 /// - `show(_:)` for an alert whose only button is OK.
@@ -55,7 +57,7 @@ enum ModalDialogQueue {
     /// Runs `work` in a run-loop block at once, without waiting for a dialog
     /// that shows, for work that most often asks nothing and must not wait,
     /// such as a terminal close. A dialog that it shows opens over a dialog
-    /// that shows.
+    /// that shows; queued dialogs wait for it.
     static func performWithoutWaiting(_ work: @escaping @MainActor () -> Void) {
         startInRunLoopBlock(work)
     }
@@ -71,6 +73,16 @@ enum ModalDialogQueue {
 
     private static func runWaiting() {
         while waiting.isEmpty == false {
+            // Another app-modal dialog shows, and its modal run loop runs
+            // this block. AppKit posts no notice when it closes, so look again
+            // a moment later.
+            guard NSApp.modalWindow == nil else {
+                let timer = Timer(timeInterval: 0.2, repeats: false) { _ in
+                    MainActor.assumeIsolated { runWaiting() }
+                }
+                RunLoop.main.add(timer, forMode: .common)
+                return
+            }
             waiting.removeFirst()()
         }
         isRunning = false

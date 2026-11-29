@@ -50,12 +50,25 @@ enum TaskActions {
             guard let options = await ModalDialogQueue.run({ confirmArchive(record: record, check: check) }) else {
                 return
             }
+            // Main-actor work runs while the question shows, so the task can
+            // link another pull request by now. Archive closes the one the
+            // task links, so a changed link asks again, naming it.
+            if options.closePullRequest, linkedPullRequest(taskID: taskID, coordinator: coordinator) != check.pullRequest {
+                archive(taskID: taskID, coordinator: coordinator)
+                return
+            }
             do {
                 try await coordinator.archive(taskID: taskID, options: options)
             } catch {
                 presentFailure("Unable to Archive \(record.title)", error.localizedDescription)
             }
         }
+    }
+
+    private static func linkedPullRequest(taskID: UUID, coordinator: TaskCoordinator) -> WorkspacePullRequestLink? {
+        guard let record = coordinator.records.record(id: taskID) else { return nil }
+        let taskSpace = record.taskSpaceWorkspaceID.flatMap { coordinator.store.state.workspacesByID[$0] }
+        return TaskBoard.confirmedPullRequestLink(for: record, in: taskSpace)
     }
 
     /// Runs one of the actions the Tasks view's detail pane offers, which the
