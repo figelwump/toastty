@@ -2243,6 +2243,19 @@ private extension AppControlExecutor {
     func resolveBrowserTarget(
         payload: [String: AutomationJSONValue]
     ) throws -> (workspaceID: UUID, panelID: UUID, webState: WebPanelState) {
+        guard let resolved = try resolveBrowserTargetIfPresent(payload: payload) else {
+            throw AutomationSocketError.invalidPayload(payload.stringValue("panelID") == nil
+                ? "workspace has no browser panel to target"
+                : "panelID is not a browser panel")
+        }
+        return resolved
+    }
+
+    /// A missing browser can be a reason to create one, but bad selectors
+    /// and access denials must still be propagated to the caller.
+    private func resolveBrowserTargetIfPresent(
+        payload: [String: AutomationJSONValue]
+    ) throws -> (workspaceID: UUID, panelID: UUID, webState: WebPanelState)? {
         let store = try requiredStore()
         if let rawPanelID = payload.stringValue("panelID") {
             guard let panelID = UUID(uuidString: rawPanelID) else {
@@ -2255,7 +2268,7 @@ private extension AppControlExecutor {
                   let panelState = workspace.panelState(for: panelID),
                   case .web(let webState) = panelState,
                   webState.definition == .browser else {
-                throw AutomationSocketError.invalidPayload("panelID is not a browser panel")
+                return nil
             }
             return try scopedWebPanelTarget(
                 workspaceID: location.workspaceID,
@@ -2309,7 +2322,7 @@ private extension AppControlExecutor {
                 webState: webState
             )
         }
-        throw AutomationSocketError.invalidPayload("workspace has no browser panel to target")
+        return nil
     }
 
     func resolveScratchpadTarget(
@@ -3347,8 +3360,31 @@ extension AppControlExecutor {
         try withRequestContext(context) { try resolveBrowserTarget(payload: args) }
     }
 
+    func linuxBrowserTargetIfPresent(
+        args: [String: AutomationJSONValue],
+        context: AutomationRequestContext
+    ) throws -> (workspaceID: UUID, panelID: UUID, webState: WebPanelState)? {
+        try withRequestContext(context) { try resolveBrowserTargetIfPresent(payload: args) }
+    }
+
     func linuxBrowserWorkspaceID(args: [String: AutomationJSONValue], context: AutomationRequestContext) throws -> UUID {
-        try withRequestContext(context) { try resolveWorkspaceID(args: args) }
+        try withRequestContext(context) {
+            guard let rawPanelID = args.stringValue("panelID") else {
+                return try resolveWorkspaceID(args: args)
+            }
+            guard let panelID = UUID(uuidString: rawPanelID) else {
+                throw AutomationSocketError.invalidPayload("panelID must be a UUID")
+            }
+            guard let location = locatePanel(panelID) else {
+                throw AutomationSocketError.invalidPayload("panelID does not exist")
+            }
+            try enforceWorkspaceAutomationAccess(location.workspaceID)
+            return location.workspaceID
+        }
+    }
+
+    func linuxBrowserAccessibleWorkspaceIDs(_ ids: [UUID], context: AutomationRequestContext) -> [UUID] {
+        withRequestContext(context) { ids.filter { callerMayAutomateWorkspace($0) } }
     }
 
     func linuxBrowserPlacement(_ rawValue: String) throws -> WebPanelPlacement {

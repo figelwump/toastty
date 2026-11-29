@@ -19,7 +19,7 @@ enum BrowserCLICommand {
                                load in the workspace's browser (or a new one); waits for the load
       back | forward | reload  history navigation; waits for the load
       state                    URL, title, navigation state
-      list [--all]             browser panels in the workspace (or every workspace)
+      list [--all]             browser panels in the workspace (or every workspace in scope)
 
     Reading
       snapshot [<target>] [--max-lines <n>]

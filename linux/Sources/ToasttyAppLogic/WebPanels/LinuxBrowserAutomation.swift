@@ -158,10 +158,14 @@ struct LinuxBrowserAutomation {
     /// `panel.browser.state`.
     private func resolve(_ payload: [String: AutomationJSONValue]) throws -> Target {
         let args = try selectorArguments(payload)
-        let resolved = try executor.linuxBrowserTarget(args: args, context: context)
-        let runtime = registry.browserRuntime(for: resolved.panelID)
-        runtime.apply(webState: resolved.webState)
-        return Target(workspaceID: resolved.workspaceID, panelID: resolved.panelID, webState: resolved.webState, runtime: runtime)
+        let (workspaceID, panelID, webState) = try executor.linuxBrowserTarget(args: args, context: context)
+        return target(workspaceID: workspaceID, panelID: panelID, webState: webState)
+    }
+
+    private func target(workspaceID: UUID, panelID: UUID, webState: WebPanelState) -> Target {
+        let runtime = registry.browserRuntime(for: panelID)
+        runtime.apply(webState: webState)
+        return Target(workspaceID: workspaceID, panelID: panelID, webState: webState, runtime: runtime)
     }
 
     private func selectorArguments(_ payload: [String: AutomationJSONValue]) throws -> [String: AutomationJSONValue] {
@@ -200,14 +204,10 @@ struct LinuxBrowserAutomation {
         let state = try store().state
         let workspaceIDs: [UUID]
         if payload.bool("all") == true {
-            workspaceIDs = state.windows.flatMap(\.workspaceIDs)
+            workspaceIDs = executor.linuxBrowserAccessibleWorkspaceIDs(state.windows.flatMap(\.workspaceIDs), context: context)
         } else {
             let args = try selectorArguments(payload)
-            if let panelID = args.uuid("panelID"), let selection = state.workspaceSelection(containingPanelID: panelID) {
-                workspaceIDs = [selection.workspaceID]
-            } else {
-                workspaceIDs = [try executor.linuxBrowserWorkspaceID(args: args, context: context)]
-            }
+            workspaceIDs = [try executor.linuxBrowserWorkspaceID(args: args, context: context)]
         }
         var panels: [AutomationJSONValue] = []
         for workspaceID in workspaceIDs {
@@ -234,8 +234,13 @@ struct LinuxBrowserAutomation {
             throw AutomationSocketError.invalidPayload("url is required")
         }
         let timeout = Self.timeout(payload, default: Self.defaultNavigationTimeout)
-        let existing: Target? = payload.bool("newPanel") == true ? nil : (try? resolve(payload))
-        if let existing {
+        let args = try selectorArguments(payload)
+        // Check the destination even for --new and when a terminal panel
+        // names a workspace with no browser to navigate.
+        let workspaceID = try executor.linuxBrowserWorkspaceID(args: args, context: context)
+        if payload.bool("newPanel") != true,
+           let (workspaceID, panelID, webState) = try executor.linuxBrowserTargetIfPresent(args: args, context: context) {
+            let existing = target(workspaceID: workspaceID, panelID: panelID, webState: webState)
             let before = existing.runtime.navigationGeneration
             guard existing.runtime.loadForAutomation(urlString: url) else {
                 throw AutomationSocketError.invalidPayload("could not load \(url)")
@@ -244,13 +249,6 @@ struct LinuxBrowserAutomation {
             return state(existing).merging(["created": .bool(false)]) { current, _ in current }
         }
 
-        let args = try selectorArguments(payload)
-        let workspaceID: UUID
-        if let panelID = args.uuid("panelID"), let selection = try store().state.workspaceSelection(containingPanelID: panelID) {
-            workspaceID = selection.workspaceID
-        } else {
-            workspaceID = try executor.linuxBrowserWorkspaceID(args: args, context: context)
-        }
         let before = Set(try browserPanels(in: workspaceID).map(\.panelID))
         let placement: WebPanelPlacement? = try payload.string("placement").map { try executor.linuxBrowserPlacement($0) }
         guard try store().createBrowserPanel(
