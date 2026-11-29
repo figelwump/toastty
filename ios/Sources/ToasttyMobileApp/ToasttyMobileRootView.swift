@@ -966,6 +966,11 @@ struct ToasttyMobileRootView: View {
             )
         }
         if conversationID == ToasttyMobileFixture.coordinatorConversationID {
+            if fixtureScenario == .transcriptTruncated {
+                return ToasttyConversationFixture.pagedPresentation(
+                    for: conversationID, hasLoadedOlder: fixtureHasLoadedOlderTranscript, historyTruncated: true
+                )
+            }
             // As the live app: a closed chat has no transcript, and each
             // opening loads it again.
             if Self.fixtureCoordinatorReopens {
@@ -1230,7 +1235,8 @@ struct ToasttyMobileRootView: View {
         for conversationID: UUID
     ) -> () -> Void {
 #if DEBUG
-        if fixtureScenario == .transcriptPaging {
+        if fixtureScenario == .transcriptPaging ||
+            (fixtureScenario == .transcriptTruncated && conversationID == ToasttyMobileFixture.coordinatorConversationID) {
             return { fixtureHasLoadedOlderTranscript = true }
         }
 #endif

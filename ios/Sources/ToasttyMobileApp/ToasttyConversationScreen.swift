@@ -159,7 +159,8 @@ struct ToasttyConversationScreen: View {
     static let coordinatorTranscriptOptions = ToasttyTranscriptOptions(
         showsMessageCopyButton: true,
         foldsRunningWork: true,
-        showsConnectionStatus: false
+        showsConnectionStatus: false,
+        showsHistoryNoticeAtOldestActivity: true
     )
     /// The header shows the connection; see `ToasttyChatConnection`.
     static let sessionTranscriptOptions = ToasttyTranscriptOptions(showsConnectionStatus: false)
