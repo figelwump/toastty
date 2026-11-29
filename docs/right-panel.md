@@ -6,6 +6,10 @@ The right panel is a workspace-side tab strip for supporting material that shoul
 
 Each horizontal workspace tab keeps its own right-panel tabs, active tab, width, and visibility in the persisted layout. `Cmd+Shift+B` shows or hides the right panel; when showing it, Toastty focuses the active right-panel tab if one exists. `Cmd+Ctrl+[` and `Cmd+Ctrl+]` cycle through right-panel tabs, `Cmd+Ctrl+B` opens a new browser there, and `Cmd+Ctrl+S` creates a new Scratchpad.
 
+## Maximize
+
+The expand button at the right end of the tab strip, or `Cmd+Shift+F` while the right panel has the keyboard, makes the right panel fill the workspace tab. The left sidebar and the top bar stay. The same button, `Cmd+Shift+F`, or the top bar's Unfocus button returns the panel to its docked width: maximize never changes the saved width. Maximize ends when you hide the right panel, close its last tab, or move the keyboard to a split in the main area. Opening or switching right-panel tabs keeps it. Each workspace tab keeps its own maximize state while the app runs; it is not saved across relaunches.
+
 ## Recently Opened
 
 Toastty keeps up to 20 local Recently Opened items for browsers, local documents, and Scratchpads. Open the list from the empty right-panel view or the right-panel Add menu to reopen supporting material without navigating back to its original workspace tab.

@@ -513,8 +513,10 @@ It checks, in this order:
   same conversation ID, shows its history, and Claude remembers its first
   answer.
 - After a kill of the app during a turn, the Claude Code process ends
-  within 15 seconds, the relaunched app sends nothing again, the cut-off
-  turn does not finish, and the next message runs.
+  within 15 seconds, the relaunched app finds the cut-off message in
+  Claude's transcript (its log line "Read the direct session's unfinished
+  turn against its transcript" has `taken=1`), sends nothing again, the
+  cut-off turn does not finish, and the next message runs.
 - With the setting off, the next launch resumes the same conversation in
   the terminal, and it takes a message there.
 - Streamed text: the app runs once more, in automation mode, with a new
@@ -567,6 +569,8 @@ ChatGPT plan sign-in, and the same parts in the same order. What differs:
   `codex app-server` process of the app.
 - The `/model` part is skipped: Codex has no command that answers with text
   outside its terminal program.
+- After the kill of the app during a turn, the relaunched app finds the
+  cut-off message in Codex's rollout file, by the message's ID.
 - The last part resumes the conversation in Codex's terminal program. The
   check answers no dialog of that program, and fails the part if one shows.
 

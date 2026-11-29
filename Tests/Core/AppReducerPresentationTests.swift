@@ -170,6 +170,7 @@ extension AppReducerTests {
         var state = AppState.bootstrap()
         let reducer = AppReducer()
         let workspaceID = try #require(state.windows.first?.selectedWorkspaceID)
+        let mainPanelID = try #require(state.workspacesByID[workspaceID]?.focusedPanelID)
 
         #expect(
             reducer.send(
@@ -181,6 +182,9 @@ extension AppReducerTests {
                 state: &state
             )
         )
+        // With the keyboard in the right panel, the command maximizes it
+        // instead; focus mode is for the main area.
+        #expect(reducer.send(.focusPanel(workspaceID: workspaceID, panelID: mainPanelID), state: &state))
         let workspaceBefore = try #require(state.workspacesByID[workspaceID])
         #expect(workspaceBefore.rightAuxPanel.isVisible)
 

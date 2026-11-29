@@ -833,6 +833,9 @@ final class TerminalRuntimeRegistryStoreBindingTests: XCTestCase {
         let rightPanelID = try XCTUnwrap(workspaceAfterInitialOpen.rightAuxPanel.activePanelID)
         XCTAssertEqual(workspaceAfterInitialOpen.rightAuxPanel.tabIDs.count, 1)
 
+        // The open gives the right panel the keyboard, and the focus command would
+        // then maximize the right panel. Focus the terminal to enter focus mode.
+        XCTAssertTrue(store.send(.focusPanel(workspaceID: workspaceID, panelID: sourcePanelID)))
         XCTAssertTrue(store.send(.toggleFocusedPanelMode(workspaceID: workspaceID)))
         XCTAssertTrue(try XCTUnwrap(store.state.workspacesByID[workspaceID]).focusedPanelModeActive)
 

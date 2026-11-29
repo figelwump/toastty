@@ -1632,6 +1632,11 @@ What Codex does as Claude does:
   thread. Quitting Toastty, a crash of Toastty, or closing the
   coordinator's workspace ends the process; Codex ends by itself when its
   input closes.
+- **A turn that a quit or a crash cut off is named.** Toastty saves each
+  message until its turn ends. At the next start it looks for the message
+  in Codex's rollout file, where Codex records it with the message's ID.
+  When the message is there, the chat says that its turn was cut off, and
+  offers to send it again. Nothing is sent again without you.
 
 Before the first message, Toastty checks three things and fails the start
 with the reason when one does not hold:
@@ -1690,6 +1695,14 @@ What Codex cannot do here, or does differently:
 - Text appears one whole message at a time, in the Mac's chat too. The
   Mac's chat shows the answer while the agent writes it for Claude Code
   only.
+- **A message that the rollout file does not show is not called lost.**
+  After a quit or a crash, such a message waits, paused, as one that Codex
+  may have: check the conversation before you send it again. For Claude
+  Code, Toastty knows that the conversation does not have such a message,
+  and says so.
+- **Some notices name Claude Code.** The notices of a cut-off turn, of a
+  message that was not confirmed and of a request that the process left
+  without an answer say "Claude Code" for a Codex coordinator too.
 
 ### The coordinator's dock
 

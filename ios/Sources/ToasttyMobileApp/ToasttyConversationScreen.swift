@@ -159,7 +159,8 @@ struct ToasttyConversationScreen: View {
     static let coordinatorTranscriptOptions = ToasttyTranscriptOptions(
         showsMessageCopyButton: true,
         foldsRunningWork: true,
-        showsConnectionStatus: false
+        showsConnectionStatus: false,
+        showsHistoryNoticeAtOldestActivity: true
     )
     /// The header shows the connection; see `ToasttyChatConnection`.
     static let sessionTranscriptOptions = ToasttyTranscriptOptions(showsConnectionStatus: false)
@@ -174,6 +175,7 @@ struct ToasttyConversationScreen: View {
             ) : []
         Group {
             if let conversation = controller.conversation(id: conversationID) {
+                let composer = composer ?? Self.lockedComposerFallback(conversation)
                 ToasttyTranscriptView(
                     state: resolvedPresentation,
                     isSubmitting: drafts.isSubmitting(conversationID),
@@ -190,7 +192,7 @@ struct ToasttyConversationScreen: View {
                     submitInteractionAnswer: submitInteractionAnswer,
                     interactionAnswerFeedback: ToasttyHapticFeedback.interactionAnswer,
                     readAcknowledgementEpoch: ToasttyTranscriptSessionStatus(conversation.state),
-                    workingIndicator: transcriptWorkingIndicator(conversation),
+                    workingIndicator: transcriptWorkingIndicator(conversation, gate: composer.gate),
                     jumpToLiveEdgeRequest: $jumpToLiveEdgeRequest,
                     canAcknowledgeRead: canAcknowledgeRead,
                     onVisibleLiveEdge: {
@@ -218,19 +220,30 @@ struct ToasttyConversationScreen: View {
                         ToasttyMentionListOverlay(picker: mentionPicker)
                     }
                 }
-                // Over the chat, so the chat does not move when it shows.
+                // Notices float over the chat so they never resize its
+                // viewport or move the field in the bottom inset.
                 .overlay(alignment: .top) {
-                    if controller.chatConnection == .offline {
-                        ToasttyChatOfflineNotice(retry: retryConnection)
-                            .padding(.top, 10)
-                            .transition(.opacity)
+                    VStack(spacing: 8) {
+                        if controller.chatConnection == .offline {
+                            ToasttyChatOfflineNotice(retry: retryConnection)
+                                .transition(.opacity)
+                        }
+                        if isCoordinatorRoot {
+                            ToasttyComposerStatus(
+                                presentation: composer,
+                                floatsOverChat: true,
+                                releaseLocalDraft: releaseLocalDraft
+                            )
+                        }
                     }
+                    .padding(.horizontal, 18)
+                    .padding(.top, 10)
                 }
                 .animation(.easeOut(duration: 0.2), value: controller.chatConnection == .offline)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     ToasttyConversationComposerBar(
                         conversation: conversation,
-                        composer: composer ?? Self.lockedComposerFallback(conversation),
+                        composer: composer,
                         isLastReported: controller.chatConnection == .offline,
                         drafts: drafts,
                         draftDidChange: draftDidChange,
@@ -653,15 +666,15 @@ struct ToasttyConversationScreen: View {
             .joined(separator: " · ")
     }
 
-    /// Shown while the agent works, unless a locked composer already says so
-    /// under the field (hosts without queue support).
     private func transcriptWorkingIndicator(
-        _ conversation: MobileConversation
+        _ conversation: MobileConversation,
+        gate: ToasttyComposerGate
     ) -> ToasttyTranscriptWorkingIndicator? {
-        // It stays while the chat reconnects, so the chat does not move.
-        guard conversation.state.bucket == .working, controller.chatConnection != .offline else { return nil }
-        let gate = (composer ?? Self.lockedComposerFallback(conversation)).gate
-        if gate == .disabled(.prompt(.working)) { return nil }
+        // In Coordinator, keep the working line in the transcript while the
+        // Mac changes whether this phone can send during the turn. Other chats
+        // still show this state under the field when the composer is locked.
+        guard conversation.state.bucket == .working, controller.chatConnection != .offline,
+              isCoordinatorRoot || gate != .disabled(.prompt(.working)) else { return nil }
         return ToasttyTranscriptWorkingIndicator(turnElapsed: conversation.turnElapsed.map { .init($0) })
     }
 
@@ -691,9 +704,6 @@ struct ToasttyConversationScreen: View {
 private struct ToasttyConversationComposerBar: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var isLoadingAttachments = false
-    /// The draft epoch shown when Release was tapped; confirming releases
-    /// exactly that draft.
-    @State private var confirmingLocalDraftReleaseEpoch: RemoteInputEpoch?
 
     let conversation: MobileConversation
     let composer: ToasttyComposerPresentation
@@ -733,11 +743,10 @@ private struct ToasttyConversationComposerBar: View {
     private var replyNotice: String? { isCoordinatorRoot ? drafts.state.replyNotices[conversationID] : nil }
 
     /// The composer is a one-line field until it has focus or content; then it
-    /// grows into a card with a button bar underneath the text. While input
-    /// stays open, the agent's working state lives at the transcript's tail,
-    /// not under the field.
+    /// grows into a card with a button bar underneath the text. An unsent
+    /// Coordinator draft keeps its height even when the Mac locks the prompt.
     private func isExpandedComposer(_ presentation: ToasttyComposerPresentation) -> Bool {
-        fieldTakesText(presentation)
+        (isCoordinatorRoot || fieldTakesText(presentation))
             && (isComposerFocused || !draft.isEmpty || !attachments.isEmpty)
     }
 
@@ -779,14 +788,16 @@ private struct ToasttyConversationComposerBar: View {
                 attachments: attachments,
                 supportsAttachments: supportsAttachments,
                 allowsInput: allowsAttachmentInput,
-                isLoading: isLoadingAttachments
+                isLoading: isLoadingAttachments,
+                showsUnsupportedNotice: !isCoordinatorRoot
             ) {
                 ToasttyAttachmentTray(
                     attachments: attachments,
                     supportsAttachments: supportsAttachments,
                     allowsInput: allowsAttachmentInput,
                     isLoading: isLoadingAttachments,
-                    removeAttachment: removeAttachment
+                    removeAttachment: removeAttachment,
+                    showsUnsupportedNotice: !isCoordinatorRoot
                 )
             }
             if let attachmentRecoveryMessage {
@@ -801,10 +812,12 @@ private struct ToasttyConversationComposerBar: View {
                     if !isExpanded {
                         if presentation.canInterrupt {
                             stopButton
+                                .frame(width: isCoordinatorRoot ? 44 : nil)
                         }
                         // While working, Send lives in the bar once the field
-                        // opens; the collapsed row shows only Stop.
-                        if !isWorking || !presentation.canInterrupt {
+                        // opens; the collapsed row shows only Stop. Coordinator
+                        // uses the same space for either button.
+                        if !presentation.canInterrupt || (!isWorking && !isCoordinatorRoot) {
                             sendButton(presentation, isWorking: isWorking)
                                 .fixedSize(horizontal: true, vertical: true)
                         }
@@ -832,27 +845,12 @@ private struct ToasttyConversationComposerBar: View {
             }
             .layoutPriority(usesCompactAttachmentComposer ? 1 : 0)
 
-            if presentation.canReleaseLocalDraft {
-                localDraftReleaseStatus(presentation)
-            } else if case .disabled(let reason) = presentation.gate, !presentation.waitsForConnection {
-                composerDisabledStatus(reason)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(composerStatusColor(reason))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(composerStatusAccessibilityLabel(reason))
-                    .accessibilityValue(composerStatusAccessibilityValue(reason))
-                    .accessibilityAddTraits(.updatesFrequently)
-                    .accessibilityIdentifier("toastty-mobile-composer-status")
-            } else if let feedback = presentation.inlineFeedback {
-                Label(feedback, systemImage: "exclamationmark.circle")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(ToasttyDesignTokens.amberText)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Composer notice. \(feedback)")
-                    .accessibilityAddTraits(.updatesFrequently)
-                    .accessibilityIdentifier("toastty-mobile-composer-status")
+            if !isCoordinatorRoot {
+                ToasttyComposerStatus(
+                    presentation: presentation,
+                    floatsOverChat: false,
+                    releaseLocalDraft: releaseLocalDraft
+                )
             }
         }
         .padding(.horizontal, 18)
@@ -861,79 +859,6 @@ private struct ToasttyConversationComposerBar: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(ToasttyDesignTokens.elevatedSurface)
         .overlay(alignment: .top) { Divider().overlay(ToasttyDesignTokens.divider) }
-    }
-
-    /// The Mac-draft lock with its Release action. Release only asks the Mac
-    /// to reopen the prompt; it types nothing there, so the confirmation says
-    /// what happens if the Mac draft is not actually gone.
-    private func localDraftReleaseStatus(
-        _ presentation: ToasttyComposerPresentation
-    ) -> some View {
-        let refusal = presentation.localDraftReleaseRefusal
-        let message = refusal?.message ?? "Paused — draft on the Mac"
-        return HStack(spacing: 10) {
-            Label(message, systemImage: refusal == nil ? "pencil.line" : "exclamationmark.circle")
-                .font(.caption.monospaced())
-                .foregroundStyle(refusal == nil ? ToasttyDesignTokens.amberText : ToasttyDesignTokens.red)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Composer locked. \(refusal?.message ?? "A draft is in progress on the Mac.")")
-                .accessibilityAddTraits(.updatesFrequently)
-                .accessibilityIdentifier("toastty-mobile-composer-status")
-            Button("Release") {
-                confirmingLocalDraftReleaseEpoch = presentation.releasableLocalDraftEpoch
-            }
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(ToasttyDesignTokens.amber)
-            .padding(.horizontal, 12)
-            .frame(height: 30)
-            .background(ToasttyDesignTokens.amber.opacity(0.12), in: Capsule())
-            .overlay { Capsule().strokeBorder(ToasttyDesignTokens.amber.opacity(0.35), lineWidth: 1) }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Release the Mac draft")
-            .accessibilityHint("Reopens this composer if you cleared the draft on the Mac")
-            .accessibilityIdentifier("toastty-mobile-composer-release-draft")
-            .confirmationDialog(
-                "Release the Mac draft?",
-                isPresented: Binding(
-                    get: { confirmingLocalDraftReleaseEpoch != nil },
-                    set: { if !$0 { confirmingLocalDraftReleaseEpoch = nil } }
-                ),
-                titleVisibility: .visible,
-                presenting: confirmingLocalDraftReleaseEpoch
-            ) { epoch in
-                Button("Release") { releaseLocalDraft(epoch) }
-                    .accessibilityIdentifier("toastty-mobile-confirm-release-draft")
-                Button("Cancel", role: .cancel) {}
-            } message: { _ in
-                Text("Use this if you cleared the draft on the Mac. Queued messages send right away. If text is still there, each message from this phone is typed after it and sent with it.")
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func composerDisabledStatus(
-        _ reason: ToasttyComposerDisabledReason
-    ) -> some View {
-        switch reason {
-        case .prompt(.starting):
-            HStack(spacing: 8) {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(ToasttyDesignTokens.amber)
-                Text("Session starting…")
-            }
-        case .prompt(.working):
-            HStack(spacing: 8) {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(ToasttyDesignTokens.amber)
-                Text("Agent working…")
-            }
-        default:
-            Label(reason.message, systemImage: reason.systemImage)
-        }
     }
 
     private func composerField(
@@ -1183,6 +1108,117 @@ private struct ToasttyConversationComposerBar: View {
             && presentation.canSubmit(draft: draft, attachments: attachments)
     }
 
+    private func disabledAccessibilityHint(
+        _ presentation: ToasttyComposerPresentation
+    ) -> String {
+        guard case .disabled(let reason) = presentation.gate else { return "" }
+        return reason.message
+    }
+}
+
+/// A lock or send notice, including the action that can release a Mac draft.
+private struct ToasttyComposerStatus: View {
+    /// The draft epoch shown when Release was tapped; confirming releases
+    /// exactly that draft.
+    @State private var confirmingLocalDraftReleaseEpoch: RemoteInputEpoch?
+
+    let presentation: ToasttyComposerPresentation
+    let floatsOverChat: Bool
+    let releaseLocalDraft: (RemoteInputEpoch) -> Void
+
+    var body: some View {
+        if presentation.canReleaseLocalDraft {
+            localDraftReleaseStatus
+                .modifier(NoticeBackground(enabled: floatsOverChat))
+        } else if case .disabled(let reason) = presentation.gate, !presentation.waitsForConnection {
+            composerDisabledStatus(reason)
+                .font(.caption.monospaced())
+                .foregroundStyle(composerStatusColor(reason))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(composerStatusAccessibilityLabel(reason))
+                .accessibilityValue(composerStatusAccessibilityValue(reason))
+                .accessibilityAddTraits(.updatesFrequently)
+                .accessibilityIdentifier("toastty-mobile-composer-status")
+                .modifier(NoticeBackground(enabled: floatsOverChat))
+                .allowsHitTesting(!floatsOverChat)
+        } else if let feedback = presentation.inlineFeedback {
+            Label(feedback, systemImage: "exclamationmark.circle")
+                .font(.caption.monospaced())
+                .foregroundStyle(ToasttyDesignTokens.amberText)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Composer notice. \(feedback)")
+                .accessibilityAddTraits(.updatesFrequently)
+                .accessibilityIdentifier("toastty-mobile-composer-status")
+                .modifier(NoticeBackground(enabled: floatsOverChat))
+                .allowsHitTesting(!floatsOverChat)
+        }
+    }
+
+    /// The Mac-draft lock with its Release action. Release only asks the Mac
+    /// to reopen the prompt; it types nothing there, so the confirmation says
+    /// what happens if the Mac draft is not actually gone.
+    private var localDraftReleaseStatus: some View {
+        let refusal = presentation.localDraftReleaseRefusal
+        let message = refusal?.message ?? "Paused — draft on the Mac"
+        return HStack(spacing: 10) {
+            Label(message, systemImage: refusal == nil ? "pencil.line" : "exclamationmark.circle")
+                .font(.caption.monospaced())
+                .foregroundStyle(refusal == nil ? ToasttyDesignTokens.amberText : ToasttyDesignTokens.red)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Composer locked. \(refusal?.message ?? "A draft is in progress on the Mac.")")
+                .accessibilityAddTraits(.updatesFrequently)
+                .accessibilityIdentifier("toastty-mobile-composer-status")
+            Button("Release") {
+                confirmingLocalDraftReleaseEpoch = presentation.releasableLocalDraftEpoch
+            }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(ToasttyDesignTokens.amber)
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .background(ToasttyDesignTokens.amber.opacity(0.12), in: Capsule())
+            .overlay { Capsule().strokeBorder(ToasttyDesignTokens.amber.opacity(0.35), lineWidth: 1) }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Release the Mac draft")
+            .accessibilityHint("Reopens this composer if you cleared the draft on the Mac")
+            .accessibilityIdentifier("toastty-mobile-composer-release-draft")
+            .confirmationDialog(
+                "Release the Mac draft?",
+                isPresented: Binding(
+                    get: { confirmingLocalDraftReleaseEpoch != nil },
+                    set: { if !$0 { confirmingLocalDraftReleaseEpoch = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: confirmingLocalDraftReleaseEpoch
+            ) { epoch in
+                Button("Release") { releaseLocalDraft(epoch) }
+                    .accessibilityIdentifier("toastty-mobile-confirm-release-draft")
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("Use this if you cleared the draft on the Mac. Queued messages send right away. If text is still there, each message from this phone is typed after it and sent with it.")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func composerDisabledStatus(
+        _ reason: ToasttyComposerDisabledReason
+    ) -> some View {
+        if !floatsOverChat, reason == .prompt(.starting) || reason == .prompt(.working) {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(ToasttyDesignTokens.amber)
+                Text(reason == .prompt(.starting) ? "Session starting…" : "Agent working…")
+            }
+        } else {
+            Label(reason.message, systemImage: reason.systemImage)
+        }
+    }
+
     private func composerStatusColor(
         _ reason: ToasttyComposerDisabledReason
     ) -> Color {
@@ -1192,13 +1228,6 @@ private struct ToasttyConversationComposerBar: View {
         case .connection, .prompt:
             ToasttyDesignTokens.mutedText
         }
-    }
-
-    private func disabledAccessibilityHint(
-        _ presentation: ToasttyComposerPresentation
-    ) -> String {
-        guard case .disabled(let reason) = presentation.gate else { return "" }
-        return reason.message
     }
 
     private func composerStatusAccessibilityLabel(
@@ -1220,6 +1249,30 @@ private struct ToasttyConversationComposerBar: View {
         switch reason {
         case .prompt(.starting), .prompt(.working): "In progress"
         default: ""
+        }
+    }
+
+    private struct NoticeBackground: ViewModifier {
+        let enabled: Bool
+
+        func body(content: Content) -> some View {
+            if enabled {
+                content
+                    // Keep enough of the transcript visible while a notice
+                    // floats over it. The label still reads in full.
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(ToasttyDesignTokens.elevatedSurface, in: shape)
+                    .overlay { shape.strokeBorder(ToasttyDesignTokens.border, lineWidth: 1) }
+                    .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
+            } else {
+                content
+            }
+        }
+
+        private var shape: RoundedRectangle {
+            RoundedRectangle(cornerRadius: ToasttyDesignTokens.controlCornerRadius)
         }
     }
 }

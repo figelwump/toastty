@@ -44,7 +44,7 @@ Toastty keeps the high-frequency workspace, pane, and agent actions on the keybo
 | `Cmd+Opt+Right Arrow` | Focus pane to the right, or the active right-panel tab from the right edge |
 | `Cmd+Opt+Up Arrow` | Focus pane above |
 | `Cmd+Opt+Down Arrow` | Focus pane below |
-| `Cmd+Shift+F` | Toggle focused panel (zoom) |
+| `Cmd+Shift+F` | Toggle focused panel (zoom); with the right panel focused, maximize or restore the right panel |
 | `Cmd+Shift+A` | Jump to the next unread panel, then panels needing approval or errors and open task spaces ready for review; active panels then rotate without repeats in this order: working panels ahead of the current focus, later-flagged active panels, then wrapped working panels. Each group follows the Projects sidebar order downward before wrapping. The coordinator is left out: the toolbar's toast button shows when it needs you. |
 | `Cmd+Shift+L` | Flag or clear the later flag on the focused managed session |
 | `Cmd+Ctrl+Left Arrow` | Resize split left |

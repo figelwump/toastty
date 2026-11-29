@@ -263,10 +263,14 @@ public struct CodexAppServerSession: DirectSessionDriver {
         ])]
     }
 
+    /// Codex gets `clientRequestID` as the message's client ID, and writes
+    /// it into its conversation file with the message. `messageID` is not
+    /// used.
     public mutating func messageLine(
         text: String,
         clientRequestID: String,
-        deliveryMode: RemoteMessageDeliveryMode = .prompt
+        deliveryMode: RemoteMessageDeliveryMode = .prompt,
+        messageID: String = ""
     ) -> String? {
         guard phase == .ready, let threadID = conversation?.nativeSessionID else { return nil }
         sentMessages[clientRequestID] = deliveryMode

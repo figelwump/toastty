@@ -1666,9 +1666,10 @@ Result:
     otherwise), and `readable` (false when the user marked the panel private
     to other sessions).
   - web entries add `webDefinition` and `title`.
-- `rightPanel: { isVisible, width, hasCustomWidth, tabCount, activeTabID, activePanelID, focusedPanelID, tabIDs, panelIDs, tabs }`
+- `rightPanel: { isVisible, width, hasCustomWidth, isMaximized, tabCount, activeTabID, activePanelID, focusedPanelID, tabIDs, panelIDs, tabs }`
   - describes the selected workspace tab's right panel; switching workspace tabs changes this object with the selected tab
   - `width` is the stored custom width. When `hasCustomWidth` is false, the visible panel width is resolved responsively from the workspace width.
+  - `isMaximized` is true while the right panel fills the workspace tab and hides the main area. Maximize never changes `width`, and it is not saved across relaunches.
   - each `tabs` entry contains `tabID`, `panelID`, `panelKind`, `webDefinition`, and `title`; model-backed identity fields are `filePath` for local documents, `url` for browsers, and `scratchpadDocumentID`, `scratchpadRevision`, and `scratchpadSessionID` for Scratchpads. Non-applicable fields are null.
 - `layoutSignature: String`
 

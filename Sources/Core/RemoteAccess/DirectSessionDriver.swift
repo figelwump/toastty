@@ -32,10 +32,17 @@ public protocol DirectSessionDriver: Sendable {
     /// takes none. `clientRequestID` comes back on the transcript's user
     /// message when the agent takes this message. A `steer` goes into the
     /// running turn.
+    ///
+    /// `messageID` is the host's own ID of the line. A driver puts it on
+    /// the line when its agent then writes it into the transcript file with
+    /// the message, as Claude Code does: the host can find the message in
+    /// the file after a quit. Codex's file names the message by
+    /// `clientRequestID`, so its driver does not use `messageID`.
     mutating func messageLine(
         text: String,
         clientRequestID: String,
-        deliveryMode: RemoteMessageDeliveryMode
+        deliveryMode: RemoteMessageDeliveryMode,
+        messageID: String
     ) -> String?
 
     /// The line that asks the agent to stop the running turn, or `nil` when

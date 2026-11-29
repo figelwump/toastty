@@ -45,6 +45,13 @@ struct CoordinatorChatView: View {
         foldsRunningWork: true,
         answeringDevice: .mac
     )
+    /// While the chat keeps the rows of a direct session whose process
+    /// ended by itself: a request that waited has no one to answer it now.
+    static let endedSessionTranscriptOptions: ToasttyTranscriptOptions = {
+        var options = transcriptOptions
+        options.readOnlyInteractionMessage = "Claude Code ended before this was answered"
+        return options
+    }()
 
     var body: some View {
         let items = board.items()
@@ -64,6 +71,7 @@ struct CoordinatorChatView: View {
                 newMessages: model.newMessages,
                 answerStates: model.interactionAnswerStates,
                 offerAnswers: model.offerAnswers,
+                directSessionEnded: controller.directSessionEndedByItself,
                 liveMessage: model.showsLiveMessage ? model.liveMessage : nil
             )
             .equatable()
@@ -218,6 +226,13 @@ struct CoordinatorChatView: View {
                 noticeButton("Restart Coordinator", identifier: "coordinator.chat.notice.restart") {
                     controller.perform(.restart)
                 }
+            case .directSessionEnded:
+                noticeButton("Resume", identifier: "coordinator.chat.notice.resume") {
+                    controller.perform(.resume)
+                }
+                noticeButton("Restart Coordinator", identifier: "coordinator.chat.notice.restart") {
+                    controller.perform(.restart)
+                }
             case .agentStarting, .startWaitsInTerminal, .awaitingAnswerInTerminal:
                 showTerminalButton
             case .directAgentStarting, .awaitingAnswerOutsideChat:
@@ -233,6 +248,18 @@ struct CoordinatorChatView: View {
                 dismissButton
             case .typingInterrupted:
                 showTerminalButton
+            case .directMessageInterrupted:
+                // The paused message's own row offers Send next and Remove.
+                EmptyView()
+            case .directDeliveryNotConfirmed:
+                dismissButton
+            case .turnCutOff:
+                noticeButton("Send Again", identifier: "coordinator.chat.notice.send-again") {
+                    model.sendCutOffMessageAgain()
+                }
+                noticeButton("Dismiss", identifier: "coordinator.chat.notice.dismiss") {
+                    controller.dismissCutOffMessage()
+                }
             case .instructionsMayBeCut:
                 noticeButton("Restart Coordinator", identifier: "coordinator.chat.notice.restart") {
                     controller.perform(.restart)
@@ -294,6 +321,8 @@ struct CoordinatorChatView: View {
         switch notice {
         case .agentNotRunning(let reason):
             reason ?? "The coordinator's agent is not running. A message you send waits for it."
+        case .directSessionEnded(let reason):
+            "\(reason) Resume goes on with this conversation. Restart Coordinator starts a new one."
         case .agentStarting:
             "The agent is starting. If this takes long, it may wait for you in the terminal."
         case .startWaitsInTerminal:
@@ -310,6 +339,12 @@ struct CoordinatorChatView: View {
             "Toastty typed your message, but the conversation did not show it. Check the terminal before you send it again."
         case .typingInterrupted:
             "Toastty quit while it typed a message, so the coordinator may have it already. Check the conversation. If the message is there, choose Remove on the paused message. If it is not, choose Send next to send it."
+        case .directMessageInterrupted:
+            "Toastty quit while it gave the coordinator a message, and cannot tell whether the coordinator took it. Check the conversation. If the message is there, choose Remove on the paused message. If it is not, choose Send next to send it."
+        case .directDeliveryNotConfirmed:
+            "Claude Code did not confirm that it took your message. Check the conversation before you send it again."
+        case .turnCutOff(let message):
+            "The turn for “\(message)” was cut off: Toastty or Claude Code quit during it. Its reply may be missing or incomplete. Nothing was sent again."
         case .instructionsMayBeCut:
             "Codex may read only the first 32 KiB of the coordinator's instructions: Toastty cannot add project_doc_max_bytes to the arguments of your codex profile. "
                 + "Use a codex profile in ~/.toastty/agents.toml that runs codex itself, or set project_doc_max_bytes = \(CoordinatorFolder.codexProjectDocMaxBytes) in Codex's config.toml, then restart the coordinator."
@@ -396,6 +431,7 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
     let newMessages: ToasttyNewMessagesMarker?
     let answerStates: [RemotePendingInteraction.ID: ToasttyInteractionAnswerState]
     let offerAnswers: ToasttyOfferAnswers
+    let directSessionEnded: Bool
     /// The answer that the agent writes. The pane compares the object and
     /// not its text: the row that draws the text observes it.
     let liveMessage: ToasttyLiveMessage?
@@ -409,6 +445,7 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
             && lhs.newMessages == rhs.newMessages
             && lhs.answerStates == rhs.answerStates
             && lhs.offerAnswers == rhs.offerAnswers
+            && lhs.directSessionEnded == rhs.directSessionEnded
             && lhs.liveMessage === rhs.liveMessage
     }
 
@@ -428,7 +465,9 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
                 set: { model.jumpToLiveEdgeRequest = $0 }
             ),
             canAcknowledgeRead: false,
-            options: CoordinatorChatView.transcriptOptions,
+            options: directSessionEnded
+                ? CoordinatorChatView.endedSessionTranscriptOptions
+                : CoordinatorChatView.transcriptOptions,
             replyToMessage: { model.reply(to: $0) },
             offers: ToasttyOfferCards(answers: offerAnswers, actions: ToasttyOfferActions(
                 send: { model.sendOfferAnswers($0, offeredAt: $1) },

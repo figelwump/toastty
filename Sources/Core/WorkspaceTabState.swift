@@ -175,3 +175,16 @@ public struct WorkspaceTabState: Codable, Equatable, Identifiable, Sendable {
         return trimmed
     }
 }
+
+public extension WorkspaceTabState {
+    /// The right panel fills the workspace tab and hides the main area.
+    var rightAuxPanelMaximized: Bool {
+        rightAuxPanel.isVisible && rightAuxPanel.isMaximized && focusedPanelModeActive == false
+    }
+
+    /// One panel fills the workspace tab: focus mode, or a maximized right
+    /// panel. Toggle Focused Panel turns either off.
+    var singlePanelViewActive: Bool {
+        focusedPanelModeActive || rightAuxPanelMaximized
+    }
+}

@@ -5352,7 +5352,9 @@ final class DirectSessionStandIn: DirectConversationSession {
     }
 
     func send(text: String, clientRequestID: String, deliveryMode: RemoteMessageDeliveryMode) -> TerminalInputDeliveryResult {
-        guard let line = model.messageLine(text: text, clientRequestID: clientRequestID, deliveryMode: deliveryMode) else {
+        guard let line = model.messageLine(
+            text: text, clientRequestID: clientRequestID, deliveryMode: deliveryMode, messageID: UUID().uuidString.lowercased()
+        ) else {
             return .unavailable
         }
         written.append(line)
