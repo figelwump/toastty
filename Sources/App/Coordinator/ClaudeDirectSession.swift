@@ -59,6 +59,13 @@ final class ClaudeDirectSession: DirectConversationSession {
     /// last one has its answer or Claude withdrew it.
     private let onWaitingRequestChange: @MainActor (ClaudeStreamSession.WaitingRequest?) -> Void
     private var reportedWaitingRequest: ClaudeStreamSession.WaitingRequest?
+    /// Called when the text that Claude writes changes
+    /// (`ClaudeStreamSession.PartialText`): once for each line of the
+    /// stream that changed it, so the receiver sets the pace at which a
+    /// view draws it. `nil` when there is no such text, and when the
+    /// session stops or ends.
+    private let onPartialTextChange: @MainActor (ClaudeStreamSession.PartialText?) -> Void
+    private var reportedPartialTextRevision = 0
     /// Called once when the session ends by itself, with the reason. Not
     /// called after `stop`.
     private let onEnd: @MainActor (String) -> Void
@@ -79,6 +86,7 @@ final class ClaudeDirectSession: DirectConversationSession {
         now: @escaping () -> Date = Date.init,
         onTurnEnd: @escaping @MainActor (ClaudeStreamSession.TurnEnd) -> Void,
         onWaitingRequestChange: @escaping @MainActor (ClaudeStreamSession.WaitingRequest?) -> Void = { _ in },
+        onPartialTextChange: @escaping @MainActor (ClaudeStreamSession.PartialText?) -> Void = { _ in },
         onEnd: @escaping @MainActor (String) -> Void
     ) {
         self.panelID = panelID
@@ -88,6 +96,7 @@ final class ClaudeDirectSession: DirectConversationSession {
         self.now = now
         self.onTurnEnd = onTurnEnd
         self.onWaitingRequestChange = onWaitingRequestChange
+        self.onPartialTextChange = onPartialTextChange
         self.onEnd = onEnd
     }
 
@@ -149,6 +158,8 @@ final class ClaudeDirectSession: DirectConversationSession {
         isStopped = true
         Self.runningProcesses.removeValue(forKey: ObjectIdentifier(self))
         process?.terminate()
+        // No line of the process is read from here on.
+        onPartialTextChange(nil)
     }
 
     /// Ends the session for a reason that the owner must show.
@@ -158,6 +169,7 @@ final class ClaudeDirectSession: DirectConversationSession {
         endReason = reason
         Self.runningProcesses.removeValue(forKey: ObjectIdentifier(self))
         process?.terminate()
+        onPartialTextChange(nil)
         ToasttyLog.warning("A direct session ended", category: .tasks, metadata: [
             "session_id": sessionID,
             "reason": reason,
@@ -207,6 +219,17 @@ final class ClaudeDirectSession: DirectConversationSession {
         onWaitingRequestChange(waiting)
     }
 
+    /// After the observations of the same line went to the host: the
+    /// receiver then knows of the text's transcript rows before the
+    /// conversation's readers hear of them.
+    private func reportPartialText() {
+        guard model.partialTextRevision != reportedPartialTextRevision else { return }
+        reportedPartialTextRevision = model.partialTextRevision
+        // Before the owner admits the session, the conversation gets no
+        // row from it, so no row could take the text's place.
+        onPartialTextChange(isAdmitted ? model.partialText : nil)
+    }
+
     // MARK: - The process
 
     private func receive(_ event: ClaudeStreamProcess.Event) {
@@ -239,10 +262,13 @@ final class ClaudeDirectSession: DirectConversationSession {
                 }
             }
             reportWaitingRequest()
+            reportPartialText()
         case .exited(let status, let errorOutput):
             Self.runningProcesses.removeValue(forKey: ObjectIdentifier(self))
             guard isStopped == false else { return }
             didEnd = true
+            // Text that Claude Code wrote as no message is in no transcript.
+            onPartialTextChange(nil)
             let detail = errorOutput.trimmingCharacters(in: .whitespacesAndNewlines)
                 .split(separator: "\n").suffix(3).joined(separator: " ")
             let reason = "Claude Code ended (status \(status))" + (detail.isEmpty ? "." : ": \(detail)")
