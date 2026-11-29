@@ -1692,6 +1692,9 @@ final class CoordinatorController: ObservableObject {
             onMessagesInTurnChange: { [weak self] messages in
                 self?.noteDirectMessagesInTurn(messages, sessionID: plan.sessionID)
             },
+            onPartialTextChange: { [weak self] partial in
+                self?.chat?.noteDirectSessionPartialText(partial, panelID: terminal.panelID)
+            },
             onEnd: { [weak self] reason in self?.directSessionEnded(sessionID: plan.sessionID, reason: reason) }
         )
         // The new process's turn starts empty. A process that goes on after

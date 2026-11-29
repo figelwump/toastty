@@ -1209,12 +1209,37 @@ final class WorkspaceMergeCoordinator {
         }
     }
 
+    /// The failures that wait to show, oldest first, and whether
+    /// `showWaitingAlerts` runs.
+    private static var waitingAlerts: [(title: String, message: String)] = []
+    private static var showsAlerts = false
+
+    /// Shows a failure in an app-modal alert with an OK button, and returns
+    /// at once. The alert's modal run loop starts in a run-loop block, not
+    /// in the caller's job: a modal run loop that starts inside a main-queue
+    /// job, such as a main-actor task, runs no other main-queue job, so the
+    /// automation socket, a paired phone and a direct session would stop
+    /// until the user presses OK. A failure that comes while an alert shows
+    /// waits, and shows after it closes, in order.
     static func presentAlert(title: String, message: String) {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = message
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
+        waitingAlerts.append((title, message))
+        guard showsAlerts == false else { return }
+        showsAlerts = true
+        RunLoop.main.perform(inModes: [.common]) {
+            MainActor.assumeIsolated { showWaitingAlerts() }
+        }
+    }
+
+    private static func showWaitingAlerts() {
+        while waitingAlerts.isEmpty == false {
+            let failure = waitingAlerts.removeFirst()
+            let alert = NSAlert()
+            alert.messageText = failure.title
+            alert.informativeText = failure.message
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+        }
+        showsAlerts = false
     }
 }

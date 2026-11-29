@@ -90,6 +90,46 @@ public struct ClaudeStreamSession: Sendable {
         case failed(String)
     }
 
+    /// Text of Claude's answer while Claude writes it, from the partial
+    /// messages of the stream (`--include-partial-messages`). It is live
+    /// state for a view and no part of the conversation: the conversation
+    /// gets the text as today, in a transcript row, when Claude Code
+    /// writes the finished message.
+    public struct PartialText: Equatable, Sendable {
+        /// Names one text of one session. More of the same text keeps its
+        /// ID. A later process of the same conversation is another session
+        /// and counts its texts from 1 again.
+        public struct ID: Hashable, Sendable {
+            public var session: String
+            public var serial: Int
+
+            public init(session: String, serial: Int) {
+                self.session = session
+                self.serial = serial
+            }
+        }
+
+        public var id: ID
+        /// The text so far. Claude Code gives it in order and whole, so it
+        /// is the start of the finished message's text.
+        public var text: String
+        /// The fingerprints of the transcript observations that carry this
+        /// text, from the moment the session gave them to the
+        /// conversation. Empty while Claude still writes, and while the
+        /// session holds the finished text (`flushHeldText`). A view shows
+        /// the text until a row with one of these fingerprints takes its
+        /// place.
+        public var transcriptFingerprints: [String]
+
+        public init(id: ID, text: String, transcriptFingerprints: [String]) {
+            self.id = id
+            self.text = text
+            self.transcriptFingerprints = transcriptFingerprints
+        }
+
+        public var isInTranscript: Bool { transcriptFingerprints.isEmpty == false }
+    }
+
     public enum AnswerOutcome: Equatable, Sendable {
         /// Write `line`, then ingest `observations`.
         case submitted(line: String, observations: [ProviderTranscriptObservation])
@@ -129,6 +169,17 @@ public struct ClaudeStreamSession: Sendable {
     /// `flushHeldText`.
     private var heldText: [ProviderTranscriptObservation] = []
     private var heldTextMessageID: String?
+    /// The text that Claude writes now, or wrote last; see `PartialText`.
+    /// `nil` when the stream gave none, and after a turn that ended before
+    /// Claude Code wrote the text as a message.
+    public private(set) var partialText: PartialText?
+    /// Counts the changes of `partialText`, so a host can tell a change
+    /// without comparing the text.
+    public private(set) var partialTextRevision = 0
+    private var partialTextSerial = 0
+    /// The next text block goes on with a text that is not in the
+    /// transcript yet, after an empty line.
+    private var partialTextNeedsBreak = false
 
     private static let rememberedSentMessages = 256
 
@@ -334,9 +385,12 @@ public struct ClaudeStreamSession: Sendable {
             return flushHeldText(as: .commentary) + receiveControlRequest(object, at: date)
         case "control_cancel_request":
             return receiveControlCancel(object, at: date)
+        case "stream_event":
+            receivePartialMessage(object)
+            return []
         default:
-            // Partial text, rate limits, command lifecycle: not needed for
-            // the conversation or its state.
+            // Rate limits, command lifecycle: not needed for the
+            // conversation or its state.
             return []
         }
     }
@@ -486,6 +540,10 @@ public struct ClaudeStreamSession: Sendable {
         deniedRequestInTurn = false
         // Claude withdraws the requests of a turn that ended.
         pendingRequests.removeAll()
+        // Claude Code writes each text as a message before the turn's end,
+        // also the text that a stop cut off. Text without a message is in
+        // no transcript.
+        dropPartialTextOutsideTranscript()
         outputs.append(.observations([lifecycleObservation(
             .turnEnded(turnID: nil, reason: interrupted ? .aborted : .completed),
             label: "turn_ended",
@@ -598,7 +656,69 @@ public struct ClaudeStreamSession: Sendable {
         }
         heldText.removeAll()
         heldTextMessageID = nil
+        if var partial = partialText, partial.isInTranscript == false {
+            partial.transcriptFingerprints = observations.map(\.fingerprint)
+            setPartialText(partial)
+        }
         return [.observations(observations)]
+    }
+
+    // MARK: - Partial messages
+
+    /// Reads the text deltas of a partial message. Each line is an event
+    /// of the Messages API's stream inside a `stream_event` object. Only
+    /// the text of Claude's own answer counts: a subagent's events name
+    /// their tool call, and thinking and tool input are other delta types.
+    private mutating func receivePartialMessage(_ object: [String: Any]) {
+        guard phase == .ready, Self.nonEmpty(object["parent_tool_use_id"]) == nil,
+              let event = object["event"] as? [String: Any] else { return }
+        switch event["type"] as? String {
+        case "message_start":
+            // Claude Code writes each text block as a message before the
+            // next answer starts. Text with no message is from a request
+            // that failed and that Claude Code makes again.
+            if heldText.isEmpty { dropPartialTextOutsideTranscript() }
+        case "content_block_start":
+            guard let block = event["content_block"] as? [String: Any], block["type"] as? String == "text" else { return }
+            // A second text block of the same answer becomes its own
+            // transcript row. Until then it is a new paragraph.
+            partialTextNeedsBreak = partialText?.isInTranscript == false && partialText?.text.isEmpty == false
+            appendPartialText((block["text"] as? String) ?? "")
+        case "content_block_delta":
+            guard let delta = event["delta"] as? [String: Any], delta["type"] as? String == "text_delta" else { return }
+            appendPartialText((delta["text"] as? String) ?? "")
+        default:
+            break
+        }
+    }
+
+    private mutating func appendPartialText(_ text: String) {
+        guard text.isEmpty == false else { return }
+        if partialText == nil || partialText?.isInTranscript == true {
+            // The text before is in the transcript: this is a new one.
+            partialTextSerial += 1
+            partialText = PartialText(
+                id: .init(session: identity, serial: partialTextSerial), text: "", transcriptFingerprints: []
+            )
+            partialTextNeedsBreak = false
+        }
+        if partialTextNeedsBreak {
+            partialText?.text += "\n\n"
+            partialTextNeedsBreak = false
+        }
+        partialText?.text += text
+        partialTextRevision += 1
+    }
+
+    private mutating func dropPartialTextOutsideTranscript() {
+        partialTextNeedsBreak = false
+        guard let partial = partialText, partial.isInTranscript == false else { return }
+        setPartialText(nil)
+    }
+
+    private mutating func setPartialText(_ partial: PartialText?) {
+        partialText = partial
+        partialTextRevision += 1
     }
 
     private mutating func turnStartedOutputs(at date: Date) -> [Output] {
@@ -681,6 +801,7 @@ public struct ClaudeStreamSession: Sendable {
         isTurnRunning = false
         pendingRequests.removeAll()
         heldText.removeAll()
+        setPartialText(nil)
         return [.failed(reason)]
     }
 

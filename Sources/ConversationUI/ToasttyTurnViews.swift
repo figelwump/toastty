@@ -278,20 +278,35 @@ enum ToasttyTranscriptWorkingLine: Equatable {
     /// The line of a host's message that was typed and is not in the
     /// transcript yet. Its row's line takes over when it comes.
     case send(String)
+    /// The answer that the agent writes (`ToasttyLiveMessage`), in the room
+    /// of its buttons. The answer is the turn's end, and the room is there
+    /// before and after the answer's row comes, so nothing moves then.
+    case liveMessage
     /// The working row at the end of the chat.
     case row
+
+    /// How the transcript draws the answer that the agent writes.
+    enum LiveMessage: Equatable {
+        /// Its row keeps the room of the answer's buttons.
+        case withFooter
+        /// The host's answers have no buttons, and so no room for a line.
+        case withoutFooter
+    }
 
     /// - Parameters:
     ///   - isWorking: the agent works and the transcript is live.
     ///   - foldsRunningWork: `ToasttyTranscriptOptions.foldsRunningWork`.
     ///   - liveTurn: the transcript's last turn, while it is not settled.
     ///   - isLiveTurnExpanded: the reader opened that turn's work.
+    ///   - liveMessage: set while the transcript draws the answer that the
+    ///     agent writes.
     static func place(
         isWorking: Bool,
         foldsRunningWork: Bool,
         sendItems: [ToasttySendPresentationItem],
         liveTurn: ToasttyTranscriptTurn?,
-        isLiveTurnExpanded: Bool
+        isLiveTurnExpanded: Bool,
+        liveMessage: LiveMessage? = nil
     ) -> Self {
         guard isWorking else { return .none }
         guard foldsRunningWork else { return .row }
@@ -302,6 +317,14 @@ enum ToasttyTranscriptWorkingLine: Equatable {
             return false
         }) {
             return sent.hostMessage?.isLine == true ? .send(sent.clientRequestID) : .row
+        }
+        // The answer that the agent writes is the turn's end, as the
+        // answer's row will be. The turn's own line stops showing work, as
+        // it does once the answer's row is there.
+        switch liveMessage {
+        case .withFooter?: return .liveMessage
+        case .withoutFooter?: return .row
+        case nil: break
         }
         // Only a turn without its answer surely is the one that runs. After
         // the answer, the agent works on a message that the transcript

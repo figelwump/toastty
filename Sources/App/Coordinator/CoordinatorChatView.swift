@@ -71,7 +71,8 @@ struct CoordinatorChatView: View {
                 newMessages: model.newMessages,
                 answerStates: model.interactionAnswerStates,
                 offerAnswers: model.offerAnswers,
-                directSessionEnded: controller.directSessionEndedByItself
+                directSessionEnded: controller.directSessionEndedByItself,
+                liveMessage: model.showsLiveMessage ? model.liveMessage : nil
             )
             .equatable()
             .modifier(TranscriptViewport(settledDockWidth: settledDockWidth))
@@ -431,6 +432,9 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
     let answerStates: [RemotePendingInteraction.ID: ToasttyInteractionAnswerState]
     let offerAnswers: ToasttyOfferAnswers
     let directSessionEnded: Bool
+    /// The answer that the agent writes. The pane compares the object and
+    /// not its text: the row that draws the text observes it.
+    let liveMessage: ToasttyLiveMessage?
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.model === rhs.model
@@ -442,6 +446,7 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
             && lhs.answerStates == rhs.answerStates
             && lhs.offerAnswers == rhs.offerAnswers
             && lhs.directSessionEnded == rhs.directSessionEnded
+            && lhs.liveMessage === rhs.liveMessage
     }
 
     var body: some View {
@@ -468,7 +473,8 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
                 send: { model.sendOfferAnswers($0, offeredAt: $1) },
                 ask: { model.ask(about: $0, offeredAt: $1) }
             )),
-            newMessages: newMessages
+            newMessages: newMessages,
+            liveMessage: liveMessage
         )
     }
 }
