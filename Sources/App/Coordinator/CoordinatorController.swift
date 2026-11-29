@@ -1855,7 +1855,7 @@ final class CoordinatorController: ObservableObject {
         ToasttyLog.warning("The coordinator's direct session ended", category: .tasks, metadata: [
             "session_id": sessionID,
             "reason": reason,
-            "can_resume": failedStart?.canResumeDirectSession == true,
+            "can_resume": failedStart?.canResumeDirectSession == true ? "true" : "false",
         ])
         drain()
     }
