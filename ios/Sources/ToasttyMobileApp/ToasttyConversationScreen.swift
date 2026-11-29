@@ -787,14 +787,16 @@ private struct ToasttyConversationComposerBar: View {
                 attachments: attachments,
                 supportsAttachments: supportsAttachments,
                 allowsInput: allowsAttachmentInput,
-                isLoading: isLoadingAttachments
+                isLoading: isLoadingAttachments,
+                showsUnsupportedNotice: !isCoordinatorRoot
             ) {
                 ToasttyAttachmentTray(
                     attachments: attachments,
                     supportsAttachments: supportsAttachments,
                     allowsInput: allowsAttachmentInput,
                     isLoading: isLoadingAttachments,
-                    removeAttachment: removeAttachment
+                    removeAttachment: removeAttachment,
+                    showsUnsupportedNotice: !isCoordinatorRoot
                 )
             }
             if let attachmentRecoveryMessage {
