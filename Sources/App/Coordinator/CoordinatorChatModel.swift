@@ -372,6 +372,15 @@ final class CoordinatorChatModel: ObservableObject {
             return
         }
         guard let summary = snapshot?.summary else {
+            // A direct session's process ended by itself: the chat keeps
+            // that conversation's rows until the next start, so the user
+            // sees where it stopped. A message that waited for its echo
+            // does not get one.
+            if controller?.directSessionEndedByItself == true, loaded != nil {
+                pendingSends.removeAll()
+                publishMetadata()
+                return
+            }
             // No agent conversation in the terminal: none started yet, or
             // Toastty cannot read this agent's.
             if events.isEmpty == false || loaded != nil || presentation.rows.isEmpty == false

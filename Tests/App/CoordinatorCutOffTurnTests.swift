@@ -146,6 +146,36 @@ struct CoordinatorCutOffTurnTests {
         #expect(CoordinatorWorkspaceRecord.load(from: recordFile)?.directSession?.messagesInTurn == nil)
     }
 
+    // MARK: - While Toastty runs
+
+    /// Claude Code ends by itself during a turn, and Toastty keeps running.
+    /// The chat of a direct session keeps the conversation's rows until the
+    /// next start. A terminal coordinator's chat clears them, as before.
+    @MainActor
+    @Test(arguments: [true, false])
+    func theChatKeepsItsRowsWhenADirectSessionEndsByItself(direct: Bool) async throws {
+        let fixture = try CoordinatorChatFixture(agent: .claude, initialUserMessages: ["Check the open pull requests"])
+        defer { fixture.tearDown() }
+        fixture.chat.show(panelID: fixture.panelID)
+        try await fixture.waitUntil("the conversation's rows") { fixture.chat.presentation.rows.isEmpty == false }
+        let rows = fixture.chat.presentation.rows
+
+        if direct { fixture.controller.noteDirectSessionEndedForTesting(reason: "Claude Code ended (status 9).") }
+        let conversations = fixture.conversations
+        conversations.sessionRuntimeStore.stopSession(sessionID: conversations.sessionID, at: Date())
+
+        try await fixture.waitUntil("the agent's end") { fixture.controller.status?.agentState == .notRunning }
+        // The chat read that the conversation is gone.
+        try await fixture.waitUntil("the chat without the conversation") { fixture.chat.summary == nil }
+        if direct {
+            #expect(fixture.chat.notice == .agentNotRunning(reason: "Claude Code ended (status 9)."))
+            #expect(fixture.chat.presentation.rows == rows)
+            #expect(fixture.chat.showsIntroduction == false)
+        } else {
+            try await fixture.waitUntil("the cleared rows") { fixture.chat.presentation.rows.isEmpty }
+        }
+    }
+
     @MainActor
     private static func warnings(_ chat: CoordinatorChatModel) -> [String] {
         chat.presentation.sendItems.compactMap { item in

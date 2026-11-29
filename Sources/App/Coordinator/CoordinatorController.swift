@@ -295,6 +295,8 @@ final class CoordinatorController: ObservableObject {
     private struct FailedStart {
         var workspaceID: UUID
         var reason: String
+        /// The direct session's process ended by itself after its start.
+        var directSessionEnded = false
     }
 
     /// A terminal chosen for a start. `replacedPanelID` is the coordinator's
@@ -847,6 +849,15 @@ final class CoordinatorController: ObservableObject {
     var startFailure: String? {
         guard let failedStart, failedStart.workspaceID == location?.workspaceID else { return nil }
         return failedStart.reason
+    }
+
+    /// The direct session's process ended by itself, and no agent runs or
+    /// starts since. The chat keeps that conversation's rows until the
+    /// next start.
+    var directSessionEndedByItself: Bool {
+        guard let failedStart, failedStart.workspaceID == location?.workspaceID,
+              failedStart.directSessionEnded else { return false }
+        return session == nil && isStarting == false
     }
 
     /// The agent session in the coordinator's terminal, while one runs.
@@ -1811,12 +1822,14 @@ final class CoordinatorController: ObservableObject {
         // A start under way reports its own failure, from the session's
         // `endReason`, and clears up after it.
         guard isStarting == false else { return }
+        // Before the session leaves the conversation list, so that the
+        // chat keeps its rows when it reads the change.
+        if let location {
+            failedStart = FailedStart(workspaceID: location.workspaceID, reason: reason, directSessionEnded: true)
+        }
         directSession = nil
         directSessionHost?.detachDirectSession(session)
         sessionRuntimeStore.stopSession(sessionID: sessionID, at: now())
-        if let location {
-            failedStart = FailedStart(workspaceID: location.workspaceID, reason: reason)
-        }
         ToasttyLog.warning("The coordinator's direct session ended", category: .tasks, metadata: [
             "session_id": sessionID,
             "reason": reason,
@@ -2397,6 +2410,13 @@ final class CoordinatorController: ObservableObject {
     /// no process: tests seed the saved record and call this.
     func recoverDirectTurnForTesting(resumes: Bool) {
         recoverDirectTurn(resumes: resumes)
+    }
+
+    /// What the end of the direct session's process notes, with no
+    /// process: tests call this, then take the session away.
+    func noteDirectSessionEndedForTesting(reason: String) {
+        guard let location else { return }
+        failedStart = FailedStart(workspaceID: location.workspaceID, reason: reason, directSessionEnded: true)
     }
 
     /// The agent's conversation shows an open prompt now.
