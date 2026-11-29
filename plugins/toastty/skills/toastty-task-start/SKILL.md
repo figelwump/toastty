@@ -92,7 +92,22 @@ check refused, and ask the user with `task needs-reply`.
 
 For a yes-or-no approval question, use
 `toastty task needs-reply --approval --question "<exact action and scope>"`
-before ending the turn. For website release verification that only reads
+before ending the turn. The user reads the question as Markdown on a card in
+Coordinator chat. Put the yes-or-no question first, give the details in a
+second paragraph, and put commands, paths and branch names in backticks. In
+double quotes the shell runs a backtick span as a command, so write such a
+question to a file with a quoted heredoc first:
+
+```bash
+cat > "${TMPDIR:-/tmp}/toastty-question.md" <<'EOF'
+Remove the worktree `toastty-old-crash`?
+
+I would run `git worktree remove ../toastty-old-crash` and delete its local branch.
+EOF
+toastty task needs-reply --approval --question "$(cat "${TMPDIR:-/tmp}/toastty-question.md")"
+```
+
+For website release verification that only reads
 installed-version receipts and checks Recovery HTTPS status, use
 `toastty task needs-reply --fleet-version <version> --fleet-targets <id,id>`.
 List the exact targets. Only that form can use an enrolled bot's grant.

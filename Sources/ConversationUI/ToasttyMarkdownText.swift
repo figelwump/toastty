@@ -271,3 +271,22 @@ enum ToasttyMarkdownSegment: Identifiable, Equatable {
         return segments
     }
 }
+
+/// Markdown drawn as the transcript draws a message: paragraphs, lists,
+/// code spans and code blocks. A `toastty://task/<id>` link becomes that
+/// task's chip when the environment's `conversationLinkPresenter` knows the
+/// task. For text that the host shows outside the transcript, such as a
+/// task's approval question.
+public struct ConversationMarkdownText: View {
+    private let text: String
+    private let textColor: Color
+
+    public init(_ text: String, textColor: Color = ConversationDesignTokens.primaryText) {
+        self.text = text
+        self.textColor = textColor
+    }
+
+    public var body: some View {
+        ToasttyMarkdownText(text: text, textColor: textColor)
+    }
+}
