@@ -301,6 +301,9 @@ final class CoordinatorController: ObservableObject {
         var reason: String
         /// The direct session's process ended by itself after its start.
         var directSessionEnded = false
+        /// Open can go on with that direct session's conversation: Toastty
+        /// has its transcript.
+        var canResumeDirectSession = false
     }
 
     /// A terminal chosen for a start. `replacedPanelID` is the coordinator's
@@ -864,6 +867,12 @@ final class CoordinatorController: ObservableObject {
         return session == nil && isStarting == false
     }
 
+    /// The direct session's process ended by itself, and Resume can go on
+    /// with its conversation (`UserCommand.resume`).
+    var canResumeEndedDirectSession: Bool {
+        directSessionEndedByItself && failedStart?.canResumeDirectSession == true
+    }
+
     /// The agent session in the coordinator's terminal, while one runs.
     var session: SessionRecord? {
         location?.panelID.flatMap { sessionRuntimeStore.sessionRegistry.activeSession(for: $0) }
@@ -1174,11 +1183,16 @@ final class CoordinatorController: ObservableObject {
     enum UserCommand: Equatable {
         case open
         case restart
+        /// Open from the chat after the direct session's process ended by
+        /// itself: it goes on with that conversation, and leaves the
+        /// selected workspace as it is.
+        case resume
 
         var failureTitle: String {
             switch self {
             case .open: "Unable to Start the Coordinator"
             case .restart: "Unable to Restart the Coordinator"
+            case .resume: "Unable to Resume the Coordinator"
             }
         }
     }
@@ -1237,6 +1251,7 @@ final class CoordinatorController: ObservableObject {
         switch command {
         case .open: try await open(windowID: windowID, agent: agent)
         case .restart: try await restart(windowID: windowID, agent: agent)
+        case .resume: try await open(windowID: windowID, select: false, agent: agent)
         }
     }
 
@@ -1833,17 +1848,26 @@ final class CoordinatorController: ObservableObject {
         guard isStarting == false else { return }
         // Before the session leaves the conversation list, so that the
         // chat keeps its rows when it reads the change.
-        if let location {
-            failedStart = FailedStart(workspaceID: location.workspaceID, reason: reason, directSessionEnded: true)
-        }
+        noteDirectSessionEnded(reason: reason)
         directSession = nil
         directSessionHost?.detachDirectSession(session)
         sessionRuntimeStore.stopSession(sessionID: sessionID, at: now())
         ToasttyLog.warning("The coordinator's direct session ended", category: .tasks, metadata: [
             "session_id": sessionID,
             "reason": reason,
+            "can_resume": failedStart?.canResumeDirectSession == true,
         ])
         drain()
+    }
+
+    private func noteDirectSessionEnded(reason: String) {
+        guard let location else { return }
+        failedStart = FailedStart(
+            workspaceID: location.workspaceID,
+            reason: reason,
+            directSessionEnded: true,
+            canResumeDirectSession: directSessionToResume(panelID: location.panelID, workspaceID: location.workspaceID) != nil
+        )
     }
 
     /// The end of one turn of the direct session, as the agent's process
@@ -2424,8 +2448,7 @@ final class CoordinatorController: ObservableObject {
     /// What the end of the direct session's process notes, with no
     /// process: tests call this, then take the session away.
     func noteDirectSessionEndedForTesting(reason: String) {
-        guard let location else { return }
-        failedStart = FailedStart(workspaceID: location.workspaceID, reason: reason, directSessionEnded: true)
+        noteDirectSessionEnded(reason: reason)
     }
 
     /// The agent's conversation shows an open prompt now.

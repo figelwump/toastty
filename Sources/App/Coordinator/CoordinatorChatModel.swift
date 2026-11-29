@@ -45,6 +45,10 @@ final class CoordinatorChatModel: ObservableObject {
     enum Notice: Equatable {
         /// No agent runs in the coordinator's terminal.
         case agentNotRunning(reason: String?)
+        /// The direct session's process ended by itself (`reason`), and
+        /// Toastty can go on with its conversation. Resume does; Restart
+        /// Coordinator starts a new one.
+        case directSessionEnded(reason: String)
         case agentStarting
         /// The agent's process has run for `startGrace` and the agent has
         /// not reported its session. It most likely waits for an answer
@@ -776,6 +780,9 @@ final class CoordinatorChatModel: ObservableObject {
         guard let controller, let status = controller.status else { return nil }
         switch status.agentState {
         case .notRunning:
+            if controller.canResumeEndedDirectSession, let reason = status.startFailure {
+                return .directSessionEnded(reason: reason)
+            }
             return .agentNotRunning(reason: status.startFailure)
         case .starting:
             return status.agentIsDirectSession ? .directAgentStarting : .agentStarting

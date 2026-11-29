@@ -225,6 +225,13 @@ struct CoordinatorChatView: View {
                 noticeButton("Restart Coordinator", identifier: "coordinator.chat.notice.restart") {
                     controller.perform(.restart)
                 }
+            case .directSessionEnded:
+                noticeButton("Resume", identifier: "coordinator.chat.notice.resume") {
+                    controller.perform(.resume)
+                }
+                noticeButton("Restart Coordinator", identifier: "coordinator.chat.notice.restart") {
+                    controller.perform(.restart)
+                }
             case .agentStarting, .startWaitsInTerminal, .awaitingAnswerInTerminal:
                 showTerminalButton
             case .directAgentStarting, .awaitingAnswerOutsideChat:
@@ -313,6 +320,8 @@ struct CoordinatorChatView: View {
         switch notice {
         case .agentNotRunning(let reason):
             reason ?? "The coordinator's agent is not running. A message you send waits for it."
+        case .directSessionEnded(let reason):
+            "\(reason) Resume goes on with this conversation. Restart Coordinator starts a new one."
         case .agentStarting:
             "The agent is starting. If this takes long, it may wait for you in the terminal."
         case .startWaitsInTerminal:
