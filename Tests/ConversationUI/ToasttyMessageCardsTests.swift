@@ -155,13 +155,19 @@ final class ToasttyMessageCardsTests: XCTestCase {
         // The status says the checks: no second mark.
         XCTAssertNil(review.checks)
 
-        // A blocker that is not the checks keeps the checks' mark.
-        let reviewRequired = Self.task(mergeControl: RemoteTaskMergeControl(
-            kind: .openPullRequest, title: "Open PR #506", detail: "Review required", menu: [Self.merge]
-        ))
-        guard case .review(let waiting) = Self.presentation(reviewRequired) else { return XCTFail("not a review") }
-        XCTAssertEqual(waiting.status, "Review required")
-        XCTAssertEqual(waiting.checks, .passing)
+        // A blocker that is not the checks keeps the checks' mark, also
+        // while they run.
+        for checks in [RemoteTaskPullRequestChecks.passing, .running] {
+            let reviewRequired = Self.task(
+                pullRequest: RemoteTaskPullRequest(number: 506, url: Self.pullRequestURL, state: .open, checks: checks),
+                mergeControl: RemoteTaskMergeControl(
+                    kind: .openPullRequest, title: "Open PR #506", detail: "Review required", menu: [Self.merge]
+                )
+            )
+            guard case .review(let waiting) = Self.presentation(reviewRequired) else { return XCTFail("not a review") }
+            XCTAssertEqual(waiting.status, "Review required")
+            XCTAssertEqual(waiting.checks, checks)
+        }
 
         let merging = Self.task(mergeControl: RemoteTaskMergeControl(kind: .merging, title: "Merging PR #506…"))
         guard case .review(let underWay) = Self.presentation(merging) else { return XCTFail("not a review") }
@@ -185,6 +191,15 @@ final class ToasttyMessageCardsTests: XCTestCase {
         XCTAssertNil(closedPR.merge)
         XCTAssertEqual(closedPR.status, "Closed")
         XCTAssertNil(closedPR.checks)
+    }
+
+    /// The host's click runs the same rule as the card's drawing.
+    func testTheMergeRuleIsTheCardsForTheHostToo() {
+        XCTAssertEqual(ToasttyMessageCards.mergeAction(for: Self.task()), Self.merge)
+        let merged = RemoteTaskPullRequest(number: 506, url: Self.pullRequestURL, state: .merged)
+        XCTAssertNil(ToasttyMessageCards.mergeAction(for: Self.task(pullRequest: merged)))
+        XCTAssertNil(ToasttyMessageCards.mergeAction(for: Self.task(group: .done)))
+        XCTAssertNil(ToasttyMessageCards.mergeAction(for: Self.task(hasRecord: false)))
     }
 
     // MARK: - A review that is over

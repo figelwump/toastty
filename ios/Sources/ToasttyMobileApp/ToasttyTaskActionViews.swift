@@ -184,7 +184,7 @@ struct ToasttyCoordinatorMessageCardsModifier: ViewModifier {
             tasks: Self.tasks(board: controller.snapshot.taskBoard, finished: controller.finishedTasks),
             canActOnTasks: runner != nil && controller.canActOnTasks,
             actions: ToasttyMessageCardActions(merge: { [runner] task in
-                guard let item = task.mergeControl?.action, item.action == .merge else { return }
+                guard let item = ToasttyMessageCards.mergeAction(for: task) else { return }
                 runner?.run(item, task)
             })
         ))

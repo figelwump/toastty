@@ -1,3 +1,4 @@
+@testable import ConversationUI
 import CoreState
 import Foundation
 import RemoteProtocol
@@ -21,6 +22,7 @@ struct CoordinatorMessageCardHostTests {
     private static func task(
         hasRecord: Bool = true,
         pullRequest: Int? = 506,
+        pullRequestState: RemoteTaskPullRequestState = .open,
         taskSpaceWorkspaceID: UUID? = workspaceID,
         mergeControl: RemoteTaskMergeControl? = RemoteTaskMergeControl(kind: .merge, title: "Merge PR #506", action: merge)
     ) -> RemoteTaskSummary {
@@ -29,7 +31,9 @@ struct CoordinatorMessageCardHostTests {
             statusLine: "Merging PR #506…", stageTitle: "Needs you", stageReason: "review",
             taskSpaceWorkspaceID: taskSpaceWorkspaceID,
             pullRequest: pullRequest.map {
-                RemoteTaskPullRequest(number: $0, url: URL(string: "https://github.com/example/toastty/pull/\($0)")!, state: .open)
+                RemoteTaskPullRequest(
+                    number: $0, url: URL(string: "https://github.com/example/toastty/pull/\($0)")!, state: pullRequestState
+                )
             },
             activityAt: Date(timeIntervalSince1970: 0),
             mergeControl: mergeControl
@@ -55,10 +59,22 @@ struct CoordinatorMessageCardHostTests {
             (Self.task(mergeControl: RemoteTaskMergeControl(kind: .done, title: "Done · PR #506")),
              "The task does not offer this merge now: Merging PR #506…"),
             (Self.task(taskSpaceWorkspaceID: nil, mergeControl: nil), "The task does not offer this merge now: Merging PR #506…"),
+            // Closed while the card showed it open: the top bar still reads
+            // Merge, as GitHub reports no blocker for a closed pull request,
+            // and the card's rule does not.
+            (Self.task(pullRequestState: .closed), "The task does not offer this merge now: Merging PR #506…"),
+            (Self.task(pullRequestState: .merged), "The task does not offer this merge now: Merging PR #506…"),
         ]
         for (current, message) in refusals {
             #expect(CoordinatorMessageCardHost.mergeCheck(shown: shown, current: current) == .refuse(message))
         }
+    }
+
+    /// The card leaves out the checks' mark when the Merge control's
+    /// blocker says the same; it compares the Mac's own words for them.
+    @Test func theCardKnowsTheMacsWordsForBlockersOfTheChecks() {
+        #expect(PullRequestMergeBlocker.checksFailing.label == ToasttyReviewCard.checksFailingBlocker)
+        #expect(PullRequestMergeBlocker.checksRunning.label == ToasttyReviewCard.checksRunningBlocker)
     }
 
     /// The card shows GitHub's checks while the pull request is open.

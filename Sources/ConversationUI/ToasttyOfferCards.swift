@@ -166,9 +166,10 @@ final class ToasttyOfferSelections {
         var cardID: String
     }
 
-    /// The cards that show all of their text, and the closed cards that
-    /// show it at all.
+    /// The open cards that show all of their text.
     var cardsShowingAll: Set<CardKey> = []
+    /// The closed cards that show the coordinator's note.
+    var closedCardsShowingNote: Set<CardKey> = []
 
     /// A click on Yes or Skip chooses it. A click on the chosen one takes
     /// the choice back.

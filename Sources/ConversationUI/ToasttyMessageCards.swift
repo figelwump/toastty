@@ -142,14 +142,33 @@ struct ToasttyReviewCard: Equatable {
         case .draft?: status = status ?? "Draft"
         case .open?, .merged?, nil: break
         }
-        // A blocker says the checks when they hold the merge; the mark
-        // then would say the same twice.
+        // A blocker that names the checks says what their mark would say.
         let checks = task.pullRequest?.state == .closed ? nil : task.pullRequest?.checks
-        self.checks = status == nil || checks == .passing ? checks : nil
-        if canActOnTasks, task.pullRequest?.state != .closed, control?.kind == .merge,
-           let action = control?.action, action.action == .merge {
-            merge = action
+        let statusSaysChecks = switch checks {
+        case .failing?: status == Self.checksFailingBlocker
+        case .running?: status == Self.checksRunningBlocker
+        case .passing?, nil: false
         }
+        self.checks = statusSaysChecks ? nil : checks
+        merge = canActOnTasks ? ToasttyMessageCards.mergeAction(for: task) : nil
+    }
+
+    /// The Mac's words for a blocker of the checks, as its Merge control
+    /// gives them (`PullRequestMergeBlocker.label`).
+    static let checksFailingBlocker = "Checks failing"
+    static let checksRunningBlocker = "Checks running"
+}
+
+extension ToasttyMessageCards {
+    /// The merge that a review card offers for `task` as its record is
+    /// now: the one-click merge of the task's Merge control, while its pull
+    /// request is not closed. A host applies the same rule again when the
+    /// user clicks.
+    public static func mergeAction(for task: RemoteTaskSummary) -> RemoteTaskActionItem? {
+        guard task.hasRecord, task.pullRequest?.state != .closed, ToasttyClosedCard(task: task) == nil,
+              let control = task.mergeControl, control.kind == .merge,
+              let action = control.action, action.action == .merge else { return nil }
+        return action
     }
 }
 
@@ -269,8 +288,10 @@ struct ToasttyMessageCardView: View {
             case .closed(let closed):
                 ToasttyClosedCardView(
                     card: card, closed: closed,
-                    isOpen: selections.cardsShowingAll.contains(key),
-                    toggle: toggle
+                    isOpen: selections.closedCardsShowingNote.contains(key),
+                    toggle: {
+                        if selections.closedCardsShowingNote.remove(key) == nil { selections.closedCardsShowingNote.insert(key) }
+                    }
                 )
             case .plain(let task):
                 ToasttyPlainCardView(card: card, task: task)
@@ -431,26 +452,32 @@ private struct ToasttyReviewCardView: View {
     private var buttons: some View {
         let replies = messageReply != nil
         if review.merge != nil || review.pullRequest != nil || replies {
-            HStack(spacing: 8) {
-                if let merge = review.merge {
-                    ToasttyMessageCardButton(title: merge.title, style: .primary) {
-                        actions.merge(review.task)
-                    }
-                    .accessibilityIdentifier("toastty-card-\(card.id)-merge")
-                }
-                if let url = review.pullRequest?.url {
-                    ToasttyMessageCardButton(title: "Open PR", style: review.merge == nil ? .primary : .secondary) {
-                        openURL(url)
-                    }
-                    .accessibilityIdentifier("toastty-card-\(card.id)-open-pr")
-                }
-                if let messageReply {
-                    ToasttyMessageCardButton(title: "Reply", style: .text) {
-                        messageReply.reply(ToasttyMessageReplyRequest(rowID: row.rowID, text: row.text, timestamp: row.timestamp))
-                    }
-                    .accessibilityIdentifier("toastty-card-\(card.id)-reply")
-                }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { buttonRow }
+                VStack(alignment: .leading, spacing: 6) { buttonRow }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var buttonRow: some View {
+        if let merge = review.merge {
+            ToasttyMessageCardButton(title: merge.title, style: .primary) {
+                actions.merge(review.task)
+            }
+            .accessibilityIdentifier("toastty-card-\(card.id)-merge")
+        }
+        if let url = review.pullRequest?.url {
+            ToasttyMessageCardButton(title: "Open PR", style: review.merge == nil ? .primary : .secondary) {
+                openURL(url)
+            }
+            .accessibilityIdentifier("toastty-card-\(card.id)-open-pr")
+        }
+        if let messageReply {
+            ToasttyMessageCardButton(title: "Reply", style: .text) {
+                messageReply.reply(ToasttyMessageReplyRequest(rowID: row.rowID, text: row.text, timestamp: row.timestamp))
+            }
+            .accessibilityIdentifier("toastty-card-\(card.id)-reply")
         }
     }
 }
@@ -497,7 +524,7 @@ private struct ToasttyClosedCardView: View {
                 }
             }
             if isOpen {
-                ToasttyMessageCardText(cardID: card.id, text: card.text, showsAll: true, toggle: {}, tone: .review)
+                ToasttyMessageCardText(cardID: card.id, text: card.text, tone: .review)
                     .padding(.leading, 18)
             }
         }
@@ -528,15 +555,15 @@ private struct ToasttyPlainCardView: View {
             if let task {
                 ToasttyMessageCardTaskChip(task: task, cardID: card.id)
             } else {
-                Label("A task that Toastty does not know", systemImage: "questionmark.circle")
+                Label("Task not found", systemImage: "questionmark.circle")
                     .conversationFont(CardMetrics.detailStyle)
                     .foregroundStyle(ConversationDesignTokens.mutedText)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("A task that Toastty does not know")
+                    .accessibilityLabel("Task not found")
                     .accessibilityIdentifier("toastty-card-\(card.id)-unknown-task")
             }
             if card.text.isEmpty == false {
-                ToasttyMessageCardText(cardID: card.id, text: card.text, showsAll: true, toggle: {}, tone: .review)
+                ToasttyMessageCardText(cardID: card.id, text: card.text, tone: .review)
             }
         }
         .padding(.horizontal, 12)
@@ -558,20 +585,22 @@ private struct ToasttyPlainCardView: View {
 private struct ToasttyMessageCardText: View {
     let cardID: String
     let text: String
-    let showsAll: Bool
-    let toggle: () -> Void
+    var showsAll = true
+    /// Shows all of a folded text, or folds it again. `nil` shows all of it,
+    /// with no button.
+    var toggle: (() -> Void)?
     let tone: ToasttyMessageCardTone
 
     var body: some View {
         if text.isEmpty == false {
             let blocks = ToasttyMarkdownText.blocks(text)
-            let folds = blocks.count > 1 && showsAll == false
+            let folds = toggle != nil && blocks.count > 1 && showsAll == false
             VStack(alignment: .leading, spacing: 8) {
                 ToasttyMarkdownText(text: text, preparedBlocks: folds ? Array(blocks.prefix(1)) : nil)
                     // A block of offers or cards inside a card stays text.
                     .environment(\.toasttyOfferRow, nil)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if blocks.count > 1 {
+                if let toggle, blocks.count > 1 {
                     Button(action: toggle) {
                         Text(showsAll ? "Show less" : "Show all")
                             .conversationFont(CardMetrics.detailStyle)

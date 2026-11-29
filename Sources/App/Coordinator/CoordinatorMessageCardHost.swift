@@ -74,9 +74,9 @@ enum CoordinatorMessageCardHost {
     }
 
     /// Whether the card's Merge may run, from the task as the card showed
-    /// it and as its record is now. As for a phone's merge
-    /// (`RemoteTaskActionRunner`), the record must offer the merge now and
-    /// name the same pull request.
+    /// it and as its record is now: the card's own rule
+    /// (`ToasttyMessageCards.mergeAction`) must offer the merge now, for the
+    /// same pull request, as for a phone's merge (`RemoteTaskActionRunner`).
     static func mergeCheck(shown: RemoteTaskSummary, current: RemoteTaskSummary?) -> MergeCheck {
         guard let current, current.hasRecord else {
             return .refuse("Toastty no longer has this task.")
@@ -85,8 +85,7 @@ enum CoordinatorMessageCardHost {
             return .refuse(current.pullRequest.map { "The task's pull request is now PR #\($0.number)." }
                 ?? "The task no longer has a pull request.")
         }
-        guard let control = current.mergeControl, control.kind == .merge, control.action?.action == .merge,
-              let workspaceID = current.taskSpaceWorkspaceID else {
+        guard ToasttyMessageCards.mergeAction(for: current) != nil, let workspaceID = current.taskSpaceWorkspaceID else {
             return .refuse("The task does not offer this merge now: \(current.statusLine)")
         }
         return .merge(workspaceID: workspaceID)
