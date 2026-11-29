@@ -2,10 +2,14 @@
 """Check a task's critical level (`task production-down`) in a real app.
 
 Run through scripts/remote/validate.sh --require-remote --validation-command
-'python3 scripts/automation/remote-critical-level-check.py'. The approval of
-the two test webhooks clicks the real sheet, so the mini's screen must be
-unlocked. Captures need a build where `automation.capture_screenshot` writes
-to `TOASTTY_EVIDENCE_DIR` outside automation mode; without one, each capture
+'python3 scripts/automation/remote-critical-level-check.py --gui-session'.
+Webhooks keep their keys in the login Keychain, which an app started over
+SSH cannot read, so `--gui-session` reruns the check from Terminal in the
+GUI session. The approval of the two test webhooks clicks the real sheet,
+so the mini's screen must be unlocked; when it cannot, the check records
+why, goes on without the webhook steps, and fails at the end. Captures need
+a build where `automation.capture_screenshot` writes to
+`TOASTTY_EVIDENCE_DIR` outside automation mode; without one, each capture
 is recorded as missing, not failed.
 
 The check starts its own instance of the wrapper's build, with a throwaway
@@ -67,6 +71,8 @@ class Run:
 
 
 def main():
+    if '--gui-session' in sys.argv[1:]:
+        skill_check.steer.run_in_gui_session('remote-critical-level-check', __file__, [], timeout=3600)
     check = coordinator_check.Check('fake')
     check.prefix = 'remote-critical-level-check'
     fake_bin = check.root / 'bin'
@@ -153,14 +159,19 @@ def main():
 
         # Two webhooks, approved in the sheet as the user does.
         run = Run(check, instance, cli, window_id)
-        added = cli('webhook', 'add', 'pager', pager.url, '--auth', 'none', '--events', 'needs_you,critical')
-        require(added['events'] == ['needs_you', 'critical'], f'The pager webhook should name both events: {added}')
-        sheet = skill_check.approve_webhook_in_the_sheet(run, 'pager')
-        require('Critical' in sheet, f'The approval sheet should list the critical event: {sheet!r}')
-        step('pager approved', events=added['events'], sheet=sheet)
-        cli('webhook', 'add', 'plain', plain.url, '--auth', 'none')
-        skill_check.approve_webhook_in_the_sheet(run, 'plain')
-        step('plain approved')
+        webhooks_blocked = None
+        try:
+            added = cli('webhook', 'add', 'pager', pager.url, '--auth', 'none', '--events', 'needs_you,critical')
+            require(added['events'] == ['needs_you', 'critical'], f'The pager webhook should name both events: {added}')
+            sheet = skill_check.approve_webhook_in_the_sheet(run, 'pager')
+            require('Critical' in sheet, f'The approval sheet should list the critical event: {sheet!r}')
+            step('pager approved', events=added['events'], sheet=sheet)
+            cli('webhook', 'add', 'plain', plain.url, '--auth', 'none')
+            skill_check.approve_webhook_in_the_sheet(run, 'plain')
+            step('plain approved')
+        except AssertionError as error:
+            webhooks_blocked = str(error)
+            step('webhook steps skipped', reason=webhooks_blocked, notes=run.notes)
 
         def create(title):
             created = cli('task', 'create', title, '--workspace', project_id, '--wait', '--timeout', '90')
@@ -208,16 +219,17 @@ def main():
         step('coordinator woken', seconds=round(digest['receivedAt'] - set_at, 2), line=line)
 
         # Only the webhook that opted in gets the critical event.
-        on = wait_for('the critical event', lambda: received(pager, 'task.critical', outage_id), timeout=30)
-        require(on[0]['task']['critical']['service'] == SERVICE, f'The event should carry the level: {on[0]}')
-        time.sleep(2)
-        require(not received(plain, 'task.critical', outage_id), 'The plain webhook should not get critical events')
-        step('critical event delivered', pagerEvent=on[0])
+        if webhooks_blocked is None:
+            on = wait_for('the critical event', lambda: received(pager, 'task.critical', outage_id), timeout=30)
+            require(on[0]['task']['critical']['service'] == SERVICE, f'The event should carry the level: {on[0]}')
+            time.sleep(2)
+            require(not received(plain, 'task.critical', outage_id), 'The plain webhook should not get critical events')
+            step('critical event delivered', pagerEvent=on[0])
 
         # The task asks: both webhooks get needs_you with the level.
         cli('task', 'needs-reply', '--question', 'Roll back to 0.10.2?', session=outage_session)
         wait_for_stage(outage_id, 'needsYou', 'awaitingReply')
-        for receiver, name in ((pager, 'pager'), (plain, 'plain')):
+        for receiver, name in ((pager, 'pager'), (plain, 'plain')) if webhooks_blocked is None else ():
             asks = wait_for(f'{name} needs_you', lambda r=receiver: [e for e in received(r, 'task.needs_you', outage_id)
                                                                     if (e['task'].get('critical') or {}).get('service') == SERVICE],
                             timeout=30)
@@ -235,9 +247,10 @@ def main():
         # The agent clears it: one more critical event, with no level.
         cleared = cli('task', 'production-down', '--clear', session=outage_session)
         require(cleared['critical'] is None and cleared['productionDown'] is None, f'The mark should be gone: {cleared}')
-        off = wait_for('the clearing event', lambda: [e for e in received(pager, 'task.critical', outage_id)
-                                                     if e['task'].get('critical') is None], timeout=30)
-        step('cleared by its own agent', pagerEvent=off[-1])
+        if webhooks_blocked is None:
+            off = wait_for('the clearing event', lambda: [e for e in received(pager, 'task.critical', outage_id)
+                                                         if e['task'].get('critical') is None], timeout=30)
+            step('cleared by its own agent', pagerEvent=off[-1])
         capture_surfaces('4-cleared')
 
         # The coordinator marks another task; Done clears it.
@@ -246,8 +259,9 @@ def main():
         cli('task', 'mark-done', other_id)
         done = task(other_id)
         require(done['critical'] is None and done['productionDown'] is None, f'Done should clear the mark: {done}')
-        wait_for('the other task clearing event', lambda: [e for e in received(pager, 'task.critical', other_id)
-                                                          if e['task'].get('critical') is None], timeout=30)
+        if webhooks_blocked is None:
+            wait_for('the other task clearing event', lambda: [e for e in received(pager, 'task.critical', other_id)
+                                                              if e['task'].get('critical') is None], timeout=30)
         step('coordinator mark cleared by Done')
 
         # A terminal clears a mark that the coordinator set.
@@ -259,6 +273,7 @@ def main():
         check.evidence['pager'] = [json.loads(r['body']) for r in pager.received]
         check.evidence['plain'] = [json.loads(r['body']) for r in plain.received]
         check.evidence['digests'] = [d['text'] for d in digests()]
+        require(webhooks_blocked is None, f'Every step passed except the webhooks: {webhooks_blocked}')
         check.evidence['status'] = 'passed'
     finally:
         for receiver in (pager, plain):
