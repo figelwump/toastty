@@ -378,7 +378,8 @@ struct TaskWebhookServiceTests {
             TaskWebhookSendResult(statusCode: 503), TaskWebhookSendResult(statusCode: 503), TaskWebhookSendResult(statusCode: 503)
         )
         let current = States([task: state("running")])
-        let service = makeService(files: files, transport: transport, clock: clock) { current.value }
+        let secrets = InMemoryTaskWebhookSecretStore()
+        let service = makeService(files: files, secrets: secrets, transport: transport, clock: clock) { current.value }
         var optIn = settings("https://pager.example.com/w")
         optIn.events = [.needsYou, .done]
         optIn.criticalEvents = true
@@ -400,7 +401,8 @@ struct TaskWebhookServiceTests {
         #expect(plain.compactMap { $0["type"] as? String } == ["needs_you", "done"])
         #expect((saved["criticalEntries"] as? [[String: Any]])?.count == 2)
 
-        let relaunched = makeService(files: files, transport: FakeTransport(), clock: clock) { current.value }
+        // The same Keychain: a webhook whose approval is gone drops its events.
+        let relaunched = makeService(files: files, secrets: secrets, transport: FakeTransport(), clock: clock) { current.value }
         #expect(relaunched.entries.map(\.type) == order)
         #expect(relaunched.entries.map(\.eventID) == service.entries.map(\.eventID))
     }
