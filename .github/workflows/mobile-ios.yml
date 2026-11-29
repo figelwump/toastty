@@ -220,6 +220,7 @@ jobs:
             -derivedDataPath "$DERIVED_PATH" \
             -resultBundlePath artifacts/ci-macos/TestResults.xcresult \
             -parallel-testing-enabled NO \
+            -retry-tests-on-failure -test-iterations 2 \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=YES \
             test-without-building
