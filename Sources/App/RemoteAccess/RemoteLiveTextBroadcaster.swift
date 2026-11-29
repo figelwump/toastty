@@ -31,6 +31,7 @@ final class RemoteLiveTextBroadcaster {
     private struct Sent: Equatable {
         var id: ClaudeStreamSession.PartialText.ID
         var wireTextBytes: Int
+        var isTruncated: Bool
         var isInConversation: Bool
     }
 
@@ -123,7 +124,10 @@ final class RemoteLiveTextBroadcaster {
         conversation.send = nil
         guard let text = conversation.text else { return }
         let wire = RemoteConversationLiveText.wireText(of: text.text)
-        let sent = Sent(id: text.id, wireTextBytes: wire.text.utf8.count, isInConversation: text.isInTranscript)
+        let sent = Sent(
+            id: text.id, wireTextBytes: wire.text.utf8.count, isTruncated: wire.isTruncated,
+            isInConversation: text.isInTranscript
+        )
         // A text over the limit sends its start once. The next piece is
         // looked at after the usual time.
         guard again || sent != conversation.sent else {

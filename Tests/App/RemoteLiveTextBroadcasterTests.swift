@@ -143,6 +143,17 @@ struct RemoteLiveTextBroadcasterTests {
         #expect(wire.sent.count == 2)
         #expect(wire.sent.last?.text?.isInConversation == true)
 
+        // A text of exactly the limit is whole. One more byte sends the
+        // same start once more, now marked as cut.
+        let exact = String(repeating: "a", count: RemoteConversationLiveText.maximumTextBytes)
+        wire.broadcaster.note(Self.partial(exact, serial: 2), for: Self.conversationID)
+        #expect(wire.sent.last?.text?.isTruncated == false)
+        try await Task.sleep(for: .milliseconds(400))
+        wire.broadcaster.note(Self.partial(exact + "b", serial: 2), for: Self.conversationID)
+        #expect(wire.sent.count == 4)
+        #expect(wire.sent.last?.text?.isTruncated == true)
+        #expect(wire.sent.last?.text?.text == exact)
+
         let short = RemoteConversationLiveText.wireText(of: "short")
         #expect(short.text == "short")
         #expect(short.isTruncated == false)

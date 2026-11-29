@@ -198,6 +198,9 @@ final class GatewayCompatibilityDecoderTests: XCTestCase {
         // must not throw, because a throw ends the connection attempt.
         for body in [
             #""liveText":{"id":{"session":"process-1","serial":3},"text":"No conversation"}"#,
+            // Half a text is not the ended form: it must not take a text away.
+            #""liveText":{"conversationID":"11111111-1111-1111-1111-111111111111","text":"No ID"}"#,
+            #""liveText":{"conversationID":"11111111-1111-1111-1111-111111111111","id":{"session":"s","serial":1}}"#,
             #""liveText":{"conversationID":"not-a-uuid","text":"x","id":{"session":"s","serial":1}}"#,
             #""liveText":{"conversationID":"11111111-1111-1111-1111-111111111111","id":"future-shape","text":"x"}"#,
             #""liveText":"future-shape""#,

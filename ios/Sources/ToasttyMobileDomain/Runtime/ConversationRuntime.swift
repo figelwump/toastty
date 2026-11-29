@@ -260,6 +260,7 @@ public actor ConversationRuntime {
         }
 
         let applied = applyContiguousEvents(page.events)
+        dropUnnamedLiveText(afterREST: applied.acceptedEvents)
         if applied.hasGap {
             await observeAndPublish(applied.acceptedEvents)
             guard isCurrentCatchUp(revision: revision, connectionGeneration: connectionGeneration, catchUpID: catchUpID) else { return .none }
@@ -340,6 +341,7 @@ public actor ConversationRuntime {
         }
 
         let applied = applyContiguousEvents(page.events)
+        dropUnnamedLiveText(afterREST: applied.acceptedEvents)
         if applied.hasGap {
             let directive = await bufferLivePage(page, connectionGeneration: connectionGeneration)
             if case .resnapshot = directive { return directive }
@@ -435,6 +437,18 @@ public actor ConversationRuntime {
         guard state.liveText != text else { return }
         state.liveText = text
         await publish()
+    }
+
+    /// Events that came by REST can hold the row of the live text, and
+    /// only a live text message says which row that is. The stream gives
+    /// that message before the row, but a REST answer can come before
+    /// both. So a text that names no row leaves when REST brings events.
+    /// The text's next message has the whole text again, with its rows if
+    /// it went to the conversation, so nothing is lost and nothing shows
+    /// twice.
+    private func dropUnnamedLiveText(afterREST events: [CompatibleConversationEvent]) {
+        guard events.isEmpty == false, state.liveText?.isInConversation == false else { return }
+        state.liveText = nil
     }
 
     /// The connection ended: its live text ends with it.

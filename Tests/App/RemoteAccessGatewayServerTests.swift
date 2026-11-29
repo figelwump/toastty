@@ -1159,6 +1159,39 @@ extension RemoteAccessGatewayServerTests {
         ])
     }
 
+    /// A waiting live frame that names no row of an events page stays
+    /// behind that page: the page waits for one live frame at most.
+    @Test func aWaitingLiveTextThatNamesNoRowOfThePageStaysBehindThePage() async throws {
+        let harness = try await Self.startHarness()
+        defer { harness.server.stop() }
+        try await Self.awaitListening(harness)
+        let native = try await Self.pairNativeDevice(harness)
+        let phone = Self.makeNativeWebSocket(harness, credential: native.credential, tailscaleLogin: native.tailscaleLogin)
+        phone.resume()
+        defer { phone.cancel(with: .goingAway, reason: nil) }
+        try await Self.awaitWebSockets(harness, total: 1)
+
+        // One pass of the main thread: the first frame is on its way, the
+        // second waits.
+        harness.server.broadcastLiveText(Self.liveText("I will"))
+        harness.server.broadcastLiveText(Self.liveText("I will list the files."))
+        harness.server.broadcast(.conversationEvents(Self.eventsPage(eventID: "claude:tool-started-1")))
+        // The same with a waiting frame that names a row of another page.
+        harness.server.broadcastLiveText(Self.liveText("I will list the files.", rowEventIDs: ["claude:note-1"]))
+        harness.server.broadcast(.conversationEvents(Self.eventsPage(eventID: "claude:tool-started-2")))
+
+        var received: [RemoteGatewayStreamMessage] = []
+        while received.count < 4 {
+            received.append(try Self.streamMessage(try await phone.receive()))
+        }
+        #expect(received == [
+            .conversationLiveText(Self.liveText("I will")),
+            .conversationEvents(Self.eventsPage(eventID: "claude:tool-started-1")),
+            .conversationEvents(Self.eventsPage(eventID: "claude:tool-started-2")),
+            .conversationLiveText(Self.liveText("I will list the files.", rowEventIDs: ["claude:note-1"])),
+        ])
+    }
+
     /// A phone that reads nothing for a time keeps its connection however
     /// much live text the Mac makes: live frames are no part of the count
     /// that drops a slow client. It then gets the newest text and its

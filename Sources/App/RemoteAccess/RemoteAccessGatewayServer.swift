@@ -98,7 +98,7 @@ final class RemoteAccessGatewayServer: RemoteAccessGatewayServing {
         /// Live text frames that wait for the one before them to leave,
         /// at most one for each conversation: a newer frame takes the
         /// place of the one that waits. See `sendLiveFrame`.
-        var waitingLiveFrames: [(conversationID: RemoteConversationID, frame: Data)] = []
+        var waitingLiveFrames: [(conversationID: RemoteConversationID, rowEventIDs: [String], frame: Data)] = []
         /// Live text frames handed to Network.framework that have not
         /// completed sending. They do not count in `pendingSendCount`.
         var liveFramesInFlight = 0
@@ -278,12 +278,13 @@ final class RemoteAccessGatewayServer: RemoteAccessGatewayServing {
         }
         let frame = RemoteWebSocketFraming.encodeServerTextFrame(text)
         // A client must hear which row takes a live text's place before
-        // it gets that row, so the conversation's waiting live frame goes
-        // first.
-        var conversationID: RemoteConversationID?
-        if case .conversationEvents(let page) = message { conversationID = page.conversationID }
+        // it gets that row, so a waiting live frame that names a row of
+        // this page goes first. Any other waiting live frame stays behind
+        // the page.
+        var page: ConversationEventPage?
+        if case .conversationEvents(let events) = message { page = events }
         for connection in connections.values where connection.isWebSocket && connection.isClosing == false {
-            if let conversationID { sendWaitingLiveFrame(of: conversationID, to: connection) }
+            if let page { sendWaitingLiveFrame(namingARowOf: page, to: connection) }
             sendFrame(frame, to: connection)
         }
     }
@@ -302,7 +303,7 @@ final class RemoteAccessGatewayServer: RemoteAccessGatewayServing {
         }
         let frame = RemoteWebSocketFraming.encodeServerTextFrame(text)
         for connection in clients {
-            sendLiveFrame(frame, of: liveText.conversationID, to: connection)
+            sendLiveFrame(frame, of: liveText, to: connection)
         }
         return payload.count
     }
@@ -721,22 +722,26 @@ final class RemoteAccessGatewayServer: RemoteAccessGatewayServing {
     // behind it. These frames stay out of `pendingSendCount`: they never
     // make the server drop a client.
 
-    private func sendLiveFrame(_ frame: Data, of conversationID: RemoteConversationID, to connection: GatewayConnection) {
+    private func sendLiveFrame(_ frame: Data, of liveText: RemoteConversationLiveText, to connection: GatewayConnection) {
         guard connection.isClosing == false else { return }
-        if let index = connection.waitingLiveFrames.firstIndex(where: { $0.conversationID == conversationID }) {
-            connection.waitingLiveFrames[index].frame = frame
+        let waiting = (liveText.conversationID, liveText.text?.rowEventIDs ?? [], frame)
+        if let index = connection.waitingLiveFrames.firstIndex(where: { $0.conversationID == liveText.conversationID }) {
+            connection.waitingLiveFrames[index] = waiting
         } else if connection.liveFramesInFlight > 0 {
-            connection.waitingLiveFrames.append((conversationID, frame))
+            connection.waitingLiveFrames.append(waiting)
         } else {
             writeLiveFrame(frame, to: connection)
         }
     }
 
-    /// Sends the conversation's waiting live frame now, in front of a
-    /// frame that must come after it.
-    private func sendWaitingLiveFrame(of conversationID: RemoteConversationID, to connection: GatewayConnection) {
+    /// Sends the waiting live frame that names a row of `page` now, in
+    /// front of the page.
+    private func sendWaitingLiveFrame(namingARowOf page: ConversationEventPage, to connection: GatewayConnection) {
         guard connection.isClosing == false,
-              let index = connection.waitingLiveFrames.firstIndex(where: { $0.conversationID == conversationID }) else {
+              let index = connection.waitingLiveFrames.firstIndex(where: { waiting in
+                  waiting.conversationID == page.conversationID
+                      && page.events.contains { waiting.rowEventIDs.contains($0.eventID) }
+              }) else {
             return
         }
         writeLiveFrame(connection.waitingLiveFrames.remove(at: index).frame, to: connection)

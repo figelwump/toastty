@@ -660,7 +660,8 @@ final class LiveConversationController {
 
         let didChangeLiveText = liveText != state.liveText
         liveText = state.liveText
-        if hasConsumedState, didChangeLiveText, didChangeRuntime == false, didChangeComposerAuthority == false {
+        if hasConsumedState, didChangeLiveText, didChangeRuntime == false, didChangeComposerAuthority == false,
+           state.hasOlder == hasOlder {
             // Only the text that the agent writes changed. The transcript
             // and the composer stay as they are: a piece of the answer
             // draws its own row and nothing else.

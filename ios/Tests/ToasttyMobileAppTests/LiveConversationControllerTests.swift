@@ -191,6 +191,28 @@ final class LiveConversationControllerTests: XCTestCase {
         XCTAssertFalse(subject.showsLiveMessage)
     }
 
+    /// The state stream keeps only the newest state. When one state has a
+    /// new piece of text and the end of the older history, both show.
+    func testAPieceOfLiveTextDoesNotHideAChangeOfTheOlderHistory() {
+        let subject = LiveConversationController(
+            conversationID: conversationID.rawValue,
+            runtime: ConversationRuntime(conversationID: conversationID)
+        )
+        subject.consumeIsCoordinatorChat(true)
+        subject.consumeConnectionState(.init(phase: .live))
+        var withOlder = state(runID: runID(1), events: [event(5)], oldestObservedSequence: 5, phase: .live)
+        withOlder.liveText = .init(id: .init(session: "process-1", serial: 1), text: "The sky")
+        subject.consume(withOlder)
+        XCTAssertTrue(subject.hasOlder)
+        XCTAssertTrue(subject.transcriptPresentation.hasOlder)
+
+        var atTheStart = state(runID: runID(1), events: [event(5)], oldestObservedSequence: 1, phase: .live)
+        atTheStart.liveText = .init(id: .init(session: "process-1", serial: 1), text: "The sky is")
+        subject.consume(atTheStart)
+        XCTAssertFalse(subject.hasOlder)
+        XCTAssertFalse(subject.transcriptPresentation.hasOlder)
+    }
+
     func testLiveTextShowsOnlyInTheCoordinatorsChatAndOnlyWhileConnected() {
         let subject = LiveConversationController(
             conversationID: conversationID.rawValue,

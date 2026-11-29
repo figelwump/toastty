@@ -5541,6 +5541,17 @@ extension RemoteAccessServiceSafetyTests {
         fixture.server.removeAllBroadcasts()
         fixture.server.reportWebSocketCounts(total: 2, native: 2)
         #expect(fixture.server.liveTexts.isEmpty)
+
+        // Remote Access is turned off during a text. Nothing follows the
+        // conversation any more, so no report can end that text: a phone
+        // that connects later must not get it.
+        session.agentWrites(delta(" and more"))
+        #expect(fixture.server.liveTexts.last?.text?.text == "Half a sen and more")
+        fixture.service.setEnabled(false, persist: false)
+        fixture.server.reportWebSocketCounts(total: 0, native: 0)
+        fixture.server.removeAllBroadcasts()
+        fixture.server.reportWebSocketCounts(total: 1, native: 1)
+        #expect(fixture.server.liveTexts.isEmpty)
     }
 
     @MainActor

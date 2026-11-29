@@ -156,16 +156,20 @@ public final class ToasttyLiveMessagePresenter {
 
     private func textToShow() -> TextToShow {
         guard let text else { return .none(reason: "no_text") }
-        guard canShow() else { return .none(reason: "chat_not_shown") }
         if text.id == replaced?.id {
             return .none(reason: replaced?.reason ?? "row")
         }
-        guard text.isInConversation else { return .show(text) }
-        if hasRow(Set(text.rowEventIDs)) {
-            replaced = (text.id, "row")
-            return .none(reason: "row")
+        if text.isInConversation {
+            if hasRow(Set(text.rowEventIDs)) {
+                replaced = (text.id, "row")
+                return .none(reason: "row")
+            }
+            // The wait runs from the moment the host has the rows' IDs,
+            // also while the chat does not show: a chat that shows later
+            // must not start with a text whose time is over.
+            waitForRow(of: text.id)
         }
-        waitForRow(of: text.id)
+        guard canShow() else { return .none(reason: "chat_not_shown") }
         return .show(text)
     }
 

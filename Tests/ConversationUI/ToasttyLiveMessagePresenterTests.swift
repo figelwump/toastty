@@ -175,5 +175,23 @@ final class ToasttyLiveMessagePresenterTests: XCTestCase {
         // More of the same text does not bring it back.
         chat.set(lost)
         XCTAssertFalse(chat.presenter.showsMessage)
+
+        // The wait runs while the chat does not show. A chat that shows
+        // after it does not start with a text whose time is over.
+        let hidden = Chat()
+        hidden.isShown = false
+        let late = Self.text("Late answer", id: .init(session: "process-1", serial: 2), rows: ["claude:late-row"])
+        hidden.set(late)
+        try await Task.sleep(for: ToasttyLiveMessagePresenter.rowWaitTime + .milliseconds(400))
+        hidden.isShown = true
+        hidden.presenter.update()
+        XCTAssertFalse(hidden.presenter.showsMessage)
+        // Within its time, a text shows as soon as the chat does.
+        let soon = Self.text("Soon", id: .init(session: "process-1", serial: 3), rows: ["claude:soon-row"])
+        hidden.isShown = false
+        hidden.set(soon)
+        hidden.isShown = true
+        hidden.presenter.update()
+        XCTAssertTrue(hidden.presenter.showsMessage)
     }
 }

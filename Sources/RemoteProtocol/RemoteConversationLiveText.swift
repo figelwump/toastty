@@ -101,16 +101,25 @@ extension RemoteConversationLiveText: Codable {
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         conversationID = try container.decode(RemoteConversationID.self, forKey: .conversationID)
-        if let id = try container.decodeIfPresent(ID.self, forKey: .id),
-           let text = try container.decodeIfPresent(String.self, forKey: .text) {
+        let id = try container.decodeIfPresent(ID.self, forKey: .id)
+        let text = try container.decodeIfPresent(String.self, forKey: .text)
+        switch (id, text) {
+        case (let id?, let text?):
             self.text = Text(
                 id: id,
                 text: text,
                 rowEventIDs: try container.decodeIfPresent([String].self, forKey: .rowEventIDs) ?? [],
                 isTruncated: try container.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
             )
-        } else {
-            text = nil
+        case (nil, nil):
+            // The ended form.
+            self.text = nil
+        default:
+            // Half a text is no text and not the ended form: a reader
+            // must not take a text away for it.
+            throw DecodingError.dataCorruptedError(
+                forKey: .id, in: container, debugDescription: "A live text needs both its ID and its text"
+            )
         }
     }
 

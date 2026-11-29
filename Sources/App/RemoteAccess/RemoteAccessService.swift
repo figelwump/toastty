@@ -3406,6 +3406,9 @@ final class RemoteAccessService: ObservableObject {
         providerFeedIdentityByConversationID.removeValue(forKey: conversationID)
         providerFeedLastFingerprintByConversationID.removeValue(forKey: conversationID)
         directSessionSyncByConversationID.removeValue(forKey: conversationID)
+        // No report of the session reaches this conversation from here
+        // on, so its text must not be given to a device later.
+        liveTextBroadcaster.forget(conversationID)
         pendingSendCorrelator.discard(for: conversationID)
         discardQueuedEntries(sendQueue.removeAll(for: conversationID))
         sendQueue.removeConversation(conversationID)

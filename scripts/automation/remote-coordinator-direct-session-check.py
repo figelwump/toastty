@@ -151,19 +151,20 @@ class DeviceStream:
             pass
 
 
-def live_text_facts(frames, serial):
-    """What a device got for the live text `serial`: its frames, and the row that took its place.
+def live_text_facts(frames, text_id):
+    """What a device got for the live text `text_id` (its process's session and its number): its frames, and
+    the row that took its place.
 
     Checks the wire's rules: each frame has the whole text so far, the frame that names the text's row comes
     before the events frame with that row, and no later frame brings the text back."""
     texts = [(index, f) for index, f in enumerate(frames)
-             if f['type'] == 'conversation_live_text' and (f.get('id') or {}).get('serial') == serial]
-    require(texts, f'No live text frame for the text {serial}: {[f["type"] for f in frames][-40:]}')
+             if f['type'] == 'conversation_live_text' and f.get('id') == text_id]
+    require(texts, f'No live text frame for the text {text_id}: {[f["type"] for f in frames][-40:]}')
     for (_, earlier), (_, later) in zip(texts, texts[1:]):
         require(later['text'].startswith(earlier['text']),
                 f'A live text frame is not the start of the next one: {earlier["text"][-80:]!r} / {later["text"][-80:]!r}')
     named = next(((index, f) for index, f in texts if f['rowEventIDs']), None)
-    facts = dict(serial=serial, frames=len(texts), frameBytes=sum(f['bytes'] for _, f in texts),
+    facts = dict(serial=text_id['serial'], frames=len(texts), frameBytes=sum(f['bytes'] for _, f in texts),
                  textBytes=len(texts[-1][1]['text'].encode()), seconds=round(texts[-1][1]['at'] - texts[0][1]['at'], 2),
                  firstFrameCharacters=len(texts[0][1]['text']), namedItsRow=named is not None)
     if named:
@@ -881,12 +882,12 @@ def run(check, only=()):
             """What each listening phone got for the live text that the chat showed as `shown`: its frames
             and bytes. With `row`, the frame that names the text's row came before the row. With `ended`,
             the text ended with the form that says that the conversation has no live text."""
-            serial = int(shown['serial'])
+            text_id = dict(session=shown['session'], serial=int(shown['serial']))
 
             def complete(phone):
                 frames = phone.taken()
                 texts = [i for i, f in enumerate(frames) if f['type'] == 'conversation_live_text'
-                         and (f.get('id') or {}).get('serial') == serial]
+                         and f.get('id') == text_id]
                 if not texts:
                     return False
                 if ends_with == 'ended':
@@ -895,17 +896,17 @@ def run(check, only=()):
                 rows = {row for i in texts for row in frames[i]['rowEventIDs']}
                 return any(f['type'] == 'conversation_events' and rows & set(f['eventIDs']) for f in frames)
 
-            wait_for(f'the live text {serial} on each phone, ending with {ends_with}',
+            wait_for(f'the live text {text_id["serial"]} on each phone, ending with {ends_with}',
                      lambda: all(complete(phone) for phone in phones), timeout=30, interval=0.2)
             facts = {}
             for phone in phones:
                 frames = phone.taken()
-                got = live_text_facts(frames, serial)
+                got = live_text_facts(frames, text_id)
                 require(got['namedItsRow'] == (ends_with == 'row'),
-                        f'{phone.name}: the live text {serial} should end with {ends_with}: {got}')
+                        f'{phone.name}: the live text {text_id} should end with {ends_with}: {got}')
                 facts[phone.name] = got
             sent_records = [r for r in log_records("Sent a direct session's live text to paired devices")
-                            if r.get('serial') == shown['serial']]
+                            if r.get('serial') == shown['serial'] and r.get('session') == shown['session']]
             return dict(phones=facts, sentByTheMac=sent_records)
 
         state['instance'].kill()
@@ -937,7 +938,8 @@ def run(check, only=()):
         late = DeviceStream(port, NO_APPROVAL_TOKEN, 'phone that connects during the text')
         phones.append(late)
         first_frame = wait_for('the text so far on the phone that just connected', late.live, timeout=10, interval=0.05)[0]
-        require((first_frame.get('id') or {}).get('serial') == int(shown['serial']) and first_frame.get('text'),
+        require(first_frame.get('id') == dict(session=shown['session'], serial=int(shown['serial']))
+                and first_frame.get('text'),
                 f'The phone that connected during the text did not get that text: {first_frame}')
         time.sleep(1.5)
         capture('streamed-text-2-more-text', live=shown)
