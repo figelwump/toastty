@@ -202,15 +202,15 @@ public struct RemoteInteractionAnswerer: Codable, Equatable, Sendable {
     public static let macKind = "mac"
     /// A paired device.
     public static let deviceKind = "device"
-    public static let maximumDeviceNameLength = 64
 
     /// `macKind` or `deviceKind`. A plain string: a reader treats a kind
     /// that it does not know as an answerer that it cannot name.
     public var kind: String
     /// The paired device's ID, as the Mac's device record has it.
     public var deviceID: String?
-    /// The paired device's name, without control characters and no longer
-    /// than `maximumDeviceNameLength`.
+    /// The paired device's name on one line: without control characters,
+    /// with each run of spaces or line separators as one space, and no
+    /// longer than a paired device's name can be.
     public var deviceName: String?
 
     public static let mac = RemoteInteractionAnswerer(kind: macKind)
@@ -222,8 +222,14 @@ public struct RemoteInteractionAnswerer: Codable, Equatable, Sendable {
     public init(kind: String, deviceID: String? = nil, deviceName: String? = nil) {
         self.kind = kind
         self.deviceID = deviceID
+        // A card draws the name inside its own line of text. A name that
+        // could start a new line there could add words that read as the
+        // card's.
         self.deviceName = deviceName.map {
-            RemoteWirePreviewText.sanitized($0, maximumGraphemeCount: Self.maximumDeviceNameLength)
+            RemoteWirePreviewText.sanitized(
+                $0.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " "),
+                maximumGraphemeCount: RemoteGatewayProtocol.maximumDeviceNameLength
+            )
         }
     }
 

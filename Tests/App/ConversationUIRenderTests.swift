@@ -475,6 +475,10 @@ final class ConversationUIRenderTests: XCTestCase {
         ])
         // No answered card takes another answer.
         XCTAssertTrue(cards.allSatisfy { $0.interaction.responseID == nil })
+        // Only the card that a newer request replaced is marked so: it
+        // shows nothing of the answer state that the host keeps for its ID.
+        XCTAssertEqual(cards.filter(\.isReplaced).map(\.interaction.state), [.superseded])
+        XCTAssertEqual(cards.filter(\.isReplaced).map(\.interaction.providerCallID), ["again"])
 
         let state = ToasttyConversationPresentationState(rows: rows, phase: .live, revision: .initial, historyTruncated: false)
         func transcript(options: ToasttyTranscriptOptions) -> some View {
@@ -505,6 +509,80 @@ final class ConversationUIRenderTests: XCTestCase {
         phoneWindow.close()
         XCTAssertGreaterThan(Self.sampledColorCount(in: phoneBitmap), 12)
         try keep(phoneBitmap, name: "conversation-ui-answered-cards-iphone-reader")
+    }
+
+    /// An agent can settle or withdraw one request for a tool call and ask
+    /// again for the same call. The newer request is a new request: the
+    /// earlier resolution does not close it, and it shows no decision.
+    func testARequestAfterAResolutionIsANewRequest() {
+        var events: [ConversationEvent] = []
+        func append(_ payload: ConversationEventPayload) {
+            events.append(ConversationEvent(
+                conversationID: RemoteConversationID(rawValue: Self.conversationID),
+                sequence: UInt64(events.count + 1),
+                eventID: "reasked-\(events.count + 1)",
+                timestamp: Date(),
+                provider: .claude,
+                payload: payload
+            ))
+        }
+        let decision = RemoteInteractionQuestion(id: "decision", header: "Bash", question: "make", options: [
+            .init(id: "allow", label: "Allow once"), .init(id: "deny", label: "Deny"),
+        ])
+        func present(_ call: String, request: String) -> RemotePendingInteraction.ID {
+            let id = RemotePendingInteraction.ID(rawValue: "claude:call:\(call)")
+            append(.interactionPresented(RemotePendingInteraction(
+                id: id, kind: .permission, providerCallID: call, prompt: "Claude Code asks to use Bash",
+                options: decision.options, inputEpoch: RemoteInputEpoch(bindingID: UUID(), counter: 1),
+                presentedAt: Date(), questions: [decision], responseID: request,
+                permission: RemotePermissionRequestDetail(toolName: "Bash", preview: "make")
+            )))
+            return id
+        }
+        // Withdrawn, then asked again.
+        let withdrawn = present("withdrawn", request: "req-1")
+        append(.interactionResolved(.init(interactionID: withdrawn, resolution: .superseded)))
+        _ = present("withdrawn", request: "req-2")
+        // Allowed on the Mac, then asked again.
+        let settled = present("settled", request: "req-3")
+        append(.interactionResolved(.init(
+            interactionID: settled, resolution: .resolved,
+            answers: [.init(questionID: "decision", selectedOptionIDs: ["allow"])], answeredBy: .mac
+        )))
+        _ = present("settled", request: "req-4")
+
+        func cards(_ interactions: ToasttyTranscriptRows.Interactions) -> [String] {
+            ToasttyTranscriptRows.rows(
+                from: events, projectionRunID: Self.projectionRunID, projectionGeneration: 1, interactions: interactions
+            ).compactMap { row -> String? in
+                guard case .interaction(let card) = row.content else { return nil }
+                let option = card.interaction.answers?.first?.selectedOptionIDs.first ?? "-"
+                return [card.interaction.providerCallID ?? "?", card.interaction.state.rawValue,
+                        card.interaction.responseID ?? "-", option, card.answeredBy?.kind ?? "-"].joined(separator: " ")
+            }
+        }
+        // The iPhone's rows: the newer request takes the answer.
+        XCTAssertEqual(cards(.answerable), [
+            "withdrawn superseded - - -",
+            "withdrawn pending req-2 - -",
+            "settled superseded - - -",
+            "settled pending req-4 - -",
+        ])
+        // The Mac's rows carry no response ID; its chat keeps the forms.
+        XCTAssertEqual(cards(.shownOnly), [
+            "withdrawn superseded - - -",
+            "withdrawn pending - - -",
+            "settled superseded - - -",
+            "settled pending - - -",
+        ])
+
+        // The newer request's own resolution reaches its card.
+        append(.interactionResolved(.init(
+            interactionID: settled, resolution: .resolved,
+            answers: [.init(questionID: "decision", selectedOptionIDs: ["deny"])],
+            answeredBy: .device(id: UUID(), name: "Work iPhone")
+        )))
+        XCTAssertEqual(cards(.answerable).suffix(2), ["settled superseded - - -", "settled resolved - deny device"])
     }
 
     private static func host<Content: View>(_ content: Content, size: CGSize) -> (NSHostingView<some View>, NSWindow) {

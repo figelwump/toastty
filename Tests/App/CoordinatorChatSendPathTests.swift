@@ -664,6 +664,34 @@ struct CoordinatorChatSendPathTests {
         }
         #expect(againCards().map(\.interaction.answers) == [nil, decisionAnswer(.allowOnce)])
         #expect(againCards().map(\.answeredBy) == [nil, .mac])
+
+        // Claude asks once more for the call that it has an answer for.
+        // That is a new request: its card waits, with a form, and shows no
+        // decision of the request before it.
+        session.agentWrites(request("req-5", command: "make", call: "again"))
+        try await fixture.waitUntil("the request after the answered one") {
+            againCards().map(\.interaction.state) == [.superseded, .superseded, .pending]
+                && fixture.chat.interactionAnswerStates[again]?.key.responseID == "req-5"
+        }
+        #expect(againCards().allSatisfy { $0.interaction.answers == nil && $0.answeredBy == nil })
+        // Claude withdraws that request and asks again. The withdrawal is
+        // not the newer request's resolution: its card takes the answer.
+        session.agentWrites(#"{"type":"control_cancel_request","request_id":"req-5"}"#)
+        session.agentWrites(request("req-6", command: "make", call: "again"))
+        try await fixture.waitUntil("the request after the withdrawn one") {
+            againCards().map(\.interaction.state) == [.superseded, .superseded, .superseded, .pending]
+                && fixture.chat.interactionAnswerStates[again]?.key.responseID == "req-6"
+        }
+        fixture.chat.editQuestionAnswer(again, .selectOnly(
+            questionID: decision, optionID: ClaudePermissionDecision.deny.optionID
+        ))
+        fixture.chat.submitQuestionAnswer(again)
+        #expect(session.written.last?.contains(#""request_id":"req-6""#) == true)
+        try await fixture.waitUntil("the last request's decision") {
+            againCards().last?.interaction.state == .resolved
+        }
+        #expect(againCards().map(\.interaction.answers) == [nil, nil, nil, decisionAnswer(.deny)])
+        #expect(againCards().map(\.answeredBy) == [nil, nil, nil, .mac])
         session.agentWrites(end)
     }
 

@@ -153,7 +153,8 @@ public typealias ToasttyInteractionAnswerFeedback = (
 
 struct ToasttyInteractionCard: View {
     let presentation: ToasttyInteractionPresentation
-    let answerState: ToasttyInteractionAnswerState?
+    /// The host's answer state for the interaction's ID.
+    let interactionAnswerState: ToasttyInteractionAnswerState?
     let answerFeedback: ToasttyInteractionAnswerFeedback
     let onEdit: (ToasttyInteractionAnswerEdit) -> Void
     let onSubmit: () -> Void
@@ -162,6 +163,12 @@ struct ToasttyInteractionCard: View {
     @Environment(\.showQuestionTerminal) private var showQuestionTerminal
 
     private var interaction: RemotePendingInteraction { presentation.interaction }
+
+    /// The answer state of this card's own request. A replaced card has
+    /// none: the state under its ID is the newer request's.
+    private var answerState: ToasttyInteractionAnswerState? {
+        presentation.isReplaced ? nil : interactionAnswerState
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {

@@ -119,11 +119,14 @@ public enum ToasttyTranscriptRows {
                     content = .interaction(ToasttyInteractionPresentation(
                         interaction: payload,
                         responseClosedReason: responseClosures[payload.id],
-                        answeredBy: answeredBy
+                        answeredBy: answeredBy,
+                        isReplaced: replaced
                     ))
                 case .shownOnly:
                     payload.responseID = nil
-                    content = .interaction(ToasttyInteractionPresentation(interaction: payload, answeredBy: answeredBy))
+                    content = .interaction(ToasttyInteractionPresentation(
+                        interaction: payload, answeredBy: answeredBy, isReplaced: replaced
+                    ))
                 }
             case .interactionResolved(let payload):
                 content = .interactionResolved(interactionID: payload.interactionID, resolution: payload.resolution)
@@ -147,13 +150,17 @@ public enum ToasttyTranscriptRows {
         }
     }
 
-    /// The last resolution of each interaction. A later event without
-    /// answers keeps the answers of an earlier one, with who gave them, and
-    /// a resolved interaction stays resolved.
+    /// The resolution of each interaction's newest request. A later event
+    /// without answers keeps the answers of an earlier one, with who gave
+    /// them, and a resolved request stays resolved.
     private static func interactionResolutions(
         in events: [ConversationEvent]
     ) -> [RemotePendingInteraction.ID: ConversationInteractionResolvedPayload] {
         events.reduce(into: [:]) { resolutions, event in
+            // A request that comes after a resolution is a new request: an
+            // agent can withdraw or settle one request for a tool call and
+            // ask again. The earlier resolution is not this request's.
+            if case .interactionPresented(let payload) = event.payload { resolutions[payload.id] = nil }
             guard case .interactionResolved(let payload) = event.payload else { return }
             let previous = resolutions[payload.interactionID]
             // The answerer is a fact about one event's answers, so it

@@ -180,13 +180,19 @@ def run(check):
         return listed[-1]['sequence'] if listed else 0
 
     def next_interaction(kind):
+        """The next request, with the identifier of its card's row in the chat under `row`."""
         def probe():
-            return next((e['payload'] for e in events() if e['kind'] == 'interaction_presented'
+            return next((dict(e['payload'], row=f"toastty-mobile-transcript-row-{e['sequence']}")
+                         for e in events() if e['kind'] == 'interaction_presented'
                          and e['payload'].get('kind') == kind and e['payload'].get('responseID')
                          and e['payload']['id'] not in seen), None)
         interaction = wait_for(f'Claude to ask ({kind})', probe, timeout=240, interval=0.5)
         seen.add(interaction['id'])
         return interaction
+
+    def card_texts(interaction):
+        """The texts of one request's card. The chat holds the cards of earlier requests too."""
+        return ui.texts(interaction['row'])
 
     def reply(marker, after):
         return wait_for(f'the reply {marker}', lambda: next(
@@ -227,7 +233,8 @@ def run(check):
             e['payload'] for e in events() if e['kind'] == 'interaction_resolved'
             and e['payload'].get('interactionID') == interaction['id']], timeout=60, interval=0.5)
         require(len(found) == 1, f'The request has more than one resolution: {found}')
-        check.evidence.setdefault('resolutions', []).append(found[0])
+        if found[0] not in check.evidence.setdefault('resolutions', []):
+            check.evidence['resolutions'].append(found[0])
         return found[0]
 
     def require_resolution(interaction, option, answerer):
@@ -254,9 +261,9 @@ def run(check):
         prefix = 'Always allow '
         return f'Always allowed: {label[len(prefix):]}' if label.startswith(prefix) else label
 
-    def require_no_sent_line():
-        texts = ui.texts()
-        require('Sent from' not in texts, f'A card still names only what this Mac sent: {texts[-800:]}')
+    def require_no_sent_line(interaction):
+        texts = card_texts(interaction)
+        require('Sent from' not in texts, f'The card still names only what this Mac sent: {texts[-800:]}')
 
     try:
         instance.wait_until_ready()
@@ -318,8 +325,8 @@ def run(check):
         ui.run('press', allow)
         reply('CARD-ALLOWED', after)
         wait_for('the card to name the decision and this Mac',
-                 lambda: 'Allowed once · on this Mac' in ui.texts(), timeout=60)
-        require_no_sent_line()
+                 lambda: 'Allowed once · on this Mac' in card_texts(permission), timeout=60)
+        require_no_sent_line(permission)
         require(not ui.exists(allow), 'The answered card still has its buttons')
         require((folder / 'card-allowed.txt').exists(), 'The allowed command did not run')
         settle()
@@ -336,8 +343,8 @@ def run(check):
         wait_for('the card\'s buttons', lambda: ui.exists(deny), timeout=30)
         capture('second-permission-card')
         ui.run('press', deny)
-        wait_for('the card to name the decision and this Mac', lambda: 'Denied · on this Mac' in ui.texts(),
-                 timeout=60)
+        wait_for('the card to name the decision and this Mac',
+                 lambda: 'Denied · on this Mac' in card_texts(permission), timeout=60)
         # A denial can end the turn with no more words.
         settle()
         require(not (folder / 'card-denied.txt').exists(), 'The denied command ran')
@@ -359,8 +366,8 @@ def run(check):
             barrier.wait()
             try:
                 outcomes['phone'] = phone_answer(permission, 'deny')
-            except Exception as error:  # noqa: BLE001 - a refused answer is a result
-                outcomes['phone'] = dict(status='failed', reason=repr(error)[:300])
+            except Exception as error:  # noqa: BLE001 - reported below: a lost call is no lost race
+                outcomes['phoneError'] = repr(error)[:300]
 
         def from_mac():
             barrier.wait()
@@ -371,19 +378,23 @@ def run(check):
             racer.start()
         for racer in racers:
             racer.join(timeout=120)
+        require('phoneError' not in outcomes, f'The device\'s answer did not reach the gateway: {outcomes}')
+        by_phone = outcomes['phone'].get('status') == 'submitted'
+        # The gateway refuses the answer that came second by name.
+        require(by_phone or outcomes['phone'] == dict(status='rejected', reason='not_pending'),
+                f'The device\'s answer was neither taken nor refused as late: {outcomes}')
         raced = resolution(permission)
         taken = (raced.get('answers') or [{}])[0].get('selectedOptionIDs')
-        by_phone = (outcomes.get('phone') or {}).get('status') == 'submitted'
         require(taken == (['deny'] if by_phone else ['allow']),
                 f'The resolution names another answer than the one taken: {raced} {outcomes}')
         require_resolution(permission, 'deny' if by_phone else 'allow', approver if by_phone else 'mac')
         line = f'Denied · on {APPROVER_NAME}' if by_phone else 'Allowed once · on this Mac'
         other = 'Allowed once · on this Mac' if by_phone else f'Denied · on {APPROVER_NAME}'
-        wait_for('the card to name the taken answer', lambda: line in ui.texts(), timeout=60)
+        wait_for('the card to name the taken answer', lambda: line in card_texts(permission), timeout=60)
         settle()
-        texts = ui.texts()
+        texts = card_texts(permission)
         require(other not in texts, f'The card also names the answer that was not taken: {texts[-800:]}')
-        require_no_sent_line()
+        require_no_sent_line(permission)
         require((folder / 'card-race.txt').exists() != by_phone, 'The command ran against the taken answer')
         capture('raced')
         step('two answers at the same moment: one was taken, and the card names it', takenFrom='phone' if by_phone
@@ -402,7 +413,7 @@ def run(check):
         require(result.get('status') == 'submitted', f'The device\'s answer was not taken: {result}')
         reply('CARD-ALLOWED-4', after)
         line = f"{decision_line(chosen['id'], chosen['label'])} · on {APPROVER_NAME}"
-        wait_for('the Mac\'s card to name the device\'s decision', lambda: line in ui.texts(), timeout=60)
+        wait_for('the Mac\'s card to name the device\'s decision', lambda: line in card_texts(permission), timeout=60)
         require(not ui.exists(allow), 'The card that a device answered still has its buttons')
         require((folder / 'card-phone.txt').exists(), 'The command that the device allowed did not run')
         settle()
@@ -427,8 +438,8 @@ def run(check):
         time.sleep(1)
         ui.run('press', f"toastty-mobile-interaction-submit-{question['id']}")
         reply('COLOR-BLUE', after)
-        wait_for('the question\'s card to name this Mac', lambda: 'Claude accepted · on this Mac' in ui.texts(),
-                 timeout=60)
+        wait_for('the question\'s card to name this Mac',
+                 lambda: 'Claude accepted · on this Mac' in card_texts(question), timeout=60)
         settle()
         capture('question-answered')
         accepted = resolution(question)

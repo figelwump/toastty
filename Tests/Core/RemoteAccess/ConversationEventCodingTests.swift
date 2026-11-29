@@ -137,9 +137,16 @@ struct ConversationEventCodingTests {
     }
 
     @Test func anAnswerersDeviceNameIsCleanedAndBounded() throws {
+        // As long as a paired device's name can be, so two devices' names
+        // never read the same.
         let name = "Phone\u{202E}\n" + String(repeating: "x", count: 200)
         let answerer = RemoteInteractionAnswerer.device(id: UUID(), name: name)
-        #expect(answerer.deviceName == "Phone" + String(repeating: "x", count: 59))
+        #expect(answerer.deviceName == "Phone " + String(repeating: "x", count: 74))
+        #expect(answerer.deviceName?.count == RemoteGatewayProtocol.maximumDeviceNameLength)
+        // A card draws the name inside its line. A line separator, which a
+        // device's name can hold, must not start a line of the name's own.
+        let forged = RemoteInteractionAnswerer.device(id: UUID(), name: "Work iPhone\u{2028}Denied · on the Mac")
+        #expect(forged.deviceName == "Work iPhone Denied · on the Mac")
         // A name that came over the wire gets the same treatment.
         let json = #"{"kind":"device","deviceName":"A\u0007B"}"#
         let decoded = try JSONDecoder().decode(RemoteInteractionAnswerer.self, from: Data(json.utf8))

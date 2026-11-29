@@ -406,6 +406,9 @@ final class ToasttyMobileFixtureUITests: XCTestCase {
             (answerer: "phone", option: "always:0",
              line: "Always allowed: Bash(xcodebuild -workspace:*) · on this iPhone"),
             (answerer: "mac", option: "allow", line: "Denied · on the Mac"),
+            // Claude asked twice for the tool call. The replaced card
+            // shows nothing of the answer to the newer request.
+            (answerer: "phone-replaced", option: "allow", line: "Allowed once · on this iPhone"),
         ]
         for testCase in cases {
             let app = launchFixtureApp(environment: [
@@ -422,9 +425,13 @@ final class ToasttyMobileFixtureUITests: XCTestCase {
             XCTAssertTrue(button.isHittable, testCase.answerer)
             button.tap()
 
-            let decision = app.staticTexts["toastty-mobile-permission-decision-fixture-question-interaction"]
+            let decisions = app.staticTexts.matching(
+                identifier: "toastty-mobile-permission-decision-fixture-question-interaction"
+            )
+            let decision = decisions.firstMatch
             XCTAssertTrue(decision.waitForExistence(timeout: 5), testCase.answerer)
             XCTAssertEqual(decision.label, testCase.line)
+            XCTAssertEqual(decisions.count, 1, testCase.answerer)
             XCTAssertFalse(app.buttons["\(prefix)deny"].exists)
             XCTAssertFalse(
                 app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Sent from")).firstMatch.exists,
