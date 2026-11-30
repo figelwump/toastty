@@ -189,6 +189,7 @@ toastty task list --json | jq -c '
   .result.tasks[] | select(.stage.group != "done" and .stage.group != "archived") | {
     taskID, title, projectRoot, workspaceID, parentTaskID,
     stage: (.stage.group + (if .stage.attention then " (" + .stage.attention + ")" else "" end)),
+    critical: (if .critical then .critical.service + " down since " + .critical.since else null end),
     stageMinutes: (.stage.changedAt | age), reason: .stage.reason,
     agent: .agentState.state, agentMinutes: (.agentState.changedAt | age),
     interruptedAtQuit: .agentState.interruptedAtQuit,
@@ -207,6 +208,10 @@ The full `task list` output is large; do not print it. Without `jq`, select
 the same fields with another tool.
 
 - `stage` is the task's stage and, in Needs you, why: `needsYou (review)`.
+- `critical` is set while the task has the production-down mark: a
+  production service is down (see Outage recovery). The wake digest line of
+  such a task ends with `critical: productionDown, <service> down since
+  <time>`, and later with `critical cleared`.
 - `agent` is `busy`, `waiting` (a permission prompt or a question on screen),
   `idle` (at its prompt), `notRunning` or `error`.
 - `parentTaskID` is the task that created this one. A task's open child
@@ -448,6 +453,12 @@ answer it once. When a condition fails, approve nothing. Tell the user at
 once, first in your answer, with the task's link and the step that it asks
 for, and which condition failed. Do not keep it for the daily list. When
 the user answers, pass the answer on.
+
+A task with the production-down mark comes first in every answer until the
+mark clears, and a turn that names it is never quiet. When a task's report
+shows an outage and the task has no mark, set it with
+`toastty task production-down <task-id> --service "<name>"` and tell the
+task.
 
 **One nudge.** Send a task one message for each condition. Write it in the
 ledger. When the same condition is there again, and the task's agent is idle,

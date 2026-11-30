@@ -122,6 +122,10 @@ user needs such as sign-in or sign-up, fails or answers HTTP 5xx on every
 request in two checks at least one minute apart, and a read-only check of
 the service itself confirms it.
 
+0. As soon as two checks show that the service is down, mark the task:
+   `toastty task production-down --service "<name>"`. Clear the mark
+   with `--clear` when two checks pass again. The mark tells the user and
+   the coordinator at once; do not wait until you have the cause.
 1. Find the cause and one recovery step that only returns the service to
    its last working state, as the system records it: the system's own
    rollback or recovery, a restart, or a file's owner, mode or setting put
