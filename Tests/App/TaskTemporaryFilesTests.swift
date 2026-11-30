@@ -223,6 +223,22 @@ struct TaskTemporaryFilesTests {
         #expect(fixture.record(task.id)?.temporaryFiles?.finishedAt != nil)
     }
 
+    @Test func theOpenPathsListHasAFileThisProcessHoldsOpenAndItsWorkingDirectory() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("toastty-open-paths-\(UUID().uuidString)", isDirectory: true)
+            .resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("held.log")
+        try Data("x".utf8).write(to: file)
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+
+        let paths = try #require(TaskOpenPaths.read())
+        #expect(paths.contains(file.path))
+        #expect(paths.contains(FileManager.default.currentDirectoryPath))
+    }
+
     @Test func withoutLocationsNothingIsRemovedAndTaskGetNamesNoFolder() async throws {
         let fixture = try TaskCoordinatorTests.Fixture()
         let created = try await fixture.coordinator.create(TaskCreateRequest(text: "x", workspaceID: fixture.workspaceID, agent: "claude"))

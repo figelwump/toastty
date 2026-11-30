@@ -95,7 +95,7 @@ public enum TaskTemporaryFiles {
         return path == base || path.hasPrefix(base + "/")
     }
 
-    static func join(_ directory: String, _ name: String) -> String {
+    public static func join(_ directory: String, _ name: String) -> String {
         directory.hasSuffix("/") ? directory + name : directory + "/" + name
     }
 

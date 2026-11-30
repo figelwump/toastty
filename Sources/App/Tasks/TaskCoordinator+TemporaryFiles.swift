@@ -121,9 +121,10 @@ extension TaskCoordinator {
             ))
         }
         guard jobs.isEmpty == false else { return }
+        let passJobs = jobs
         temporaryFilesPass = Task { [weak self] in
-            let results = await Task.detached(priority: .utility) {
-                TaskTemporaryFilesRemover(locations: locations).run(jobs)
+            let results = await Task.detached(priority: .utility) { [passJobs] in
+                TaskTemporaryFilesRemover(locations: locations).run(passJobs)
             }.value
             guard let self else { return }
             let date = self.now()
