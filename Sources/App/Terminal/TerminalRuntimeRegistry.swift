@@ -2103,14 +2103,24 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
         }
         let isCoordinator = store?.state.coordinator?.panelID == panelID
         if isCoordinator {
-            // A resumed Codex coordinator reads all of its instructions, as
-            // at its first start.
+            // A resumed Codex coordinator reads all of its instructions, and
+            // gets the policy of the folder it runs in, as at its first start.
             argv = AgentLaunchArgumentOverrideAdapter.applying(
                 codexProjectDocMaxBytes: CoordinatorFolder.codexProjectDocMaxBytes,
                 to: argv,
                 agent: record.agent,
                 profileID: record.agent.rawValue
             )
+            if record.agent == .codex {
+                argv = AgentLaunchArgumentOverrideAdapter.applying(
+                    codexDeveloperInstructions: CoordinatorFolder(
+                        directoryURL: URL(fileURLWithPath: record.cwd, isDirectory: true)
+                    ).codexDeveloperInstructions(),
+                    to: argv,
+                    agent: record.agent,
+                    profileID: record.agent.rawValue
+                )
+            }
         }
 
         do {
@@ -2120,7 +2130,8 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
                     agent: record.agent,
                     panelID: panelID,
                     argv: argv,
-                    cwd: record.cwd
+                    cwd: record.cwd,
+                    isCoordinator: isCoordinator
                 ),
                 inheritedScopedWorkspaceIDs: restoredScopedWorkspaceIDs
             )

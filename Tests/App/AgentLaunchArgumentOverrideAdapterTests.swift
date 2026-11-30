@@ -92,6 +92,40 @@ struct AgentLaunchArgumentOverrideAdapterTests {
         ))
     }
 
+    /// The coordinator's policy goes to Codex as one TOML basic string on
+    /// one line, because Toastty types the command into a shell. It
+    /// replaces the profile's own value.
+    @Test
+    func codexDeveloperInstructionsReplaceTheProfileValueWithOneLineOfTOML() throws {
+        let nativeID = "019e2823-f520-7690-91b6-cd84eb52dd8a"
+        let policy = "Say \"yes\" to C:\\deploy\n\tonce\u{1}\u{7F} - café → 日本"
+        let argv = AgentLaunchArgumentOverrideAdapter.applying(
+            codexDeveloperInstructions: policy,
+            to: ["codex", "resume", nativeID, "-c", "developer_instructions='mine'", "--config=model=\"o3\"", "--search"],
+            agent: .codex,
+            profileID: "codex"
+        )
+        #expect(argv == [
+            "codex", "--config", #"developer_instructions="Say \"yes\" to C:\\deploy\n\tonce\u0001\u007f - café → 日本""#,
+            "resume", nativeID, "--config=model=\"o3\"", "--search",
+        ])
+        #expect(ManagedAgentResumeResolver.expectedNativeSessionID(agent: .codex, argv: argv) == nativeID)
+        // Another agent, no policy, and an argv that cannot take the value
+        // start unchanged.
+        let claudeArgv = ["claude", "--resume", nativeID]
+        #expect(AgentLaunchArgumentOverrideAdapter.applying(
+            codexDeveloperInstructions: policy, to: claudeArgv, agent: .claude, profileID: "claude"
+        ) == claudeArgv)
+        let unchangedCases: [(String?, [String])] = [
+            (nil, ["codex"]), (policy, ["scodex"]), (policy, ["codex", "-cdeveloper_instructions=x"]),
+        ]
+        for (instructions, unchanged) in unchangedCases {
+            #expect(AgentLaunchArgumentOverrideAdapter.applying(
+                codexDeveloperInstructions: instructions, to: unchanged, agent: .codex, profileID: "codex"
+            ) == unchanged)
+        }
+    }
+
     @Test
     func codexForkPreservesConfiguredAutomaticApprovalAndStrictConfig() throws {
         let nativeID = UUID().uuidString

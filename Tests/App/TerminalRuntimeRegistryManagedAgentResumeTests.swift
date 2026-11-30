@@ -608,14 +608,19 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
     /// coordinator's git ceiling, so the shell's startup files cannot
     /// replace it. A Codex coordinator's command also raises
     /// `project_doc_max_bytes`, as its first start does, so it reads all of
-    /// its instructions. Another restored agent's command gets neither.
+    /// its instructions, and passes the policy of its folder as developer
+    /// instructions. A Claude coordinator's settings allow its outage
+    /// approval. Another restored agent's command gets none of these.
     func testRestoredCoordinatorResumeCommandSetsTheCoordinatorEnvironmentOnly() async throws {
         let docLimit = "--config project_doc_max_bytes=\(CoordinatorFolder.codexProjectDocMaxBytes)"
+        let policyRule = "- Outage: api.example.com may take one recovery step."
         for agent in [AgentKind.claude, .codex] {
             for isCoordinator in [true, false] {
                 let label = "agent: \(agent.rawValue), isCoordinator: \(isCoordinator)"
                 let fixture = try makeRuntimeResumeFixture()
                 defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+                try Data("# Coordinator policy\n\n## Unblocking\n\(policyRule)\n".utf8)
+                    .write(to: fixture.cwdURL.appendingPathComponent("policy.md"))
                 let panelID = UUID()
                 let workspaceID = UUID()
                 let nativeSessionID = agent == .codex
@@ -699,6 +704,19 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
                     agent == .codex && isCoordinator,
                     "\(label): \(command)"
                 )
+                XCTAssertEqual(
+                    command.contains("--config 'developer_instructions=\"") && command.contains(policyRule),
+                    agent == .codex && isCoordinator,
+                    "\(label): \(command)"
+                )
+                if agent == .claude {
+                    XCTAssertEqual(
+                        try claudeAutoModeAllowList(inCommand: command)
+                            .contains(AgentLaunchInstrumentation.claudeCoordinatorAutoModeAllowEntry),
+                        isCoordinator,
+                        "\(label): \(command)"
+                    )
+                }
             }
         }
     }

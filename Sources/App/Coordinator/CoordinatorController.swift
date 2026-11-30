@@ -10,9 +10,10 @@ import RemoteProtocol
 protocol CoordinatorAgentLaunching: AnyObject {
     /// Launches into the given terminal without moving focus and with no
     /// first message. A Codex agent reads all of the coordinator's
-    /// instructions (`CoordinatorFolder.codexProjectDocMaxBytes`). With
-    /// `resume`, the agent goes on with that conversation, as a relaunch
-    /// resumes it.
+    /// instructions (`CoordinatorFolder.codexProjectDocMaxBytes`) and gets
+    /// the policy in `cwd` as its developer instructions
+    /// (`CoordinatorFolder.codexDeveloperInstructions()`). With `resume`,
+    /// the agent goes on with that conversation, as a relaunch resumes it.
     func launchCoordinator(
         profileID: String,
         workspaceID: UUID,
@@ -86,7 +87,8 @@ extension AgentLaunchService: CoordinatorAgentLaunching {
             model: model,
             reasoningEffort: reasoningEffort,
             resumeNativeSessionID: resumeNativeSessionID,
-            scopedWorkspaceIDs: scopedWorkspaceIDs
+            scopedWorkspaceIDs: scopedWorkspaceIDs,
+            isCoordinator: true
         )
     }
 
@@ -110,6 +112,11 @@ extension AgentLaunchService: CoordinatorAgentLaunching {
             reasoningEffort: reasoningEffort,
             focusPolicy: .preserveFirstResponder,
             codexProjectDocMaxBytes: CoordinatorFolder.codexProjectDocMaxBytes,
+            // Read for Codex only: another agent does not use the text.
+            codexDeveloperInstructions: profileID == AgentKind.codex.rawValue
+                ? CoordinatorFolder(directoryURL: URL(fileURLWithPath: cwd, isDirectory: true)).codexDeveloperInstructions()
+                : nil,
+            isCoordinator: true,
             resume: resume
         )
     }
@@ -865,6 +872,7 @@ final class CoordinatorController: ObservableObject {
         let launch = try await launcher.resumeClaudeAfterQuota(
             source: source, nativeID: nativeID, model: model, effort: effort,
             environment: CoordinatorFolder.gitEnvironment(for: folder.directoryURL),
+            isCoordinator: true,
             isStillEligible: {
                 self.location?.workspaceID == source.workspaceID
                     && self.session?.sessionID == source.sessionID

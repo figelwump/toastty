@@ -1176,6 +1176,19 @@ Three parts make this work:
   them. Toastty names Claude Code's built-in entries (`$defaults`) only when
   neither your Claude settings nor the profile's `--settings` have an
   `autoMode.environment` list.
+- **The coordinator's own check.** When an outage rule of your policy lets
+  the coordinator approve a task's recovery (see
+  [What the coordinator does](#what-the-coordinator-does)), the coordinator's
+  own check judges the `task send` that carries the approval. That check
+  does not read what a command returns, so it does not see a rule that the
+  coordinator reads from `policy.md`; see
+  [Your policy and the permission check](#your-policy-and-the-permission-check).
+  For a Claude coordinator, Toastty also adds one `autoMode.allow` entry to
+  the coordinator's settings file, and to no other session's: it allows the
+  `task send` of one outage recovery approval to the task that asked for it,
+  when your policy's outage rule covers the service, and nothing else.
+  Codex has no such list. When the check still refuses, the coordinator
+  tells you at once.
 
 Limits:
 
@@ -1985,7 +1998,7 @@ coordinator to resume, Toastty makes sure that the folder holds these files:
 
 | File | Written by | What it is |
 | --- | --- | --- |
-| `AGENTS.md`, `CLAUDE.md` | Toastty | The agent's instructions: the text of the shipped `toastty-coordinator` skill. `CLAUDE.md` imports `AGENTS.md` for Claude Code. |
+| `AGENTS.md`, `CLAUDE.md` | Toastty | The agent's instructions: the text of the shipped `toastty-coordinator` skill. `CLAUDE.md` imports `AGENTS.md` and your `policy.md` for Claude Code. |
 | `references/` | Toastty | The skill's reference files, which the instructions tell the agent to read when it needs them. `references/merging.md` holds the rules for [merges by the coordinator](#merges-by-the-coordinator), `references/improving.md` the rules for [its two records and its review](#how-the-coordinator-improves-the-work), `references/first-run.md` the questions of [the first run](#the-policy-file), and `references/releases.md` the rules for [releases](#release). Your own rules go in `policy.md`. |
 | `policy.md` | you and the coordinator | Your rules. See [the policy file](#the-policy-file). |
 | `ledger.md` | the coordinator | What it must not repeat or forget: each message it sent to a task, what it told or asked you, the outside pull requests it watches, and the tests that failed and then passed on a rerun. |
@@ -2015,6 +2028,21 @@ coordinator to resume, Toastty makes sure that the folder holds these files:
   instruction file stays under 128 KiB, and the reference files hold the
   rules that the coordinator reads only when it needs them. An agent
   that reads neither file can load the `toastty-coordinator` skill by name.
+- <a id="your-policy-and-the-permission-check"></a>**Your policy and the
+  permission check.** Claude Code's auto mode and Codex's approval reviewer
+  judge the commands that the coordinator runs. Neither reads what a command
+  returns, so neither sees a rule that the coordinator reads from
+  `policy.md`. So `CLAUDE.md` also imports `policy.md`, and Toastty starts a
+  Codex coordinator, and resumes it after a relaunch, with the text of
+  `policy.md` as Codex's developer instructions (`developer_instructions`,
+  for that command only). Both read your policy when the session starts: a
+  rule that you or the coordinator add to `policy.md` reaches the check at
+  the coordinator's next start or resume, while the coordinator itself
+  follows it at once. Toastty leaves out a `policy.md` larger than 32 KiB,
+  and a Codex profile whose arguments cannot take the setting, as for
+  `project_doc_max_bytes`. In the coordinator's session, these developer
+  instructions take the place of any `developer_instructions` in your own
+  Codex configuration.
   If Toastty cannot write the instructions, it does not start the
   coordinator's agent, and after a relaunch it does not resume it: the row
   says **Not running**, and `toastty coordinator status` gives the reason as
