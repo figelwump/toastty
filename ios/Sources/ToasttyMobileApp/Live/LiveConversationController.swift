@@ -106,6 +106,12 @@ final class LiveConversationController {
     /// The entries of the coordinator's own queue whose last Remove the
     /// Mac answered `failed`: their rows say that they still wait.
     private(set) var coordinatorRemoveFailures: Set<String> = []
+    /// The cut-off turn whose last Send Again or Dismiss from this phone
+    /// did not reach the Mac or failed there, by its ID.
+    private var cutOffActionFailure: (id: String, message: String)?
+    /// The cut-off turn that this phone's Send Again or Dismiss is on its
+    /// way to the Mac for.
+    private var cutOffActionInFlight: String?
     /// The user's answers to the coordinator's offers, for the offer cards
     /// of the coordinator's chat: those in the conversation and those of
     /// the messages that wait. Empty in other chats.
@@ -321,6 +327,48 @@ final class LiveConversationController {
         refreshTranscriptPresentation()
     }
 
+    /// The turn of the coordinator's chat that a quit cut off, as the Mac
+    /// last said with its queue. `nil` in other chats, when there is none,
+    /// and with an older Mac.
+    var cutOffNotice: ToasttyCoordinatorCutOffNotice? {
+        guard isCoordinatorChat, let turn = coordinatorQueue?.cutOffTurn else { return nil }
+        return ToasttyCoordinatorCutOffNotice(
+            id: turn.id,
+            message: turn.message,
+            canAct: mayChangeCoordinatorQueue,
+            isActing: cutOffActionInFlight == turn.id,
+            failure: cutOffActionFailure?.id == turn.id ? cutOffActionFailure?.message : nil
+        )
+    }
+
+    /// Send Again or Dismiss on the cut-off turn's notice, as the Mac
+    /// chat's buttons: the Mac sends the same text as a new message, or
+    /// stops saying that the turn was cut off. The request names the notice
+    /// that this phone shows. The notice goes with the Mac's next queue.
+    func actOnCutOffTurn(_ action: ToasttyCoordinatorCutOffAction) async {
+        guard let notice = cutOffNotice, notice.canAct, cutOffActionInFlight == nil else { return }
+        cutOffActionInFlight = notice.id
+        cutOffActionFailure = nil
+        let response = try? await updateQueueAction(RemoteConversationQueueUpdateRequest(
+            conversationID: RemoteConversationID(rawValue: conversationID),
+            action: action == .sendAgain ? .coordinatorSendCutOffAgain : .coordinatorDismissCutOff,
+            clientRequestID: notice.id
+        ))
+        cutOffActionInFlight = nil
+        switch response?.result {
+        case .updated, .unchanged, .stale:
+            // Unchanged or stale: the Mac's notice changed since this phone
+            // read it, and the next read shows it.
+            break
+        case .failed:
+            cutOffActionFailure = (notice.id, "The Mac could not send the message again.")
+        case .sessionWritesDisabled:
+            cutOffActionFailure = (notice.id, "Remote input is off for the coordinator. Enable it on the Mac.")
+        case .conversationNotFound, .startNotAllowed, nil:
+            cutOffActionFailure = (notice.id, "The Mac did not answer. Try again.")
+        }
+    }
+
     /// A message that waits in the Mac's queue, as this phone sent it. Its
     /// bubble can show other text, such as a reply without its quote.
     func queuedMessageText(_ clientRequestID: String) -> String? {
@@ -438,6 +486,7 @@ final class LiveConversationController {
         // A failed Remove is said on its row while the row shows.
         let shown = Set(queue?.entries.map(\.id) ?? [])
         coordinatorRemoveFailures.formIntersection(shown)
+        if cutOffActionFailure?.id != queue?.cutOffTurn?.id { cutOffActionFailure = nil }
         guard isCoordinatorChat else { return }
         change = .metadataOnly
         refreshTranscriptPresentation()

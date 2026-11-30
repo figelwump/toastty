@@ -594,6 +594,14 @@ final class LiveSessionsController {
                 }
             }
         )
+        homeController.installCoordinatorResume { [runtime] conversationID in
+            // Nothing is sent again here: a Resume that did not arrive
+            // leaves the button, and the user taps it again.
+            let response = try? await runtime.updateQueue(RemoteConversationQueueUpdateRequest(
+                conversationID: conversationID, action: .coordinatorResumeAgent
+            ))
+            return ToasttyCoordinatorResumeOutcome(response?.result)
+        }
         homeController.installCoordinatorSend { [runtime] request in
             // Any failure leaves it unknown whether the Mac sent the
             // message, so the caller retries with the same request ID.
@@ -946,6 +954,7 @@ final class LiveSessionsController {
         coordinatorQueueReadTask?.cancel()
         coordinatorQueueReadTask = nil
         coordinatorQueueReads = ToasttyMacRevisionedRead()
+        publishCoordinatorEndedAgent()
         // An unpaired phone, or one paired again, keeps no finished task.
         finishedTasksReadTask?.cancel()
         finishedTasksReadTask = nil
@@ -1075,6 +1084,20 @@ final class LiveSessionsController {
         activeConversationController?.consumeCoordinatorQueue(
             coordinatorQueueReads.answer, mayChange: mayChangeCoordinatorQueue
         )
+        publishCoordinatorEndedAgent()
+    }
+
+    /// Gives the Coordinator tab the Mac's word on an agent that ended by
+    /// itself, which comes with the queue. The tab shows it while the
+    /// coordinator has no session.
+    private func publishCoordinatorEndedAgent() {
+        homeController.setCoordinatorEndedAgent(coordinatorQueueReads.answer?.endedAgent.map {
+            ToasttyCoordinatorEndedAgent(
+                reason: $0.reason,
+                resumableConversationID: $0.resumableConversationID,
+                mayResume: mayChangeCoordinatorQueue
+            )
+        })
     }
 
     private func readCoordinatorQueue() {
@@ -1087,6 +1110,7 @@ final class LiveSessionsController {
             activeConversationController?.consumeCoordinatorQueue(
                 coordinatorQueueReads.answer, mayChange: mayChangeCoordinatorQueue
             )
+            publishCoordinatorEndedAgent()
             if readsAgain { readCoordinatorQueue() }
         }
     }

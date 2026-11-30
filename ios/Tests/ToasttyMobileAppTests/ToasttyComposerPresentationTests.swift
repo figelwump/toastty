@@ -727,6 +727,39 @@ extension ToasttyComposerPresentationTests {
         XCTAssertTrue(readOnly.allSatisfy { $0.canChange == false && $0.resumeTitle == nil })
     }
 
+    /// A held row that the coordinator never took says so in the Mac's
+    /// words, with this phone's buttons, or with the Mac's when this phone
+    /// cannot change the queue. An entry without the mark says nothing.
+    func testACoordinatorRowSaysThatItsMessageWasNotSent() {
+        let queue = RemoteCoordinatorQueue(
+            revision: "r", conversationID: RemoteConversationID(rawValue: UUID()), heldSetToken: "relaunch",
+            entries: [
+                RemoteCoordinatorQueueEntry(id: "not-taken", text: "Only this week", isHeld: true, quitBeforeTaken: true),
+                RemoteCoordinatorQueueEntry(id: "held", text: "Held", isHeld: true),
+            ]
+        )
+        func warnings(mayChange: Bool) -> [String?] {
+            ToasttySendPresentationAdapter.makeItems(
+                from: SendReconciliationState(), readsCoordinatorMessages: true,
+                coordinatorQueue: .init(queue: queue, mayChange: mayChange)
+            ).map { item in
+                guard case .queued(let queued) = item.content else { return nil }
+                return queued.warning
+            }
+        }
+
+        XCTAssertEqual(warnings(mayChange: true), [ToasttySendPresentationAdapter.quitBeforeTakenWarning, nil])
+        XCTAssertEqual(
+            ToasttySendPresentationAdapter.quitBeforeTakenWarning,
+            "Not sent: Toastty or Claude Code quit before the coordinator took this message, "
+                + "so the conversation does not have it. Choose Resume to send it, or Remove."
+        )
+        XCTAssertEqual(warnings(mayChange: false), [ToasttySendPresentationAdapter.quitBeforeTakenWarningForTheMac, nil])
+        XCTAssertTrue(ToasttySendPresentationAdapter.quitBeforeTakenWarningForTheMac.hasSuffix(
+            "Send it or remove it in the Mac's chat."
+        ))
+    }
+
     /// A digest or a message from `coordinator send` that waits in the
     /// coordinator's queue shows as its row will: the digest's line and the
     /// sender's card, not Toastty's raw text. A digest that the Mac

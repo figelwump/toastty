@@ -7,7 +7,9 @@ import Foundation
 ///
 /// Only messages that a person sent are saved. A message from
 /// `coordinator send` waits in memory, and a wake digest is saved with the
-/// task changes it is made from.
+/// task changes it is made from. A message that a paired device queued for
+/// a direct session waits in the conversation's own queue, which is in
+/// memory: its copy is saved here (`deviceQueued`).
 struct CoordinatorQueueSnapshot: Codable, Equatable {
     struct Entry: Codable, Equatable {
         var id: String
@@ -42,6 +44,13 @@ struct CoordinatorQueueSnapshot: Codable, Equatable {
     /// first queued one, or any one that "Steer now" types into a running
     /// turn. After a relaunch nobody knows whether the terminal took it.
     var typingEntryID: String?
+    /// The messages that paired devices queued for the coordinator's direct
+    /// session and that waited in the conversation's send queue, in the
+    /// order they were queued. After a relaunch each one waits with the
+    /// paused entries, marked `quitBeforeTaken`: Toastty does not send it
+    /// again without the user. `nil` for none, and in a file of a build
+    /// before the list.
+    var deviceQueued: [Entry]?
 
     static func load(from url: URL) -> CoordinatorQueueSnapshot? {
         guard let data = try? Data(contentsOf: url) else { return nil }

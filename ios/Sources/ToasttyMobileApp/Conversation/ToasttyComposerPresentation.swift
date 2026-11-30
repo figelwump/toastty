@@ -767,6 +767,12 @@ enum ToasttySendPresentationAdapter {
     static let typingInterruptedWarningForTheMac = "Toastty on the Mac quit while it typed this message, so the "
         + "coordinator may have it already. Check the conversation. Then, in the Mac's chat, "
         + "choose Remove if the message is there, or Send next if it is not."
+    /// On a held row that the coordinator never took: Toastty or the agent
+    /// quit first. The Mac's text, with this phone's buttons.
+    static let quitBeforeTakenWarning = CoordinatorCutOffText.notSent + " Choose Resume to send it, or Remove."
+    /// The same, for a phone that cannot change the queue.
+    static let quitBeforeTakenWarningForTheMac = CoordinatorCutOffText.notSent
+        + " Send it or remove it in the Mac's chat."
     /// On a row that the Mac could not remove.
     static let removeFailedNotice = "The Mac could not remove this message. It still waits."
 
@@ -805,9 +811,7 @@ enum ToasttySendPresentationAdapter {
                     canChange: coordinatorQueue.mayChange,
                     canEdit: false,
                     resume: entry.id == resumeRowID ? .titled(heldTitle) : .none,
-                    warning: entry.typingWasInterrupted
-                        ? (coordinatorQueue.mayChange ? typingInterruptedWarning : typingInterruptedWarningForTheMac)
-                        : nil,
+                    warning: warning(for: entry, mayChange: coordinatorQueue.mayChange),
                     actionFailure: coordinatorQueue.removeFailures.contains(entry.id) ? removeFailedNotice : nil
                 )),
                 quote: entry.quote.map { ToasttyMessageQuote(text: $0, timeText: entry.quoteTime) },
@@ -815,6 +819,18 @@ enum ToasttySendPresentationAdapter {
             )
         }
         return mapped + coordinatorItems
+    }
+
+    /// What the user should know before acting on a held message of the
+    /// coordinator's queue. The Mac sets one mark at most.
+    static func warning(for entry: RemoteCoordinatorQueueEntry, mayChange: Bool) -> String? {
+        if entry.quitBeforeTaken {
+            return mayChange ? quitBeforeTakenWarning : quitBeforeTakenWarningForTheMac
+        }
+        if entry.typingWasInterrupted {
+            return mayChange ? typingInterruptedWarning : typingInterruptedWarningForTheMac
+        }
+        return nil
     }
 
     /// A digest or a message from `coordinator send` that waits in the

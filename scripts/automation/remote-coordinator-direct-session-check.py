@@ -679,7 +679,123 @@ def run(check, only=()):
                    if isinstance(block, dict) and block.get('type') == 'tool_use'
                    and 'sleep 4' in json.dumps(block.get('input')))
 
-    # 14. The way back: with the setting off, the same conversation goes on in the terminal.
+    # 14. What a paired phone reads and does after a quit. A message that a phone queued waits through
+    #     a kill of the app as a held "not sent" entry, and the phone lets it go. The phone reads the
+    #     cut-off turn and dismisses its notice. After Claude Code ends by itself, the phone reads why,
+    #     resumes the agent, and the conversation keeps its ID; the phone then sends the cut-off
+    #     message again.
+    def phone_after_a_quit():
+        def queue():
+            code, body = gateway.call('GET', '/api/coordinator.queue')
+            require(code == 200 and body, f"The phone could not read the coordinator's queue: {code} {body}")
+            return body
+
+        def queue_action(action, conversation_id, **fields):
+            code, body = gateway.call('POST', '/api/conversation.queue.update', dict(
+                protocolVersion='1.0', conversationID=conversation_id, action=action, **fields))
+            require(code == 200, f'The phone\'s {action} was refused: {code} {body}')
+            return body.get('result')
+
+        def message(request_id, timeout=180):
+            return find(lambda e: e['kind'] == 'user_message' and e['payload'].get('clientRequestID') == request_id,
+                        f'the message {request_id}', timeout=timeout)
+
+        def copies(marker):
+            return len([t for t in user_texts() if marker in t])
+
+        settle()
+        conversation_id = conversation()['conversationID']
+        files = sorted(p.name for p in project.glob('*.jsonl'))
+        require('cutOffTurn' not in queue() and 'endedAgent' not in queue(),
+                f'The queue has a notice before any quit: {queue()}')
+
+        # a. A phone's queued message, and a kill of the app during the turn it waited for.
+        busy_id = phone_send(sleeps(10, 'SHOULD-NOT-FINISH-AFTER-KILL'), 'kill-busy')
+        busy_receipt = receipt(busy_id)
+        find(lambda e: e['kind'] == 'tool_started' and e['payload'].get('toolName') == 'Bash',
+             'the first sleep', after=busy_receipt)
+        turn_epoch = wait_for('the turn to run', working, timeout=60)['inputControl']['turnEpoch']
+        queued_id = phone_send(word('PHONE-KEPT-OK'), 'kept', mode='queue', epoch=turn_epoch)
+        death = kill_app(child_deadline=15)
+        mark_log()
+        launch(direct)
+        started_direct(resumes=True)
+        require(conversation()['conversationID'] == conversation_id, 'The relaunch gave the conversation a new ID')
+        after_kill = wait_for('the phone\'s message as a held entry',
+                              lambda: (q := queue()).get('entries') and q.get('cutOffTurn') and q, timeout=60)
+        held = [e for e in after_kill['entries'] if e.get('isHeld')]
+        require([e['id'] for e in held] == [queued_id] and held[0].get('quitBeforeTaken') is True
+                and 'PHONE-KEPT-OK' in held[0]['text'] and after_kill.get('heldSetToken'),
+                f'The phone\'s queued message did not come back as a held "not sent" entry: {after_kill}')
+        cut_off = after_kill['cutOffTurn']
+        require(cut_off.get('id') and 'sleep 4' in cut_off.get('message', ''),
+                f'The queue does not name the cut-off turn: {after_kill}')
+        time.sleep(15)
+        require(copies('PHONE-KEPT-OK') == 0 and copies('SHOULD-NOT-FINISH-AFTER-KILL') == 1,
+                'Toastty sent a message again without the user')
+        # Dismiss from the phone. A tap that names another notice changes nothing.
+        require(queue_action('coordinator_dismiss_cut_off', conversation_id, clientRequestID='another-notice') == 'stale',
+                'A Dismiss that names another notice was taken')
+        require(queue().get('cutOffTurn') == cut_off, 'A stale Dismiss changed the notice')
+        dismissed = queue_action('coordinator_dismiss_cut_off', conversation_id, clientRequestID=cut_off['id'])
+        require(dismissed == 'updated', f'The phone\'s Dismiss gave {dismissed}')
+        wait_for('the queue without the notice', lambda: 'cutOffTurn' not in queue(), timeout=30)
+        # Resume from the phone: the held message goes, under the ID that the phone gave it.
+        let_go = queue_action('coordinator_resume', conversation_id, heldSetToken=after_kill['heldSetToken'])
+        require(let_go == 'updated', f'The phone\'s Resume of the held message gave {let_go}')
+        kept = message(queued_id)
+        reply('PHONE-KEPT-OK', after=kept)
+        require(copies('PHONE-KEPT-OK') == 1, f"The phone's message is in the transcript {copies('PHONE-KEPT-OK')} times")
+        settle()
+
+        # b. Claude Code ends by itself during a turn. The app keeps running.
+        end_id = phone_send(sleeps(2, 'RAN-AFTER-SEND-AGAIN'), 'end')
+        end_receipt = receipt(end_id)
+        find(lambda e: e['kind'] == 'tool_started' and e['payload'].get('toolName') == 'Bash',
+             'the first sleep', after=end_receipt)
+        child = stream_processes(app_pid())[0]['pid']
+        os.kill(child, 9)
+        ended = wait_for('the phone to read that the agent ended', lambda: (q := queue()).get('endedAgent') and q,
+                         timeout=60)
+        agent = ended['endedAgent']
+        require('Claude Code ended' in agent.get('reason', '') and agent.get('resumableConversationID') == conversation_id
+                and not ended.get('conversationID'),
+                f'The queue does not say that the agent ended, with its conversation to resume: {ended}')
+        listed_while_ended = conversation() is not None
+        require(queue_action('coordinator_resume_agent', str(uuid.uuid4()).upper()) == 'stale',
+                'A Resume that names another conversation was taken')
+        require(status().get('agentState') == 'notRunning', f'A stale Resume started the agent: {status()}')
+        mark_log()
+        resumed_by_phone = queue_action('coordinator_resume_agent', conversation_id)
+        require(resumed_by_phone == 'updated', f'The phone\'s Resume of the agent gave {resumed_by_phone}')
+        resumed = started_direct(resumes=True)
+        require('--resume' in resumed['process']['command'], f"Not resumed: {resumed['process']}")
+        after_resume = conversation()['conversationID']
+        require(after_resume == conversation_id,
+                f'The conversation has a new ID after Resume: {conversation_id} became {after_resume}')
+        require(sorted(p.name for p in project.glob('*.jsonl')) == files,
+                f'Resume started another Claude conversation: {sorted(p.name for p in project.glob("*.jsonl"))}')
+        again = wait_for('the cut-off turn after Resume', lambda: (q := queue()).get('cutOffTurn') and q, timeout=60)
+        require('endedAgent' not in again and again.get('conversationID') == conversation_id,
+                f'The queue still says that the agent ended: {again}')
+        require(copies('RAN-AFTER-SEND-AGAIN') == 1, 'The cut-off message was sent again without the user')
+        # Send Again from the phone: the same text runs as a new message, and the notice goes.
+        last = events()[-1]
+        sent_again = queue_action('coordinator_send_cut_off_again', conversation_id,
+                                  clientRequestID=again['cutOffTurn']['id'])
+        require(sent_again == 'updated', f'The phone\'s Send Again gave {sent_again}')
+        reply('RAN-AFTER-SEND-AGAIN', after=last, timeout=300)
+        require(copies('RAN-AFTER-SEND-AGAIN') == 2,
+                f"The cut-off message is in the transcript {copies('RAN-AFTER-SEND-AGAIN')} times after Send Again")
+        wait_for('the queue without the notice', lambda: 'cutOffTurn' not in queue(), timeout=30)
+        settle()
+        state['files'] = sorted(p.name for p in project.glob('*.jsonl'))
+        step('a phone read the states after a quit, and its actions reached the Mac', childEnded=death,
+             heldAfterKill=held, cutOffAfterKill=cut_off, endedAgent=agent, listedWhileEnded=listed_while_ended,
+             conversationBeforeResume=conversation_id, conversationAfterResume=after_resume,
+             cutOffAfterResume=again['cutOffTurn'], resumed=resumed['process']['command'][-200:])
+
+    # 15. The way back: with the setting off, the same conversation goes on in the terminal.
     def terminal_again():
         kill_app(child_deadline=30)
         mark_log()
@@ -702,7 +818,7 @@ def run(check, only=()):
                 f'The terminal started another conversation: {sorted(p.name for p in project.glob("*.jsonl"))}')
         step('with the setting off the same conversation went on in the terminal', sent=sent, screen=screen()[-600:])
 
-    # 15. Streamed text. The app runs once more, in automation mode, which can draw its window into a
+    # 16. Streamed text. The app runs once more, in automation mode, which can draw its window into a
     #     file, with a new coordinator whose chat is on screen. The chat shows Claude's answer while
     #     Claude writes it, in several draws, and the answer's row takes its place. A sentence before
     #     a tool call becomes a note. A stop keeps the text so far as a note of the stopped turn. The
@@ -898,8 +1014,8 @@ def run(check, only=()):
         # Without a start there is nothing to check.
         start()
         parts = (phone_message, mac_message, idle_wake, busy_turn, steered_turn, stopped_turn, permission_request,
-                 question, text_command, compaction, closed_workspace, crash_at_the_prompt, crash_during_a_turn, terminal_again,
-                 streamed_text)
+                 question, text_command, compaction, closed_workspace, crash_at_the_prompt, crash_during_a_turn,
+                 phone_after_a_quit, terminal_again, streamed_text)
         unknown = set(only) - {body.__name__ for body in parts}
         require(not unknown, f'No such part: {sorted(unknown)}')
         for body in parts:

@@ -909,6 +909,11 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
     /// itself. Starting any other managed command in a reused terminal must
     /// discard both pieces of persisted continuation state before the new
     /// runtime becomes visible to observers.
+    ///
+    /// The resume is proven by the panel's saved resume record, or by the
+    /// caller (`ManagedAgentLaunchRequest.continuesPanelConversation`) for a
+    /// launch whose last session ended in this app run: that end cleared
+    /// the record, and the conversation's identity must outlive it.
     private func prepareRemoteConversationForLaunch(
         _ request: ManagedAgentLaunchRequest,
         panelID: UUID,
@@ -930,6 +935,9 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
             && terminalState.resumeRecord?.agent == request.agent
             && terminalState.resumeRecord?.nativeSessionID == expectedNativeSessionID
         guard continuesCurrentConversation == false else { return }
+        // A record of another conversation, if the panel has one, is still
+        // an older claim and goes below; the identity stays.
+        let callerContinuesConversation = request.continuesPanelConversation && expectedNativeSessionID != nil
 
         // Native-session discovery may publish the new launch's claim before
         // startSession registers it. Keep that current claim while discarding
@@ -937,6 +945,7 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
         if (terminalState.resumeRecord?.capturedAt ?? .distantPast) < launchStart {
             _ = store.send(.updateTerminalPanelResumeRecord(panelID: panelID, resumeRecord: nil))
         }
+        guard callerContinuesConversation == false else { return }
         _ = store.send(.updateTerminalPanelRemoteConversationID(panelID: panelID, remoteConversationID: nil))
     }
 

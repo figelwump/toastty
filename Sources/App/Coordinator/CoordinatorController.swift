@@ -288,6 +288,10 @@ final class CoordinatorController: ObservableObject {
     /// until the user dismisses it, sends it again or sends another
     /// message. Saved, so a relaunch keeps it.
     @Published private(set) var cutOffMessage: CoordinatorWorkspaceRecord.UnfinishedMessage?
+    /// The messages that paired devices queued for the direct session and
+    /// that wait in its conversation's send queue, as that queue last
+    /// reported them (`noteDeviceQueuedMessages`). Saved with the queue.
+    private var deviceQueuedMessages: [DeviceQueuedMessage] = []
 
     /// Takes the direct session's observations and gives it its input. Set
     /// once the app has it. A coordinator whose direct session Toastty
@@ -304,6 +308,8 @@ final class CoordinatorController: ObservableObject {
         /// Open can go on with that direct session's conversation: Toastty
         /// has its transcript.
         var canResumeDirectSession = false
+        /// The start that failed was of a direct session.
+        var directSessionStartFailed = false
     }
 
     /// A terminal chosen for a start. `replacedPanelID` is the coordinator's
@@ -871,6 +877,47 @@ final class CoordinatorController: ObservableObject {
     /// with its conversation (`UserCommand.resume`).
     var canResumeEndedDirectSession: Bool {
         directSessionEndedByItself && failedStart?.canResumeDirectSession == true
+    }
+
+    // MARK: - What a paired device's chat says
+
+    /// Why no direct session runs, while none starts: its process ended by
+    /// itself, or its last start failed. It is what the chat's notice says,
+    /// also on a paired device. `nil` for a coordinator in a terminal.
+    var endedDirectSessionReason: String? {
+        guard session == nil, isStarting == false, let failedStart, failedStart.workspaceID == location?.workspaceID,
+              failedStart.directSessionEnded || failedStart.directSessionStartFailed else { return nil }
+        return failedStart.reason
+    }
+
+    /// Sends when what a paired device's chat says beyond the queue may
+    /// have changed: the cut-off turn, or the end and the start of the
+    /// direct session.
+    var deviceNoticeChanges: AnyPublisher<Void, Never> {
+        Publishers.Merge3(
+            $cutOffMessage.dropFirst().map { _ in () },
+            $failedStart.dropFirst().map { _ in () },
+            $startingWorkspaceID.dropFirst().map { _ in () }
+        ).eraseToAnyPublisher()
+    }
+
+    /// Resume from a paired device's chat: as `UserCommand.resume`. A
+    /// failure shows no alert on the Mac and offers no other agent there:
+    /// nobody may sit at the Mac, and the chat's notice says why the start
+    /// failed. Returns false when there is nothing to resume.
+    @discardableResult
+    func resumeEndedDirectSessionFromDevice() -> Bool {
+        guard canResumeEndedDirectSession else { return false }
+        perform(
+            .resume,
+            presentFailure: { title, message in
+                ToasttyLog.warning("A paired device's Resume of the coordinator failed", category: .tasks, metadata: [
+                    "title": title, "reason": message,
+                ])
+            },
+            offerAgent: { _, _, _, _ in false }
+        )
+        return true
     }
 
     /// The agent session in the coordinator's terminal, while one runs.
@@ -1479,7 +1526,7 @@ final class CoordinatorController: ObservableObject {
         } catch {
             let reason = Self.startFailureReason(for: error)
             if self.location?.workspaceID == workspaceID {
-                failedStart = FailedStart(workspaceID: workspaceID, reason: reason)
+                failedStart = FailedStart(workspaceID: workspaceID, reason: reason, directSessionStartFailed: startsDirectSession)
             }
             ToasttyLog.warning("The coordinator's agent did not start", category: .tasks, metadata: [
                 "reason": reason,
@@ -1961,8 +2008,10 @@ final class CoordinatorController: ObservableObject {
         var paused = pausedEntries
         // A taken message is in the conversation: it does not wait as an
         // interrupted one.
+        // Nor as the saved copy of a paired device's message, which the
+        // conversation's queue had not yet reported as given to the process.
         let takenIDs = Set(outcome.taken.map(\.id))
-        paused.removeAll { takenIDs.contains($0.id) && $0.typingWasInterrupted }
+        paused.removeAll { takenIDs.contains($0.id) && ($0.typingWasInterrupted || $0.quitBeforeTaken) }
         // In the order they were sent, before the entries that waited. Each
         // gets a new ID: the conversation refuses an ID that it took in this
         // run as a duplicate, and the process can end without a quit. The ID
@@ -2879,6 +2928,7 @@ final class CoordinatorController: ObservableObject {
         }
         queuedEntries.removeAll()
         pausedEntries.removeAll()
+        deviceQueuedMessages.removeAll()
         typingEntryID = nil
         lastDelivery = nil
         queueWorkspaceID = workspaceID
@@ -2928,6 +2978,16 @@ final class CoordinatorController: ObservableObject {
                 paused[index].typingWasInterrupted = true
             }
         }
+        // A paired device's messages that waited in the conversation's
+        // queue, which a quit emptied. They keep their IDs, so that the
+        // device that sent one shows it as this entry. They come after the
+        // paused entries: they were queued behind what waited.
+        var fromDevices = 0
+        for message in snapshot.deviceQueued ?? []
+        where (queued + paused).contains(where: { $0.id == message.id }) == false {
+            paused.append(QueuedEntry(id: message.id, text: message.text, byUser: true, quitBeforeTaken: true))
+            fromDevices += 1
+        }
         queueWorkspaceID = workspaceID
         queuedEntries = queued
         pausedEntries = paused
@@ -2938,6 +2998,7 @@ final class CoordinatorController: ObservableObject {
         ToasttyLog.info("Restored the messages that waited for the coordinator", category: .tasks, metadata: [
             "queued": String(queued.count),
             "paused": String(paused.count),
+            "from_devices": String(fromDevices),
         ])
     }
 
@@ -2984,7 +3045,7 @@ final class CoordinatorController: ObservableObject {
         guard let workspaceID = queueWorkspaceID else { return nil }
         let queued = (queued ?? queuedEntries).filter(\.byUser)
         let paused = (paused ?? pausedEntries).filter(\.byUser)
-        guard queued.isEmpty == false || paused.isEmpty == false else { return nil }
+        guard queued.isEmpty == false || paused.isEmpty == false || deviceQueuedMessages.isEmpty == false else { return nil }
         return CoordinatorQueueSnapshot(
             workspaceID: workspaceID,
             queued: queued.map { .init(id: $0.id, text: $0.text, attachmentFolders: $0.attachmentFolders) },
@@ -2997,8 +3058,33 @@ final class CoordinatorController: ObservableObject {
                     attachmentFolders: $0.attachmentFolders
                 )
             },
-            typingEntryID: typingEntryID
+            typingEntryID: typingEntryID,
+            deviceQueued: deviceQueuedMessages.isEmpty
+                ? nil
+                : deviceQueuedMessages.map { .init(id: $0.id, text: $0.text) }
         )
+    }
+
+    /// A message that a paired device queued for the coordinator's
+    /// conversation, with the text as Toastty would type it.
+    struct DeviceQueuedMessage: Equatable {
+        var id: String
+        var text: String
+    }
+
+    /// The messages of paired devices that wait in the send queue of the
+    /// coordinator's conversation now. That queue is in memory, so a quit
+    /// of Toastty would lose them: for a direct session they are saved with
+    /// the coordinator's queue, and the next launch puts them back as paused
+    /// entries that say they were not sent (`restoreQueue`). A coordinator
+    /// in a terminal keeps none.
+    func noteDeviceQueuedMessages(_ messages: [DeviceQueuedMessage]) {
+        dropQueueOfAClosedCoordinator()
+        let isDirect = session.map { sessionRuntimeStore.isDirectSession(sessionID: $0.sessionID) } ?? false
+        let messages = isDirect ? messages : []
+        guard messages != deviceQueuedMessages else { return }
+        deviceQueuedMessages = messages
+        saveQueue()
     }
 
     /// Whether the saved file lists the entry `id`, so a relaunch would

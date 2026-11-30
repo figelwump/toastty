@@ -62,9 +62,29 @@ struct ToasttyCoordinatorTitle: View {
 
 /// The Coordinator tab while its workspace lists no session: the
 /// coordinator does not run, or it is starting. The Mac starts it; the
-/// phone cannot.
+/// phone cannot. When the coordinator's agent ended by itself, the tab
+/// says why, and Resume asks the Mac to go on with its conversation, as
+/// Resume in the Mac's chat does.
 struct ToasttyCoordinatorUnavailableView: View {
     let isLive: Bool
+    var endedAgent: ToasttyCoordinatorEndedAgent?
+    var resume: () async -> ToasttyCoordinatorResumeOutcome = { .unreachable }
+
+    /// The Mac took this phone's Resume and starts the agent.
+    @State private var isResuming = false
+    @State private var isSendingResume = false
+    @State private var resumeFailure: String?
+
+    /// The Mac's last word on the agent, while it is the Mac's current one.
+    private var ended: ToasttyCoordinatorEndedAgent? { isLive ? endedAgent : nil }
+
+    private var message: String {
+        if let ended, isResuming == false { return ended.message }
+        if isResuming { return "The Mac is starting the coordinator's agent." }
+        return isLive
+            ? "It may be starting. The coordinator starts on your Mac: choose Open Coordinator in the Agent menu."
+            : "Your Mac is not connected. The coordinator starts on your Mac: choose Open Coordinator in the Agent menu."
+    }
 
     var body: some View {
         VStack(spacing: 18) {
@@ -81,11 +101,24 @@ struct ToasttyCoordinatorUnavailableView: View {
                     .foregroundStyle(ToasttyDesignTokens.primaryText)
                     .multilineTextAlignment(.center)
                     .accessibilityIdentifier("toastty-mobile-coordinator-not-running")
-                Text(isLive
-                     ? "It may be starting. The coordinator starts on your Mac: choose Open Coordinator in the Agent menu."
-                     : "Your Mac is not connected. The coordinator starts on your Mac: choose Open Coordinator in the Agent menu.")
+                Text(message)
                     .font(.subheadline)
                     .foregroundStyle(ToasttyDesignTokens.secondaryText)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("toastty-mobile-coordinator-not-running-detail")
+            }
+            if let ended, ended.offersResume, isResuming == false {
+                resumeButton
+                if let resumeFailure {
+                    Label(resumeFailure, systemImage: "exclamationmark.circle")
+                        .font(.footnote)
+                        .foregroundStyle(ToasttyDesignTokens.red)
+                        .multilineTextAlignment(.center)
+                        .accessibilityIdentifier("toastty-mobile-coordinator-resume-failure")
+                }
+                Text(ToasttyCoordinatorEndedAgent.restartHint)
+                    .font(.footnote)
+                    .foregroundStyle(ToasttyDesignTokens.mutedText)
                     .multilineTextAlignment(.center)
             }
         }
@@ -99,5 +132,41 @@ struct ToasttyCoordinatorUnavailableView: View {
             }
         }
         .toolbarBackground(ToasttyDesignTokens.elevatedSurface, for: .navigationBar)
+        // The Mac's next word replaces what this phone assumed: an agent
+        // that ended again offers Resume again.
+        .onChange(of: endedAgent) { _, _ in
+            isResuming = false
+            resumeFailure = nil
+        }
+    }
+
+    private var resumeButton: some View {
+        Button {
+            guard isSendingResume == false else { return }
+            isSendingResume = true
+            resumeFailure = nil
+            Task { @MainActor in
+                let outcome = await resume()
+                isSendingResume = false
+                switch outcome {
+                case .requested: isResuming = true
+                case .failed(let message): resumeFailure = message
+                }
+            }
+        } label: {
+            Text("Resume")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(ToasttyDesignTokens.amber)
+                .padding(.horizontal, 28)
+                .frame(minHeight: 44)
+                .background(ToasttyDesignTokens.amber.opacity(0.12), in: Capsule())
+                .overlay { Capsule().strokeBorder(ToasttyDesignTokens.amber.opacity(0.35), lineWidth: 1) }
+        }
+        .buttonStyle(.plain)
+        .disabled(isSendingResume)
+        .opacity(isSendingResume ? 0.5 : 1)
+        .accessibilityLabel("Resume the coordinator")
+        .accessibilityHint("Goes on with the coordinator's conversation on your Mac")
+        .accessibilityIdentifier("toastty-mobile-coordinator-resume")
     }
 }

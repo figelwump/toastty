@@ -148,6 +148,100 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         attachScreenshot(named: "coordinator-not-running", of: app)
     }
 
+    /// When Claude Code ended by itself on the Mac, the tab says why, and
+    /// Resume asks the Mac to go on with the conversation. When the Mac
+    /// could not, the tab says so and keeps Resume. Without a transcript to
+    /// go on with, or without send access, the tab has no Resume and names
+    /// the Mac's chat.
+    func testTheTabSaysWhenClaudeCodeEndedAndOffersResume() {
+        let ended = "TOASTTY_MOBILE_FIXTURE_COORDINATOR_ENDED"
+        func open(_ environment: [String: String]) -> (XCUIApplication, XCUIElement, XCUIElement) {
+            let app = launch(coordinator: "not-running", environment: environment)
+            app.tabBars.buttons["Coordinator"].tap()
+            XCTAssertTrue(app.staticTexts["toastty-mobile-coordinator-not-running"].waitForExistence(timeout: 5))
+            let detail = app.staticTexts["toastty-mobile-coordinator-not-running-detail"]
+            XCTAssertTrue(detail.waitForExistence(timeout: 5))
+            return (app, detail, app.buttons["toastty-mobile-coordinator-resume"])
+        }
+
+        var (app, detail, resume) = open([ended: "resumable"])
+        XCTAssertEqual(detail.label, "Claude Code ended (status 9). Resume goes on with its conversation.")
+        XCTAssertTrue(waitUntilHittable(resume))
+        XCTAssertGreaterThanOrEqual(resume.frame.minY, detail.frame.maxY - 1)
+        XCTAssertTrue(app.staticTexts["To start a new conversation, choose Restart Coordinator on your Mac."].exists)
+        attachScreenshot(named: "coordinator-ended-resume", of: app)
+        resume.tap()
+        XCTAssertTrue(resume.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(detail.label, "The Mac is starting the coordinator's agent.")
+        attachScreenshot(named: "coordinator-ended-resuming", of: app)
+
+        (app, detail, resume) = open([ended: "resumable", "TOASTTY_MOBILE_FIXTURE_COORDINATOR_ENDED_RESUME": "fails"])
+        XCTAssertTrue(waitUntilHittable(resume))
+        resume.tap()
+        let failure = app.staticTexts["toastty-mobile-coordinator-resume-failure"]
+        XCTAssertTrue(failure.waitForExistence(timeout: 5))
+        XCTAssertEqual(failure.label, "The Mac could not resume the coordinator.")
+        XCTAssertTrue(waitUntilHittable(resume))
+        attachScreenshot(named: "coordinator-ended-resume-failed", of: app)
+
+        (app, detail, resume) = open([ended: "restart-only"])
+        XCTAssertEqual(
+            detail.label,
+            "Claude Code ended (status 9). The coordinator starts on your Mac: choose Restart Coordinator in its chat."
+        )
+        XCTAssertFalse(resume.exists)
+        attachScreenshot(named: "coordinator-ended-restart-only", of: app)
+
+        (app, detail, resume) = open([ended: "read-only"])
+        XCTAssertEqual(detail.label, "Claude Code ended (status 9). Choose Resume or Restart Coordinator in the Mac's chat.")
+        XCTAssertFalse(resume.exists)
+    }
+
+    /// After a quit cut a turn of the coordinator's direct session, the
+    /// chat says so over its rows, in the Mac's words, with Send Again and
+    /// Dismiss. Each ends the notice; the Mac does the sending. The notice
+    /// floats over the chat, so the field keeps its place. A phone without
+    /// send access gets the text alone.
+    func testTheChatSaysACutOffTurnWithSendAgainAndDismiss() {
+        let cutOff = "TOASTTY_MOBILE_FIXTURE_COORDINATOR_CUT_OFF"
+        var app = openCoordinatorChat(environment: [cutOff: "1"])
+        var text = app.staticTexts["toastty-mobile-coordinator-cut-off-text"]
+        XCTAssertTrue(text.waitForExistence(timeout: 5))
+        XCTAssertEqual(
+            text.label,
+            "The turn for “Summarize the open pull requests” was cut off: Toastty or Claude Code quit during it. "
+                + "Its reply may be missing or incomplete. Nothing was sent again."
+        )
+        var sendAgain = app.buttons["toastty-mobile-coordinator-cut-off-send-again"]
+        var dismiss = app.buttons["toastty-mobile-coordinator-cut-off-dismiss"]
+        XCTAssertTrue(waitUntilHittable(sendAgain))
+        XCTAssertTrue(dismiss.isHittable)
+        XCTAssertGreaterThanOrEqual(sendAgain.frame.minY, text.frame.maxY - 1)
+        // The notice floats over the chat: the field keeps its place.
+        XCTAssertLessThan(dismiss.frame.maxY, composerTop(in: app))
+        attachScreenshot(named: "coordinator-cut-off-notice", of: app)
+
+        let fieldTop = composerTop(in: app)
+        sendAgain.tap()
+        XCTAssertTrue(text.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(composerTop(in: app), fieldTop, accuracy: 1)
+        attachScreenshot(named: "coordinator-cut-off-ended", of: app)
+
+        app = openCoordinatorChat(environment: [cutOff: "1"])
+        text = app.staticTexts["toastty-mobile-coordinator-cut-off-text"]
+        dismiss = app.buttons["toastty-mobile-coordinator-cut-off-dismiss"]
+        XCTAssertTrue(waitUntilHittable(dismiss))
+        dismiss.tap()
+        XCTAssertTrue(text.waitForNonExistence(timeout: 5))
+
+        app = openCoordinatorChat(environment: [cutOff: "read-only"])
+        text = app.staticTexts["toastty-mobile-coordinator-cut-off-text"]
+        sendAgain = app.buttons["toastty-mobile-coordinator-cut-off-send-again"]
+        XCTAssertTrue(text.waitForExistence(timeout: 5))
+        XCTAssertFalse(sendAgain.exists)
+        XCTAssertFalse(app.buttons["toastty-mobile-coordinator-cut-off-dismiss"].exists)
+    }
+
     /// The tab's … menu, in Panels' place left of Next, opens the
     /// coordinator's policy, ledger and friction notes read-only. It lists
     /// the workspace's panels after them, without the panel that already
@@ -830,6 +924,36 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertTrue(waitUntil(timeout: 5) { warning.exists == false })
         XCTAssertTrue(row.label.hasSuffix("Queued, sends after this turn"))
         attachScreenshot(named: "coordinator-queue-interrupted-resumed", of: app)
+    }
+
+    /// A held message that the coordinator never took, because Toastty or
+    /// Claude Code quit first, says on its row alone that it was not sent,
+    /// above its Resume and Remove. Resume sends it, and the warning goes.
+    func testAMessageThatWasNotSentWarnsOnItsRowUntilResume() {
+        let app = openWaitingMessages(environment: ["TOASTTY_MOBILE_FIXTURE_COORDINATOR_QUEUE_NOT_TAKEN": "1"])
+        let row = queuedRow("fixture-own-1", in: app)
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.label.hasSuffix("Paused in queue"))
+        let warning = queuedNote("warning", "fixture-own-1", in: app)
+        XCTAssertTrue(warning.exists)
+        XCTAssertEqual(
+            warning.label,
+            "Not sent: Toastty or Claude Code quit before the coordinator took this message, "
+                + "so the conversation does not have it. Choose Resume to send it, or Remove."
+        )
+        for id in ["fixture-chat-1", "fixture-chat-2", "fixture-own-2", "fixture-own-3"] {
+            XCTAssertFalse(queuedNote("warning", id, in: app).exists, id)
+        }
+        let resume = queuedAction("resume", "fixture-own-1", in: app)
+        XCTAssertEqual(resume.label, "Resume")
+        XCTAssertTrue(queuedAction("remove", "fixture-own-1", in: app).exists)
+        XCTAssertTrue(scrollIntoUncoveredTranscript(resume, in: app))
+        XCTAssertGreaterThanOrEqual(resume.frame.minY, warning.frame.maxY - 1)
+        attachScreenshot(named: "coordinator-queue-not-sent-warning", of: app)
+
+        resume.tap()
+        XCTAssertTrue(waitUntil(timeout: 5) { warning.exists == false })
+        XCTAssertTrue(row.label.hasSuffix("Queued, sends after this turn"))
     }
 
     /// When the Mac cannot remove a message, its row stays and says so.

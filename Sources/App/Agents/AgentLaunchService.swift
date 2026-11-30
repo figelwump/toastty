@@ -415,14 +415,19 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
             contentsOf: ["--resume", resumeNativeSessionID],
             at: min(argv.count, ManagedAgentCommandResolver.launchInsertionIndex(for: preparation.agent, argv: argv) + 1)
         )
+        var request = ManagedAgentLaunchRequest(
+            agent: preparation.request.agent,
+            panelID: preparation.request.panelID,
+            argv: argv,
+            cwd: preparation.request.cwd,
+            environment: preparation.request.environment
+        )
+        // The caller resumes the conversation that it saved for this panel.
+        // The panel's own resume record can be gone by now: the end of the
+        // last agent's session clears it.
+        request.continuesPanelConversation = true
         return try managedLaunchPlanner.prepareRestoredManagedLaunch(
-            ManagedAgentLaunchRequest(
-                agent: preparation.request.agent,
-                panelID: preparation.request.panelID,
-                argv: argv,
-                cwd: preparation.request.cwd,
-                environment: preparation.request.environment
-            ),
+            request,
             inheritedScopedWorkspaceIDs: scopedWorkspaceIDs
         )
     }

@@ -13,6 +13,12 @@ public struct ManagedAgentLaunchRequest: Codable, Equatable, Sendable {
     /// Whether `argv` carries the agent's first prompt, so the agent starts
     /// a turn as soon as it boots. Older clients omit this field.
     public let startsWithPrompt: Bool
+    /// The launch goes on with the conversation that the panel's last agent
+    /// had, by the caller's own record of it, so the panel keeps the
+    /// identity that paired devices know the conversation by. Set only in
+    /// this process, and not part of the request on the wire: a launch from
+    /// the CLI proves the same with the panel's saved resume record.
+    public var continuesPanelConversation = false
 
     private enum CodingKeys: String, CodingKey {
         case agent
