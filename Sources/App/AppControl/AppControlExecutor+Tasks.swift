@@ -45,6 +45,7 @@ extension AppControlExecutor {
             return .init(didMutateState: true, result: [
                 "taskID": .string(record.id.uuidString),
                 "recovering": .bool(true),
+                "status": .string("accepted"),
             ])
         case .taskStartWork:
             let request = TaskStartWorkRequest(
@@ -608,13 +609,25 @@ extension AppControlExecutor {
         }
         let status = coordinator.agentStatus(of: record)
         func optional(_ value: String?) -> AutomationJSONValue { value.map(AutomationJSONValue.string) ?? .null }
+        let modelRecovery: AutomationJSONValue
+        switch coordinator.fableRecoveryResults[record.id] {
+        case .starting:
+            modelRecovery = .object(["status": .string("starting")])
+        case .confirmed(let sessionID):
+            modelRecovery = .object(["status": .string("confirmed"), "sessionID": .string(sessionID)])
+        case .failed(let reason):
+            modelRecovery = .object(["status": .string("failed"), "reason": .string(reason)])
+        case nil:
+            modelRecovery = .null
+        }
         snapshot["agentState"] = .object([
             "state": .string(status.activity.rawValue),
             "sessionID": optional(status.session?.sessionID),
             "panelID": optional(status.session?.panelID.uuidString),
             "summary": optional(status.session?.status?.summary),
             "failure": optional(status.session?.status?.claudeFableQuota == nil ? nil : "claudeFableQuota"),
-            "recoveringModel": .bool(coordinator.recoveringFableTasks.contains(record.id)),
+            "recoveringModel": .bool(coordinator.recoveringFableTaskPanels[record.id] != nil),
+            "modelRecovery": modelRecovery,
             "changedAt": optional(status.changedAt.map { ISO8601DateFormatter().string(from: $0) }),
             "lastTurnEndedAt": optional(status.session?.lastTurnEndedAt.map { ISO8601DateFormatter().string(from: $0) }),
             "interruptedAtQuit": .bool(coordinator.wasInterruptedAtQuit(record)),

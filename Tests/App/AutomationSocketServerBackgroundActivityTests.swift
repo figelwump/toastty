@@ -6,6 +6,71 @@ import Testing
 @testable import ToasttyApp
 
 struct AutomationSocketServerBackgroundActivityTests: AutomationSocketServerTestSupport {
+    @Test(arguments: [false, true])
+    func claudeFailedTurnsClearOnlyFinishedShellTasks(secondJobStillRuns: Bool) async throws {
+        let socketPath = temporarySocketPath()
+        let server = try await MainActor.run { try makeServer(socketPath: socketPath) }
+        defer { withExtendedLifetime(server.server) {} }
+        try waitForSocket(at: socketPath)
+
+        let sessionID = "claude-background-failure"
+        let nativeID = UUID()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transcript = directory.appendingPathComponent("\(nativeID.uuidString).jsonl")
+        try Data().write(to: transcript)
+
+        func send(_ event: String, _ payload: [String: AutomationJSONValue]) throws {
+            let response = try sendEvent(AutomationEventEnvelope(
+                eventType: event, sessionID: sessionID, panelID: server.panelID.uuidString,
+                requestID: UUID().uuidString, payload: payload
+            ), socketPath: socketPath)
+            try #require(response.ok)
+        }
+
+        try send("session.start", ["agent": .string("claude"), "cwd": .string(directory.path)])
+        try send("session.update_resume_record", [
+            "agent": .string("claude"), "nativeSessionID": .string(nativeID.uuidString),
+            "sessionFilePath": .string(transcript.path), "cwd": .string(directory.path),
+        ])
+        let jobIDs = secondJobStillRuns ? ["shell-done", "shell-live"] : ["shell-done"]
+        try send("session.background_activity", [
+            "phase": .string("sync"), "kind": .string("subagent"), "entries": .array([]),
+            "pendingCount": .int(jobIDs.count),
+            "pendingTasks": .array(jobIDs.map { .object(["id": .string($0), "kind": .string("process")]) }),
+        ])
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let timestamp = formatter.string(from: Date())
+        func notice(id: String, origin: String, nativeID: UUID) throws -> Data {
+            try JSONSerialization.data(withJSONObject: [
+                "type": "user", "sessionId": nativeID.uuidString, "timestamp": timestamp,
+                "promptSource": "system", "origin": ["kind": origin],
+                "message": ["content": "<task-notification>\n<task-id>\(id)</task-id>\n<status>completed</status>\n</task-notification>"],
+            ])
+        }
+        var lines = try notice(id: "shell-done", origin: "task-notification", nativeID: nativeID)
+        lines.append(0x0A)
+        lines.append(try notice(id: "shell-live", origin: "human", nativeID: nativeID))
+        lines.append(0x0A)
+        lines.append(try notice(id: "shell-live", origin: "task-notification", nativeID: UUID()))
+        lines.append(0x0A)
+        try lines.write(to: transcript)
+
+        for _ in 0..<2 {
+            try send("session.status", ["kind": .string("working"), "summary": .string("Working")])
+            try send("session.status", [
+                "kind": .string("error"), "summary": .string("Error"),
+                "detail": .string("You've hit your Fable limit"),
+                "claudeFableQuotaSessionID": .string(nativeID.uuidString),
+            ])
+            let record = await MainActor.run { server.sessionRuntimeStore.sessionRegistry.activeSession(sessionID: sessionID) }
+            #expect(record?.status?.claudeFableQuota?.nativeSessionID == nativeID)
+            #expect(record?.pendingBackgroundTasks.map(\.id) == (secondJobStillRuns ? ["shell-live"] : []))
+        }
+    }
+
     @Test
     func sessionBackgroundActivityProjectsWorkingAndFinishesIdempotently() async throws {
         let socketPath = temporarySocketPath()
