@@ -23,12 +23,17 @@ function checksFor(path) {
   if (inAny('Tests/CI', 'scripts/ci/pr-plan.mjs')) return [];
   if (inAny('.github/workflows/mobile-ios.yml', '.node-version')) return checks;
   if (inAny('.tool-versions', '.github/ios-xcode-version')) return ['macos', 'ios', 'scripts'];
-  if (inAny('.github/workflows/ios-testflight.yml', '.github/ios-release-ci-jobs.json', 'ios')) return ['ios', 'scripts'];
+  if (inAny('.github/workflows/ios-testflight.yml', '.github/ios-release-ci-jobs.json', 'ios/scripts',
+    'ios/Tests/ScriptTests', 'ios/Tests/ReleaseScriptTests')) return ['ios', 'scripts'];
+  if (inAny('ios')) return ['ios'];
   if (inAny('workers/push', 'workers/diagnostics', '.github/workflows/push-worker.yml')) return ['worker'];
   if (inAny('linux', 'scripts/linux', 'scripts/ci/setup-linux.sh')) return ['linux'];
   if (inAny('Project.swift', 'Workspace.swift', 'Tuist', 'scripts/dev', 'scripts/ghostty',
     'scripts/ci/build-macos-ghostty.sh', 'docs/ghostty-integration.md', 'Tests/BuildConfig')) return ['macos'];
-  if (inAny('WebPanels', 'Sources/App/Resources/WebPanels')) return [...platforms, 'web'];
+  // Source-only changes run the web tests, which enforce bundle sync. The
+  // checked-in bundle, not the sources that produced it, feeds the app graphs.
+  if (inAny('WebPanels')) return ['web'];
+  if (inAny('Sources/App/Resources/WebPanels')) return [...platforms, 'web'];
   if (inAny('Tests/RemoteProtocol')) return ['macos', 'ios'];
   if (inAny('Tests/RemoteScripts', 'scripts/remote', 'Tests/Scripts', 'scripts/ci/require-ios-ci.mjs')) return ['scripts'];
   if (inAny('Tests/RemoteWebClient')) return ['scripts'];

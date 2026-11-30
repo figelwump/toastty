@@ -69,7 +69,7 @@ function bash(command, env, options = {}) {
 
 test('PR gate requires selected jobs to succeed and unselected jobs to skip', () => {
   assert.equal(gate('pull_request', ['docs/tasks.md']).status, 0);
-  const mixed = ['linux/Package.swift', 'ios/Project.swift'];
+  const mixed = ['linux/Package.swift', 'ios/scripts/toastty-ios.mjs'];
   assert.equal(gate('pull_request', mixed).status, 0);
   for (const job of ['WORKFLOW', 'LINUX', 'IOS', 'SCRIPTS']) {
     for (const state of ['failure', 'cancelled', 'skipped', '']) {
@@ -322,13 +322,14 @@ test('PR routing follows platform consumers and unions a mixed diff', () => {
     [['docs/tasks.md', 'README.md', 'Tests/CI/workflow.test.mjs'], []],
     [['Project.swift', 'Sources/App/AppWindowView.swift'], ['macos']],
     [['linux/Package.swift', 'scripts/linux/package.sh'], ['linux']],
-    [['ios/Project.swift'], ['ios', 'scripts']],
+    [['ios/Project.swift'], ['ios']],
+    [['ios/scripts/toastty-ios.mjs'], ['ios', 'scripts']],
     [['Sources/Core/State.swift'], ['macos', 'linux']],
     [['Sources/RemoteProtocol/Wire.swift'], ['macos', 'linux', 'ios']],
     [['Sources/ConversationUI/CoordinatorChatTranscript.swift'], ['macos', 'linux', 'ios']],
     [['Sources/ConversationUI/ToasttyLayerAnimationView.swift'], ['macos', 'ios']],
     [['Sources/App/Resources/WebPanels/scratchpad-panel/index.html'], ['macos', 'linux', 'ios', 'web']],
-    [['WebPanels/LocalDocumentApp/src/index.ts'], ['macos', 'linux', 'ios', 'web']],
+    [['WebPanels/LocalDocumentApp/src/index.ts'], ['web']],
     [['docs/ghostty-integration.md'], ['macos']],
     [['docs/keyboard-shortcuts.md'], ['macos', 'linux']],
     [['.github/ios-xcode-version'], ['macos', 'ios', 'scripts']],
