@@ -11,7 +11,9 @@ import XCTest
 /// broken block or another language's block drawn as cards; a Merge drawn
 /// while the task's Merge control does not offer the merge with one click
 /// (a blocker, a merge under way, a closed pull request, a device that may
-/// not act); a card that stays open after its pull request merged or its
+/// not act); a Complete Task drawn for a task that its control does not
+/// let complete; the message's buttons in a card that does not end the
+/// message; a card that stays open after its pull request merged or its
 /// task finished; a card for a task that the host does not know, for a
 /// watched task space, or of an unknown kind, drawn with buttons; the
 /// checks said twice; the tasks of cards in a user's message counted.
@@ -139,14 +141,14 @@ final class ToasttyMessageCardsTests: XCTestCase {
 
     func testAReviewOffersTheMergeOfTheTasksMergeControl() throws {
         guard case .review(let review) = Self.presentation(Self.task()) else { return XCTFail("not a review") }
-        XCTAssertEqual(review.merge, Self.merge)
+        XCTAssertEqual(review.action, Self.merge)
         XCTAssertEqual(review.pullRequest?.number, 506)
         XCTAssertEqual(review.checks, .passing)
         XCTAssertNil(review.status)
 
         // A device that may not act on tasks draws no Merge.
         guard case .review(let readOnly) = Self.presentation(Self.task(), canAct: false) else { return XCTFail("not a review") }
-        XCTAssertNil(readOnly.merge)
+        XCTAssertNil(readOnly.action)
     }
 
     func testAReviewDrawsNoMergeThatTheMergeControlDoesNotOfferWithOneClick() throws {
@@ -159,7 +161,7 @@ final class ToasttyMessageCardsTests: XCTestCase {
             )
         )
         guard case .review(let review) = Self.presentation(blocked) else { return XCTFail("not a review") }
-        XCTAssertNil(review.merge)
+        XCTAssertNil(review.action)
         XCTAssertEqual(review.status, "Checks failing")
         // The status says the checks: no second mark.
         XCTAssertNil(review.checks)
@@ -180,35 +182,95 @@ final class ToasttyMessageCardsTests: XCTestCase {
 
         let merging = Self.task(mergeControl: RemoteTaskMergeControl(kind: .merging, title: "Merging PR #506…"))
         guard case .review(let underWay) = Self.presentation(merging) else { return XCTFail("not a review") }
-        XCTAssertNil(underWay.merge)
+        XCTAssertNil(underWay.action)
         XCTAssertEqual(underWay.status, "Merging PR #506…")
 
         // A merge control whose tap is not a merge, such as a task space
         // closed and opened again with another control.
         let archiveOnly = Self.task(mergeControl: RemoteTaskMergeControl(kind: .merge, title: "Merge PR #506", action: Self.archive))
         guard case .review(let other) = Self.presentation(archiveOnly) else { return XCTFail("not a review") }
-        XCTAssertNil(other.merge)
+        XCTAssertNil(other.action)
 
         // No task space open: the task has no Merge control.
         guard case .review(let closedSpace) = Self.presentation(Self.task(mergeControl: nil)) else { return XCTFail("not a review") }
-        XCTAssertNil(closedSpace.merge)
+        XCTAssertNil(closedSpace.action)
         XCTAssertEqual(closedSpace.pullRequest?.number, 506)
 
         // A pull request closed without a merge.
         let closed = Self.task(pullRequest: RemoteTaskPullRequest(number: 506, url: Self.pullRequestURL, state: .closed, checks: .passing))
         guard case .review(let closedPR) = Self.presentation(closed) else { return XCTFail("not a review") }
-        XCTAssertNil(closedPR.merge)
+        XCTAssertNil(closedPR.action)
         XCTAssertEqual(closedPR.status, "Closed")
         XCTAssertNil(closedPR.checks)
     }
 
     /// The host's click runs the same rule as the card's drawing.
-    func testTheMergeRuleIsTheCardsForTheHostToo() {
-        XCTAssertEqual(ToasttyMessageCards.mergeAction(for: Self.task()), Self.merge)
+    func testTheMainActionRuleIsTheCardsForTheHostToo() {
+        XCTAssertEqual(ToasttyMessageCards.mainAction(for: Self.task()), Self.merge)
         let merged = RemoteTaskPullRequest(number: 506, url: Self.pullRequestURL, state: .merged)
-        XCTAssertNil(ToasttyMessageCards.mergeAction(for: Self.task(pullRequest: merged)))
-        XCTAssertNil(ToasttyMessageCards.mergeAction(for: Self.task(group: .done)))
-        XCTAssertNil(ToasttyMessageCards.mergeAction(for: Self.task(hasRecord: false)))
+        XCTAssertNil(ToasttyMessageCards.mainAction(for: Self.task(pullRequest: merged)))
+        XCTAssertNil(ToasttyMessageCards.mainAction(for: Self.task(group: .done)))
+        XCTAssertNil(ToasttyMessageCards.mainAction(for: Self.task(hasRecord: false)))
+        XCTAssertEqual(ToasttyMessageCards.mainAction(for: Self.readyWithoutPullRequest()), Self.complete)
+        XCTAssertNil(ToasttyMessageCards.mainAction(for: Self.readyWithoutPullRequest(group: .done)))
+    }
+
+    // MARK: - A task with no pull request
+
+    private static let complete = RemoteTaskActionItem(action: .markDone, title: "Complete Task")
+
+    /// A task that is ready for review with no pull request, as the Mac's
+    /// board gives it: its control is Complete Task.
+    private static func readyWithoutPullRequest(group: RemoteTaskGroup = .needsYou) -> RemoteTaskSummary {
+        task(group: group, pullRequest: nil, mergeControl: RemoteTaskMergeControl(kind: .completeTask, title: "Complete Task", action: complete))
+    }
+
+    func testAReviewWithoutAPullRequestOffersTheTasksCompleteTask() throws {
+        guard case .review(let review) = Self.presentation(Self.readyWithoutPullRequest()) else { return XCTFail("not a review") }
+        XCTAssertEqual(review.action, Self.complete)
+        XCTAssertNil(review.pullRequest)
+        XCTAssertNil(review.checks)
+        XCTAssertNil(review.status)
+
+        guard case .review(let readOnly) = Self.presentation(Self.readyWithoutPullRequest(), canAct: false) else {
+            return XCTFail("not a review")
+        }
+        XCTAssertNil(readOnly.action)
+
+        // A task that is not ready for review has the Archive control: the
+        // card offers no button for it.
+        let working = Self.task(pullRequest: nil, mergeControl: RemoteTaskMergeControl(kind: .archive, title: "Archive Task…", action: Self.archive))
+        guard case .review(let notReady) = Self.presentation(working) else { return XCTFail("not a review") }
+        XCTAssertNil(notReady.action)
+
+        // A Complete Task control beside a pull request is not this card's
+        // to run: the card would say the pull request and complete the task.
+        let withPullRequest = Self.task(mergeControl: RemoteTaskMergeControl(kind: .completeTask, title: "Complete Task", action: Self.complete))
+        guard case .review(let both) = Self.presentation(withPullRequest) else { return XCTFail("not a review") }
+        XCTAssertNil(both.action)
+
+        // Completed: the card closes to one line.
+        guard case .closed(let closed) = Self.presentation(Self.readyWithoutPullRequest(group: .done)) else {
+            return XCTFail("open after Complete Task")
+        }
+        XCTAssertEqual(closed.text, "Done")
+    }
+
+    // MARK: - The message's buttons
+
+    /// The message's Copy and Reply go in its last card only when the block
+    /// of cards ends the message.
+    func testTheLastCardHoldsTheMessagesButtonsOnlyWhenTheCardsEndTheMessage() {
+        let ending = Self.message(Self.cardJSON)
+        XCTAssertEqual(ToasttyMessageCards.lastCardGroup(in: ending)?.cards.map(\.id), ["review-506"])
+        XCTAssertNil(ToasttyMessageCards.lastCardGroup(in: ending + "\n\nI merge it once you say so."))
+        XCTAssertNil(ToasttyMessageCards.lastCardGroup(in: "No cards here."))
+        // A broken block is text, so the message ends with text.
+        XCTAssertNil(ToasttyMessageCards.lastCardGroup(in: Self.message(#"{"cards": []}"#)))
+        // Two blocks: the last one ends the message.
+        let second = Self.cardJSON.replacingOccurrences(of: "review-506", with: "review-507")
+        let twoBlocks = ending + "\n\nAlso:\n\n```toastty-cards\n\(second)\n```"
+        XCTAssertEqual(ToasttyMessageCards.lastCardGroup(in: twoBlocks)?.cards.map(\.id), ["review-507"])
     }
 
     // MARK: - A review that is over

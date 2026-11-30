@@ -1350,10 +1350,12 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
     /// The coordinator's review cards draw from the tasks on the Mac's
     /// board, as in the Mac's chat. A card shows its task's Merge only while
     /// the task's Merge control offers it; Merge asks first, as the task bar
-    /// does, and the card then shows the merge under way. A merged pull
-    /// request closes its card to one line, and a task that the Mac does not
-    /// have gets a plain card with no buttons. Reply quotes the message, and
-    /// Open PR opens the pull request.
+    /// does, and the card then shows the merge under way. A task with no
+    /// pull request gets Complete Task, which also asks first and closes the
+    /// card. A merged pull request closes its card to one line, and a task
+    /// that the Mac does not have gets a plain card with no buttons. Reply
+    /// quotes the message, the chip opens the task, and the last card holds
+    /// the message's Copy, or, once closed, its Copy and Reply under it.
     func testReviewCardsDrawFromTheTasksAndMergeAsTheTaskBarDoes() {
         let app = launch(coordinator: "quiet", environment: ["TOASTTY_MOBILE_FIXTURE_COORDINATOR_CARDS": "1"])
         app.tabBars.buttons["Coordinator"].tap()
@@ -1363,16 +1365,17 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertEqual(merge.label, "Merge PR #36")
         XCTAssertFalse(textView(containing: "\"cards\"", in: app).exists, "The block shows as cards, not as its text")
         XCTAssertTrue(scrollIntoUncoveredTranscript(merge, in: app))
-        XCTAssertTrue(app.buttons["toastty-card-review-36-open-pr"].exists)
         XCTAssertTrue(app.buttons["toastty-card-review-36-reply"].exists)
+        XCTAssertFalse(app.buttons["toastty-card-review-36-open-pr"].exists, "The chip opens the task: no Open PR")
         attachScreenshot(named: "coordinator-review-card", of: app)
 
-        // GitHub holds the next one: no Merge, and the card says why.
+        // GitHub holds the next one: no Merge, and the card says why. Reply
+        // stays.
         let blocked = app.staticTexts["toastty-card-review-45-status"]
         XCTAssertTrue(scrollIntoUncoveredTranscript(blocked, in: app))
         XCTAssertEqual(blocked.label, "Checks failing")
         XCTAssertFalse(app.buttons["toastty-card-review-45-merge"].exists)
-        XCTAssertTrue(app.buttons["toastty-card-review-45-open-pr"].exists)
+        XCTAssertTrue(app.buttons["toastty-card-review-45-reply"].exists)
         // A merged pull request closes its card; an unknown task has no
         // buttons.
         let closed = app.staticTexts["toastty-card-review-259-closed"]
@@ -1381,10 +1384,25 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertFalse(app.buttons["toastty-card-review-259-merge"].exists)
         let unknown = app.descendants(matching: .any)["toastty-card-review-gone-unknown-task"]
         XCTAssertTrue(scrollIntoUncoveredTranscript(unknown, in: app))
-        for button in ["merge", "open-pr", "reply"] {
+        for button in ["merge", "complete", "reply"] {
             XCTAssertFalse(app.buttons["toastty-card-review-gone-\(button)"].exists, button)
         }
         attachScreenshot(named: "coordinator-review-cards-closed-and-plain", of: app)
+
+        // The last card: a task with no pull request. Its button is the
+        // task's Complete Task, and it holds the message's Copy in place of
+        // the buttons under the message.
+        let complete = app.buttons["toastty-card-review-hero-complete"]
+        XCTAssertTrue(scrollIntoUncoveredTranscript(complete, in: app))
+        XCTAssertEqual(complete.label, "Complete Task")
+        XCTAssertTrue(app.descendants(matching: .any)["toastty-card-review-hero-no-pull-request"].exists)
+        let heroCard = app.descendants(matching: .any)["toastty-card-review-hero"]
+        let copy = heroCard.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'toastty-mobile-transcript-copy-'")).firstMatch
+        XCTAssertTrue(copy.exists, "The last card holds the message's Copy")
+        let rowSuffix = String(copy.identifier.dropFirst("toastty-mobile-transcript-copy-".count))
+        let messageReply = app.buttons["toastty-mobile-transcript-reply-\(rowSuffix)"]
+        XCTAssertFalse(messageReply.exists, "The card's Reply stands for the message's")
+        attachScreenshot(named: "coordinator-review-card-complete-task", of: app)
 
         // Reply quotes the card's message.
         let reply = app.buttons["toastty-card-review-36-reply"]
@@ -1410,13 +1428,32 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertTrue(scrollIntoUncoveredTranscript(status, in: app))
         attachScreenshot(named: "coordinator-review-card-merging", of: app)
 
-        // Open PR opens the pull request as a link in the chat does.
-        let openPR = app.buttons["toastty-card-review-36-open-pr"]
-        XCTAssertTrue(scrollIntoUncoveredTranscript(openPR, in: app))
-        openPR.tap()
-        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
-        XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 15), "Open PR opens the pull request")
-        app.activate()
+        // Complete Task asks first, as the task bar does, then closes the
+        // card. The closed last card has the message's Copy and Reply under
+        // it.
+        XCTAssertTrue(scrollIntoUncoveredTranscript(complete, in: app))
+        complete.tap()
+        let confirmComplete = app.alerts.buttons["Complete Task"]
+        XCTAssertTrue(confirmComplete.waitForExistence(timeout: 5))
+        attachScreenshot(named: "coordinator-review-card-complete-confirm", of: app)
+        confirmComplete.tap()
+        let done = app.staticTexts["toastty-card-review-hero-closed"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        XCTAssertEqual(done.label, "Done")
+        XCTAssertFalse(complete.exists)
+        XCTAssertTrue(scrollIntoUncoveredTranscript(messageReply, in: app), "The closed card has the message's Reply under it")
+        XCTAssertTrue(app.buttons["toastty-mobile-transcript-copy-\(rowSuffix)"].exists)
+        attachScreenshot(named: "coordinator-review-card-completed", of: app)
+
+        // The chip opens the task, as a task's chip in the chat does.
+        let chip = app.buttons["toastty-card-review-36-task"]
+        XCTAssertTrue(scrollIntoUncoveredTranscript(chip, in: app))
+        chip.tap()
+        let taskSpace = app.navigationBars["compact-session-rows"]
+        XCTAssertTrue(taskSpace.waitForExistence(timeout: 5), "The chip opens the task")
+        attachScreenshot(named: "coordinator-review-card-chip-opens-task", of: app)
+        taskSpace.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.staticTexts["toastty-mobile-coordinator-title"].waitForExistence(timeout: 5))
     }
 
     // MARK: - Offer cards

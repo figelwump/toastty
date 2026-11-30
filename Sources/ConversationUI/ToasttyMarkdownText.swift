@@ -20,13 +20,14 @@ struct ToasttyMarkdownText: View {
         // a split message are indistinguishable from in-message block gaps.
         VStack(alignment: .leading, spacing: 12) {
             let blocks = preparedBlocks.map(Self.styledBlocks) ?? Self.blocks(text)
+            let lastBlockID = blocks.last?.id
             #if canImport(AppKit) && !canImport(UIKit)
             ForEach(ToasttyMarkdownSegment.segments(blocks)) { segment in
-                segmentView(segment)
+                segmentView(segment, lastBlockID: lastBlockID)
             }
             #else
             ForEach(blocks) { block in
-                blockView(block)
+                blockView(block, isLast: block.id == lastBlockID)
             }
             #endif
         }
@@ -40,14 +41,14 @@ struct ToasttyMarkdownText: View {
     /// blocks share one view, so a drag can select across paragraphs, headings,
     /// list items and quotes. Code blocks and tables keep their own views.
     @ViewBuilder
-    private func segmentView(_ segment: ToasttyMarkdownSegment) -> some View {
+    private func segmentView(_ segment: ToasttyMarkdownSegment, lastBlockID: Int?) -> some View {
         switch segment {
         case .text(let blocks):
             ToasttySelectableText(paragraphs: blocks.map(paragraph))
                 // A heading after a code block or table keeps its own gap.
                 .padding(.top, blocks.first.map(Self.isHeading) == true && blocks.first?.id != 0 ? 2 : 0)
         case .other(let block):
-            blockView(block)
+            blockView(block, isLast: block.id == lastBlockID)
         }
     }
 
@@ -81,8 +82,9 @@ struct ToasttyMarkdownText: View {
     }
     #endif
 
+    /// `isLast`: the block ends the text.
     @ViewBuilder
-    private func blockView(_ block: ToasttyMarkdownBlock) -> some View {
+    private func blockView(_ block: ToasttyMarkdownBlock, isLast: Bool) -> some View {
         switch block.style {
         case .paragraph:
             ToasttySelectableText(presented(block.content), textColor: textColor)
@@ -120,7 +122,7 @@ struct ToasttyMarkdownText: View {
             }
         case .cards(let group):
             if drawsMessageCards, offerRow != nil {
-                ToasttyMessageCardGroupView(group: group)
+                ToasttyMessageCardGroupView(group: group, endsMessage: isLast)
             } else {
                 codeBlock(block.content, language: CoordinatorMessageCardGroup.codeLanguage)
             }

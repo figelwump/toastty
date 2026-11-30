@@ -1433,21 +1433,30 @@ relaunch resumes does not show it.
   your own words. The coordinator's chat on a paired iPhone shows the same
   cards (see [The Coordinator tab](remote-access.md#the-coordinator-tab)).
 - <a id="review-cards"></a>**Review cards.** When the coordinator brings you a
-  pull request that is ready for review, its notes show as a card with a
-  blue band: the task's chip, its pull request and the state of its checks,
-  then the coordinator's words. **Merge PR** does what the task's own Merge
-  button does, **Open PR** opens the pull request as a link in the chat
-  does, and **Reply** replies to the message. The card reads the task when
-  it draws, so it follows the task: Merge PR shows only while the task's
-  Merge control offers the merge, and it checks the task again when you
-  click. After the pull request merges, or the task is done or archived, the
-  card closes to one line, such as "PR #506 merged", which opens to the
-  notes. A card for a task that Toastty does not know, or of a kind that
+  task that is ready for review, its notes show as a card with a blue band:
+  the task's chip, its pull request and the state of its checks, or "No
+  pull request", then the coordinator's words. The chip opens the task, as
+  a task's chip in the chat does; on the Mac it lights up under the
+  pointer. **Merge PR** does what the task's own Merge button does, and
+  **Reply** replies to the message. For a task with no pull request,
+  **Complete Task** does what the task's own Complete Task button does: it
+  asks first, then marks the task Done. The card reads the task when it
+  draws, so it follows the task: Merge PR shows only while the task's Merge
+  control offers the merge, Complete Task only while the task's control
+  offers it, and each checks the task again when you click. While GitHub
+  holds the merge or a merge runs, the card has only Reply, and its band
+  says why. When the message ends with a card, the message's Copy sits in
+  the last card's lower-right corner, in place of the buttons under the
+  message; on the Mac it shows under the pointer. After the pull request
+  merges, or the task is done or archived, the card closes to one line,
+  such as "PR #506 merged", which opens to the notes, with the message's
+  Copy and Reply under it. A card for a task that Toastty does not know, or of a kind that
   this version does not know, shows its text in a plain box with no
   buttons. The coordinator writes the cards as one `toastty-cards` block of
   JSON in its message (`{"cards": [{"id", "task", "kind", "text"}]}`); a
   block that is not valid shows as its text. A paired iPhone shows the same
-  cards, and asks before it merges, as its task bar does.
+  cards, and asks before it merges or completes a task, as its task bar
+  does.
 - **Terminal.** The **Terminal** button in the full view's panel header
   shows the terminal in place of the chat, and **Chat** switches back. Use the
   terminal for logins, folder trust, permissions, and unsupported questions.

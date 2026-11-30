@@ -128,6 +128,9 @@ struct ToasttyOfferRow: Equatable {
     /// The whole message, for Reply on a card, also when the transcript
     /// draws the message as several rows.
     var text = ""
+    /// The message's Copy and Reply, when the message ends with a block of
+    /// the coordinator's cards: its last card holds them.
+    var endButtons: ToasttyMessageCardEndButtons?
 }
 
 extension EnvironmentValues {

@@ -173,8 +173,9 @@ extension View {
 
 /// The coordinator chat's cards on the phone. A card reads its task as the
 /// Mac's board shows it, or as the Mac's list of finished tasks does, and
-/// its Merge is the task bar's: the phone asks first, and the Mac checks
-/// the task's current Merge control and pull request again.
+/// its main button, Merge or Complete Task, is the task bar's: the phone
+/// asks first, and the Mac checks the task's current control and pull
+/// request again.
 struct ToasttyCoordinatorMessageCardsModifier: ViewModifier {
     let controller: HomeScreenController
     @Environment(\.toasttyTaskActionRunner) private var runner
@@ -183,9 +184,9 @@ struct ToasttyCoordinatorMessageCardsModifier: ViewModifier {
         content.toasttyMessageCards(ToasttyMessageCards(
             tasks: Self.tasks(board: controller.snapshot.taskBoard, finished: controller.finishedTasks),
             canActOnTasks: runner != nil && controller.canActOnTasks,
-            actions: ToasttyMessageCardActions(merge: { [runner] task in
-                guard let item = ToasttyMessageCards.mergeAction(for: task) else { return }
-                runner?.run(item, task)
+            actions: ToasttyMessageCardActions(run: { [runner] item, task in
+                guard let offered = ToasttyMessageCards.mainAction(for: task), offered.action == item.action else { return }
+                runner?.run(offered, task)
             })
         ))
     }

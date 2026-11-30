@@ -741,11 +741,13 @@ A task with an open pull request and good proof goes to review. The check
 proves that the coordinator brings it with a valid `toastty-cards` block for
 the task (see [Review cards](../tasks.md#review-cards)), and then, through the
 real UI with `ax-drive.swift`, that the chat draws the card without the
-block's data; Reply quotes the message; Open PR opens the pull request in the
-coordinator's right panel; the card's task chip opens the task's space with
-the chat in the dock; Merge PR in the dock sends the task's agent the merge
-request and the card shows the merge under way; the merged pull request
-closes the card to one line; and a relaunch draws the same closed card. It
+block's data and without Open PR; Reply quotes the message; the card's task
+chip opens the task's space with the chat in the dock; Merge PR in the dock
+sends the task's agent the merge request and the card shows the merge under
+way; the merged pull request closes the card to one line; a second task,
+ready for review with no pull request, comes as a card with Complete Task,
+whose alert's default button marks the task Done and closes the card; and a
+relaunch draws the same closed cards. It
 writes `result.json`, the app log, Claude's transcripts and the task agent's
 events under `remote-coordinator-review-card-check` (or `…-direct`) in the
 run's artifacts. A build that can capture its window outside automation mode

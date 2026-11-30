@@ -794,8 +794,9 @@ enum ToasttyConversationFixture {
 
     /// The coordinator's review cards, as its instructions tell it to write
     /// them: one with the Merge of its task, one whose pull request GitHub
-    /// holds, one whose pull request merged, and one for a task that the
-    /// Mac does not have.
+    /// holds, one whose pull request merged, one for a task that the Mac
+    /// does not have, and, last, one for a task with no pull request, whose
+    /// button is Complete Task. The last card holds the message's Copy.
     static let coordinatorCardsMessage = """
         [compact-session-rows](toastty://task/\(ToasttyMobileFixture.reviewTaskID.uuidString)) is ready for your review.
 
@@ -808,7 +809,9 @@ enum ToasttyConversationFixture {
           {"id": "review-259", "task": "\(ToasttyMobileFixture.shippedTaskID.uuidString)", "kind": "review",
            "text": "The parent's row rolls up its children."},
           {"id": "review-gone", "task": "\(unlistedTaskID.uuidString)", "kind": "review",
-           "text": "A task that the Mac no longer has."}
+           "text": "A task that the Mac no longer has."},
+          {"id": "review-hero", "task": "\(ToasttyMobileFixture.completeTaskID.uuidString)", "kind": "review",
+           "text": "The hero image loads at its new size. There is no pull request: the change is in the site's settings."}
         ]}
         ```
         """

@@ -5,12 +5,12 @@ import RemoteProtocol
 
 /// The Mac's side of the coordinator's cards in its chat: each task that a
 /// card names, as the Mac shows it to a paired phone, and what the card's
-/// Merge does.
+/// main button does.
 ///
 /// A card draws from the same task summary that a phone gets
-/// (`RemoteTaskBoardProjection.summary`), so its Merge button is the Merge
-/// control of the task's top bar, and the Mac and the phone draw the same
-/// card.
+/// (`RemoteTaskBoardProjection.summary`), so its main button is the control
+/// of the task's top bar, Merge or Complete Task, and the Mac and the phone
+/// draw the same card.
 @MainActor
 enum CoordinatorMessageCardHost {
     static func cards(
@@ -31,19 +31,21 @@ enum CoordinatorMessageCardHost {
         return ToasttyMessageCards(
             tasks: tasks,
             canActOnTasks: true,
-            actions: ToasttyMessageCardActions(merge: { [weak board, weak store, weak sessionRuntimeStore] shown in
+            actions: ToasttyMessageCardActions(run: { [weak board, weak store, weak sessionRuntimeStore] item, shown in
                 guard let board, let store, let sessionRuntimeStore else { return }
-                merge(shown, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore)
+                run(item, shown: shown, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore)
             })
         )
     }
 
-    /// The card's Merge: the task's Merge button, after the task's record,
-    /// read again now, still offers that merge for the pull request that
-    /// the card showed. The card follows the record, so a refusal is rare:
-    /// the record changed between the card's drawing and the click.
-    static func merge(
-        _ shown: RemoteTaskSummary,
+    /// The card's main button: the task's own control, after the task's
+    /// record, read again now, still offers that action for the pull
+    /// request that the card showed. The card follows the record, so a
+    /// refusal is rare: the record changed between the card's drawing and
+    /// the click.
+    static func run(
+        _ item: RemoteTaskActionItem,
+        shown: RemoteTaskSummary,
         board: TaskBoardStore,
         store: AppStore,
         sessionRuntimeStore: SessionRuntimeStore
@@ -51,7 +53,7 @@ enum CoordinatorMessageCardHost {
         let current = board.items().first { $0.id == .task(shown.id) }.map {
             RemoteTaskBoardProjection.summary($0, context: projectionContext(store: store, sessionRuntimeStore: sessionRuntimeStore))
         }
-        switch mergeCheck(shown: shown, current: current) {
+        switch actionCheck(item, shown: shown, current: current) {
         case .merge(let workspaceID):
             ToasttyLog.info("Merging a task from a review card in the coordinator chat", category: .tasks, metadata: [
                 "task_id": shown.id.uuidString,
@@ -59,25 +61,43 @@ enum CoordinatorMessageCardHost {
             ])
             WorkspaceMergeController.live(store: store, sessionRuntimeStore: sessionRuntimeStore)
                 .requestMerge(workspaceID: workspaceID, mode: store.workspaceMergeMode)
+        case .complete(let taskID):
+            guard let coordinator = board.coordinator else { return }
+            ToasttyLog.info("Completing a task from a review card in the coordinator chat", category: .tasks, metadata: [
+                "task_id": taskID.uuidString,
+            ])
+            // As the top bar's Complete Task: it asks first.
+            TaskActions.perform("Unable to Complete Task") {
+                try TaskActions.run(.markDone, taskID: taskID, coordinator: coordinator)
+            }
         case .refuse(let message):
             WorkspaceMergeCoordinator.presentAlert(
-                title: shown.pullRequest.map { "Unable to Merge PR #\($0.number)" } ?? "Unable to Merge",
+                title: item.action == .markDone
+                    ? "Unable to Complete Task"
+                    : shown.pullRequest.map { "Unable to Merge PR #\($0.number)" } ?? "Unable to Merge",
                 message: message
             )
         }
     }
 
-    enum MergeCheck: Equatable {
+    enum ActionCheck: Equatable {
         /// Run the Merge button of this task space.
         case merge(workspaceID: UUID)
+        /// Run the task's Complete Task.
+        case complete(taskID: UUID)
         case refuse(String)
     }
 
-    /// Whether the card's Merge may run, from the task as the card showed
-    /// it and as its record is now: the card's own rule
-    /// (`ToasttyMessageCards.mergeAction`) must offer the merge now, for the
-    /// same pull request, as for a phone's merge (`RemoteTaskActionRunner`).
-    static func mergeCheck(shown: RemoteTaskSummary, current: RemoteTaskSummary?) -> MergeCheck {
+    /// Whether the card's main button may run, from the task as the card
+    /// showed it and as its record is now: the card's own rule
+    /// (`ToasttyMessageCards.mainAction`) must offer the same action now,
+    /// for the same pull request, as for a phone's action
+    /// (`RemoteTaskActionRunner`).
+    static func actionCheck(
+        _ item: RemoteTaskActionItem,
+        shown: RemoteTaskSummary,
+        current: RemoteTaskSummary?
+    ) -> ActionCheck {
         guard let current, current.hasRecord else {
             return .refuse("Toastty no longer has this task.")
         }
@@ -85,10 +105,21 @@ enum CoordinatorMessageCardHost {
             return .refuse(current.pullRequest.map { "The task's pull request is now PR #\($0.number)." }
                 ?? "The task no longer has a pull request.")
         }
-        guard ToasttyMessageCards.mergeAction(for: current) != nil, let workspaceID = current.taskSpaceWorkspaceID else {
-            return .refuse("The task does not offer this merge now: \(current.statusLine)")
+        let offered = ToasttyMessageCards.mainAction(for: current)
+        switch item.action {
+        case .merge:
+            guard offered?.action == .merge, let workspaceID = current.taskSpaceWorkspaceID else {
+                return .refuse("The task does not offer this merge now: \(current.statusLine)")
+            }
+            return .merge(workspaceID: workspaceID)
+        case .markDone:
+            guard offered?.action == .markDone else {
+                return .refuse("The task does not offer Complete Task now: \(current.statusLine)")
+            }
+            return .complete(taskID: current.id)
+        default:
+            return .refuse("A card does not run this action.")
         }
-        return .merge(workspaceID: workspaceID)
     }
 
     /// As `RemoteAccessService` reads the Merge control for a phone.

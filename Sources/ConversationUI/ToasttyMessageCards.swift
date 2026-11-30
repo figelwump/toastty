@@ -7,14 +7,15 @@ import SwiftUI
 /// What the host does with a click on a card. The actions are not compared:
 /// they are the same for the life of one chat.
 public struct ToasttyMessageCardActions: Sendable {
-    /// Runs the merge that the task's Merge control offers, as that control
-    /// does. `task` is the task as the card showed it: the host reads the
-    /// task's record again and runs nothing when the record no longer
-    /// offers the merge, or when its pull request is another one.
-    public var merge: @MainActor (_ task: RemoteTaskSummary) -> Void
+    /// Runs the card's main button, `item` (`ToasttyMessageCards.mainAction`),
+    /// as the task's own control does: Merge or Complete Task. `task` is the
+    /// task as the card showed it: the host reads the task's record again
+    /// and runs nothing when the record no longer offers that action, or
+    /// when its pull request is another one.
+    public var run: @MainActor (_ item: RemoteTaskActionItem, _ task: RemoteTaskSummary) -> Void
 
-    public init(merge: @escaping @MainActor (_ task: RemoteTaskSummary) -> Void) {
-        self.merge = merge
+    public init(run: @escaping @MainActor (_ item: RemoteTaskActionItem, _ task: RemoteTaskSummary) -> Void) {
+        self.run = run
     }
 }
 
@@ -61,6 +62,23 @@ public struct ToasttyMessageCards: Equatable, Sendable {
         }
         return ids
     }
+
+    /// The block of cards that ends `text`, if its last block is one. The
+    /// last card of that block holds the message's Copy and Reply.
+    @MainActor
+    static func lastCardGroup(in text: String) -> CoordinatorMessageCardGroup? {
+        guard text.contains(CoordinatorMessageCardGroup.fenceMarker),
+              case .cards(let group)? = ToasttyMarkdownText.blocks(text).last?.style else { return nil }
+        return group
+    }
+}
+
+/// The message's own Copy and Reply, which the last card holds when the
+/// message ends with a block of cards. They show there in place of the
+/// buttons under the message.
+struct ToasttyMessageCardEndButtons: Equatable {
+    var copies: Bool
+    var replies: Bool
 }
 
 extension EnvironmentValues {
@@ -110,7 +128,7 @@ enum ToasttyMessageCardPresentation: Equatable {
 }
 
 /// A review card while it waits: the task's pull request, its state, and
-/// the merge that the task's Merge control offers now.
+/// the action that the task's own control offers now.
 struct ToasttyReviewCard: Equatable {
     var task: RemoteTaskSummary
     /// The task's pull request, if it has one.
@@ -121,10 +139,11 @@ struct ToasttyReviewCard: Equatable {
     /// The checks of the pull request, when the status does not already
     /// say them.
     var checks: RemoteTaskPullRequestChecks?
-    /// The merge that the Merge control runs with one click now: absent
-    /// while GitHub reports a blocker, while a merge runs, and on a device
-    /// that may not act on tasks.
-    var merge: RemoteTaskActionItem?
+    /// The task control's one-click action now: Merge, or Complete Task
+    /// for a task with no pull request. Absent while GitHub reports a
+    /// blocker, while a merge runs, and on a device that may not act on
+    /// tasks.
+    var action: RemoteTaskActionItem?
 
     init(task: RemoteTaskSummary, canActOnTasks: Bool) {
         self.task = task
@@ -150,7 +169,7 @@ struct ToasttyReviewCard: Equatable {
         case .passing?, nil: false
         }
         self.checks = statusSaysChecks ? nil : checks
-        merge = canActOnTasks ? ToasttyMessageCards.mergeAction(for: task) : nil
+        action = canActOnTasks ? ToasttyMessageCards.mainAction(for: task) : nil
     }
 
     /// The Mac's words for a blocker of the checks, as its Merge control
@@ -160,15 +179,22 @@ struct ToasttyReviewCard: Equatable {
 }
 
 extension ToasttyMessageCards {
-    /// The merge that a review card offers for `task` as its record is
-    /// now: the one-click merge of the task's Merge control, while its pull
-    /// request is not closed. A host applies the same rule again when the
-    /// user clicks.
-    public static func mergeAction(for task: RemoteTaskSummary) -> RemoteTaskActionItem? {
-        guard task.hasRecord, task.pullRequest?.state != .closed, ToasttyClosedCard(task: task) == nil,
-              let control = task.mergeControl, control.kind == .merge,
-              let action = control.action, action.action == .merge else { return nil }
-        return action
+    /// The main button that a review card offers for `task` as its record
+    /// is now: the one-click action of the task's own control. That is the
+    /// Merge control's merge while the pull request is not closed, or
+    /// Complete Task for a task that is ready for review with no pull
+    /// request. A host applies the same rule again when the user clicks.
+    public static func mainAction(for task: RemoteTaskSummary) -> RemoteTaskActionItem? {
+        guard task.hasRecord, ToasttyClosedCard(task: task) == nil,
+              let control = task.mergeControl, let action = control.action else { return nil }
+        switch (control.kind, action.action) {
+        case (.merge, .merge):
+            return task.pullRequest?.state == .closed ? nil : action
+        case (.completeTask, .markDone):
+            return task.pullRequest == nil ? action : nil
+        default:
+            return nil
+        }
     }
 }
 
@@ -245,6 +271,9 @@ struct ToasttyMessageCardTone: Equatable {
 /// The cards of one block, one under the other.
 struct ToasttyMessageCardGroupView: View {
     let group: CoordinatorMessageCardGroup
+    /// The block is the message's last: its last card holds the message's
+    /// Copy and Reply, when the row gives them (`ToasttyOfferRow.endButtons`).
+    var endsMessage = false
     @Environment(\.toasttyMessageCards) private var cards
     @Environment(\.toasttyOfferRow) private var row
 
@@ -256,7 +285,8 @@ struct ToasttyMessageCardGroupView: View {
                         card: card,
                         presentation: .make(card, task: cards.tasks[card.taskID], canActOnTasks: cards.canActOnTasks),
                         actions: cards.actions,
-                        row: row
+                        row: row,
+                        endButtons: endsMessage && card.id == group.cards.last?.id ? row.endButtons : nil
                     )
                 }
             }
@@ -270,20 +300,54 @@ struct ToasttyMessageCardView: View {
     let presentation: ToasttyMessageCardPresentation
     let actions: ToasttyMessageCardActions
     let row: ToasttyOfferRow
+    /// The message's Copy and Reply, on the message's last card. A review
+    /// card has its own Reply button and puts Copy in its corner; a closed
+    /// or plain card has the message's buttons under it.
+    var endButtons: ToasttyMessageCardEndButtons?
     @Environment(ToasttyOfferSelections.self) private var sharedSelections: ToasttyOfferSelections?
+    @Environment(\.toasttyMessageReply) private var messageReply
     @State private var ownSelections = ToasttyOfferSelections()
 
     private var selections: ToasttyOfferSelections { sharedSelections ?? ownSelections }
     private var key: ToasttyOfferSelections.CardKey { .init(rowID: row.rowID, cardID: card.id) }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: ToasttyMessageCopyButtonMetrics.spacing) {
+            cardBody
+            if let endButtons = buttonsUnderCard {
+                HStack(spacing: 2) {
+                    if endButtons.copies {
+                        ToasttyMessageCopyButton(text: row.text, rowID: row.rowID)
+                    }
+                    if endButtons.replies {
+                        ToasttyMessageReplyIconButton(rowID: row.rowID, reply: reply)
+                    }
+                }
+            }
+        }
+    }
+
+    /// The message's buttons under a closed or plain card. A review card
+    /// holds them itself.
+    private var buttonsUnderCard: ToasttyMessageCardEndButtons? {
+        guard let endButtons, endButtons.copies || endButtons.replies else { return nil }
+        if case .review = presentation { return nil }
+        return endButtons
+    }
+
+    private func reply() {
+        messageReply?.reply(ToasttyMessageReplyRequest(rowID: row.rowID, text: row.text, timestamp: row.timestamp))
+    }
+
+    private var cardBody: some View {
         Group {
             switch presentation {
             case .review(let review):
                 ToasttyReviewCardView(
                     card: card, review: review, actions: actions, row: row,
                     showsAll: selections.cardsShowingAll.contains(key),
-                    toggleShowsAll: toggle
+                    toggleShowsAll: toggle,
+                    copiesMessage: endButtons?.copies == true
                 )
             case .closed(let closed):
                 ToasttyClosedCardView(
@@ -330,7 +394,8 @@ private struct ToasttyReviewCardView: View {
     let row: ToasttyOfferRow
     let showsAll: Bool
     let toggleShowsAll: () -> Void
-    @Environment(\.openURL) private var openURL
+    /// Copy for the whole message, in the card's lower-right corner.
+    let copiesMessage: Bool
     @Environment(\.toasttyMessageReply) private var messageReply
 
     private let tone = ToasttyMessageCardTone.review
@@ -410,28 +475,28 @@ private struct ToasttyReviewCardView: View {
         ToasttyMessageCardTaskChip(task: review.task, cardID: card.id)
     }
 
-    @ViewBuilder
     private var details: some View {
-        let hasDetails = review.pullRequest != nil || review.status != nil || review.checks != nil
-        if hasDetails {
-            HStack(spacing: 10) {
-                if let pullRequest = review.pullRequest {
-                    Text("PR #\(pullRequest.number)")
-                        .foregroundStyle(tone.detailColor)
-                }
-                if let checks = review.checks {
-                    checksMark(checks)
-                }
-                if let status = review.status {
-                    Text(status)
-                        .foregroundStyle(ConversationDesignTokens.amberText)
-                        .accessibilityIdentifier("toastty-card-\(card.id)-status")
-                }
+        HStack(spacing: 10) {
+            if let pullRequest = review.pullRequest {
+                Text("PR #\(pullRequest.number)")
+                    .foregroundStyle(tone.detailColor)
+            } else {
+                Text("No pull request")
+                    .foregroundStyle(tone.detailColor)
+                    .accessibilityIdentifier("toastty-card-\(card.id)-no-pull-request")
             }
-            .conversationFont(CardMetrics.detailStyle)
-            .lineLimit(1)
-            .fixedSize()
+            if let checks = review.checks {
+                checksMark(checks)
+            }
+            if let status = review.status {
+                Text(status)
+                    .foregroundStyle(ConversationDesignTokens.amberText)
+                    .accessibilityIdentifier("toastty-card-\(card.id)-status")
+            }
         }
+        .conversationFont(CardMetrics.detailStyle)
+        .lineLimit(1)
+        .fixedSize()
     }
 
     private func checksMark(_ checks: RemoteTaskPullRequestChecks) -> some View {
@@ -448,35 +513,37 @@ private struct ToasttyReviewCardView: View {
 
     // MARK: Buttons
 
+    /// The task's action and Reply, and the message's Copy in the corner.
     @ViewBuilder
     private var buttons: some View {
-        let replies = messageReply != nil
-        if review.merge != nil || review.pullRequest != nil || replies {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { buttonRow }
-                VStack(alignment: .leading, spacing: 6) { buttonRow }
+        if review.action != nil || messageReply != nil || copiesMessage {
+            HStack(alignment: .bottom, spacing: 8) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { buttonRow }
+                    VStack(alignment: .leading, spacing: 6) { buttonRow }
+                }
+                Spacer(minLength: 0)
+                if copiesMessage {
+                    ToasttyMessageCopyButton(text: row.text, rowID: row.rowID, alignment: .trailing)
+                        .frame(height: CardMetrics.buttonHeight)
+                }
             }
         }
     }
 
     @ViewBuilder
     private var buttonRow: some View {
-        if let merge = review.merge {
-            ToasttyMessageCardButton(title: merge.title, style: .primary) {
-                actions.merge(review.task)
+        if let action = review.action {
+            ToasttyMessageCardButton(title: action.title, style: .primary) {
+                actions.run(action, review.task)
             }
-            .accessibilityIdentifier("toastty-card-\(card.id)-merge")
-        }
-        if let url = review.pullRequest?.url {
-            ToasttyMessageCardButton(title: "Open PR", style: review.merge == nil ? .primary : .secondary) {
-                openURL(url)
-            }
-            .accessibilityIdentifier("toastty-card-\(card.id)-open-pr")
+            .accessibilityIdentifier("toastty-card-\(card.id)-\(action.action == .markDone ? "complete" : "merge")")
         }
         if let messageReply {
-            ToasttyMessageCardButton(title: "Reply", style: .text) {
+            ToasttyMessageCardButton(title: "Reply", systemImage: "arrowshape.turn.up.left", style: .secondary) {
                 messageReply.reply(ToasttyMessageReplyRequest(rowID: row.rowID, text: row.text, timestamp: row.timestamp))
             }
+            .help("Reply to this message")
             .accessibilityIdentifier("toastty-card-\(card.id)-reply")
         }
     }
@@ -616,12 +683,15 @@ private struct ToasttyMessageCardText: View {
 }
 
 /// The task's chip, as the chat's text draws a link to it: its stage's dot
-/// and its title. A click opens the task as a click on its link does.
+/// and its title. A click opens the task as a click on its link does. On
+/// the Mac it lights up under the pointer and shows a chevron, since it is
+/// the card's way to the task.
 private struct ToasttyMessageCardTaskChip: View {
     let task: RemoteTaskSummary
     let cardID: String
     @Environment(\.conversationLinkPresenter) private var linkPresenter
     @Environment(\.openURL) private var openURL
+    @State private var isHovering = false
 
     /// The chip that the host draws for a link to the task.
     private var chip: ConversationLinkChip? {
@@ -645,15 +715,29 @@ private struct ToasttyMessageCardTaskChip: View {
                     .foregroundStyle(ConversationDesignTokens.primaryText)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                #if os(macOS)
+                // Its room is kept, so the band does not move under the
+                // pointer.
+                Image(systemName: "chevron.right")
+                    .conversationFont(size: 8, weight: .bold)
+                    .foregroundStyle(ConversationDesignTokens.mutedText)
+                    .padding(.leading, -2)
+                    .opacity(isHovering ? 1 : 0)
+                    .accessibilityHidden(true)
+                #endif
             }
             .padding(.leading, 6)
             .padding(.trailing, 8)
             .padding(.vertical, 2)
-            .background(ConversationDesignTokens.chipSurface, in: Capsule())
-            .overlay(Capsule().stroke(ConversationDesignTokens.chipBorder, lineWidth: 1))
+            .background(isHovering ? Color.white.opacity(0.13) : ConversationDesignTokens.chipSurface, in: Capsule())
+            .overlay(Capsule().stroke(isHovering ? Color.white.opacity(0.28) : ConversationDesignTokens.chipBorder, lineWidth: 1))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        #if os(macOS)
+        .onHover { isHovering = $0 }
+        .help("Open the task")
+        #endif
         .accessibilityLabel("Task: \(task.title)")
         .accessibilityIdentifier("toastty-card-\(cardID)-task")
     }
@@ -682,45 +766,51 @@ private struct ToasttyMessageCardTaskTitle: View {
     }
 }
 
-/// A card's button: the main one in the app's amber, a bordered one, or
-/// text alone.
+/// A card's button: the main one in the app's amber, or a bordered one.
 private struct ToasttyMessageCardButton: View {
     enum Style {
         case primary
         case secondary
-        case text
     }
 
     let title: String
+    var systemImage: String?
     let style: Style
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Text(title)
-                .conversationFont(CardMetrics.detailStyle, weight: .semibold)
-                .foregroundStyle(foreground)
-                .lineLimit(1)
-                .padding(.horizontal, style == .text ? 6 : 12)
-                .frame(minHeight: CardMetrics.buttonHeight)
-                .background(background, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay {
-                    if style == .secondary {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(Color.white.opacity(0.12), lineWidth: 1)
-                    }
+            HStack(spacing: 5) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .conversationFont(CardMetrics.labelStyle, weight: .semibold)
+                        .accessibilityHidden(true)
                 }
-                .contentShape(Rectangle())
+                Text(title)
+                    .conversationFont(CardMetrics.detailStyle, weight: .semibold)
+                    .lineLimit(1)
+            }
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 12)
+            .frame(minHeight: CardMetrics.buttonHeight)
+            .background(background, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay {
+                if style == .secondary {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                }
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .fixedSize()
+        .accessibilityLabel(title)
     }
 
     private var foreground: Color {
         switch style {
         case .primary: ConversationDesignTokens.inkOnAmber
         case .secondary: ConversationDesignTokens.primaryText
-        case .text: ConversationDesignTokens.secondaryText
         }
     }
 
@@ -728,7 +818,6 @@ private struct ToasttyMessageCardButton: View {
         switch style {
         case .primary: ConversationDesignTokens.amber
         case .secondary: Color.white.opacity(0.07)
-        case .text: .clear
         }
     }
 }

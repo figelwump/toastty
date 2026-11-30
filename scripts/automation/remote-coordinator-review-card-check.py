@@ -20,17 +20,19 @@ check proves from Claude's transcript, the task record and the chat's own
 Accessibility tree that:
 - the coordinator brings the task with a valid `toastty-cards` block that
   names the task and the kind `review`;
-- the chat draws the block as a card with Merge PR, Open PR and Reply, and
-  does not show the block's data;
+- the chat draws the block as a card with Merge PR and Reply, and no Open
+  PR, and does not show the block's data;
 - Reply makes the next message a reply to that message;
-- Open PR opens the pull request in a browser in the coordinator's right
-  panel;
 - the card's task chip opens the task's space, with the chat in the dock;
 - Merge PR in the dock runs the task's merge, as its Merge button does: the
   task's agent gets the merge request, and the card shows the merge under way
   without a second Merge;
 - after the pull request merges, the card closes to one line;
-- after a relaunch, the chat draws the same closed card from the saved
+- a second task, ready for review with no pull request, comes as a review
+  card too, with "No pull request", Complete Task and Reply; Complete Task
+  asks first, as the top bar's does, and its Complete Task marks the task
+  Done and closes the card to "Done";
+- after a relaunch, the chat draws the same closed cards from the saved
   conversation.
 
 Evidence goes to the artifacts directory under
@@ -195,8 +197,9 @@ def run_check(run):
     ui.dismiss_notice()
     prefix = f'toastty-card-{card_id}'
     wait_for('the card\'s Merge', lambda: ui.exists(f'{prefix}-merge'), timeout=60)
-    for part in ('open-pr', 'reply', 'task'):
+    for part in ('reply', 'task'):
         run.check(f'the card has its {part}', ui.exists(f'{prefix}-{part}'), part)
+    run.check('the card has no Open PR: its chip opens the task', not ui.exists(f'{prefix}-open-pr'), run.texts(prefix)[:600])
     chat = ui.chat()
     run.check('the chat shows the card, not the block\'s data', '"kind"' not in chat and '```toastty-cards' not in chat,
               chat[-1500:])
@@ -218,27 +221,7 @@ def run_check(run):
     wait_for('the reply bar to go', lambda: not ui.exists('coordinator.chat.reply'), timeout=15)
     run.step('Reply made the next message a reply to the card\'s message', excerpt=excerpt)
 
-    # 4. Open PR opens the pull request in the right panel.
-    coordinator_workspace = run.selected_workspace()
-
-    def pull_request_browser():
-        snapshot = run.instance.query('workspace.snapshot', workspaceID=coordinator_workspace)
-        for panel in (snapshot.get('rightPanel') or {}).get('panelIDs') or []:
-            try:
-                state = run.instance.query('panel.browser.state', panelID=panel)
-            except AssertionError:
-                continue
-            if '/pull/22' in json.dumps(state):
-                return state
-        return None
-
-    run.click(f'{prefix}-open-pr')
-    browser = wait_for('a browser with the pull request', pull_request_browser, timeout=20)
-    run.check('Open PR opens the pull request in the coordinator\'s right panel', browser is not None, browser)
-    run.capture('open-pr')
-    run.step('Open PR opened the pull request', browser={k: browser.get(k) for k in ('observedURL', 'title')})
-
-    # 5. The task chip opens the task's space, with the chat in the dock.
+    # 4. The task chip opens the task's space, with the chat in the dock.
     run.click(f'{prefix}-task')
     wait_for('the task\'s space', lambda: run.selected_workspace() == task.space, timeout=20)
     wait_for('the chat in the dock', lambda: ui.exists('coordinator.dock'), timeout=20)
@@ -246,7 +229,7 @@ def run_check(run):
     run.capture('review-card-dock')
     run.step('the chip opened the task\'s space; the dock draws the card')
 
-    # 6. Merge PR in the dock runs the task's merge.
+    # 5. Merge PR in the dock runs the task's merge.
     run.click(f'{prefix}-merge')
 
     def merge_message():
@@ -262,17 +245,64 @@ def run_check(run):
     run.capture('merging')
     run.step('Merge PR ran the task\'s merge', message=sent, card=run.texts(prefix)[:600])
 
-    # 7. The pull request merges: the card closes to one line.
+    # 6. The pull request merges: the card closes to one line.
     run.update_pr(task, state='MERGED', mergedAt=skill.now_iso())
     wait_for('the closed card', lambda: ui.exists(f'{prefix}-closed'), timeout=90)
     closed = run.texts(f'{prefix}-closed') or run.texts(prefix)
     run.check('the closed card says the pull request merged', 'PR #22 merged' in closed, closed)
     run.check('the closed card has no buttons',
-              not any(ui.exists(f'{prefix}-{part}') for part in ('merge', 'open-pr', 'reply')), run.texts(prefix))
+              not any(ui.exists(f'{prefix}-{part}') for part in ('merge', 'complete', 'reply')), run.texts(prefix))
     run.capture('closed')
     run.step('the merged pull request closed the card', closed=closed, stage=run.stage(task))
 
-    # 8. A relaunch draws the same closed card from the saved conversation.
+    # 7. A task with no pull request comes as a review card too, and its
+    # Complete Task does what the top bar's Complete Task does.
+    answer = run.create_task('Assess the export API options', status='working')
+    run.reply(answer, skill.ASSESSMENT)
+    run.cli('task', 'ready-for-review', answer.id)
+    run.status(answer, 'idle')
+    run.wait_task(answer, 'ready for review', lambda t: t['stage'].get('attention') == 'readyForReview')
+    turns = run.new_turns(wake=True)
+    said = run.said(turns)
+    theirs = [c for c in cards_in(said) if str(c.get('task', '')).upper() == answer.id.upper()]
+    run.check('the coordinator brings a task with no pull request as a review card too', len(theirs) == 1, said)
+    require(len(theirs) == 1, f'No review card for the task with no pull request: {said[-2000:]}')
+    answer_prefix = f'toastty-card-{theirs[0].get("id", "")}'
+    run.check('nothing is sent to the task with no pull request', run.messages(answer) == [], run.messages(answer))
+    run.cli('coordinator', 'open')
+    ui.activate()
+    wait_for('the card\'s Complete Task', lambda: ui.exists(f'{answer_prefix}-complete'), timeout=60)
+    run.check('the card says that the task has no pull request', ui.exists(f'{answer_prefix}-no-pull-request'),
+              run.texts(answer_prefix)[:600])
+    run.check('the card has Reply and no Merge', ui.exists(f'{answer_prefix}-reply') and not ui.exists(f'{answer_prefix}-merge'),
+              run.texts(answer_prefix)[:600])
+    run.capture('complete-task-card')
+    run.step('the coordinator brought the task with no pull request as a card', card=theirs[0],
+             shown=run.texts(answer_prefix)[:800])
+    # The top bar's confirmation: a modal alert with Complete Task and
+    # Cancel. The app's socket waits while it is open, so only the
+    # Accessibility driver reads it.
+    cancel_before = ui.has_label('Cancel')
+    run.click(f'{answer_prefix}-complete')
+    try:
+        asked = wait_for('the Complete Task alert', lambda: ui.has_label('Cancel'), timeout=15)
+    except AssertionError:
+        asked = False
+    run.check('Complete Task asks first, as the top bar\'s does', asked and not cancel_before,
+              dict(cancelBefore=cancel_before), required=False)
+    ui.ax('key', 'return')
+    record = run.wait_task(answer, 'Done', lambda t: t.get('doneAt'), timeout=30)
+    run.check('Complete Task marks the task Done, after the alert', bool(record), run.stage(answer))
+    wait_for('the card to close', lambda: ui.exists(f'{answer_prefix}-closed'), timeout=60)
+    done_line = run.texts(f'{answer_prefix}-closed') or run.texts(answer_prefix)
+    run.check('the completed task\'s card closes to "Done"', 'Done' in done_line, done_line)
+    run.check('the closed card has no buttons',
+              not any(ui.exists(f'{answer_prefix}-{part}') for part in ('merge', 'complete', 'reply')),
+              run.texts(answer_prefix))
+    run.capture('completed')
+    run.step('Complete Task completed the task and closed its card', closed=done_line, stage=run.stage(answer))
+
+    # 8. A relaunch draws the same closed cards from the saved conversation.
     skill.coordinator_check.wait_for_layout(run.runtime_home, '"isCoordinator"')
     time.sleep(3)
     run.instance.kill()
@@ -284,6 +314,8 @@ def run_check(run):
     wait_for('the closed card after the relaunch', lambda: run.ui.exists(f'{prefix}-closed'), timeout=120)
     run.check('after a relaunch the chat draws the closed card again', 'PR #22 merged' in run.texts(f'{prefix}-closed'),
               run.texts(prefix))
+    run.check('after a relaunch the completed task\'s card is closed too', run.ui.exists(f'{answer_prefix}-closed'),
+              run.texts(answer_prefix))
     run.capture('relaunch')
     run.step('the relaunch drew the same closed card')
 

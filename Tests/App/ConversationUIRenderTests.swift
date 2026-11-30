@@ -326,6 +326,7 @@ final class ConversationUIRenderTests: XCTestCase {
     private static let blockedTaskID = UUID(uuidString: "6A1C0A52-1F0E-4C55-9C3B-4B7E4B0D1A02")!
     private static let mergedTaskID = UUID(uuidString: "6A1C0A52-1F0E-4C55-9C3B-4B7E4B0D1A03")!
     private static let unknownTaskID = UUID(uuidString: "6A1C0A52-1F0E-4C55-9C3B-4B7E4B0D1A04")!
+    private static let noPullRequestTaskID = UUID(uuidString: "6A1C0A52-1F0E-4C55-9C3B-4B7E4B0D1A05")!
 
     /// The coordinator's review notes, as its instructions tell it to
     /// write them.
@@ -338,7 +339,9 @@ final class ConversationUIRenderTests: XCTestCase {
           {"id": "review-506", "task": "\(reviewTaskID.uuidString)", "kind": "review",
            "text": "419 changed lines in the remote test scripts, no app code. A passed, a failed and two cancelled runs on the Mac mini left no build cache.\\n\\nNot covered: a run that the Mac mini's restart stops."},
           {"id": "review-512", "task": "\(blockedTaskID.uuidString)", "kind": "review",
-           "text": "The Quick Entry snapshot test passes again. GitHub reports a failing check, so I did not suggest a merge."}
+           "text": "The Quick Entry snapshot test passes again. GitHub reports a failing check, so I did not suggest a merge."},
+          {"id": "review-dot", "task": "\(noPullRequestTaskID.uuidString)", "kind": "review",
+           "text": "The dot follows the last answer's read time, which a relaunch resets."}
         ]}
         ```
         """
@@ -359,7 +362,7 @@ final class ConversationUIRenderTests: XCTestCase {
         func pullRequest(_ number: Int, _ state: RemoteTaskPullRequestState, _ checks: RemoteTaskPullRequestChecks?) -> RemoteTaskPullRequest {
             RemoteTaskPullRequest(number: number, url: URL(string: "https://github.com/example/toastty/pull/\(number)")!, state: state, checks: checks)
         }
-        func task(_ id: UUID, _ title: String, group: RemoteTaskGroup, pullRequest: RemoteTaskPullRequest, control: RemoteTaskMergeControl?) -> RemoteTaskSummary {
+        func task(_ id: UUID, _ title: String, group: RemoteTaskGroup, pullRequest: RemoteTaskPullRequest?, control: RemoteTaskMergeControl?) -> RemoteTaskSummary {
             RemoteTaskSummary(
                 id: id, title: title, group: group, mark: group == .needsYou ? .review : .done,
                 statusLine: "Ready for review", stageTitle: "Needs you", stageReason: "a pull request waits",
@@ -378,6 +381,10 @@ final class ConversationUIRenderTests: XCTestCase {
                                                                 menu: [RemoteTaskActionItem(action: .merge, title: "Merge PR #512")])),
             mergedTaskID: task(mergedTaskID, "Coordinator terminal dead at compact dialog", group: .toShip,
                                pullRequest: pullRequest(498, .merged, nil), control: nil),
+            noPullRequestTaskID: task(noPullRequestTaskID, "Where the unread dot comes from", group: .needsYou,
+                                      pullRequest: nil,
+                                      control: RemoteTaskMergeControl(kind: .completeTask, title: "Complete Task",
+                                                                      action: RemoteTaskActionItem(action: .markDone, title: "Complete Task"))),
         ]
     }
 
@@ -410,7 +417,7 @@ final class ConversationUIRenderTests: XCTestCase {
         let cards = ToasttyMessageCards(
             tasks: Self.reviewCardTasks(),
             canActOnTasks: true,
-            actions: ToasttyMessageCardActions(merge: { _ in })
+            actions: ToasttyMessageCardActions(run: { _, _ in })
         )
         func transcript(cards: ToasttyMessageCards?) -> some View {
             ToasttyTranscriptView(
@@ -442,6 +449,7 @@ final class ConversationUIRenderTests: XCTestCase {
             defer { window.close() }
             let shown = shownTexts(hostingView)
             XCTAssertTrue(shown.contains("419 changed lines in the remote test scripts"), shown)
+            XCTAssertTrue(shown.contains("The dot follows the last answer's read time"), shown)
             // The first paragraph shows; the rest waits behind Show all.
             XCTAssertFalse(shown.contains("Not covered: a run"), shown)
             // The closed card keeps its note folded, and the plain card

@@ -5,14 +5,17 @@ import RemoteProtocol
 import Testing
 @testable import ToasttyApp
 
-/// The Mac's side of the coordinator's cards: whether a card's Merge may
-/// run when the user clicks it, and the checks that a card's task carries.
+/// The Mac's side of the coordinator's cards: whether a card's Merge or
+/// Complete Task may run when the user clicks it, and the checks that a
+/// card's task carries.
 ///
 /// Failure modes covered: a Merge that runs for a task that is gone or is
 /// a watched task space; for another pull request than the card showed;
 /// for a task whose Merge control no longer offers the merge with one
 /// click (a blocker, a merge under way, a merged pull request) or whose
-/// task space closed; checks of a closed or merged pull request shown.
+/// task space closed; a Complete Task that runs for a task that gained a
+/// pull request or is no longer ready; checks of a closed or merged pull
+/// request shown.
 @MainActor
 struct CoordinatorMessageCardHostTests {
     private static let taskID = UUID(uuidString: "DB714709-3A70-4557-9319-0A10D54A7FC6")!
@@ -41,7 +44,8 @@ struct CoordinatorMessageCardHostTests {
     }
 
     @Test func theMergeRunsWhileTheRecordOffersItForTheSamePullRequest() {
-        #expect(CoordinatorMessageCardHost.mergeCheck(shown: Self.task(), current: Self.task()) == .merge(workspaceID: Self.workspaceID))
+        #expect(CoordinatorMessageCardHost.actionCheck(Self.merge, shown: Self.task(), current: Self.task())
+            == .merge(workspaceID: Self.workspaceID))
     }
 
     @Test func theMergeRefusesWhatTheRecordNoLongerOffers() {
@@ -66,8 +70,34 @@ struct CoordinatorMessageCardHostTests {
             (Self.task(pullRequestState: .merged), "The task does not offer this merge now: Merging PR #506…"),
         ]
         for (current, message) in refusals {
-            #expect(CoordinatorMessageCardHost.mergeCheck(shown: shown, current: current) == .refuse(message))
+            #expect(CoordinatorMessageCardHost.actionCheck(Self.merge, shown: shown, current: current) == .refuse(message))
         }
+    }
+
+    private static let complete = RemoteTaskActionItem(action: .markDone, title: "Complete Task")
+    private static let completeControl = RemoteTaskMergeControl(kind: .completeTask, title: "Complete Task", action: complete)
+
+    @Test func completeTaskRunsWhileTheRecordOffersItForATaskWithoutAPullRequest() {
+        let ready = Self.task(pullRequest: nil, mergeControl: Self.completeControl)
+        #expect(CoordinatorMessageCardHost.actionCheck(Self.complete, shown: ready, current: ready) == .complete(taskID: Self.taskID))
+
+        let refusals: [(RemoteTaskSummary?, String)] = [
+            (nil, "Toastty no longer has this task."),
+            (Self.task(pullRequest: 512, mergeControl: Self.completeControl), "The task's pull request is now PR #512."),
+            (Self.task(pullRequest: nil, mergeControl: RemoteTaskMergeControl(kind: .archive, title: "Archive Task…")),
+             "The task does not offer Complete Task now: Merging PR #506…"),
+            (Self.task(pullRequest: nil, mergeControl: RemoteTaskMergeControl(kind: .done, title: "Done")),
+             "The task does not offer Complete Task now: Merging PR #506…"),
+        ]
+        for (current, message) in refusals {
+            #expect(CoordinatorMessageCardHost.actionCheck(Self.complete, shown: ready, current: current) == .refuse(message))
+        }
+        // A card's Merge does not run a task's Complete Task, nor the other
+        // way round.
+        #expect(CoordinatorMessageCardHost.actionCheck(Self.merge, shown: ready, current: ready)
+            == .refuse("The task does not offer this merge now: Merging PR #506…"))
+        #expect(CoordinatorMessageCardHost.actionCheck(Self.complete, shown: Self.task(), current: Self.task())
+            == .refuse("The task does not offer Complete Task now: Merging PR #506…"))
     }
 
     /// The card leaves out the checks' mark when the Merge control's
