@@ -435,10 +435,11 @@ the rule's own conditions hold and the task's request shows all of these:
 - The step only returns the service to its last working state: the
   system's own rollback or recovery, a restart, or a file's owner, mode or
   setting put back to what the system's own check requires.
-- The step changes no data, deletes nothing, changes no secret or
+- The step changes no data, deletes nothing, changes no secret or other
   permission, retries nothing that broke the service, and deploys no new
   code.
-- The request names the exact commands.
+- The request names the exact commands, and any second opinion in it
+  agreed with the cause and those commands.
 - You approved no other step for this service in the last 24 hours (the
   ledger's `approved outage` lines).
 

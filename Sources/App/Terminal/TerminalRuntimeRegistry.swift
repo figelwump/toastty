@@ -122,6 +122,8 @@ final class TerminalRuntimeRegistry: ObservableObject {
     private var exitedTerminalPanelIDs: Set<UUID> = []
     private var loggedLaunchEnvironmentPanelIDs: Set<UUID> = []
     private var baseLaunchEnvironmentProvider: (@Sendable (UUID) -> [String: String])?
+    /// The coordinator's folder (`setCoordinatorDirectory`).
+    private var coordinatorDirectoryURL: URL?
     /// Added to the resume command of the coordinator's agent only.
     private var coordinatorLaunchEnvironment: [String: String] = [:]
     @Published private(set) var searchStateByPanelID: [UUID: TerminalSearchState] = [:]
@@ -328,12 +330,14 @@ final class TerminalRuntimeRegistry: ObservableObject {
         baseLaunchEnvironmentProvider = provider
     }
 
-    /// The coordinator's agent resumes after a relaunch in its restored
-    /// terminal, through no start of the coordinator's own. The command
-    /// that resumes it sets this environment, as a start's command does; a
-    /// value the shell's startup files set cannot replace it.
-    func setCoordinatorLaunchEnvironment(_ environment: [String: String]) {
-        coordinatorLaunchEnvironment = environment
+    /// The coordinator's folder. The coordinator's agent resumes after a
+    /// relaunch in its restored terminal, through no start of the
+    /// coordinator's own. The command that resumes it sets the folder's git
+    /// environment, as a start's command does; a value the shell's startup
+    /// files set cannot replace it.
+    func setCoordinatorDirectory(_ directoryURL: URL) {
+        coordinatorDirectoryURL = directoryURL
+        coordinatorLaunchEnvironment = CoordinatorFolder.gitEnvironment(for: directoryURL)
     }
 
     private func logSurfaceLaunchEnvironmentIfNeeded(
@@ -2084,6 +2088,12 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
         restoredManagedLaunchPlanner?.discardManagedLaunch(sessionID: launch.sessionID)
     }
 
+    /// Whether `path` names `directoryURL`, after symbolic links resolve.
+    private static func isSameDirectory(_ path: String, _ directoryURL: URL) -> Bool {
+        URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath().path
+            == directoryURL.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
     private func restoredManagedLaunchConfiguration(
         panelID: UUID,
         terminalState: TerminalPanelState,
@@ -2102,25 +2112,32 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
             return nil
         }
         let isCoordinator = store?.state.coordinator?.panelID == panelID
+        // Only a conversation that runs in the coordinator's folder gets the
+        // user's policy and the coordinator's outage approval. Another agent
+        // that someone started in the coordinator's terminal, in another
+        // folder, does not.
+        let coordinatorFolder = isCoordinator
+            ? coordinatorDirectoryURL.flatMap { directoryURL in
+                Self.isSameDirectory(record.cwd, directoryURL) ? CoordinatorFolder(directoryURL: directoryURL) : nil
+            }
+            : nil
         if isCoordinator {
-            // A resumed Codex coordinator reads all of its instructions, and
-            // gets the policy of the folder it runs in, as at its first start.
+            // A resumed Codex coordinator reads all of its instructions, as
+            // at its first start.
             argv = AgentLaunchArgumentOverrideAdapter.applying(
                 codexProjectDocMaxBytes: CoordinatorFolder.codexProjectDocMaxBytes,
                 to: argv,
                 agent: record.agent,
                 profileID: record.agent.rawValue
             )
-            if record.agent == .codex {
-                argv = AgentLaunchArgumentOverrideAdapter.applying(
-                    codexDeveloperInstructions: CoordinatorFolder(
-                        directoryURL: URL(fileURLWithPath: record.cwd, isDirectory: true)
-                    ).codexDeveloperInstructions(),
-                    to: argv,
-                    agent: record.agent,
-                    profileID: record.agent.rawValue
-                )
-            }
+        }
+        if let coordinatorFolder, record.agent == .codex {
+            argv = AgentLaunchArgumentOverrideAdapter.applying(
+                codexDeveloperInstructions: coordinatorFolder.codexDeveloperInstructions(),
+                to: argv,
+                agent: record.agent,
+                profileID: record.agent.rawValue
+            )
         }
 
         do {
@@ -2131,7 +2148,7 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
                     panelID: panelID,
                     argv: argv,
                     cwd: record.cwd,
-                    isCoordinator: isCoordinator
+                    isCoordinator: coordinatorFolder != nil
                 ),
                 inheritedScopedWorkspaceIDs: restoredScopedWorkspaceIDs
             )

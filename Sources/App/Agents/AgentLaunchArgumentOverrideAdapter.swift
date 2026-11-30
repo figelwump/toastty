@@ -272,7 +272,8 @@ enum AgentLaunchArgumentOverrideAdapter {
 
     /// Sets Codex's `developer_instructions` for this launch only, replacing
     /// any value the profile sets. The value is one TOML basic string, so
-    /// the command that Toastty types stays on one line. Other agents'
+    /// the command that Toastty types stays on one line, and it holds no
+    /// `\\`, which fish would change inside single quotes. Other agents'
     /// argv, and an argv that cannot take the value, are returned as
     /// `applying(codexProjectDocMaxBytes:)` returns them.
     static func applying(
@@ -285,7 +286,10 @@ enum AgentLaunchArgumentOverrideAdapter {
         return codexArgvOrUnchanged(
             argv,
             setting: "developer_instructions",
-            to: CodexConfigTOMLSerializer.tomlBasicStringLiteral(codexDeveloperInstructions),
+            to: CodexConfigTOMLSerializer.tomlBasicStringLiteral(
+                codexDeveloperInstructions,
+                backslashAsUnicodeEscape: true
+            ),
             parameter: "developerInstructions",
             profileID: profileID
         )

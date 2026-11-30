@@ -106,7 +106,8 @@ struct AgentLaunchArgumentOverrideAdapterTests {
             profileID: "codex"
         )
         #expect(argv == [
-            "codex", "--config", #"developer_instructions="Say \"yes\" to C:\\deploy\n\tonce\u0001\u007f - café → 日本""#,
+            // A backslash is \u005c: fish would read `\\` in single quotes as one.
+            "codex", "--config", #"developer_instructions="Say \"yes\" to C:\u005cdeploy\n\tonce\u0001\u007f - café → 日本""#,
             "resume", nativeID, "--config=model=\"o3\"", "--search",
         ])
         #expect(ManagedAgentResumeResolver.expectedNativeSessionID(agent: .codex, argv: argv) == nativeID)

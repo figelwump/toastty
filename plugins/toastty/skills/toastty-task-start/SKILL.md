@@ -130,9 +130,11 @@ the service itself confirms it.
    its last working state, as the system records it: the system's own
    rollback or recovery, a restart, or a file's owner, mode or setting put
    back to what the system's own check requires. The step changes no data,
-   deletes nothing, changes no secret or permission, and touches only that
-   service.
-2. Get any second opinion that your instructions require.
+   deletes nothing, changes no secret or other permission, and touches only
+   that service.
+2. Get any second opinion that your instructions require. When it does not
+   agree with the cause and the exact step, or does not answer, send no
+   request: ask the user.
 3. Write the request to a file whose first line is
    `Outage recovery request`, and send it with
    `toastty coordinator send --text-file <path>`. Give the service and its

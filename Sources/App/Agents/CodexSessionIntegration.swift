@@ -221,13 +221,18 @@ enum CodexConfigTOMLSerializer {
         "[\(values.map(tomlBasicStringLiteral(_:)).joined(separator: ","))]"
     }
 
-    static func tomlBasicStringLiteral(_ value: String) -> String {
+    /// A TOML basic string. With `backslashAsUnicodeEscape`, a backslash
+    /// becomes `\u005c` rather than `\\`, so the value has no two
+    /// backslashes in a row: fish reads `\\` inside single quotes as one
+    /// backslash, which would change a value that Toastty types into a
+    /// terminal.
+    static func tomlBasicStringLiteral(_ value: String, backslashAsUnicodeEscape: Bool = false) -> String {
         var escaped = ""
         escaped.reserveCapacity(value.count)
 
         for scalar in value.unicodeScalars {
             switch scalar {
-            case "\\": escaped.append("\\\\")
+            case "\\": escaped.append(backslashAsUnicodeEscape ? "\\u005c" : "\\\\")
             case "\"": escaped.append("\\\"")
             case "\n": escaped.append("\\n")
             case "\r": escaped.append("\\r")
