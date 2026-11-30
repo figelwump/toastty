@@ -218,7 +218,7 @@ enum CodexSkillsInjectionResult: Equatable, Sendable {
 
 enum CodexConfigTOMLSerializer {
     static func tomlStringArrayLiteral(_ values: [String]) -> String {
-        "[\(values.map(tomlBasicStringLiteral(_:)).joined(separator: ","))]"
+        "[\(values.map { tomlBasicStringLiteral($0) }.joined(separator: ","))]"
     }
 
     /// A TOML basic string. With `backslashAsUnicodeEscape`, a backslash
