@@ -192,6 +192,14 @@ final class SidebarSubspacePresentationTests: XCTestCase {
         var unread = line(.ready)
         unread.showsUnreadSessionAccent = true
         XCTAssertFalse(isWaiting([waiting, unread]))
+
+        // A task that rests on its `task waiting` mark shows the same label
+        // next to its clock.
+        let resting = Presentation.Row(
+            id: UUID(), title: "task", status: .waiting, annotations: [:], summary: nil,
+            spawningSessionID: nil, spawnerName: nil, sessions: [line(.idle)]
+        )
+        XCTAssertTrue(resting.isWaiting)
     }
 
     func testWaitingRemainsAvailableInAccessibilityAndHoverDetails() {
