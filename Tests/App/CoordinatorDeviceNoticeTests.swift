@@ -86,6 +86,11 @@ struct CoordinatorDeviceNoticeTests {
         #expect(queue.endedAgent == nil)
         #expect(queue.entries.map(\.text) == ["Only the ones of this week"])
         #expect(queue.entries.allSatisfy { $0.isHeld && $0.quitBeforeTaken && $0.typingWasInterrupted == false })
+        // Under a new ID, with the one its sender knows: a phone that sent
+        // it shows this row in place of its own record of the send.
+        #expect(queue.entries.map(\.originalID) == ["mac-2"])
+        #expect(queue.entries.allSatisfy { $0.id != "mac-2" })
+        #expect(CoordinatorQueueSnapshot.load(from: try #require(fixture.queueFileURL))?.paused.map(\.originalID) == ["mac-2"])
         #expect(Self.coordinatorRevision(conversations) == queue.revision)
 
         // A tap that names another notice: the Mac's notice stays.
@@ -349,7 +354,9 @@ struct CoordinatorDeviceNoticeTests {
     /// sent, and a device reads it so. Nothing is sent without the user,
     /// and a second relaunch makes no second copy. When the process got the
     /// message just before the quit, the turn's recovery decides instead:
-    /// a taken message does not wait at all.
+    /// a taken message does not wait at all, and one that Claude never
+    /// took, such as a steer during a tool call, waits under a new ID that
+    /// names the phone's own ID.
     @MainActor
     @Test func aDevicesWaitingMessageComesBackHeldAfterAQuit() async throws {
         let fixture = try CoordinatorChatFixture(
@@ -389,6 +396,7 @@ struct CoordinatorDeviceNoticeTests {
                 scopedWorkspaceIDs: nil,
                 messagesInTurn: [
                     .init(id: "phone-taken", messageID: "uuid-phone-taken", text: "Taken before the quit", byUser: true),
+                    .init(id: "phone-steer", messageID: "uuid-phone-steer", text: "Only this week", byUser: true),
                 ]
             )
         ).save(to: recordFile)
@@ -398,28 +406,30 @@ struct CoordinatorDeviceNoticeTests {
         #expect(fixture.controller.pausedEntries.allSatisfy { $0.quitBeforeTaken })
         fixture.controller.recoverDirectTurnForTesting(resumes: true)
         // Claude took one of them: its turn was cut off, and it does not
-        // wait as a message that was not sent.
+        // wait as a message that was not sent. The steer never reached
+        // Claude: it waits in front, under a new ID.
         #expect(fixture.controller.cutOffMessage?.id == "phone-taken")
-        #expect(fixture.controller.pausedEntries.map(\.id) == ["phone-1"])
+        #expect(fixture.controller.pausedEntries.map(\.id) == ["recovered-uuid-phone-steer", "phone-1"])
+        #expect(fixture.controller.pausedEntries.map(\.originalID) == ["phone-steer", nil])
         let saved = try #require(CoordinatorQueueSnapshot.load(from: queueFile))
-        #expect(saved.paused.map(\.id) == ["phone-1"])
-        #expect(saved.paused.map(\.quitBeforeTaken) == [true])
+        #expect(saved.paused.map(\.id) == ["recovered-uuid-phone-steer", "phone-1"])
+        #expect(saved.paused.map(\.quitBeforeTaken) == [true, true])
         #expect(saved.deviceQueued == nil)
 
         conversations.service.installCoordinatorQueue(from: fixture.controller)
         fixture.chat.show(panelID: fixture.panelID)
         _ = try await fixture.waitFor("the live conversation") { conversations.conversationID(ofPanel: fixture.panelID) }
         let queue = try #require(try conversations.gatewayCoordinatorQueue(credential: conversations.nativeCredential).queue)
-        let held = try #require(queue.heldEntries.first)
-        #expect(queue.heldEntries.count == 1)
-        #expect(held.id == "phone-1")
-        #expect(held.text == "From the phone")
-        #expect(held.quitBeforeTaken)
+        #expect(queue.heldEntries.map(\.id) == ["recovered-uuid-phone-steer", "phone-1"])
+        #expect(queue.heldEntries.map(\.originalID) == ["phone-steer", nil])
+        #expect(queue.heldEntries.map(\.text) == ["Only this week", "From the phone"])
+        #expect(queue.heldEntries.allSatisfy(\.quitBeforeTaken))
         #expect(queue.heldSetToken != nil)
 
-        // A second quit before the user acts: the same one entry.
+        // A second quit before the user acts: the same entries, each once.
         fixture.relaunch()
-        #expect(fixture.controller.pausedEntries.map(\.id) == ["phone-1"])
+        #expect(fixture.controller.pausedEntries.map(\.id) == ["recovered-uuid-phone-steer", "phone-1"])
+        #expect(fixture.controller.pausedEntries.map(\.originalID) == ["phone-steer", nil])
         #expect(fixture.controller.pausedEntries.allSatisfy { $0.quitBeforeTaken })
     }
 
@@ -440,12 +450,13 @@ struct CoordinatorDeviceNoticeTests {
         #expect(old.endedAgent == nil)
         #expect(old.entries.map(\.quitBeforeTaken) == [false])
         let plain = String(decoding: try encoder.encode(old), as: UTF8.self)
-        for key in ["cutOffTurn", "endedAgent", "quitBeforeTaken"] {
+        for key in ["cutOffTurn", "endedAgent", "quitBeforeTaken", "originalID"] {
             #expect(plain.contains(key) == false, "\(key)")
         }
 
         var marked = old
         marked.entries[0].quitBeforeTaken = true
+        marked.entries[0].originalID = "phone-1"
         marked.cutOffTurn = RemoteCoordinatorCutOffTurn(id: "uuid-1", message: "Summarize")
         marked.endedAgent = RemoteCoordinatorEndedAgent(
             reason: "Claude Code ended (status 9).", resumableConversationID: RemoteConversationID(rawValue: UUID())

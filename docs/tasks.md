@@ -1607,7 +1607,8 @@ reason and Resume, which goes on with the conversation as Resume in the
 Mac's chat does; the iPhone cannot restart the coordinator. A message that
 an iPhone queued while a turn ran also waits through a quit of Toastty:
 after the relaunch it is a held "Not sent" message on both devices, and
-Toastty does not send it by itself.
+Toastty does not send it by itself. The iPhone shows such a message once,
+as that row, also when the Mac brought it back under a new ID.
 
 Limits of the prototype:
 

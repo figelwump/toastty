@@ -25,6 +25,10 @@ struct CoordinatorQueueSnapshot: Codable, Equatable {
         /// (`CoordinatorController.QueuedEntry.attachmentFolders`). `nil` in
         /// a file of a build before the list.
         var attachmentFolders: [String]?
+        /// The ID that a recovered entry was sent under
+        /// (`CoordinatorController.QueuedEntry.originalID`). `nil` for
+        /// another entry, and in a file of a build before it.
+        var originalID: String?
 
         /// What the entry owns: an entry from an older file owns only its
         /// own folder. Its text never adds one.

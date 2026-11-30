@@ -520,7 +520,10 @@ It checks, in this order:
 - What a paired phone reads and does after a quit (`phone_after_a_quit`).
   A message that a phone queued waits through a kill of the app: after the
   relaunch the phone reads it in `/api/coordinator.queue` as a held entry
-  with `quitBeforeTaken`, under its own ID, and nothing is sent again. The
+  with `quitBeforeTaken`, under its own ID, and nothing is sent again. A
+  steer from the phone that Claude had not taken at the kill comes back the
+  same way under a new ID, with `originalID` set to the phone's ID (if
+  Claude took it in that moment, the check records that instead). The
   phone reads the cut-off turn (`cutOffTurn`), dismisses its notice, and
   lets the held message go, which then runs once. After a kill of only the
   Claude Code process during a turn, the phone reads `endedAgent` with the

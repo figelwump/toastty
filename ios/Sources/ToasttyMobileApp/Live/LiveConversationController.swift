@@ -106,6 +106,13 @@ final class LiveConversationController {
     /// The entries of the coordinator's own queue whose last Remove the
     /// Mac answered `failed`: their rows say that they still wait.
     private(set) var coordinatorRemoveFailures: Set<String> = []
+    /// The request IDs of this phone's sends that the Mac brought back
+    /// under a new ID after a quit (`RemoteCoordinatorQueueEntry.originalID`).
+    /// The row of the coordinator's queue is that message, so the send's
+    /// own record does not show, and its receipt is dismissed.
+    private var recoveredSendIDs: Set<String> = []
+    /// The recovered sends whose receipt this controller asked to dismiss.
+    private var dismissedRecoveredSendIDs: Set<String> = []
     /// The cut-off turn whose last Send Again or Dismiss from this phone
     /// did not reach the Mac or failed there, by its ID.
     private var cutOffActionFailure: (id: String, message: String)?
@@ -487,6 +494,8 @@ final class LiveConversationController {
         let shown = Set(queue?.entries.map(\.id) ?? [])
         coordinatorRemoveFailures.formIntersection(shown)
         if cutOffActionFailure?.id != queue?.cutOffTurn?.id { cutOffActionFailure = nil }
+        recoveredSendIDs.formUnion(queue?.entries.compactMap(\.originalID) ?? [])
+        dismissRecoveredSendReceipts()
         guard isCoordinatorChat else { return }
         change = .metadataOnly
         refreshTranscriptPresentation()
@@ -718,6 +727,19 @@ final class LiveConversationController {
         reconcileInteractionAnswerStates()
     }
 
+    /// Dismisses the receipt of each send that the Mac brought back under a
+    /// new ID, once the receipt is final: the Mac's row is the message now.
+    /// Without this, the receipt would show again when the row leaves the
+    /// queue, after Resume or Remove.
+    private func dismissRecoveredSendReceipts() {
+        for record in sendReconciliation.records
+        where recoveredSendIDs.contains(record.clientRequestID) && record.deliveryState.isDismissible
+            && dismissedRecoveredSendIDs.insert(record.clientRequestID).inserted {
+            let clientRequestID = record.clientRequestID
+            Task { [dismissSendReceiptAction] in await dismissSendReceiptAction(clientRequestID) }
+        }
+    }
+
     func consumeSendReconciliation(_ state: SendReconciliationState) {
         if hasSendReconciliationBaseline,
            let outcome = ToasttyHapticFeedback.sendOutcome(from: sendReconciliation, to: state) {
@@ -729,6 +751,7 @@ final class LiveConversationController {
         }
         let stateChanged = sendReconciliation != state
         sendReconciliation = state
+        dismissRecoveredSendReceipts()
         if stateChanged && lastSendGateFailure == .tooManyUnresolvedSends {
             lastSendGateFailure = nil
         }
@@ -1072,7 +1095,8 @@ final class LiveConversationController {
             return sendReconciliation
         }
         return SendReconciliationState(records: sendReconciliation.records.compactMap { record in
-            guard canonicalRequestIDs.contains(record.clientRequestID) == false else {
+            guard canonicalRequestIDs.contains(record.clientRequestID) == false,
+                  recoveredSendIDs.contains(record.clientRequestID) == false else {
                 return nil
             }
             guard case .confirmed = record.deliveryState else { return record }

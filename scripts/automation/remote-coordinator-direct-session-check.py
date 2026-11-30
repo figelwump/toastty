@@ -716,6 +716,10 @@ def run(check, only=()):
              'the first sleep', after=busy_receipt)
         turn_epoch = wait_for('the turn to run', working, timeout=60)['inputControl']['turnEpoch']
         queued_id = phone_send(word('PHONE-KEPT-OK'), 'kept', mode='queue', epoch=turn_epoch)
+        # A steer goes to the process at once. Claude Code holds it until the
+        # running tool call ends, so the kill right after it comes before
+        # Claude takes it, as a rule.
+        steer_id = phone_send(word('PHONE-STEER-OK'), 'steer', mode='steer', epoch=turn_epoch)
         death = kill_app(child_deadline=15)
         mark_log()
         launch(direct)
@@ -724,14 +728,27 @@ def run(check, only=()):
         after_kill = wait_for('the phone\'s message as a held entry',
                               lambda: (q := queue()).get('entries') and q.get('cutOffTurn') and q, timeout=60)
         held = [e for e in after_kill['entries'] if e.get('isHeld')]
-        require([e['id'] for e in held] == [queued_id] and held[0].get('quitBeforeTaken') is True
-                and 'PHONE-KEPT-OK' in held[0]['text'] and after_kill.get('heldSetToken'),
+        kept_rows = [e for e in held if e['id'] == queued_id]
+        require(len(kept_rows) == 1 and kept_rows[0].get('quitBeforeTaken') is True
+                and 'PHONE-KEPT-OK' in kept_rows[0]['text'] and after_kill.get('heldSetToken'),
                 f'The phone\'s queued message did not come back as a held "not sent" entry: {after_kill}')
+        # The steer: Claude never took it, so it is a held row under a new ID that names the phone's.
+        # If Claude took it in the moment before the kill, it is in the transcript and has no row.
+        steer_rows = [e for e in held if e.get('originalID') == steer_id]
+        # The relaunch's recovery counts the busy turn's message, and the steer if Claude took it.
+        recovery = log_records("Read the direct session's unfinished turn against its transcript")
+        require(recovery and recovery[-1].get('taken') in ('1', '2'), f'No recovery of the cut-off turn: {recovery}')
+        steer_taken = recovery[-1].get('taken') == '2'
+        require((len(steer_rows) == 1 and steer_rows[0]['id'] != steer_id and steer_rows[0].get('quitBeforeTaken') is True
+                 and not steer_taken) or (not steer_rows and steer_taken),
+                f'The phone\'s steer is neither a recovered row that names its ID nor taken: {after_kill} {recovery}')
+        require(not any(e['id'] == steer_id for e in after_kill['entries']), f'The steer kept its ID: {after_kill}')
         cut_off = after_kill['cutOffTurn']
         require(cut_off.get('id') and 'sleep 4' in cut_off.get('message', ''),
                 f'The queue does not name the cut-off turn: {after_kill}')
         time.sleep(15)
-        require(copies('PHONE-KEPT-OK') == 0 and copies('SHOULD-NOT-FINISH-AFTER-KILL') == 1,
+        require(copies('PHONE-KEPT-OK') == 0 and copies('SHOULD-NOT-FINISH-AFTER-KILL') == 1
+                and (steer_taken or copies('PHONE-STEER-OK') == 0),
                 'Toastty sent a message again without the user')
         # Dismiss from the phone. A tap that names another notice changes nothing.
         require(queue_action('coordinator_dismiss_cut_off', conversation_id, clientRequestID='another-notice') == 'stale',
@@ -746,7 +763,12 @@ def run(check, only=()):
         kept = message(queued_id)
         reply('PHONE-KEPT-OK', after=kept)
         require(copies('PHONE-KEPT-OK') == 1, f"The phone's message is in the transcript {copies('PHONE-KEPT-OK')} times")
+        if steer_rows:
+            reply('PHONE-STEER-OK', after=message(steer_rows[0]['id']))
         settle()
+        if steer_rows:
+            require(copies('PHONE-STEER-OK') == 1,
+                    f"The phone's steer is in the transcript {copies('PHONE-STEER-OK')} times")
 
         # b. Claude Code ends by itself during a turn. The app keeps running.
         end_id = phone_send(sleeps(2, 'RAN-AFTER-SEND-AGAIN'), 'end')
@@ -791,7 +813,7 @@ def run(check, only=()):
         settle()
         state['files'] = sorted(p.name for p in project.glob('*.jsonl'))
         step('a phone read the states after a quit, and its actions reached the Mac', childEnded=death,
-             heldAfterKill=held, cutOffAfterKill=cut_off, endedAgent=agent, listedWhileEnded=listed_while_ended,
+             heldAfterKill=held, steerID=steer_id, steerTakenBeforeKill=steer_taken, cutOffAfterKill=cut_off, endedAgent=agent, listedWhileEnded=listed_while_ended,
              conversationBeforeResume=conversation_id, conversationAfterResume=after_resume,
              cutOffAfterResume=again['cutOffTurn'], resumed=resumed['process']['command'][-200:])
 

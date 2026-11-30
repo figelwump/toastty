@@ -137,6 +137,11 @@ public struct RemoteCoordinatorQueueEntry: Codable, Equatable, Sendable {
     /// so the conversation does not have it. It waits, held, until the user
     /// sends it or removes it. An older Mac never sets it.
     public var quitBeforeTaken: Bool
+    /// The ID that the message was first sent under, when the Mac brought
+    /// it back under `id` after a quit: a device that sent it knows it by
+    /// this ID, and its own record of the send is this entry. `nil` for
+    /// any other entry, and from an older Mac.
+    public var originalID: String?
 
     public init(
         id: String,
@@ -148,7 +153,8 @@ public struct RemoteCoordinatorQueueEntry: Codable, Equatable, Sendable {
         fileNames: [String] = [],
         isHeld: Bool = false,
         typingWasInterrupted: Bool = false,
-        quitBeforeTaken: Bool = false
+        quitBeforeTaken: Bool = false,
+        originalID: String? = nil
     ) {
         self.id = id
         self.text = text
@@ -160,11 +166,12 @@ public struct RemoteCoordinatorQueueEntry: Codable, Equatable, Sendable {
         self.isHeld = isHeld
         self.typingWasInterrupted = typingWasInterrupted
         self.quitBeforeTaken = quitBeforeTaken
+        self.originalID = originalID
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, text, isTextShortened, sender, quote, quoteTime, fileNames, isHeld, typingWasInterrupted
-        case quitBeforeTaken
+        case quitBeforeTaken, originalID
     }
 
     public init(from decoder: any Decoder) throws {
@@ -179,6 +186,7 @@ public struct RemoteCoordinatorQueueEntry: Codable, Equatable, Sendable {
         isHeld = try container.decodeIfPresent(Bool.self, forKey: .isHeld) ?? false
         typingWasInterrupted = try container.decodeIfPresent(Bool.self, forKey: .typingWasInterrupted) ?? false
         quitBeforeTaken = try container.decodeIfPresent(Bool.self, forKey: .quitBeforeTaken) ?? false
+        originalID = try container.decodeIfPresent(String.self, forKey: .originalID)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -193,6 +201,7 @@ public struct RemoteCoordinatorQueueEntry: Codable, Equatable, Sendable {
         if isHeld { try container.encode(true, forKey: .isHeld) }
         if typingWasInterrupted { try container.encode(true, forKey: .typingWasInterrupted) }
         if quitBeforeTaken { try container.encode(true, forKey: .quitBeforeTaken) }
+        try container.encodeIfPresent(originalID, forKey: .originalID)
     }
 }
 

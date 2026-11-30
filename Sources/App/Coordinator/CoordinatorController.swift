@@ -366,6 +366,10 @@ final class CoordinatorController: ObservableObject {
         /// and no other. Its text never adds a folder: a list of files in
         /// it can name the folder of another message.
         let attachmentFolders: [String]
+        /// The ID that the message was sent under before `recoverDirectTurn`
+        /// gave it a new one: its sender's, such as a paired phone's
+        /// request ID. `nil` for any other entry.
+        var originalID: String?
 
         init(
             id: String,
@@ -373,13 +377,15 @@ final class CoordinatorController: ObservableObject {
             byUser: Bool,
             typingWasInterrupted: Bool = false,
             quitBeforeTaken: Bool = false,
-            attachmentFolders: [String]? = nil
+            attachmentFolders: [String]? = nil,
+            originalID: String? = nil
         ) {
             self.id = id
             self.text = text
             self.byUser = byUser
             self.typingWasInterrupted = typingWasInterrupted
             self.quitBeforeTaken = quitBeforeTaken
+            self.originalID = originalID
             var folders = [id]
             for folder in attachmentFolders ?? [] where folders.contains(folder) == false {
                 folders.append(folder)
@@ -2198,7 +2204,9 @@ final class CoordinatorController: ObservableObject {
                 byUser: message.byUser,
                 typingWasInterrupted: notTaken == false,
                 quitBeforeTaken: notTaken,
-                attachmentFolders: (earlier?.attachmentFolders ?? message.attachmentFolders ?? []) + [message.id]
+                attachmentFolders: (earlier?.attachmentFolders ?? message.attachmentFolders ?? []) + [message.id],
+                // A phone that sent it knows it by this ID.
+                originalID: message.id
             ))
         }
         paused.insert(contentsOf: front, at: 0)
@@ -3119,7 +3127,9 @@ final class CoordinatorController: ObservableObject {
             return
         }
         var queued = snapshot.queued.map {
-            QueuedEntry(id: $0.id, text: $0.text, byUser: true, attachmentFolders: $0.ownedAttachmentFolders)
+            QueuedEntry(
+                id: $0.id, text: $0.text, byUser: true, attachmentFolders: $0.ownedAttachmentFolders, originalID: $0.originalID
+            )
         }
         var paused = snapshot.paused.map {
             QueuedEntry(
@@ -3128,7 +3138,8 @@ final class CoordinatorController: ObservableObject {
                 byUser: true,
                 typingWasInterrupted: $0.typingWasInterrupted ?? false,
                 quitBeforeTaken: $0.quitBeforeTaken ?? false,
-                attachmentFolders: $0.ownedAttachmentFolders
+                attachmentFolders: $0.ownedAttachmentFolders,
+                originalID: $0.originalID
             )
         }
         // Toastty quit after it started to type this entry and before it
@@ -3214,14 +3225,17 @@ final class CoordinatorController: ObservableObject {
         guard queued.isEmpty == false || paused.isEmpty == false || deviceQueuedMessages.isEmpty == false else { return nil }
         return CoordinatorQueueSnapshot(
             workspaceID: workspaceID,
-            queued: queued.map { .init(id: $0.id, text: $0.text, attachmentFolders: $0.attachmentFolders) },
+            queued: queued.map {
+                .init(id: $0.id, text: $0.text, attachmentFolders: $0.attachmentFolders, originalID: $0.originalID)
+            },
             paused: paused.map {
                 .init(
                     id: $0.id,
                     text: $0.text,
                     typingWasInterrupted: $0.typingWasInterrupted ? true : nil,
                     quitBeforeTaken: $0.quitBeforeTaken ? true : nil,
-                    attachmentFolders: $0.attachmentFolders
+                    attachmentFolders: $0.attachmentFolders,
+                    originalID: $0.originalID
                 )
             },
             typingEntryID: typingEntryID,

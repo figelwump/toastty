@@ -73,7 +73,8 @@ enum RemoteCoordinatorQueueProjection {
             fileNames: fileNames(of: entry.text),
             isHeld: isHeld,
             typingWasInterrupted: entry.typingWasInterrupted,
-            quitBeforeTaken: entry.quitBeforeTaken
+            quitBeforeTaken: entry.quitBeforeTaken,
+            originalID: entry.originalID
         )
     }
 
