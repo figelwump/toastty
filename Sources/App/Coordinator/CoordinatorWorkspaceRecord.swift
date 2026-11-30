@@ -1,5 +1,6 @@
 import CoreState
 import Foundation
+import RemoteProtocol
 
 /// The workspace and terminal panel the coordinator lives in, saved beside
 /// the layout.
@@ -17,14 +18,17 @@ struct CoordinatorWorkspaceRecord: Codable, Equatable {
     /// `nil` while the coordinator's terminal is closed.
     var panelID: UUID?
     /// Set while the coordinator's agent is a direct session
-    /// (`ClaudeDirectSession`): Claude's own ID of the conversation and its
-    /// transcript file. After a relaunch Toastty resumes that conversation
+    /// (`AgentDirectSession`): the agent's own ID of the conversation and
+    /// its transcript file. After a relaunch Toastty resumes that conversation
     /// as a direct session again, and the terminal starts no agent. A
     /// Toastty without direct sessions does not read this, and resumes the
     /// conversation in the terminal.
     var directSession: DirectSession?
 
     struct DirectSession: Codable, Equatable {
+        /// The agent's `AgentKind` value. A record from before Codex could
+        /// be a direct session has none, and is Claude's.
+        var agent: String?
         var nativeSessionID: String
         var transcriptPath: String
         /// The workspaces that the session was limited to, as its resume
@@ -33,21 +37,27 @@ struct CoordinatorWorkspaceRecord: Codable, Equatable {
         /// The messages that the session's process got and whose turn had
         /// not ended, each saved before its line was written. After a quit
         /// or a crash, the next start of the conversation reads them
-        /// against Claude's transcript file: the turn of a message that
-        /// Claude took was cut off, and a message that it did not take
-        /// never reached it. `nil` for none.
+        /// against the agent's transcript file (`DirectTurnRecovery`): the
+        /// turn of a message that the agent took was cut off, and a message
+        /// that is not in Claude's file never reached Claude. `nil` for none.
         var messagesInTurn: [UnfinishedMessage]?
         /// The message whose turn a quit or a crash cut off, while the
         /// chat says so. `nil` when there is none, or the user dismissed it.
         var cutOffMessage: UnfinishedMessage?
 
+        var agentKind: AgentKind {
+            agent.flatMap(AgentKind.init(rawValue:)) ?? .claude
+        }
+
         init(
+            agent: String? = nil,
             nativeSessionID: String,
             transcriptPath: String,
             scopedWorkspaceIDs: Set<UUID>?,
             messagesInTurn: [UnfinishedMessage]? = nil,
             cutOffMessage: UnfinishedMessage? = nil
         ) {
+            self.agent = agent
             self.nativeSessionID = nativeSessionID
             self.transcriptPath = transcriptPath
             self.scopedWorkspaceIDs = scopedWorkspaceIDs
@@ -61,8 +71,10 @@ struct CoordinatorWorkspaceRecord: Codable, Equatable {
     struct UnfinishedMessage: Codable, Equatable {
         /// The sender's ID of the message (its `clientRequestID`).
         var id: String
-        /// The `uuid` of the message's line, which its record in Claude's
-        /// transcript file has once Claude took it.
+        /// Toastty's ID of the message's line. For Claude Code it is the
+        /// line's `uuid`, which the message's record in Claude's transcript
+        /// file has once Claude took it. Codex's file names a message by
+        /// `id` in place of it.
         var messageID: String
         /// The text as the process got it.
         var text: String
