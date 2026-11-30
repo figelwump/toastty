@@ -1,0 +1,237 @@
+import CoreState
+import Foundation
+import Testing
+@testable import ToasttyApp
+
+/// Removing finished tasks' temporary folders, on disposable folders in each
+/// test's own directory: never the real temporary directory.
+@MainActor
+struct TaskTemporaryFilesTests {
+    /// The paths a test says are open; the pass reads them off the main actor.
+    final class OpenPaths: @unchecked Sendable {
+        private let lock = NSLock()
+        private var paths: [String]? = []
+        func set(_ value: [String]?) {
+            lock.lock()
+            defer { lock.unlock() }
+            paths = value
+        }
+
+        func get() -> [String]? {
+            lock.lock()
+            defer { lock.unlock() }
+            return paths
+        }
+    }
+
+    @MainActor
+    final class Folders {
+        let fixture: TaskCoordinatorTests.Fixture
+        let temporary: URL
+        let claudeProjects: URL
+        let scratchpads: URL
+        let open = OpenPaths()
+
+        init() throws {
+            fixture = try TaskCoordinatorTests.Fixture()
+            temporary = fixture.root.appendingPathComponent("tmp", isDirectory: true)
+            claudeProjects = fixture.root.appendingPathComponent("claude-config/projects", isDirectory: true)
+            scratchpads = fixture.root.appendingPathComponent("scratchpad-documents", isDirectory: true)
+            for directory in [temporary, claudeProjects, scratchpads] {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            }
+            let open = open
+            fixture.coordinator.temporaryFileLocations = TaskTemporaryFileLocations(
+                roots: [.init(path: temporary.path, resolvedPath: temporary.path)],
+                userID: getuid(),
+                claudeProjectsDirectory: claudeProjects.path,
+                evidenceDirectories: [scratchpads.path],
+                openPaths: { open.get() }
+            )
+        }
+
+        var claudeRoot: URL { temporary.appendingPathComponent("claude-\(getuid())", isDirectory: true) }
+
+        func claudeFolder(directory: String, conversation: String) -> URL {
+            claudeRoot
+                .appendingPathComponent(TaskTemporaryFiles.claudeProjectName(forDirectory: directory), isDirectory: true)
+                .appendingPathComponent(conversation, isDirectory: true)
+        }
+
+        /// A folder with one file in it; returns the file.
+        @discardableResult
+        func makeFolder(_ folder: URL, file: String = "out.txt") throws -> URL {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let url = folder.appendingPathComponent(file)
+            try Data("x".utf8).write(to: url)
+            return url
+        }
+
+        func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
+
+        func pass() async {
+            fixture.coordinator.removeFinishedTemporaryFiles()
+            await fixture.waitUntil("the temporary files pass ends") { fixture.coordinator.temporaryFilesPass == nil }
+        }
+
+        func startedTask() async throws -> TaskRecord {
+            let created = try await fixture.coordinator.create(TaskCreateRequest(text: "x", workspaceID: fixture.workspaceID, agent: "claude"))
+            await fixture.waitForSetup(created.id)
+            return try #require(fixture.record(created.id))
+        }
+    }
+
+    @Test func aFinishedTaskLosesOnlyItsOwnFoldersOnceItsTaskSpaceClosesAndNothingUsesThem() async throws {
+        let folders = try Folders()
+        let fixture = folders.fixture
+        let task = try await folders.startedTask()
+        let projectRoot = try #require(task.projectRoot)
+        fixture.coordinator.records.update(id: task.id) { $0.operation.agentLaunch?.forkConversationID = "own-conversation" }
+        #expect(fixture.coordinator.temporaryDirectoryPath(taskID: task.id)
+            == folders.temporary.appendingPathComponent("toastty-task-\(task.id.uuidString)").path)
+
+        let taskFolder = folders.temporary.appendingPathComponent("toastty-task-\(task.id.uuidString)", isDirectory: true)
+        let script = try folders.makeFolder(taskFolder, file: "script.sh")
+        let conversationFolder = folders.claudeFolder(directory: projectRoot, conversation: "own-conversation")
+        try folders.makeFolder(conversationFolder.appendingPathComponent("scratchpad", isDirectory: true))
+        // Another task's folders, another conversation in the same project,
+        // and a file at a fixed path all stay.
+        let otherTaskFolder = folders.temporary.appendingPathComponent("toastty-task-\(UUID().uuidString)", isDirectory: true)
+        try folders.makeFolder(otherTaskFolder)
+        let otherConversation = folders.claudeFolder(directory: projectRoot, conversation: "other-conversation")
+        try folders.makeFolder(otherConversation)
+        let fixedPath = folders.temporary.appendingPathComponent("report.png")
+        try Data("png".utf8).write(to: fixedPath)
+
+        // An open task space keeps everything, also once the task is done.
+        try fixture.coordinator.markDone(taskID: task.id)
+        await folders.pass()
+        #expect(folders.exists(script))
+        #expect(folders.exists(conversationFolder))
+        #expect(fixture.record(task.id)?.temporaryFiles == nil)
+
+        // Closed, but a process has the script open: that folder waits.
+        _ = fixture.store.send(.closeWorkspace(workspaceID: try #require(task.taskSpaceWorkspaceID)))
+        folders.open.set([script.path])
+        await folders.pass()
+        #expect(folders.exists(script))
+        #expect(folders.exists(conversationFolder) == false)
+        var cleanup = try #require(fixture.record(task.id)?.temporaryFiles)
+        #expect(cleanup.removed == [conversationFolder.path])
+        #expect(cleanup.kept == [.init(path: taskFolder.path, reason: .inUse, detail: script.path)])
+        #expect(cleanup.finishedAt == nil)
+
+        // Without a list of open files, nothing goes.
+        folders.open.set(nil)
+        await folders.pass()
+        #expect(folders.exists(script))
+        #expect(fixture.record(task.id)?.temporaryFiles?.kept.first?.reason == .inUse)
+
+        folders.open.set([])
+        await folders.pass()
+        #expect(folders.exists(taskFolder) == false)
+        cleanup = try #require(fixture.record(task.id)?.temporaryFiles)
+        #expect(cleanup.removed == [conversationFolder.path, taskFolder.path])
+        #expect(cleanup.kept.isEmpty)
+        #expect(cleanup.finishedAt != nil)
+
+        #expect(folders.exists(otherTaskFolder))
+        #expect(folders.exists(otherConversation))
+        #expect(folders.exists(fixedPath))
+        fixture.coordinator.records.flushForTesting()
+        #expect(fixture.savedRecord(task.id)?.temporaryFiles?.removed.count == 2)
+    }
+
+    @Test func worktreeConversationsCountByTheirTranscriptAndLinksAndScratchpadEvidenceStay() async throws {
+        let folders = try Folders()
+        let fixture = folders.fixture
+        let task = try await folders.startedTask()
+        let projectRoot = try #require(task.projectRoot)
+        let worktree = fixture.root.appendingPathComponent("project-fix", isDirectory: true).path
+        fixture.coordinator.records.update(id: task.id) {
+            $0.operation.worktree = .init(path: worktree, branch: "fix/x", checkoutRoot: projectRoot, added: true)
+        }
+        let transcripts = folders.claudeProjects
+            .appendingPathComponent(TaskTemporaryFiles.claudeProjectName(forDirectory: worktree), isDirectory: true)
+        try FileManager.default.createDirectory(at: transcripts, withIntermediateDirectories: true)
+        func conversation(_ name: String, ranIn directory: String?) throws -> URL {
+            let folder = folders.claudeFolder(directory: worktree, conversation: name)
+            try folders.makeFolder(folder)
+            if let directory {
+                let line = #"{"type":"user","cwd":"\#(directory)","sessionId":"\#(name)"}"# + "\n"
+                try Data(line.utf8).write(to: transcripts.appendingPathComponent("\(name).jsonl"))
+            }
+            return folder
+        }
+        let ranHere = try conversation("ran-here", ranIn: worktree + "/Sources")
+        let ranElsewhere = try conversation("ran-elsewhere", ranIn: worktree + "-2")
+        let noTranscript = try conversation("no-transcript", ranIn: nil)
+        // From an earlier worktree at the same path: older than the task.
+        let older = try conversation("older", ranIn: worktree)
+        try FileManager.default.setAttributes(
+            [.modificationDate: task.createdAt.addingTimeInterval(-3600)], ofItemAtPath: older.path
+        )
+        // A report links to a file in this one.
+        let linked = try conversation("linked", ranIn: worktree)
+        let evidence = linked.appendingPathComponent("out.txt").path
+        try Data(#"{"html":"<a href=\"file://\#(evidence)\">proof</a>"}"#.utf8)
+            .write(to: folders.scratchpads.appendingPathComponent("report.json"))
+        // A link in the task folder's place leads elsewhere: it stays, and
+        // so does what it points to.
+        let outside = fixture.root.appendingPathComponent("outside", isDirectory: true)
+        let outsideFile = try folders.makeFolder(outside)
+        try FileManager.default.createSymbolicLink(
+            atPath: folders.temporary.appendingPathComponent("toastty-task-\(task.id.uuidString)").path,
+            withDestinationPath: outside.path
+        )
+
+        try fixture.coordinator.markDone(taskID: task.id)
+        _ = fixture.store.send(.closeWorkspace(workspaceID: try #require(task.taskSpaceWorkspaceID)))
+        await folders.pass()
+
+        #expect(folders.exists(ranHere) == false)
+        #expect(folders.exists(ranElsewhere))
+        #expect(folders.exists(noTranscript))
+        #expect(folders.exists(older))
+        #expect(folders.exists(linked))
+        #expect(folders.exists(outsideFile))
+        let cleanup = try #require(fixture.record(task.id)?.temporaryFiles)
+        #expect(cleanup.removed == [ranHere.path])
+        #expect(cleanup.kept == [.init(path: linked.path, reason: .linkedFromScratchpad, detail: linked.path)])
+        // Evidence is kept for good: no later pass looks again.
+        #expect(cleanup.finishedAt != nil)
+    }
+
+    @Test func aTaskThatLeavesDoneIsCheckedAgainWhenItFinishesNext() async throws {
+        let folders = try Folders()
+        let fixture = folders.fixture
+        let task = try await folders.startedTask()
+        try fixture.coordinator.markDone(taskID: task.id)
+        _ = fixture.store.send(.closeWorkspace(workspaceID: try #require(task.taskSpaceWorkspaceID)))
+        await folders.pass()
+        #expect(fixture.record(task.id)?.temporaryFiles?.finishedAt != nil)
+
+        fixture.coordinator.records.update(id: task.id) { $0.doneAt = nil }
+        await folders.pass()
+        #expect(fixture.record(task.id)?.temporaryFiles?.finishedAt == nil)
+
+        let taskFolder = folders.temporary.appendingPathComponent("toastty-task-\(task.id.uuidString)", isDirectory: true)
+        try folders.makeFolder(taskFolder)
+        fixture.coordinator.records.update(id: task.id) { $0.doneAt = Date() }
+        await folders.pass()
+        #expect(folders.exists(taskFolder) == false)
+        #expect(fixture.record(task.id)?.temporaryFiles?.finishedAt != nil)
+    }
+
+    @Test func withoutLocationsNothingIsRemovedAndTaskGetNamesNoFolder() async throws {
+        let fixture = try TaskCoordinatorTests.Fixture()
+        let created = try await fixture.coordinator.create(TaskCreateRequest(text: "x", workspaceID: fixture.workspaceID, agent: "claude"))
+        await fixture.waitForSetup(created.id)
+        try fixture.coordinator.markDone(taskID: created.id)
+        _ = fixture.store.send(.closeWorkspace(workspaceID: try #require(fixture.record(created.id)?.taskSpaceWorkspaceID)))
+        fixture.coordinator.removeFinishedTemporaryFiles()
+        #expect(fixture.coordinator.temporaryFilesPass == nil)
+        #expect(fixture.record(created.id)?.temporaryFiles == nil)
+        #expect(fixture.coordinator.temporaryDirectoryPath(taskID: created.id) == nil)
+    }
+}

@@ -770,6 +770,7 @@ final class TaskBoardStore: ObservableObject {
         syncSessionTitles()
         scheduleStateTimesPass()
         coordinator.removeExpiredAttachments()
+        coordinator.removeFinishedTemporaryFiles()
         if let refreshInterval {
             refreshOpenPullRequests()
             refreshLoop = Task { [weak self] in
@@ -788,6 +789,7 @@ final class TaskBoardStore: ObservableObject {
                     try? await Task.sleep(for: releaseCheckInterval)
                     await self?.coordinator?.checkReleases()
                     self?.coordinator?.removeExpiredAttachments()
+                    self?.coordinator?.removeFinishedTemporaryFiles()
                 }
             }
         }
@@ -1135,6 +1137,9 @@ final class TaskBoardStore: ObservableObject {
             for workspaceID in closed {
                 self?.coordinator?.mergedTaskSpaceClosed(workspaceID: workspaceID)
             }
+            // A finished task's temporary folders go once its sessions
+            // have exited.
+            self?.coordinator?.scheduleTemporaryFilesPass()
         }
     }
 

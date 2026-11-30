@@ -1,0 +1,355 @@
+import CoreState
+import Foundation
+
+/// Where finished tasks' temporary folders are, and what keeps one.
+struct TaskTemporaryFileLocations: Sendable {
+    /// A temporary directory as configured, and its real path. Candidates
+    /// are built from the real path; a Scratchpad can name either.
+    struct Root: Equatable, Sendable {
+        var path: String
+        var resolvedPath: String
+    }
+
+    var roots: [Root]
+    var userID: UInt32
+    /// Claude Code's `projects` folder, which holds its transcripts.
+    var claudeProjectsDirectory: String?
+    /// Folders of kept documents, such as Scratchpads, whose text can link
+    /// to a file in a temporary folder.
+    var evidenceDirectories: [String]
+    /// The paths running processes have open, including their working
+    /// directories, or `nil` when they cannot be read. Without them every
+    /// folder counts as in use.
+    var openPaths: @Sendable () -> [String]?
+
+    /// The app's: the system temporary directory and `/tmp`, Claude Code's
+    /// folder in the user's home or `CLAUDE_CONFIG_DIR`, and the Scratchpad
+    /// documents.
+    static func live(runtimePaths: ToasttyRuntimePaths, environment: [String: String] = ProcessInfo.processInfo.environment) -> Self {
+        var roots: [Root] = []
+        for path in [FileManager.default.temporaryDirectory.path, "/tmp"] {
+            let trimmed = path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+            let resolved = URL(filePath: trimmed).resolvingSymlinksInPath().path
+            guard roots.contains(where: { $0.resolvedPath == resolved }) == false else { continue }
+            roots.append(Root(path: trimmed, resolvedPath: resolved))
+        }
+        let claudeConfig = environment["CLAUDE_CONFIG_DIR"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? (NSHomeDirectory() as NSString).appendingPathComponent(".claude")
+        return Self(
+            roots: roots,
+            userID: getuid(),
+            claudeProjectsDirectory: (claudeConfig as NSString).appendingPathComponent("projects"),
+            evidenceDirectories: [runtimePaths.scratchpadDocumentsDirectoryURL.path],
+            openPaths: { TaskOpenPaths.read() }
+        )
+    }
+}
+
+/// One finished task's part of a pass.
+struct TaskTemporaryFilesJob: Sendable {
+    var taskID: UUID
+    var createdAt: Date
+    var worktreePath: String?
+    var projectDirectories: [String]
+    var conversationIDs: Set<String>
+}
+
+extension TaskCoordinator {
+    /// How long a closed task space's sessions get to exit before its
+    /// temporary folders are checked.
+    static let temporaryFilesCloseDelay: Duration = .seconds(10)
+
+    /// Removes the temporary folders of tasks that are Done or Archived
+    /// with their task space closed, as `TaskTemporaryFiles` describes.
+    /// Runs at launch, with the release monitor, and after a finished
+    /// task's task space closes. A folder in use is checked again by a
+    /// later pass; one a Scratchpad links to stays.
+    func removeFinishedTemporaryFiles() {
+        guard let locations = temporaryFileLocations else { return }
+        guard temporaryFilesPass == nil else {
+            temporaryFilesPassRequested = true
+            return
+        }
+        guard let config = try? configLoader() else { return }
+        var doneThroughChildren: Set<UUID>?
+        func isDoneThroughChildren(_ record: TaskRecord) -> Bool {
+            guard records.records.contains(where: { $0.parentTaskID == record.id }) else { return false }
+            if doneThroughChildren == nil {
+                doneThroughChildren = Set((board?.items() ?? []).filter { $0.finishedThroughChildren && $0.stage == .done }.compactMap(\.taskID))
+            }
+            return doneThroughChildren?.contains(record.id) == true
+        }
+        func isFinishedAndClosed(_ record: TaskRecord) -> Bool {
+            let taskSpaceOpen = record.taskSpaceWorkspaceID.map { store.state.workspacesByID[$0] != nil } ?? false
+            guard taskSpaceOpen == false else { return false }
+            // As the attachments sweep: a merge whose repository is not
+            // identified yet does not count as finished.
+            if record.mergedAt != nil && record.doneAt == nil && record.shippedAt == nil && record.archivedAt == nil {
+                if let root = record.projectRoot, board != nil,
+                   record.operation.worktree == nil, board?.repositoryRoots[root] == nil { return false }
+            }
+            let releaseTagsConfigured = record.projectRoot.map {
+                config.releaseWorkspace(forProjectRoot: $0, repositoryRoot: releaseRepositoryRoot(projectRoot: $0, record: record), homeDirectoryPath: homeDirectoryPath)?.tracksShipping == true
+            } ?? false
+            return TaskAttachmentRetention.isFinished(record, releaseTagsConfigured: releaseTagsConfigured)
+                || isDoneThroughChildren(record)
+        }
+        var jobs: [TaskTemporaryFilesJob] = []
+        for record in records.records {
+            guard isFinishedAndClosed(record) else {
+                // A task that left Done, or whose task space opened again,
+                // can make new temporary files: check it again when it
+                // finishes next.
+                if record.temporaryFiles?.finishedAt != nil {
+                    records.update(id: record.id) { $0.temporaryFiles?.finishedAt = nil }
+                }
+                continue
+            }
+            guard record.temporaryFiles?.needsAnotherPass ?? true else { continue }
+            let worktreePath = record.operation.worktree?.path
+            var projectDirectories: [String] = []
+            for directory in [worktreePath, record.projectRoot, record.operation.worktree?.checkoutRoot].compactMap({ $0 })
+            where projectDirectories.contains(directory) == false {
+                projectDirectories.append(directory)
+            }
+            jobs.append(TaskTemporaryFilesJob(
+                taskID: record.id,
+                createdAt: record.createdAt,
+                worktreePath: worktreePath,
+                projectDirectories: projectDirectories,
+                conversationIDs: TaskTemporaryFiles.ownConversationIDs(record)
+            ))
+        }
+        guard jobs.isEmpty == false else { return }
+        temporaryFilesPass = Task { [weak self] in
+            let results = await Task.detached(priority: .utility) {
+                TaskTemporaryFilesRemover(locations: locations).run(jobs)
+            }.value
+            guard let self else { return }
+            let date = self.now()
+            for (taskID, outcome) in results {
+                self.records.update(id: taskID) { record in
+                    var cleanup = record.temporaryFiles ?? TaskTemporaryFilesCleanup(lastPassAt: date)
+                    cleanup.removed.append(contentsOf: outcome.removed)
+                    cleanup.kept = outcome.kept
+                    cleanup.lastPassAt = date
+                    if outcome.kept.allSatisfy({ $0.reason == .linkedFromScratchpad }) {
+                        cleanup.finishedAt = date
+                    }
+                    record.temporaryFiles = cleanup
+                }
+                if outcome.removed.isEmpty == false || outcome.kept.isEmpty == false {
+                    ToasttyLog.info("Checked a finished task's temporary folders", category: .tasks, metadata: [
+                        "task_id": taskID.uuidString,
+                        "removed": String(outcome.removed.count),
+                        "kept": String(outcome.kept.count),
+                    ])
+                }
+            }
+            self.temporaryFilesPass = nil
+            if self.temporaryFilesPassRequested {
+                self.temporaryFilesPassRequested = false
+                self.removeFinishedTemporaryFiles()
+            }
+        }
+    }
+
+    /// A pass after the sessions of a closed task space had time to exit.
+    func scheduleTemporaryFilesPass(after delay: Duration = TaskCoordinator.temporaryFilesCloseDelay) {
+        guard temporaryFileLocations != nil else { return }
+        delayedTemporaryFilesPass?.cancel()
+        delayedTemporaryFilesPass = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            self?.delayedTemporaryFilesPass = nil
+            self?.removeFinishedTemporaryFiles()
+        }
+    }
+
+    /// The folder `task.get` names for the task's temporary files.
+    func temporaryDirectoryPath(taskID: UUID) -> String? {
+        guard let locations = temporaryFileLocations else { return nil }
+        return TaskTemporaryFiles.taskDirectoryPath(taskID: taskID, temporaryRoots: locations.roots.map(\.path))
+    }
+}
+
+/// Finds and removes the temporary folders of finished tasks. It runs off
+/// the main actor and touches only the folders `TaskTemporaryFiles`
+/// attributes to a task: real folders, not links, owned by this user.
+struct TaskTemporaryFilesRemover {
+    struct Outcome: Equatable {
+        var removed: [String] = []
+        var kept: [TaskTemporaryFilesCleanup.Kept] = []
+    }
+
+    var locations: TaskTemporaryFileLocations
+    /// How much of a transcript is read to find where it ran.
+    static let transcriptPrefixBytes = 256 * 1024
+
+    func run(_ jobs: [TaskTemporaryFilesJob]) -> [(UUID, Outcome)] {
+        let fileManager = FileManager()
+        let candidatesByTask = jobs.map { ($0.taskID, candidates(for: $0, fileManager: fileManager)) }
+        guard candidatesByTask.contains(where: { $0.1.isEmpty == false }) else {
+            return candidatesByTask.map { ($0.0, Outcome()) }
+        }
+        let openPaths = locations.openPaths()
+        let evidence = evidenceTexts(fileManager: fileManager)
+        return candidatesByTask.map { taskID, candidates in
+            var outcome = Outcome()
+            for candidate in candidates {
+                if let linked = aliases(of: candidate).first(where: { alias in evidence.contains { $0.contains(alias) } }) {
+                    outcome.kept.append(.init(path: candidate, reason: .linkedFromScratchpad, detail: linked))
+                    continue
+                }
+                guard let openPaths else {
+                    outcome.kept.append(.init(path: candidate, reason: .inUse, detail: "Toastty could not read which files are open"))
+                    continue
+                }
+                if let open = openPaths.first(where: { TaskTemporaryFiles.path($0, isWithin: candidate) }) {
+                    outcome.kept.append(.init(path: candidate, reason: .inUse, detail: open))
+                    continue
+                }
+                // Checked again just before the removal: the folder must
+                // still be this user's own, not a link put in its place.
+                guard isOwnedDirectory(candidate) else { continue }
+                do {
+                    try fileManager.removeItem(atPath: candidate)
+                    outcome.removed.append(candidate)
+                } catch {
+                    outcome.kept.append(.init(path: candidate, reason: .removeFailed, detail: error.localizedDescription))
+                }
+            }
+            return (taskID, outcome)
+        }
+    }
+
+    /// The task's folders that exist now.
+    func candidates(for job: TaskTemporaryFilesJob, fileManager: FileManager) -> [String] {
+        var result: [String] = []
+        func add(_ path: String) {
+            if result.contains(path) == false, isOwnedDirectory(path) { result.append(path) }
+        }
+        for root in locations.roots {
+            add(TaskTemporaryFiles.join(root.resolvedPath, TaskTemporaryFiles.taskDirectoryName(taskID: job.taskID)))
+
+            let claudeRoot = TaskTemporaryFiles.join(root.resolvedPath, TaskTemporaryFiles.claudeDirectoryName(userID: locations.userID))
+            guard isOwnedDirectory(claudeRoot) else { continue }
+            for directory in job.projectDirectories {
+                let project = TaskTemporaryFiles.join(claudeRoot, TaskTemporaryFiles.claudeProjectName(forDirectory: directory))
+                for conversationID in job.conversationIDs.sorted() {
+                    add(TaskTemporaryFiles.join(project, conversationID))
+                }
+            }
+            // Conversations the record does not name, such as a restarted
+            // agent's, count when their transcript ran in the worktree and
+            // the folder changed after the task began: a folder older than
+            // the task is from an earlier worktree at the same path.
+            guard let worktreePath = job.worktreePath, let transcripts = locations.claudeProjectsDirectory else { continue }
+            let projectName = TaskTemporaryFiles.claudeProjectName(forDirectory: worktreePath)
+            let project = TaskTemporaryFiles.join(claudeRoot, projectName)
+            guard isOwnedDirectory(project),
+                  let names = try? fileManager.contentsOfDirectory(atPath: project) else { continue }
+            for name in names.sorted() where TaskTemporaryFiles.isSafeName(name) {
+                let path = TaskTemporaryFiles.join(project, name)
+                guard let modified = (try? fileManager.attributesOfItem(atPath: path))?[.modificationDate] as? Date,
+                      modified >= job.createdAt else { continue }
+                let transcript = TaskTemporaryFiles.join(TaskTemporaryFiles.join(transcripts, projectName), name + ".jsonl")
+                guard let prefix = Self.readPrefix(transcript),
+                      TaskTemporaryFiles.transcriptRan(in: worktreePath, transcriptPrefix: prefix) else { continue }
+                add(path)
+            }
+        }
+        return result
+    }
+
+    /// A folder, not a link, that this user owns.
+    func isOwnedDirectory(_ path: String) -> Bool {
+        var info = stat()
+        return lstat(path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFDIR && info.st_uid == locations.userID
+    }
+
+    /// The candidate as written with each temporary directory's own path,
+    /// such as `/tmp` for `/private/tmp`.
+    private func aliases(of candidate: String) -> [String] {
+        var result = [candidate]
+        for root in locations.roots where root.path != root.resolvedPath
+            && TaskTemporaryFiles.path(candidate, isWithin: root.resolvedPath) {
+            result.append(root.path + candidate.dropFirst(root.resolvedPath.count))
+        }
+        return result
+    }
+
+    private func evidenceTexts(fileManager: FileManager) -> [String] {
+        var texts: [String] = []
+        for directory in locations.evidenceDirectories {
+            guard let enumerator = fileManager.enumerator(atPath: directory) else { continue }
+            while let name = enumerator.nextObject() as? String {
+                let path = TaskTemporaryFiles.join(directory, name)
+                var info = stat()
+                guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+                      let data = fileManager.contents(atPath: path) else { continue }
+                texts.append(String(decoding: data, as: UTF8.self))
+            }
+        }
+        return texts
+    }
+
+    static func readPrefix(_ path: String) -> String? {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: transcriptPrefixBytes) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
+/// The files running processes have open, and their working directories.
+enum TaskOpenPaths {
+    /// `/proc` where it exists, as on Linux; `lsof` otherwise, as on macOS.
+    /// `nil` when neither can be read.
+    static func read() -> [String]? {
+        if FileManager.default.fileExists(atPath: "/proc/self/fd") {
+            return fromProc()
+        }
+        return fromLsof()
+    }
+
+    static func fromProc() -> [String]? {
+        let fileManager = FileManager()
+        guard let entries = try? fileManager.contentsOfDirectory(atPath: "/proc") else { return nil }
+        var paths: [String] = []
+        for pid in entries where pid.allSatisfy(\.isNumber) {
+            if let cwd = try? fileManager.destinationOfSymbolicLink(atPath: "/proc/\(pid)/cwd") {
+                paths.append(cwd)
+            }
+            guard let descriptors = try? fileManager.contentsOfDirectory(atPath: "/proc/\(pid)/fd") else { continue }
+            for descriptor in descriptors {
+                if let target = try? fileManager.destinationOfSymbolicLink(atPath: "/proc/\(pid)/fd/\(descriptor)"),
+                   target.hasPrefix("/") {
+                    paths.append(target.hasSuffix(" (deleted)") ? String(target.dropLast(10)) : target)
+                }
+            }
+        }
+        return paths
+    }
+
+    static func fromLsof() -> [String]? {
+        let executable = ["/usr/sbin/lsof", "/usr/bin/lsof"].first { FileManager.default.isExecutableFile(atPath: $0) }
+        guard let executable else { return nil }
+        let process = Process()
+        process.executableURL = URL(filePath: executable)
+        // No name or port lookups, no warnings, and no kernel calls that
+        // can block; `n` lines carry the paths, working directories too.
+        process.arguments = ["-n", "-P", "-w", "-b", "-F", "n"]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return nil }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        // lsof exits 1 when some processes could not be read; the rest is
+        // still a full list of what it could read.
+        guard process.terminationStatus == 0 || process.terminationStatus == 1 else { return nil }
+        return String(decoding: data, as: UTF8.self)
+            .split(whereSeparator: \.isNewline)
+            .compactMap { $0.first == "n" && $0.dropFirst().first == "/" ? String($0.dropFirst()) : nil }
+    }
+}

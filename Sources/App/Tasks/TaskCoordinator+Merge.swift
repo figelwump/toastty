@@ -430,6 +430,10 @@ extension TaskCoordinator {
         }
         if let taskSpaceID = record.taskSpaceWorkspaceID, store.state.workspacesByID[taskSpaceID] != nil {
             _ = store.send(.setWorkspaceDone(workspaceID: taskSpaceID, doneAt: doneAt))
+        } else {
+            // With its task space already closed, the task's temporary
+            // folders can go now.
+            scheduleTemporaryFilesPass()
         }
         return records.record(id: taskID)!
     }

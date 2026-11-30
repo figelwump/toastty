@@ -3202,6 +3202,31 @@ quits. Toastty also does not ask for a task
 with a worktree or a pull request, or for a task that is already done or
 archived.
 
+## Temporary files
+
+`toastty task get` gives each task a folder for its temporary files,
+`temporaryDirectory`: `toastty-task-<task ID>` in the system temporary
+directory, such as `/tmp` on Linux. The task's agent makes it when it needs
+it. Once the task is Done or Archived and its task space is closed, whether
+after a merge, an archive, Complete Task or a closed task space after Mark
+Done, Toastty removes the temporary folders it can tell belong to that task:
+
+- the task's `toastty-task-<task ID>` folder;
+- Claude Code's folder for each of the task's conversations,
+  `claude-<uid>/<project>/<conversation ID>`, in `/tmp` or the system
+  temporary directory. These are the conversations the task record names, and
+  the others whose transcript shows that they ran in the task's worktree.
+
+Toastty leaves everything else in the temporary directory alone, because it
+cannot tell which task made it. That includes a file an agent wrote to a
+fixed path such as `/tmp/report.png` and the temporary files of the tools an
+agent ran. It also keeps a folder while a running process has a file in it
+open or uses it as its working directory, and checks again at its next pass,
+every 15 minutes. A folder that a kept Scratchpad document names stays,
+because the report links to it. A task whose task space stays open keeps its
+folders until the task space closes. `toastty task get` reports what was removed
+and kept as `temporaryFiles`.
+
 ## Release
 
 With `release_tags` set or `release_tracking = "reported"`, a task merged into

@@ -66,6 +66,12 @@ Toastty is designed to run locally on your machine. The app itself does not send
   - Toastty's copies of files attached to a task. They are removed when the
     task is deleted, or a week after Toastty first sees the task Done or
     Archived with its task space closed. The task record keeps the file names.
+- `toastty-task-<task-id>/` in the system temporary directory, such as `/tmp`
+  - A folder `toastty task get` gives the task's agent for temporary files.
+    Toastty removes it, and Claude Code's temporary folders for the task's
+    conversations, once the task is Done or Archived with its task space
+    closed, unless a process still has a file in them open or a kept
+    Scratchpad links to them. See [Temporary files](tasks.md#temporary-files).
 - `~/.toastty/coordinator/`
   - The working directory of the coordinator's agent, created when you first
     open the coordinator, and a git repository of its own. Toastty writes the

@@ -931,7 +931,13 @@ text), `slug`,
 `text`, `createdAt`, `source`, `clientRequestID`, `workspaceID`, `projectRoot`,
 `agent`, `model`, `effort`, `prompt`, `triageNote`, `files`, `filesRemovedAt`
 (when Toastty removed its copies of the files, a week after the task finished),
-and `setup` with
+`temporaryDirectory` (the folder for the task's temporary files,
+`toastty-task-<taskID>` in the system temporary directory, which Toastty
+removes once the task is Done or Archived with its task space closed),
+`temporaryFiles` when Toastty has looked at the finished task's temporary
+folders (`removed`, the folders it removed; `kept`, each with `path`, `reason`
+`inUse`, `linkedFromScratchpad` or `removeFailed`, and `detail`; `lastPassAt`;
+and `finishedAt`, `null` while a later pass will look again), and `setup` with
 `state` (`routing`, `needsWorkspace` with `reason`, `settingUp`, `setupFailed`
 with `reason`, or `started`), `taskSpaceWorkspaceID` and `sessionID`. It also
 has `parentTaskID`, a top-level `sessionID` for the session that works on
