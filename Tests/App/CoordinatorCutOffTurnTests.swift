@@ -92,8 +92,9 @@ struct CoordinatorCutOffTurnTests {
         )
         conversations.service.attachDirectSession(session)
         fixture.chat.show(panelID: fixture.panelID)
-        let cutOffNotice = CoordinatorChatModel.Notice.turnCutOff(message: "Summarize the open pull requests")
+        let cutOffNotice = CoordinatorChatModel.Notice.turnCutOff(message: "Summarize the open pull requests", agent: .claude)
         try await fixture.waitUntil("the cut-off turn's notice") { fixture.chat.notice == cutOffNotice }
+        #expect(CoordinatorChatView.text(for: cutOffNotice).contains("Toastty or Claude Code quit during it"))
         #expect(Self.warnings(fixture.chat) == [CoordinatorChatModel.quitBeforeTakenWarning, CoordinatorChatModel.quitBeforeTakenWarning])
         #expect(session.written.isEmpty)
 
@@ -185,6 +186,19 @@ struct CoordinatorCutOffTurnTests {
         #expect(saved.agentKind == .codex)
         #expect(saved.messagesInTurn == nil)
         #expect(saved.cutOffMessage?.id == "mac-1")
+
+        // The chat's notice names the agent of the record's conversation,
+        // not the coordinator's agent setting, which says Claude here.
+        let conversations = fixture.conversations
+        conversations.sessionRuntimeStore.markDirectSession(sessionID: conversations.sessionID)
+        let session = DirectSessionStandIn(
+            panelID: fixture.panelID, sessionID: conversations.sessionID, service: conversations.service
+        )
+        conversations.service.attachDirectSession(session)
+        fixture.chat.show(panelID: fixture.panelID)
+        let cutOffNotice = CoordinatorChatModel.Notice.turnCutOff(message: "Summarize the open pull requests", agent: .codex)
+        try await fixture.waitUntil("the cut-off turn's notice") { fixture.chat.notice == cutOffNotice }
+        #expect(CoordinatorChatView.text(for: cutOffNotice).contains("Toastty or Codex quit during it"))
     }
 
     // MARK: - While Toastty runs

@@ -648,7 +648,7 @@ asks once more and lists it as `declinedWithoutAsking`. A Codex coordinator can 
 presses Allow once on that card too and lists it as `otherRequests`. The
 second device answers the fourth request with Allow once, not with Codex's
 "always allow" rule, which Codex keeps in the host's Codex home. The
-question's card says "Claude accepted" for Codex too. Each name of its
+question's card says "Codex accepted · on this Mac". Each name of its
 output ends in `-codex`.
 
 ### Prompt reopen

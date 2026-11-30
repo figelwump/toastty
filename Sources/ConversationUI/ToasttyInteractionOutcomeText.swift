@@ -50,6 +50,35 @@ public enum ToasttyInteractionOutcomeText {
     public static func line(_ answer: String, place: String?) -> String {
         place.map { "\(answer) · \($0)" } ?? answer
     }
+
+    /// A question's answer that the agent took: "Codex accepted".
+    public static func accepted(by agent: AgentKind) -> String {
+        guard let name = agentName(agent) else { return "The agent accepted" }
+        return "\(name) accepted"
+    }
+
+    /// A question's answer that this device sent, while the agent has not
+    /// taken it: "Answer sent · waiting for Codex".
+    public static func answerSent(waitingFor agent: AgentKind) -> String {
+        "Answer sent · waiting for \(agentName(agent) ?? "the agent")"
+    }
+
+    /// A permission decision that this device sent, while the agent has not
+    /// taken it: "Sent · Allow once · waiting for Codex". `label` is the
+    /// option's label, `nil` when this device does not know it.
+    public static func decisionSent(_ label: String?, waitingFor agent: AgentKind) -> String {
+        "Sent · \(label ?? "decision") · waiting for \(agentName(agent) ?? "the agent")"
+    }
+
+    /// The agent of the conversation, as a card names it. `nil` for an
+    /// agent that this app has no name for: the card then says "the agent".
+    static func agentName(_ agent: AgentKind) -> String? {
+        switch agent {
+        case .claude: "Claude"
+        case .codex: "Codex"
+        default: nil
+        }
+    }
 }
 
 private struct ToasttyReaderDeviceIDKey: EnvironmentKey {

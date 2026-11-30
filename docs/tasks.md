@@ -1570,7 +1570,8 @@ What is different from the terminal:
   Mac", "Denied · on the Mac", or "Always allowed: Bash(git push:*) · on
   Work iPhone". An iPhone shows the line also for a request that was
   answered before it connected, and after its app restarts. A question's
-  card says "Claude accepted" with the same place. To show this, the
+  card names the conversation's agent with the same place, such as
+  "Claude accepted" or "Codex accepted". To show this, the
   request's resolution carries the decision, and the name and ID of the
   paired device that gave it, to every paired device. A question's
   card has no Show Terminal button, because nothing waits in the terminal.

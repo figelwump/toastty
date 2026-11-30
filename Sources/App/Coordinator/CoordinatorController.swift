@@ -314,6 +314,11 @@ final class CoordinatorController: ObservableObject {
     /// until the user dismisses it, sends it again or sends another
     /// message. Saved, so a relaunch keeps it.
     @Published private(set) var cutOffMessage: CoordinatorWorkspaceRecord.UnfinishedMessage?
+    /// The agent of the saved direct session's conversation, which the
+    /// notice of `cutOffMessage` names. `nil` without a saved direct session.
+    var directSessionAgent: AgentKind? {
+        savedWorkspaceRecord?.directSession?.agentKind
+    }
 
     /// Takes the direct session's observations and gives it its input. Set
     /// once the app has it. A coordinator whose direct session Toastty
