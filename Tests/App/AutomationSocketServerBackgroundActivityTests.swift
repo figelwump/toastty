@@ -43,19 +43,30 @@ struct AutomationSocketServerBackgroundActivityTests: AutomationSocketServerTest
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let timestamp = formatter.string(from: Date())
-        func notice(id: String, origin: String, nativeID: UUID) throws -> Data {
-            try JSONSerialization.data(withJSONObject: [
-                "type": "user", "sessionId": nativeID.uuidString, "timestamp": timestamp,
-                "promptSource": "system", "origin": ["kind": origin],
-                "message": ["content": "<task-notification>\n<task-id>\(id)</task-id>\n<status>completed</status>\n</task-notification>"],
-            ])
+        func notice(id: String, origin: String, nativeID: UUID, isAttachment: Bool = false) throws -> Data {
+            let text = "<task-notification>\n<task-id>\(id)</task-id>\n<status>completed</status>\n</task-notification>"
+            var record: [String: Any] = ["sessionId": nativeID.uuidString, "timestamp": timestamp]
+            if isAttachment {
+                record["type"] = "attachment"
+                record["attachment"] = [
+                    "type": "queued_command", "commandMode": "task-notification",
+                    "origin": ["kind": origin], "prompt": text,
+                ]
+            } else {
+                record["type"] = "user"
+                record["promptSource"] = "system"
+                record["origin"] = ["kind": origin]
+                record["message"] = ["content": text]
+            }
+            var data = try JSONSerialization.data(withJSONObject: record)
+            data.append(0x0A)
+            return data
         }
-        var lines = try notice(id: "shell-done", origin: "task-notification", nativeID: nativeID)
-        lines.append(0x0A)
-        lines.append(try notice(id: "shell-live", origin: "human", nativeID: nativeID))
-        lines.append(0x0A)
+        var lines = try notice(
+            id: "shell-done", origin: "task-notification", nativeID: nativeID, isAttachment: secondJobStillRuns
+        )
+        lines.append(try notice(id: "shell-live", origin: "human", nativeID: nativeID, isAttachment: true))
         lines.append(try notice(id: "shell-live", origin: "task-notification", nativeID: UUID()))
-        lines.append(0x0A)
         try lines.write(to: transcript)
 
         for _ in 0..<2 {

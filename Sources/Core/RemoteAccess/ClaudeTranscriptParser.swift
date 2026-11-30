@@ -148,8 +148,8 @@ public struct ClaudeTranscriptParser: Sendable {
         return (observations, parser.malformedLineCount)
     }
 
-    /// Claude logs a background completion as a provider-owned user record.
-    /// Report the ID as lifecycle evidence without projecting it as input.
+    /// Claude logs a background completion as a provider notice, including
+    /// when it is folded into a running turn. It is not user input.
     public static func completedBackgroundTaskIDs(
         in contents: String, nativeSessionID: UUID, since startedAt: Date, pendingIDs: Set<String>
     ) -> Set<String> {
@@ -157,13 +157,10 @@ public struct ClaudeTranscriptParser: Sendable {
         for line in contents.split(separator: "\n").reversed() {
             guard line.contains("task-notification"),
                   let record = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
-                  record["type"] as? String == "user",
                   record["isSidechain"] as? Bool != true,
-                  record["promptSource"] as? String == "system",
-                  (record["origin"] as? [String: Any])?["kind"] as? String == "task-notification",
                   (record["sessionId"] as? String).flatMap(UUID.init(uuidString:)) == nativeSessionID,
                   let timestamp = parseTimestamp(record["timestamp"]), timestamp >= startedAt,
-                  let content = (record["message"] as? [String: Any])?["content"] as? String else { continue }
+                  let content = backgroundNotice(in: record) else { continue }
             let notice = content.trimmingCharacters(in: .whitespacesAndNewlines)
             guard notice.hasPrefix("<task-notification>"), notice.hasSuffix("</task-notification>") else { continue }
             // The summary may contain command output. Read IDs and statuses
@@ -180,6 +177,24 @@ public struct ClaudeTranscriptParser: Sendable {
 }
 
 private extension ClaudeTranscriptParser {
+    static func backgroundNotice(in record: [String: Any]) -> String? {
+        switch record["type"] as? String {
+        case "user":
+            guard record["promptSource"] as? String == "system",
+                  (record["origin"] as? [String: Any])?["kind"] as? String == "task-notification" else { return nil }
+            return (record["message"] as? [String: Any])?["content"] as? String
+        case "attachment":
+            guard let attachment = record["attachment"] as? [String: Any],
+                  attachment["type"] as? String == "queued_command",
+                  attachment["commandMode"] as? String == "task-notification",
+                  attachment["origin"] == nil
+                    || (attachment["origin"] as? [String: Any])?["kind"] as? String == "task-notification" else { return nil }
+            return attachment["prompt"] as? String
+        default:
+            return nil
+        }
+    }
+
     static func field(_ name: String, in fields: Substring) -> String? {
         guard let start = fields.range(of: "<\(name)>")?.upperBound,
               let end = fields[start...].range(of: "</\(name)>")?.lowerBound else { return nil }
