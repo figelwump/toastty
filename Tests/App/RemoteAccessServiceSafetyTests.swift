@@ -5373,7 +5373,11 @@ final class DirectSessionStandIn: DirectConversationSession {
         return .delivered
     }
 
-    func answer(responseID: String, answers: [RemoteInteractionAnswer]) -> RemoteQuestionAnswerResult {
+    func answer(
+        responseID: String,
+        answers: [RemoteInteractionAnswer],
+        answeredBy: RemoteInteractionAnswerer?
+    ) -> RemoteQuestionAnswerResult {
         switch model.answer(responseID: responseID, answers: answers, at: Date()) {
         case .notPending:
             return .rejected(reason: .notPending)
@@ -5381,7 +5385,7 @@ final class DirectSessionStandIn: DirectConversationSession {
             return .rejected(reason: .invalidAnswers)
         case .submitted(let line, let observations):
             written.append(line)
-            service?.ingestDirectSessionObservations(observations, from: self)
+            service?.ingestDirectSessionObservations(observations.map { $0.answered(by: answeredBy) }, from: self)
             return .submitted
         }
     }
@@ -5607,6 +5611,25 @@ extension RemoteAccessServiceSafetyTests {
         #expect(responses.first?.contains(#""behavior":"allow""#) == true)
         let afterAnswer = try #require(fixture.service.facadeConversationSnapshot(for: fixture.conversationID, at: .now))
         #expect(afterAnswer.pendingInteractions.isEmpty)
+        // The request's one resolution names the answer that Claude got
+        // and the phone that gave it, for every chat that reads it. The
+        // Mac's refused answer left no trace.
+        func resolutions() throws -> [ConversationInteractionResolvedPayload] {
+            guard case .page(let page) = mac.events(before: nil, limit: 200) else {
+                Issue.record("Expected the conversation's events")
+                return []
+            }
+            return page.events.compactMap { event in
+                guard case .interactionResolved(let payload) = event.payload else { return nil }
+                return payload
+            }
+        }
+        #expect(try resolutions() == [ConversationInteractionResolvedPayload(
+            interactionID: interaction.id,
+            resolution: .resolved,
+            answers: [.init(questionID: ClaudePermissionDecision.questionID, selectedOptionIDs: ["allow"])],
+            answeredBy: .device(id: deviceID, name: device.name)
+        )])
 
         // The Mac can answer a direct session's permission request: there
         // is no prompt in a terminal that would take the answer.
@@ -5615,6 +5638,13 @@ extension RemoteAccessServiceSafetyTests {
             .pendingInteractions.first)
         #expect(mac.answerQuestion(try answer("deny", to: next, id: "mac-2")) == .submitted)
         #expect(session.written.last?.contains(#""behavior":"deny""#) == true)
+        #expect(try resolutions().last == ConversationInteractionResolvedPayload(
+            interactionID: next.id,
+            resolution: .resolved,
+            answers: [.init(questionID: ClaudePermissionDecision.questionID, selectedOptionIDs: ["deny"])],
+            answeredBy: .mac
+        ))
+        #expect(try resolutions().count == 2)
     }
 
     @MainActor

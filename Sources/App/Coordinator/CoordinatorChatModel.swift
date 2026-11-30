@@ -45,10 +45,11 @@ final class CoordinatorChatModel: ObservableObject {
     enum Notice: Equatable {
         /// No agent runs in the coordinator's terminal.
         case agentNotRunning(reason: String?)
-        /// The direct session's process ended by itself (`reason`), and
+        /// The coordinator's agent ended by itself (`reason`): a direct
+        /// session's process, or the agent in the coordinator's terminal.
         /// Toastty can go on with its conversation. Resume does; Restart
         /// Coordinator starts a new one.
-        case directSessionEnded(reason: String)
+        case agentEnded(reason: String)
         case agentStarting
         /// The agent's process has run for `startGrace` and the agent has
         /// not reported its session. It most likely waits for an answer
@@ -424,11 +425,11 @@ final class CoordinatorChatModel: ObservableObject {
             return
         }
         guard let summary = snapshot?.summary else {
-            // A direct session's process ended by itself: the chat keeps
-            // that conversation's rows until the next start, so the user
-            // sees where it stopped. A message that waited for its echo
-            // does not get one.
-            if controller?.directSessionEndedByItself == true, loaded != nil {
+            // The coordinator's agent ended by itself: the chat keeps that
+            // conversation's rows until the next start, so the user sees
+            // where it stopped, and while Resume goes on with it. A message
+            // that waited for its echo does not get one.
+            if controller?.keepsEndedConversation == true, loaded != nil {
                 pendingSends.removeAll()
                 publishMetadata()
                 return
@@ -486,20 +487,9 @@ final class CoordinatorChatModel: ObservableObject {
                 updated[interaction.id] = ToasttyInteractionAnswerState(key: key, questions: questions)
             }
         }
-        // A permission request's resolution names no decision, so the card
-        // of one that this Mac answered keeps the decision it sent, while
-        // the card shows.
-        let answered = interactionAnswerStates.filter { updated[$0.key] == nil && $0.value.sentOptionID != nil }
-        if answered.isEmpty == false {
-            let shownPermissions = Set(presentation.rows.compactMap { row -> RemotePendingInteraction.ID? in
-                guard case .interaction(let card) = row.content, card.interaction.kind == .permission else { return nil }
-                return card.interaction.id
-            })
-            for (id, var state) in answered where shownPermissions.contains(id) {
-                state.status = .resolved([])
-                updated[id] = state
-            }
-        }
+        // An answered request keeps no state here: a direct session's
+        // resolution names the decision and who gave it, and the card
+        // shows that.
         if updated != interactionAnswerStates { interactionAnswerStates = updated }
     }
 
@@ -524,7 +514,8 @@ final class CoordinatorChatModel: ObservableObject {
         switch subscription.answerQuestion(request) {
         case .submitted, .duplicate:
             state.status = .awaitingClaude
-            // The card names the decision that this Mac sent.
+            // Until the request's resolution comes, the card names the
+            // decision that this Mac sent.
             state.retryRequest = request
         case .rejected(reason: .invalidAnswers):
             state.status = .failed("Review every answer and try again.")
@@ -830,8 +821,8 @@ final class CoordinatorChatModel: ObservableObject {
         guard let controller, let status = controller.status else { return nil }
         switch status.agentState {
         case .notRunning:
-            if controller.canResumeEndedDirectSession, let reason = status.startFailure {
-                return .directSessionEnded(reason: reason)
+            if controller.canResumeEndedAgent, let reason = status.startFailure {
+                return .agentEnded(reason: reason)
             }
             return .agentNotRunning(reason: status.startFailure)
         case .starting:

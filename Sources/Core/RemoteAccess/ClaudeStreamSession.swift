@@ -319,7 +319,8 @@ public struct ClaudeStreamSession: Sendable {
             response = ["behavior": "allow", "updatedInput": updatedInput]
             acceptedAnswers = canonical
         case .permission(let permission):
-            guard let decision = permission.decision(answers: answers, denyMessage: ClaudePermissionHook.directDenyMessage),
+            guard let choice = ClaudePermissionDecision.decision(from: answers, for: permission.presentation.decision),
+                  let decision = permission.decision(answers: answers, denyMessage: ClaudePermissionHook.directDenyMessage),
                   let decisionData = try? JSONEncoder().encode(decision),
                   let decisionObject = (try? JSONSerialization.jsonObject(with: decisionData)) as? [String: Any] else {
                 return .invalid
@@ -330,7 +331,12 @@ public struct ClaudeStreamSession: Sendable {
             } else {
                 deniedRequestInTurn = true
             }
-            acceptedAnswers = nil
+            // The resolution names the decision that Claude got, so that
+            // every chat can show it on the answered card.
+            acceptedAnswers = [RemoteInteractionAnswer(
+                questionID: permission.presentation.decision.id,
+                selectedOptionIDs: [choice.optionID]
+            )]
         }
         pendingRequests.remove(at: index)
         let line = Self.line([

@@ -1,8 +1,10 @@
 import AppKit
 import CoreState
+import RemoteProtocol
 import SwiftUI
 
-/// The groups the Tasks view lists, in sidebar order. Needs you is split as
+/// The groups the Tasks view lists, in sidebar order. Critical tasks come
+/// first, above Needs you, whatever their stage. Needs you is split as
 /// the sidebar splits it: what blocks an agent, then Ready to review. To
 /// ship lists its tasks under one header per project.
 struct TasksViewSections: Equatable {
@@ -14,6 +16,9 @@ struct TasksViewSections: Equatable {
         let entries: [SidebarStatusSections.Entry]
     }
 
+    /// Tasks with a critical level (`TaskCritical`), the oldest outage
+    /// first. They list here only.
+    var critical: [SidebarStatusSections.Entry] = []
     var needsYou: [SidebarStatusSections.Entry] = []
     /// Tasks in Needs you whose open pull request or ready mark waits for
     /// the user's review.
@@ -25,6 +30,10 @@ struct TasksViewSections: Equatable {
     var archived: [SidebarStatusSections.Entry] = []
 
     static func make(_ items: [TaskBoardItem]) -> Self {
+        var sections = Self()
+        sections.critical = TaskBoardPresentation.criticalTasks(items).map { SidebarStatusSections.Entry(item: $0.item) }
+        let criticalIDs = Set(sections.critical.map(\.id))
+        let items = items.filter { criticalIDs.contains($0.id) == false }
         // Needs you, Running and Idle list a task by the bucket the sidebar
         // lists its task space's row in: the more urgent of its stage and its
         // sessions. To ship, Done and Archived list by stage.
@@ -38,7 +47,6 @@ struct TasksViewSections: Equatable {
         func entries(_ group: TaskStage.Group) -> [SidebarStatusSections.Entry] {
             SidebarStatusSections.grouped(items.filter { $0.stage.group == group })
         }
-        var sections = Self()
         // A family lists in Needs you when any member blocks an agent, else
         // in Ready to review; a member whose own state is calmer is dimmed.
         var family: [SidebarStatusSections.Entry] = []
@@ -80,13 +88,13 @@ struct TasksViewSections: Equatable {
 
     /// Every entry in display order, for picking a selection.
     var all: [SidebarStatusSections.Entry] {
-        needsYou + readyToReview + running + idle + toShip.flatMap(\.entries) + done + archived
+        critical + needsYou + readyToReview + running + idle + toShip.flatMap(\.entries) + done + archived
     }
 
     /// The entries the list shows, in order: Done and Archived only while
     /// they are expanded.
     func visible(isDoneExpanded: Bool, isArchivedExpanded: Bool) -> [SidebarStatusSections.Entry] {
-        needsYou + readyToReview + running + idle + toShip.flatMap(\.entries)
+        critical + needsYou + readyToReview + running + idle + toShip.flatMap(\.entries)
             + (isDoneExpanded ? done : []) + (isArchivedExpanded ? archived : [])
     }
 
@@ -317,6 +325,13 @@ struct TasksView: View {
     @ViewBuilder
     private func list(_ sections: TasksViewSections, selectedID: TaskBoardItem.Subject?) -> some View {
         LazyVStack(alignment: .leading, spacing: 0) {
+            if sections.critical.isEmpty == false {
+                groupHeader(
+                    title: "Critical", identifier: "critical",
+                    count: sections.critical.count, color: ToastyTheme.sessionErrorText
+                )
+                rows(sections.critical, selectedID: selectedID)
+            }
             groupHeader(.needsYou, count: sections.needsYou.count, isHot: sections.needsYou.isEmpty == false)
             rows(sections.needsYou, selectedID: selectedID)
             if sections.readyToReview.isEmpty == false {
@@ -478,7 +493,8 @@ struct TasksView: View {
             bucket: SidebarBucket.task(entry.item),
             statusLine: TaskBoardPresentation.tasksViewStatusLine(entry.item),
             hasUnreadTurn: entry.item.hasUnreadTurn,
-            releasesAfterMerge: TaskBoardPresentation.releaseAfterMergeRequestedAt(entry.item) != nil
+            releasesAfterMerge: TaskBoardPresentation.releaseAfterMergeRequestedAt(entry.item) != nil,
+            criticalLine: TasksViewRow.criticalLine(entry.item)
         )
     }
 
@@ -489,6 +505,7 @@ struct TasksView: View {
         let statusLine: String
         let hasUnreadTurn: Bool
         let releasesAfterMerge: Bool
+        let criticalLine: String?
     }
 
 }
@@ -508,6 +525,12 @@ private struct TasksViewRow: View {
         HStack(alignment: .top, spacing: 10) {
             TaskStageMark(item: item)
             VStack(alignment: .leading, spacing: 3) {
+                if let criticalLine = Self.criticalLine(item) {
+                    Text(criticalLine)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(ToastyTheme.sessionErrorText)
+                        .lineLimit(1)
+                }
                 HStack(spacing: 6) {
                     // Bolder while a finished turn is unread, as in the sidebar.
                     Text(item.title)
@@ -565,6 +588,7 @@ private struct TasksViewRow: View {
             }
         }
         .background(isSelected ? Color(hex: 0x1C1C1C) : (isHovered ? Color(hex: 0x161616) : Color.clear))
+        .background(item.critical != nil ? ToastyTheme.sessionErrorBackground : Color.clear)
         .overlay(alignment: .leading) {
             if isSelected {
                 Rectangle().fill(ToastyTheme.accent).frame(width: 2)
@@ -596,10 +620,19 @@ private struct TasksViewRow: View {
         .accessibilityIdentifier("tasks.view.row")
     }
 
+    /// "Critical · vishal.emptyos.app down · asks you · since 19:51" over a
+    /// critical task's title; `nil` for any other task.
+    static func criticalLine(_ item: TaskBoardItem) -> String? {
+        item.critical.map { critical in
+            "\(critical.headline) · \(TaskBoardPresentation.criticalStateText(item)) · since \(critical.sinceText())"
+        }
+    }
+
     private var accessibilityLabel: String {
         let item = entry.item
+        let critical = Self.criticalLine(item).map { "\($0), " } ?? ""
         return TaskBoardPresentation.addingReleaseAfterMerge(
-            to: "\(item.title), \(item.hasUnreadTurn ? "unread, " : "")\(TaskBoardPresentation.tasksViewStatusLine(item))",
+            to: "\(critical)\(item.title), \(item.hasUnreadTurn ? "unread, " : "")\(TaskBoardPresentation.tasksViewStatusLine(item))",
             item
         )
     }

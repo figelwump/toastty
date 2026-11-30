@@ -11,6 +11,11 @@ extension TaskCoordinator {
     ///
     /// A turn's start is saved at once, so a crash during the turn leaves
     /// its mark. Everything else is saved with the next delayed write.
+    ///
+    /// It also clears the production-down mark of a task that reached Done
+    /// or Archived without `task.mark-done` or an archive, such as a task
+    /// that shipped or finished through its child tasks: a finished task is
+    /// not critical.
     @discardableResult
     func recordStateTimes() -> [TaskBoardItem] {
         let at = now()
@@ -20,10 +25,14 @@ extension TaskCoordinator {
             uniquingKeysWith: { first, _ in first }
         )
         var changed: [UUID: TaskStateTimes] = [:]
+        var finishedCritical: Set<UUID> = []
         var turnStarted = false
         for record in records.records {
             var times = record.stateTimes ?? TaskStateTimes()
             if let item = itemsByTaskID[record.id] {
+                if record.productionDown != nil, item.stage.isFinished {
+                    finishedCritical.insert(record.id)
+                }
                 let key = TaskStageClock.Key(item.stage)
                 if stageAwaitsGitHub(item) {
                     // A guess has no time; see `stageAwaitsGitHub`.
@@ -61,9 +70,15 @@ extension TaskCoordinator {
                 changed[record.id] = times
             }
         }
-        guard changed.isEmpty == false else { return items }
+        guard changed.isEmpty == false || finishedCritical.isEmpty == false else { return items }
         records.updateEach { record in
             if let times = changed[record.id] { record.stateTimes = times }
+            if finishedCritical.contains(record.id) { record.productionDown = nil }
+        }
+        for taskID in finishedCritical {
+            ToasttyLog.info("Cleared the production-down mark of a finished task", category: .tasks, metadata: [
+                "task_id": taskID.uuidString,
+            ])
         }
         if turnStarted {
             do {

@@ -76,13 +76,23 @@ public struct ToasttyTranscriptRow: Identifiable, Equatable, Sendable {
 public struct ToasttyInteractionPresentation: Equatable, Sendable {
     public var interaction: RemotePendingInteraction
     public var responseClosedReason: RemoteQuestionAnswerRejectionReason?
+    /// Who gave `interaction.answers`, when the host's resolution says so.
+    public var answeredBy: RemoteInteractionAnswerer?
+    /// A newer request with the same interaction ID replaced this one. The
+    /// host's answer state for that ID belongs to the newer request, so
+    /// this card shows none of it.
+    public var isReplaced: Bool
 
     public init(
         interaction: RemotePendingInteraction,
-        responseClosedReason: RemoteQuestionAnswerRejectionReason? = nil
+        responseClosedReason: RemoteQuestionAnswerRejectionReason? = nil,
+        answeredBy: RemoteInteractionAnswerer? = nil,
+        isReplaced: Bool = false
     ) {
         self.interaction = interaction
         self.responseClosedReason = responseClosedReason
+        self.answeredBy = answeredBy
+        self.isReplaced = isReplaced
     }
 }
 

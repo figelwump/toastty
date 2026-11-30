@@ -241,7 +241,7 @@ enum SparkleUpdateDiagnosticsPresenter {
         alert.informativeText = issue.informativeText
         alert.alertStyle = .warning
         alert.addButton(withTitle: "OK")
-        alert.runModal()
+        ModalDialogQueue.show(alert)
     }
 }
 

@@ -635,7 +635,12 @@ private extension RemoteProtocolGoldenTests {
                         RemoteTaskActionItem(action: .markDone, title: "Mark Done"),
                         RemoteTaskActionItem(action: .archive, title: "Archive…"),
                     ],
-                    childProgress: RemoteTaskChildProgress(merged: 1, total: 2)
+                    childProgress: RemoteTaskChildProgress(merged: 1, total: 2),
+                    // A production service it uses is down. Every other
+                    // task has no level, as an older Mac sends none.
+                    critical: TaskCritical(
+                        reason: .productionDown, service: "api.example.com", since: timestamp.addingTimeInterval(-600)
+                    )
                 ),
                 RemoteTaskSummary(
                     id: child, title: "Split the parser", group: .running, mark: .starting,

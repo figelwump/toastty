@@ -101,37 +101,49 @@ enum ManagedAgentResumeResolver {
         return value
     }
 
+    /// The arguments that make the agent go on with the record's
+    /// conversation. `nil` for an agent that Toastty cannot resume.
+    static func resumeArguments(for record: ManagedAgentResumeRecord) -> [String]? {
+        switch record.agent {
+        case .codex:
+            ["resume", record.nativeSessionID]
+        case .claude, .grok:
+            ["--resume", record.nativeSessionID]
+        case .opencode, .mimocode:
+            ["--session", record.nativeSessionID]
+        case .pi:
+            ["--session", record.sessionFilePath]
+        default:
+            nil
+        }
+    }
+
+    /// A launch argv of the record's agent, changed so that it goes on with
+    /// the record's conversation: the resume arguments follow the agent's
+    /// executable, as in `resumeArgv`. `nil` for an agent that Toastty
+    /// cannot resume, or an argv without the agent's executable.
+    static func argv(_ argv: [String], resuming record: ManagedAgentResumeRecord) -> [String]? {
+        guard let resumeArguments = resumeArguments(for: record) else { return nil }
+        let insertionIndex = ManagedAgentCommandResolver.launchInsertionIndex(for: record.agent, argv: argv)
+        guard argv.indices.contains(insertionIndex) else { return nil }
+        return Array(argv.prefix(insertionIndex + 1))
+            + resumeArguments
+            + Array(argv.dropFirst(insertionIndex + 1))
+    }
+
     static func resumeArgv(
         for record: ManagedAgentResumeRecord,
         agentCatalog: AgentCatalog
     ) -> [String]? {
-        let resumeArguments: [String]
-        switch record.agent {
-        case .codex:
-            resumeArguments = ["resume", record.nativeSessionID]
-        case .claude, .grok:
-            resumeArguments = ["--resume", record.nativeSessionID]
-        case .opencode, .mimocode:
-            resumeArguments = ["--session", record.nativeSessionID]
-        case .pi:
-            resumeArguments = ["--session", record.sessionFilePath]
-        default:
-            return nil
-        }
+        guard let resumeArguments = resumeArguments(for: record) else { return nil }
 
         guard let profile = agentCatalog.profile(id: record.agent.rawValue),
               profile.argv.isEmpty == false else {
             return [defaultResumeExecutableName(for: record.agent)] + resumeArguments
         }
 
-        let insertionIndex = ManagedAgentCommandResolver.launchInsertionIndex(for: record.agent, argv: profile.argv)
-        guard profile.argv.indices.contains(insertionIndex) else {
-            return [defaultResumeExecutableName(for: record.agent)] + resumeArguments
-        }
-
-        return Array(profile.argv.prefix(insertionIndex + 1))
-            + resumeArguments
-            + Array(profile.argv.dropFirst(insertionIndex + 1))
+        return argv(profile.argv, resuming: record)
+            ?? [defaultResumeExecutableName(for: record.agent)] + resumeArguments
     }
 }
 
