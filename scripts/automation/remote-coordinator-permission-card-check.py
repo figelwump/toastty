@@ -316,7 +316,8 @@ def run(check, agent):
             def asked_or_declined():
                 allow_other_requests()
                 listed = events()
-                request = next((e['payload'] for e in listed if e['kind'] == 'interaction_presented'
+                request = next((dict(e['payload'], row=f"toastty-mobile-transcript-row-{e['sequence']}")
+                                for e in listed if e['kind'] == 'interaction_presented'
                                 and e['payload'].get('kind') == 'permission' and e['payload'].get('responseID')
                                 and e['payload']['id'] not in seen), None)
                 if request:
