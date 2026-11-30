@@ -235,6 +235,40 @@ struct CoordinatorRepliesAppControlTests {
 
     // MARK: - Webhook events
 
+    /// `critical` is a task event name, saved apart from the others as
+    /// `coordinator_reply` is; the list names the whole set.
+    @Test func theCriticalEventIsNamedInEventsAndSavedApart() throws {
+        let fixture = try Fixture()
+        let service = makeService(
+            fixture, files: Files(), clock: Clock(), transport: Transport(), secrets: InMemoryTaskWebhookSecretStore()
+        )
+        let executor = executor(fixture)
+        func run(_ id: String, _ name: String, events: String) throws -> [String: AutomationJSONValue] {
+            var args: [String: AutomationJSONValue] = ["name": .string(name), "events": .string(events)]
+            if id == "webhook.add" {
+                args["url"] = .string("https://\(name).example.com/hook")
+                args["auth"] = .string("bearer")
+                args["secret"] = .string("s3cret-key-0123456789")
+            }
+            return try #require(try executor.runAction(id: id, args: args, context: context(nil)).result)
+        }
+        let grok = try run("webhook.add", "grok", events: "needs_you,critical,coordinator_reply")
+        #expect(grok["events"] == .array([.string("needs_you"), .string("critical"), .string("coordinator_reply")]))
+        let saved = try #require(service.webhook(named: "grok"))
+        #expect(saved.events == [.needsYou])
+        #expect(saved.criticalEvents)
+        #expect(saved.coordinatorReplies)
+        // The critical event alone is a task event.
+        #expect(try run("webhook.add", "pager", events: "critical")["events"] == .array([.string("critical")]))
+        // A list without it removes it, and the change waits for approval.
+        try service.approve(id: saved.id, shownDigest: saved.settingsDigest)
+        _ = try run("webhook.set", "grok", events: "needs_you")
+        let changed = try #require(service.webhook(named: "grok"))
+        #expect(changed.criticalEvents == false)
+        #expect(service.isActive(changed) == false)
+        refused("critical") { _ = try run("webhook.add", "typo", events: "criticals") }
+    }
+
     @Test func aReplyEventGoesOnlyToApprovedWebhooksThatAskedForItAndCarriesNoText() async throws {
         let fixture = try Fixture()
         let clock = Clock()

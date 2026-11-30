@@ -108,6 +108,37 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         attachScreenshot(named: "coordinator-chat-working", of: app)
     }
 
+    /// While a task is critical, the coordinator's chat opens on a red bar
+    /// that names it, and its button opens the task. Without one, no bar.
+    func testTheCoordinatorsChatOpensOnACriticalTask() {
+        let before = launch(coordinator: "working")
+        before.tabBars.buttons["Coordinator"].tap()
+        XCTAssertTrue(before.staticTexts["toastty-mobile-coordinator-title"].waitForExistence(timeout: 5))
+        XCTAssertFalse(before.descendants(matching: .any)["toastty-coordinator-critical-bar"].exists)
+        attachScreenshot(named: "coordinator-critical-before", of: before)
+        before.terminate()
+
+        let app = launch(coordinator: "working", environment: ["TOASTTY_MOBILE_FIXTURE_TASKS": "critical"])
+        app.tabBars.buttons["Coordinator"].tap()
+        XCTAssertTrue(app.staticTexts["toastty-mobile-coordinator-title"].waitForExistence(timeout: 5))
+        let bar = app.descendants(matching: .any)["toastty-coordinator-critical-bar"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        let line = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Critical · api.example.com down")).firstMatch
+        XCTAssertTrue(line.exists)
+        XCTAssertTrue(line.label.contains("early-session-titles"), line.label)
+        XCTAssertTrue(line.label.contains("· asks you · since "), line.label)
+        let open = app.buttons["toastty-coordinator-critical-open-D1000000-0000-0000-0000-000000000001"]
+        XCTAssertTrue(waitUntilHittable(open))
+        attachScreenshot(named: "coordinator-critical-bar", of: app)
+        open.tap()
+        // The task's space opens in place of the chat, as its chip does, or
+        // its detail where the phone has no space to open.
+        XCTAssertTrue(
+            bar.waitForNonExistence(timeout: 5) || app.staticTexts["toastty-task-detail-title"].exists
+        )
+    }
+
     @MainActor
     func testTheHistoryNoticeStaysAtTheOldestAvailableActivity() {
         let app = openCoordinatorChat(environment: ["TOASTTY_MOBILE_FIXTURE_SCENARIO": "transcript-truncated"])

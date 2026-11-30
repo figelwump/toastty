@@ -114,3 +114,17 @@ public struct MobileTaskBoard: Equatable, Sendable {
         needsYou.isEmpty && running.isEmpty && idle.isEmpty && toShip.isEmpty && doneCount == 0
     }
 }
+
+extension MobileTaskBoard {
+    /// The board's critical tasks, as the Coordinator tab's bar and Home's
+    /// red rows list them: the oldest outage first. Empty from a Mac that
+    /// does not send the level.
+    public var criticalTasks: [CriticalTaskItem] {
+        tasks.compactMap { task in
+            task.critical.map {
+                CriticalTaskItem(id: task.id, title: task.title, critical: $0, state: task.criticalStateText)
+            }
+        }
+        .sorted(by: CriticalTaskItem.precedes)
+    }
+}

@@ -4172,7 +4172,11 @@ final class RemoteAccessService: ObservableObject {
             }
         }
         if let session = directSession(forPanel: panelID) {
-            return session.answer(responseID: request.responseID, answers: request.answers)
+            let answeredBy: RemoteInteractionAnswerer = switch origin {
+            case .device(let device): .device(id: device.id, name: device.name)
+            case .local: .mac
+            }
+            return session.answer(responseID: request.responseID, answers: request.answers, answeredBy: answeredBy)
         }
         return sessionRuntimeStore.submitClaudeQuestion(request, sessionID: sessionID, panelID: panelID)
     }

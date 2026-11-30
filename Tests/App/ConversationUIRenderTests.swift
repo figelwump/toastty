@@ -320,6 +320,271 @@ final class ConversationUIRenderTests: XCTestCase {
         try keep(Self.snapshot(openView), name: "conversation-ui-macos-offer-cards-open")
     }
 
+    /// The line of an answered card: the answer that the agent took, and
+    /// where it was given, as the Mac and as an iPhone name it.
+    func testAnAnsweredCardsLineNamesTheAnswerAndThePlace() {
+        typealias Text = ToasttyInteractionOutcomeText
+        XCTAssertEqual(Text.decision(optionID: "allow", label: "Allow once"), "Allowed once")
+        XCTAssertEqual(Text.decision(optionID: "deny", label: "Deny"), "Denied")
+        XCTAssertEqual(
+            Text.decision(optionID: "always:0", label: "Always allow Bash(git push:*)"),
+            "Always allowed: Bash(git push:*)"
+        )
+        // An "always" option with other words keeps them.
+        XCTAssertEqual(
+            Text.decision(optionID: "always:1", label: "Allow all edits this session"),
+            "Allow all edits this session"
+        )
+
+        let phoneID = UUID()
+        let phone = RemoteInteractionAnswerer.device(id: phoneID, name: "Work iPhone")
+        func place(_ answerer: RemoteInteractionAnswerer?, _ reader: ToasttyAnsweringDevice, _ id: UUID? = nil) -> String? {
+            Text.place(of: answerer, reader: reader, readerDeviceID: id)
+        }
+        XCTAssertEqual(place(.mac, .mac), "on this Mac")
+        XCTAssertEqual(place(.mac, .phone, phoneID), "on the Mac")
+        XCTAssertEqual(place(phone, .phone, phoneID), "on this iPhone")
+        XCTAssertEqual(place(phone, .phone, UUID()), "on Work iPhone")
+        // A phone that does not know its own ID names the device.
+        XCTAssertEqual(place(phone, .phone), "on Work iPhone")
+        XCTAssertEqual(place(phone, .mac), "on Work iPhone")
+        XCTAssertEqual(place(.init(kind: RemoteInteractionAnswerer.deviceKind, deviceName: " "), .mac), "on another device")
+        // No answerer, or a kind that this app does not know: no place.
+        XCTAssertNil(place(nil, .mac))
+        XCTAssertNil(place(.init(kind: "watch"), .phone, phoneID))
+
+        XCTAssertEqual(Text.line("Denied", place: "on the Mac"), "Denied · on the Mac")
+        XCTAssertEqual(Text.line("Denied", place: nil), "Denied")
+    }
+
+    /// A resolution that names the answer and who gave it reaches its card,
+    /// and only that card: not one that a newer request for the same tool
+    /// call replaced, and not a withdrawn one. The Mac's and the iPhone's
+    /// transcript draw the cards for visual review.
+    func testAnsweredCardsShowTheDecisionFromTheirResolution() throws {
+        guard #available(macOS 15.0, *) else {
+            throw XCTSkip("The shared transcript uses scroll APIs from macOS 15.")
+        }
+        let phoneID = UUID()
+        let phone = RemoteInteractionAnswerer.device(id: phoneID, name: "Work iPhone")
+        let tablet = RemoteInteractionAnswerer.device(id: UUID(), name: "Studio iPad")
+        var events: [ConversationEvent] = []
+        func append(_ payload: ConversationEventPayload) {
+            events.append(ConversationEvent(
+                conversationID: RemoteConversationID(rawValue: Self.conversationID),
+                sequence: UInt64(events.count + 1),
+                eventID: "answered-card-\(events.count + 1)",
+                timestamp: Date(),
+                provider: .claude,
+                payload: payload
+            ))
+        }
+        func present(_ call: String, command: String, always: String? = nil) -> RemotePendingInteraction.ID {
+            let id = RemotePendingInteraction.ID(rawValue: "claude:call:\(call)")
+            var options = [RemotePendingInteraction.Option(id: "allow", label: "Allow once")]
+            if let always { options.append(.init(id: "always:0", label: "Always allow \(always)", detail: "Until this Claude session ends")) }
+            options.append(.init(id: "deny", label: "Deny", detail: "Stops Claude so you can say what to do instead"))
+            let decision = RemoteInteractionQuestion(id: "decision", header: "Bash", question: command, options: options)
+            append(.interactionPresented(RemotePendingInteraction(
+                id: id,
+                kind: .permission,
+                providerCallID: call,
+                prompt: "Claude Code asks to use Bash",
+                options: options,
+                inputEpoch: RemoteInputEpoch(bindingID: UUID(), counter: 1),
+                presentedAt: Date(),
+                questions: [decision],
+                responseID: "request-\(events.count)",
+                permission: RemotePermissionRequestDetail(toolName: "Bash", preview: command)
+            )))
+            return id
+        }
+        func resolve(
+            _ id: RemotePendingInteraction.ID,
+            _ option: String?,
+            by answerer: RemoteInteractionAnswerer? = nil,
+            as resolution: RemotePendingInteraction.State = .resolved
+        ) {
+            append(.interactionResolved(ConversationInteractionResolvedPayload(
+                interactionID: id,
+                resolution: resolution,
+                answers: option.map { [RemoteInteractionAnswer(questionID: "decision", selectedOptionIDs: [$0])] },
+                answeredBy: answerer
+            )))
+        }
+
+        let allowed = present("allowed", command: "git status")
+        resolve(allowed, "allow", by: .mac)
+        let always = present("always", command: "git push origin main", always: "Bash(git push:*)")
+        resolve(always, "always:0", by: phone)
+        let denied = present("denied", command: "rm -rf build")
+        resolve(denied, "deny", by: tablet)
+        // Claude asks twice for one tool call; the answer is the newer one's.
+        _ = present("again", command: "make test")
+        let again = present("again", command: "make test")
+        resolve(again, "allow", by: phone)
+        // A resolution without the new fields: a terminal's agent, or an
+        // older Mac.
+        let plain = present("plain", command: "ls")
+        resolve(plain, nil)
+        // Claude Code withdrew the request.
+        let withdrawn = present("withdrawn", command: "sleep 600")
+        resolve(withdrawn, nil, as: .superseded)
+        let questionID = RemotePendingInteraction.ID(rawValue: "claude:call:question")
+        append(.interactionPresented(RemotePendingInteraction(
+            id: questionID,
+            kind: .question,
+            providerCallID: "question",
+            prompt: Self.decisionQuestion.question,
+            inputEpoch: RemoteInputEpoch(bindingID: UUID(), counter: 1),
+            presentedAt: Date(),
+            questions: [Self.decisionQuestion],
+            responseID: "request-question"
+        )))
+        append(.interactionResolved(ConversationInteractionResolvedPayload(
+            interactionID: questionID,
+            resolution: .resolved,
+            answers: [RemoteInteractionAnswer(questionID: Self.decisionQuestion.id, selectedOptionIDs: ["main"])],
+            answeredBy: phone
+        )))
+        // A later resolution without answers, as a tool's end makes one,
+        // keeps the answer and who gave it.
+        append(.interactionResolved(ConversationInteractionResolvedPayload(interactionID: questionID, resolution: .resolved)))
+
+        let rows = ToasttyTranscriptRows.rows(
+            from: events, projectionRunID: Self.projectionRunID, projectionGeneration: 1, interactions: .answerable
+        )
+        let cards = rows.compactMap { row -> ToasttyInteractionPresentation? in
+            guard case .interaction(let card) = row.content else { return nil }
+            return card
+        }
+        func summary(_ card: ToasttyInteractionPresentation) -> String {
+            let option = card.interaction.answers?.first?.selectedOptionIDs.first ?? "-"
+            let answerer = card.answeredBy.map { $0.deviceName ?? $0.kind } ?? "-"
+            return "\(card.interaction.providerCallID ?? "?") \(card.interaction.state.rawValue) \(option) \(answerer)"
+        }
+        XCTAssertEqual(cards.map(summary), [
+            "allowed resolved allow mac",
+            "always resolved always:0 Work iPhone",
+            "denied resolved deny Studio iPad",
+            "again superseded - -",
+            "again resolved allow Work iPhone",
+            "plain resolved - -",
+            "withdrawn superseded - -",
+            "question resolved main Work iPhone",
+        ])
+        // No answered card takes another answer.
+        XCTAssertTrue(cards.allSatisfy { $0.interaction.responseID == nil })
+        // Only the card that a newer request replaced is marked so: it
+        // shows nothing of the answer state that the host keeps for its ID.
+        XCTAssertEqual(cards.filter(\.isReplaced).map(\.interaction.state), [.superseded])
+        XCTAssertEqual(cards.filter(\.isReplaced).map(\.interaction.providerCallID), ["again"])
+
+        let state = ToasttyConversationPresentationState(rows: rows, phase: .live, revision: .initial, historyTruncated: false)
+        func transcript(options: ToasttyTranscriptOptions) -> some View {
+            ToasttyTranscriptView(
+                state: state,
+                isSubmitting: false,
+                readAcknowledgementEpoch: nil,
+                jumpToLiveEdgeRequest: .constant(0),
+                canAcknowledgeRead: false,
+                options: options
+            )
+        }
+        let size = CGSize(width: 460, height: 1_560)
+        let (macView, macWindow) = Self.host(
+            transcript(options: ToasttyTranscriptOptions(readOnlyInteractionMessage: "Answer in the terminal", answeringDevice: .mac)),
+            size: size
+        )
+        let macBitmap = try Self.snapshot(macView)
+        macWindow.close()
+        XCTAssertGreaterThan(Self.sampledColorCount(in: macBitmap), 12)
+        try keep(macBitmap, name: "conversation-ui-answered-cards-mac")
+
+        let (phoneView, phoneWindow) = Self.host(
+            transcript(options: ToasttyTranscriptOptions()).environment(\.toasttyReaderDeviceID, phoneID),
+            size: size
+        )
+        let phoneBitmap = try Self.snapshot(phoneView)
+        phoneWindow.close()
+        XCTAssertGreaterThan(Self.sampledColorCount(in: phoneBitmap), 12)
+        try keep(phoneBitmap, name: "conversation-ui-answered-cards-iphone-reader")
+    }
+
+    /// An agent can settle or withdraw one request for a tool call and ask
+    /// again for the same call. The newer request is a new request: the
+    /// earlier resolution does not close it, and it shows no decision.
+    func testARequestAfterAResolutionIsANewRequest() {
+        var events: [ConversationEvent] = []
+        func append(_ payload: ConversationEventPayload) {
+            events.append(ConversationEvent(
+                conversationID: RemoteConversationID(rawValue: Self.conversationID),
+                sequence: UInt64(events.count + 1),
+                eventID: "reasked-\(events.count + 1)",
+                timestamp: Date(),
+                provider: .claude,
+                payload: payload
+            ))
+        }
+        let decision = RemoteInteractionQuestion(id: "decision", header: "Bash", question: "make", options: [
+            .init(id: "allow", label: "Allow once"), .init(id: "deny", label: "Deny"),
+        ])
+        func present(_ call: String, request: String) -> RemotePendingInteraction.ID {
+            let id = RemotePendingInteraction.ID(rawValue: "claude:call:\(call)")
+            append(.interactionPresented(RemotePendingInteraction(
+                id: id, kind: .permission, providerCallID: call, prompt: "Claude Code asks to use Bash",
+                options: decision.options, inputEpoch: RemoteInputEpoch(bindingID: UUID(), counter: 1),
+                presentedAt: Date(), questions: [decision], responseID: request,
+                permission: RemotePermissionRequestDetail(toolName: "Bash", preview: "make")
+            )))
+            return id
+        }
+        // Withdrawn, then asked again.
+        let withdrawn = present("withdrawn", request: "req-1")
+        append(.interactionResolved(.init(interactionID: withdrawn, resolution: .superseded)))
+        _ = present("withdrawn", request: "req-2")
+        // Allowed on the Mac, then asked again.
+        let settled = present("settled", request: "req-3")
+        append(.interactionResolved(.init(
+            interactionID: settled, resolution: .resolved,
+            answers: [.init(questionID: "decision", selectedOptionIDs: ["allow"])], answeredBy: .mac
+        )))
+        _ = present("settled", request: "req-4")
+
+        func cards(_ interactions: ToasttyTranscriptRows.Interactions) -> [String] {
+            ToasttyTranscriptRows.rows(
+                from: events, projectionRunID: Self.projectionRunID, projectionGeneration: 1, interactions: interactions
+            ).compactMap { row -> String? in
+                guard case .interaction(let card) = row.content else { return nil }
+                let option = card.interaction.answers?.first?.selectedOptionIDs.first ?? "-"
+                return [card.interaction.providerCallID ?? "?", card.interaction.state.rawValue,
+                        card.interaction.responseID ?? "-", option, card.answeredBy?.kind ?? "-"].joined(separator: " ")
+            }
+        }
+        // The iPhone's rows: the newer request takes the answer.
+        XCTAssertEqual(cards(.answerable), [
+            "withdrawn superseded - - -",
+            "withdrawn pending req-2 - -",
+            "settled superseded - - -",
+            "settled pending req-4 - -",
+        ])
+        // The Mac's rows carry no response ID; its chat keeps the forms.
+        XCTAssertEqual(cards(.shownOnly), [
+            "withdrawn superseded - - -",
+            "withdrawn pending - - -",
+            "settled superseded - - -",
+            "settled pending - - -",
+        ])
+
+        // The newer request's own resolution reaches its card.
+        append(.interactionResolved(.init(
+            interactionID: settled, resolution: .resolved,
+            answers: [.init(questionID: "decision", selectedOptionIDs: ["deny"])],
+            answeredBy: .device(id: UUID(), name: "Work iPhone")
+        )))
+        XCTAssertEqual(cards(.answerable).suffix(2), ["settled superseded - - -", "settled resolved - deny device"])
+    }
+
     private static func host<Content: View>(_ content: Content, size: CGSize) -> (NSHostingView<some View>, NSWindow) {
         let hostingView = NSHostingView(rootView: content
             .frame(width: size.width, height: size.height)

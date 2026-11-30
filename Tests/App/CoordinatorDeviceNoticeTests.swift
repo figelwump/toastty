@@ -226,7 +226,7 @@ struct CoordinatorDeviceNoticeTests {
         ), credential: credential)
         #expect(refused.result == .startNotAllowed)
         #expect(fixture.controller.status?.agentState == .notRunning)
-        #expect(fixture.controller.directSessionEndedByItself)
+        #expect(fixture.controller.endedDirectSessionReason != nil)
         conversations.service.setDeviceSessionStart(true, for: device.id)
 
         let resume = try conversations.gatewayQueueUpdate(RemoteConversationQueueUpdateRequest(
@@ -237,7 +237,7 @@ struct CoordinatorDeviceNoticeTests {
         // The Mac started the agent. This fixture has no launcher, so the
         // start fails, without an alert on the Mac. That start was not of a
         // direct session here, so the queue says nothing more of an agent.
-        try await fixture.waitUntil("the start that Resume made") { fixture.controller.directSessionEndedByItself == false }
+        try await fixture.waitUntil("the start that Resume made") { fixture.controller.endedDirectSessionReason == nil }
         #expect(fixture.controller.startFailure != nil)
         let afterStart = try #require(try conversations.gatewayCoordinatorQueue(credential: credential).queue)
         #expect(afterStart.endedAgent == nil)
@@ -245,6 +245,49 @@ struct CoordinatorDeviceNoticeTests {
             conversationID: conversationID, action: .coordinatorResumeAgent
         ), credential: credential)
         #expect(again.result == .unchanged)
+    }
+
+    /// The agent of a coordinator in a terminal ends by itself. The Mac's
+    /// chat keeps its rows and offers Resume, but a device keeps today's
+    /// behavior: the queue says nothing of the agent, and a device's
+    /// Resume changes nothing.
+    @MainActor
+    @Test func aTerminalCoordinatorsEndIsNotADevicesToResume() async throws {
+        let fixture = try CoordinatorChatFixture(
+            pairsNativeDevice: true, savesWorkspaceRecord: true, agent: .claude,
+            initialUserMessages: ["Check the open pull requests"]
+        )
+        defer { fixture.tearDown() }
+        let conversations = fixture.conversations
+        conversations.enableGateway()
+        conversations.service.installCoordinatorQueue(from: fixture.controller)
+        fixture.chat.show(panelID: fixture.panelID)
+        let conversationID = try await fixture.waitFor("the live conversation") {
+            conversations.conversationID(ofPanel: fixture.panelID)
+        }
+        try conversations.appendToTranscript(Data((#"{"type":"user","uuid":"u-1","timestamp":"2026-08-07T10:00:30.000Z","message":{"role":"user","content":"Summarize the open pull requests"}}"# + "\n").utf8))
+        try await fixture.waitUntil("the message's row") { fixture.chat.presentation.rows.contains { row in
+            if case .sessionBindingChanged = row.content { return false }
+            return true
+        } }
+        #expect(conversations.store.send(.updateTerminalPanelResumeRecord(panelID: fixture.panelID, resumeRecord: nil)))
+        conversations.sessionRuntimeStore.stopSession(sessionID: conversations.sessionID, at: Date())
+        try await fixture.waitUntil("the agent's end") { fixture.controller.status?.agentState == .notRunning }
+        #expect(fixture.controller.canResumeEndedAgent)
+        #expect(fixture.controller.endedDirectSessionReason == nil)
+
+        let credential = conversations.nativeCredential
+        let queue = try await fixture.waitFor("the queue without a live conversation") {
+            (try? conversations.gatewayCoordinatorQueue(credential: credential).queue).flatMap {
+                $0.conversationID == nil ? $0 : nil
+            }
+        }
+        #expect(queue.endedAgent == nil)
+        let resume = try conversations.gatewayQueueUpdate(RemoteConversationQueueUpdateRequest(
+            conversationID: conversationID, action: .coordinatorResumeAgent
+        ), credential: credential)
+        #expect(resume.result == .unchanged)
+        #expect(fixture.controller.status?.agentState == .notRunning)
     }
 
     // MARK: - A device's own waiting message

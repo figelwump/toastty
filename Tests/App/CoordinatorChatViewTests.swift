@@ -245,10 +245,10 @@ final class CoordinatorChatViewTests: XCTestCase {
     }
 
     /// The view in a dark window of the test's size, after its layout settled.
-    private static func host(_ view: some View) -> (NSHostingView<AnyView>, NSWindow) {
-        let hostingView = NSHostingView(rootView: hosted(view))
+    private static func host(_ view: some View, size: CGSize = windowSize) -> (NSHostingView<AnyView>, NSWindow) {
+        let hostingView = NSHostingView(rootView: hosted(view, size: size))
         let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: windowSize),
+            contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
@@ -260,10 +260,10 @@ final class CoordinatorChatViewTests: XCTestCase {
         return (hostingView, window)
     }
 
-    private static func hosted(_ view: some View) -> AnyView {
+    private static func hosted(_ view: some View, size: CGSize = windowSize) -> AnyView {
         AnyView(
             view
-                .frame(width: windowSize.width, height: windowSize.height)
+                .frame(width: size.width, height: size.height)
                 .environment(\.colorScheme, .dark)
         )
     }
@@ -972,6 +972,100 @@ final class CoordinatorChatViewTests: XCTestCase {
         view.subviews.flatMap { subview in
             ((subview as? T).map { [$0] } ?? []) + descendants(of: subview, as: type)
         }
+    }
+
+    // MARK: - Task approval cards
+
+    /// A task's approval question names the task that asks as its chip,
+    /// reads as Markdown, and keeps Approve in view when the question is
+    /// long. After the user answers, the card says what was answered and
+    /// for which task. The images stay on the test result.
+    func testTaskApprovalCardNamesTheTaskAndKeepsItsButtonsInView() async throws {
+        let fixture = try TaskStartWorkTests.Fixture()
+        let coordinator = try XCTUnwrap(fixture.coordinator)
+        let webhooks = TaskWebhookService(
+            webhooksFileURL: nil, outboxFileURL: nil, secrets: InMemoryTaskWebhookSecretStore(),
+            timing: .init(passInterval: .seconds(3600), startupDelay: 0, settleInterval: 0)
+        )
+        let merge = try await fixture.startedTask()
+        let signing = try await fixture.startedTask()
+        let longer = try await fixture.startedTask()
+        for task in [merge, signing, longer] {
+            fixture.sessions.report(try XCTUnwrap(task.operation.agentLaunch?.sessionID), .working)
+        }
+        let shortQuestion = "Merge PR #561 into `main`?"
+        let lastParagraph = "Xcode may then add Mac capabilities to the team's identifiers."
+        let longQuestion = """
+            Approve Mac development signing for the EmptyOS Mac app on Apple team SP7JP8254U (Giant Things, LLC)?
+
+            I would run `TUIST_EMPTYOS_IOS_DEVELOPMENT_TEAM=SP7JP8254U node ios/scripts/emptyos-ios.mjs build --mac \
+            --allow-provisioning-updates` on this Mac, and the same options for `test --mac` and `run`.
+
+            With the account signed in to Xcode, the build can change the team's signing settings.
+
+            Then I would upload the log to [https://staging.example/upload](https://prod.example/upload).
+
+            \(lastParagraph)
+            """
+        let mergeQuestion = try XCTUnwrap(
+            coordinator.needsReply(taskID: merge.id, question: shortQuestion, approval: true).replyRequest?.approvalID
+        )
+        _ = try coordinator.needsReply(taskID: signing.id, question: longQuestion, approval: true)
+        _ = try coordinator.needsReply(taskID: longer.id, question: longQuestion + "\n\n" + longQuestion, approval: true)
+
+        func items(_ tasks: [(TaskRecord, String)]) throws -> [TaskBoardItem] {
+            try tasks.map { task, title in
+                var item = Self.item(task.id, title: title, stage: .needsYou(.awaitingReply))
+                item.record = try XCTUnwrap(fixture.record(task.id))
+                return item
+            }
+        }
+        let width: CGFloat = 440
+        /// The cards as the chat draws them, and the card's own height.
+        func render(_ items: [TaskBoardItem], name: String) throws -> (texts: [String], height: CGFloat) {
+            final class Height { var value: CGFloat = 0 }
+            let height = Height()
+            let cards = CoordinatorTaskApprovalCards(items: items, coordinator: coordinator, webhooks: webhooks)
+                .environment(\.conversationLinkPresenter, CoordinatorTaskChips(items: items).presenter)
+                .frame(width: width)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height.value = $0 }
+            let (hostingView, window) = Self.host(
+                cards.padding(16).frame(maxHeight: .infinity, alignment: .bottom).background(ConversationDesignTokens.background),
+                size: CGSize(width: width + 32, height: 640)
+            )
+            defer { window.close() }
+            try attachImage(of: hostingView, name: name)
+            let texts = Self.descendants(of: hostingView, as: ToasttyTranscriptTextView.self).map {
+                $0.string.replacingOccurrences(of: "\u{00A0}", with: " ")
+            }
+            return (texts, height.value)
+        }
+
+        let mergeTitle = "Fix sidebar badge flicker"
+        let signingTitle = "EmptyOS Mac app from the Swift target"
+        let short = try render(items([(merge, mergeTitle), (signing, signingTitle)]), name: "task-approval-short")
+        XCTAssertTrue(short.texts.contains { $0.hasPrefix("from") && $0.contains(mergeTitle) },
+                      "The card must name the task that asks: \(short.texts)")
+        XCTAssertTrue(short.texts.contains("Merge PR #561 into main?"),
+                      "A code span must not show its backticks: \(short.texts)")
+
+        let long = try render(items([(signing, signingTitle)]), name: "task-approval-long")
+        XCTAssertTrue(long.texts.contains { $0.contains(lastParagraph) }, "The whole question stays readable")
+        XCTAssertTrue(long.texts.contains { $0.contains("https://staging.example/upload (https://prod.example/upload)") },
+                      "A link's label must not hide the address the user approves: \(long.texts)")
+        XCTAssertGreaterThan(long.height, short.height)
+        // The card shows the first lines of a long question, so a longer
+        // question cannot push Approve and Decline further from view.
+        let twiceAsLong = try render(items([(longer, signingTitle)]), name: "task-approval-twice-as-long")
+        XCTAssertEqual(twiceAsLong.height, long.height, accuracy: 1,
+                       "A long question must not push Approve and Decline out of view")
+
+        let answer = try coordinator.answerApproval(taskID: merge.id, questionID: mergeQuestion, decision: .approve)
+        XCTAssertEqual(answer.delivery, .queued)
+        let answered = try render(items([(merge, mergeTitle)]), name: "task-approval-answered")
+        XCTAssertTrue(answered.texts.contains { $0.hasPrefix("Approved by you for") && $0.contains(mergeTitle) },
+                      "The answered card must say what was answered for which task: \(answered.texts)")
+        XCTAssertFalse(answered.texts.contains("Merge PR #561 into main?"), "The answered card shrinks to one line")
     }
 
     // MARK: - Fixture

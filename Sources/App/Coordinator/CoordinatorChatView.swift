@@ -45,13 +45,14 @@ struct CoordinatorChatView: View {
         foldsRunningWork: true,
         answeringDevice: .mac
     )
-    /// While the chat keeps the rows of a direct session whose process
-    /// ended by itself: a request that waited has no one to answer it now.
-    static let endedSessionTranscriptOptions: ToasttyTranscriptOptions = {
+    /// While the chat keeps the rows of an agent that ended by itself
+    /// (`agentName`, such as "Claude Code"): a request that waited has no
+    /// one to answer it now.
+    static func endedAgentTranscriptOptions(agentName: String) -> ToasttyTranscriptOptions {
         var options = transcriptOptions
-        options.readOnlyInteractionMessage = "Claude Code ended before this was answered"
+        options.readOnlyInteractionMessage = "\(agentName) ended before this was answered"
         return options
-    }()
+    }
 
     var body: some View {
         let items = board.items()
@@ -61,7 +62,14 @@ struct CoordinatorChatView: View {
         linkOpener.open = { [board, store, controller, windowID] url in
             Self.open(url, chips: chips, board: board, store: store, controller: controller, windowID: windowID)
         }
+        let criticalTasks = TaskBoardPresentation.criticalTasks(items).map { $0.task }
         return VStack(spacing: 0) {
+            // While a task is critical, the chat opens on it.
+            if criticalTasks.isEmpty == false {
+                CoordinatorCriticalBar(tasks: criticalTasks) { [board, store, controller, windowID] taskID in
+                    Self.openCriticalTask(taskID, board: board, store: store, controller: controller, windowID: windowID)
+                }
+            }
             CoordinatorChatTranscriptPane(
                 model: model,
                 presentation: model.presentation,
@@ -71,7 +79,7 @@ struct CoordinatorChatView: View {
                 newMessages: model.newMessages,
                 answerStates: model.interactionAnswerStates,
                 offerAnswers: model.offerAnswers,
-                directSessionEnded: controller.directSessionEndedByItself,
+                endedAgentName: controller.endedAgentName,
                 liveMessage: model.showsLiveMessage ? model.liveMessage : nil
             )
             .equatable()
@@ -226,7 +234,7 @@ struct CoordinatorChatView: View {
                 noticeButton("Restart Coordinator", identifier: "coordinator.chat.notice.restart") {
                     controller.perform(.restart)
                 }
-            case .directSessionEnded:
+            case .agentEnded:
                 noticeButton("Resume", identifier: "coordinator.chat.notice.resume") {
                     controller.perform(.resume)
                 }
@@ -321,7 +329,7 @@ struct CoordinatorChatView: View {
         switch notice {
         case .agentNotRunning(let reason):
             reason ?? "The coordinator's agent is not running. A message you send waits for it."
-        case .directSessionEnded(let reason):
+        case .agentEnded(let reason):
             "\(reason) Resume goes on with this conversation. Restart Coordinator starts a new one."
         case .agentStarting:
             "The agent is starting. If this takes long, it may wait for you in the terminal."
@@ -350,6 +358,24 @@ struct CoordinatorChatView: View {
                 + "Use a codex profile in ~/.toastty/agents.toml that runs codex itself, or set project_doc_max_bytes = \(CoordinatorFolder.codexProjectDocMaxBytes) in Codex's config.toml, then restart the coordinator."
         case .failure(let message):
             message
+        }
+    }
+
+    /// A click on Open task in the critical bar: the task's space opens
+    /// beside the chat, or the Tasks view shows a task whose space is
+    /// closed, as for a task's link.
+    private static func openCriticalTask(
+        _ taskID: UUID,
+        board: TaskBoardStore,
+        store: AppStore,
+        controller: CoordinatorController,
+        windowID: UUID
+    ) {
+        if let workspaceID = board.coordinator?.records.record(id: taskID)?.taskSpaceWorkspaceID,
+           store.state.workspacesByID[workspaceID] != nil {
+            controller.openTaskSpaceFromChat(workspaceID: workspaceID, fallbackWindowID: windowID)
+        } else {
+            board.showTasksView(windowID: windowID, selecting: .task(taskID), store: store, source: .ui("coordinator_critical_bar"))
         }
     }
 
@@ -431,7 +457,8 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
     let newMessages: ToasttyNewMessagesMarker?
     let answerStates: [RemotePendingInteraction.ID: ToasttyInteractionAnswerState]
     let offerAnswers: ToasttyOfferAnswers
-    let directSessionEnded: Bool
+    /// The agent that ended by itself, while the chat keeps its rows.
+    let endedAgentName: String?
     /// The answer that the agent writes. The pane compares the object and
     /// not its text: the row that draws the text observes it.
     let liveMessage: ToasttyLiveMessage?
@@ -445,7 +472,7 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
             && lhs.newMessages == rhs.newMessages
             && lhs.answerStates == rhs.answerStates
             && lhs.offerAnswers == rhs.offerAnswers
-            && lhs.directSessionEnded == rhs.directSessionEnded
+            && lhs.endedAgentName == rhs.endedAgentName
             && lhs.liveMessage === rhs.liveMessage
     }
 
@@ -465,9 +492,8 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
                 set: { model.jumpToLiveEdgeRequest = $0 }
             ),
             canAcknowledgeRead: false,
-            options: directSessionEnded
-                ? CoordinatorChatView.endedSessionTranscriptOptions
-                : CoordinatorChatView.transcriptOptions,
+            options: endedAgentName.map { CoordinatorChatView.endedAgentTranscriptOptions(agentName: $0) }
+                ?? CoordinatorChatView.transcriptOptions,
             replyToMessage: { model.reply(to: $0) },
             offers: ToasttyOfferCards(answers: offerAnswers, actions: ToasttyOfferActions(
                 send: { model.sendOfferAnswers($0, offeredAt: $1) },

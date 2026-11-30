@@ -298,6 +298,14 @@ struct ClaudeStreamSessionTests {
         #expect((body["updatedInput"] as? [String: Any])?["command"] as? String == "git push origin main")
         #expect((body["updatedInput"] as? [String: Any])?["timeout"] as? Int == 120_000)
 
+        // The resolution names the decision that Claude got, and nobody:
+        // the session does not know who sent it. The host adds that.
+        #expect(Self.resolutions(in: observations) == [ConversationInteractionResolvedPayload(
+            interactionID: interaction.id, resolution: .resolved, answers: allow
+        )])
+        let phone = RemoteInteractionAnswerer.device(id: UUID(), name: "Phone")
+        #expect(Self.resolutions(in: observations.map { $0.answered(by: phone) }).map(\.answeredBy) == [phone])
+
         Self.ingest(observations, into: &projector)
         #expect(projector.pendingInteractions.isEmpty)
         #expect(projector.state == .working)
@@ -308,10 +316,11 @@ struct ClaudeStreamSessionTests {
         _ = session.receive(line: Self.systemInit(), at: Self.start)
         _ = session.receive(line: Self.permissionRequest(requestID: "req-1", callID: "toolu_1"), at: Self.start)
         let deny = [RemoteInteractionAnswer(questionID: ClaudePermissionDecision.questionID, selectedOptionIDs: ["deny"])]
-        guard case .submitted(let denyLine, _) = session.answer(responseID: "req-1", answers: deny, at: Self.start) else {
+        guard case .submitted(let denyLine, let denyObservations) = session.answer(responseID: "req-1", answers: deny, at: Self.start) else {
             Issue.record("Expected the deny to be submitted")
             return
         }
+        #expect(Self.resolutions(in: denyObservations).map(\.answers) == [deny])
         let denied = try #require((try Self.object(denyLine)["response"] as? [String: Any])?["response"] as? [String: Any])
         #expect(denied["behavior"] as? String == "deny")
         #expect(denied["interrupt"] as? Bool == true)
@@ -319,10 +328,11 @@ struct ClaudeStreamSessionTests {
 
         _ = session.receive(line: Self.permissionRequest(requestID: "req-2", callID: "toolu_2"), at: Self.start)
         let always = [RemoteInteractionAnswer(questionID: ClaudePermissionDecision.questionID, selectedOptionIDs: ["always:0"])]
-        guard case .submitted(let alwaysLine, _) = session.answer(responseID: "req-2", answers: always, at: Self.start) else {
+        guard case .submitted(let alwaysLine, let alwaysObservations) = session.answer(responseID: "req-2", answers: always, at: Self.start) else {
             Issue.record("Expected the always-allow to be submitted")
             return
         }
+        #expect(Self.resolutions(in: alwaysObservations).map(\.answers) == [always])
         let allowed = try #require((try Self.object(alwaysLine)["response"] as? [String: Any])?["response"] as? [String: Any])
         let rule = try #require((allowed["updatedPermissions"] as? [[String: Any]])?.first)
         #expect(rule["destination"] as? String == "localSettings")
@@ -385,11 +395,14 @@ struct ClaudeStreamSessionTests {
         let replaced = session.answer(responseID: "req-1", answers: allow, at: Self.start)
         #expect(replaced == .notPending)
 
-        // Claude withdraws the request.
-        Self.ingest(
-            session.receive(line: #"{"type":"control_cancel_request","request_id":"req-2"}"#, at: Self.start),
-            into: &projector
-        )
+        // Claude withdraws the request. Nobody answered it, so its
+        // resolution names no answer, and takes no answerer.
+        let withdrawal = Self.transcript(
+            session.receive(line: #"{"type":"control_cancel_request","request_id":"req-2"}"#, at: Self.start)
+        ).map { $0.answered(by: .mac) }
+        #expect(Self.resolutions(in: withdrawal).map(\.resolution) == [.superseded])
+        #expect(Self.resolutions(in: withdrawal).allSatisfy { $0.answers == nil && $0.answeredBy == nil })
+        Self.ingest(withdrawal, into: &projector)
         #expect(projector.pendingInteractions.isEmpty)
         let withdrawn = session.answer(responseID: "req-2", answers: allow, at: Self.start)
         #expect(withdrawn == .notPending)
@@ -514,6 +527,13 @@ struct ClaudeStreamSessionTests {
     static func ingest(_ observations: [ProviderTranscriptObservation], into projector: inout ConversationProjector) {
         for observation in observations {
             projector.ingest(observation)
+        }
+    }
+
+    static func resolutions(in observations: [ProviderTranscriptObservation]) -> [ConversationInteractionResolvedPayload] {
+        observations.compactMap { observation in
+            guard case .transcript(.interactionResolved(let payload)) = observation.payload else { return nil }
+            return payload
         }
     }
 
