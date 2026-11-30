@@ -395,17 +395,17 @@ struct RemoteAccessGatewayServerTests {
     }
 
     private static func expectGatewayText(_ socket: GatewayWebSocket) async throws {
+        _ = try await receiveGatewayText(socket)
+    }
+
+    private static func receiveGatewayText(_ socket: GatewayWebSocket) async throws -> String {
         #if os(Linux)
-        guard case .text = try await socket.receiveFrame() else {
-            Issue.record("Expected native Bearer WebSocket stream")
-            return
-        }
+        if case .text(let text) = try await socket.receiveFrame() { return text }
         #else
-        guard case .string = try await socket.receive() else {
-            Issue.record("Expected native Bearer WebSocket stream")
-            return
-        }
+        if case .string(let text) = try await socket.receive() { return text }
         #endif
+        Issue.record("Expected a WebSocket text frame")
+        throw HarnessError.transportUnreachable(0)
     }
 
     private static func expectGatewayPolicyClose(_ sockets: [GatewayWebSocket]) async throws {
@@ -1069,10 +1069,14 @@ struct RemoteAccessGatewayServerTests {
     }
 
     private static func makeWebSocket(_ harness: Harness, cookie: String) -> URLSessionWebSocketTask {
+        URLSession.shared.webSocketTask(with: webSocketRequest(harness, cookie: cookie))
+    }
+
+    private static func webSocketRequest(_ harness: Harness, cookie: String) -> URLRequest {
         var request = URLRequest(url: URL(string: "ws://127.0.0.1:\(harness.port)/api/subscribe")!)
         request.setValue(harness.origin, forHTTPHeaderField: "Origin")
         request.setValue(cookie, forHTTPHeaderField: "Cookie")
-        return URLSession.shared.webSocketTask(with: request)
+        return request
     }
 
     private static func makeNativeWebSocket(
@@ -1134,10 +1138,8 @@ extension RemoteAccessGatewayServerTests {
         )
     }
 
-    private static func streamMessage(_ message: URLSessionWebSocketTask.Message) throws -> RemoteGatewayStreamMessage {
-        guard case .string(let text) = message else {
-            throw HarnessError.transportUnreachable(0)
-        }
+    private static func streamMessage(from socket: GatewayWebSocket) async throws -> RemoteGatewayStreamMessage {
+        let text = try await receiveGatewayText(socket)
         return try ConversationEventCoding.makeDecoder().decode(RemoteGatewayStreamMessage.self, from: Data(text.utf8))
     }
 
@@ -1157,30 +1159,30 @@ extension RemoteAccessGatewayServerTests {
         #expect(harness.server.broadcastLiveText(Self.liveText("Nobody listens")) == 0)
 
         let cookie = try await Self.pairDevice(harness)
-        let browser = Self.makeWebSocket(harness, cookie: cookie)
-        browser.resume()
-        defer { browser.cancel(with: .goingAway, reason: nil) }
+        let browser = try await Self.connectGatewayWebSocket(Self.webSocketRequest(harness, cookie: cookie))
+        defer { Self.closeGatewayWebSocket(browser) }
         try await Self.awaitWebSockets(harness, total: 1)
         // A browser alone gets nothing, and nothing is made for it.
         #expect(harness.server.broadcastLiveText(Self.liveText("Only a browser")) == 0)
 
         let native = try await Self.pairNativeDevice(harness)
-        let phone = Self.makeNativeWebSocket(harness, credential: native.credential, tailscaleLogin: native.tailscaleLogin)
-        phone.resume()
-        defer { phone.cancel(with: .goingAway, reason: nil) }
+        let phone = try await Self.connectGatewayWebSocket(Self.nativeWebSocketRequest(
+            harness, credential: native.credential, tailscaleLogin: native.tailscaleLogin
+        ))
+        defer { Self.closeGatewayWebSocket(phone) }
         try await Self.awaitWebSockets(harness, total: 2)
 
         let bytes = harness.server.broadcastLiveText(Self.liveText("The sky"))
         #expect(bytes > 0)
         harness.server.broadcast(.sessionList(Self.makeSnapshot()))
 
-        guard case .conversationLiveText(let received) = try Self.streamMessage(try await phone.receive()) else {
+        guard case .conversationLiveText(let received) = try await Self.streamMessage(from: phone) else {
             Issue.record("Expected the live text on the phone's socket")
             return
         }
         #expect(received == Self.liveText("The sky"))
         // The browser's next message is the session list.
-        guard case .sessionList = try Self.streamMessage(try await browser.receive()) else {
+        guard case .sessionList = try await Self.streamMessage(from: browser) else {
             Issue.record("Expected the session list as the browser's first message")
             return
         }
@@ -1194,9 +1196,10 @@ extension RemoteAccessGatewayServerTests {
         defer { harness.server.stop() }
         try await Self.awaitListening(harness)
         let native = try await Self.pairNativeDevice(harness)
-        let phone = Self.makeNativeWebSocket(harness, credential: native.credential, tailscaleLogin: native.tailscaleLogin)
-        phone.resume()
-        defer { phone.cancel(with: .goingAway, reason: nil) }
+        let phone = try await Self.connectGatewayWebSocket(Self.nativeWebSocketRequest(
+            harness, credential: native.credential, tailscaleLogin: native.tailscaleLogin
+        ))
+        defer { Self.closeGatewayWebSocket(phone) }
         try await Self.awaitWebSockets(harness, total: 1)
 
         // One pass of the main thread: no send can complete in between.
@@ -1209,7 +1212,7 @@ extension RemoteAccessGatewayServerTests {
 
         var received: [RemoteGatewayStreamMessage] = []
         while received.count < 3 {
-            let message = try Self.streamMessage(try await phone.receive())
+            let message = try await Self.streamMessage(from: phone)
             received.append(message)
             if case .conversationEvents = message { break }
         }
@@ -1229,9 +1232,10 @@ extension RemoteAccessGatewayServerTests {
         defer { harness.server.stop() }
         try await Self.awaitListening(harness)
         let native = try await Self.pairNativeDevice(harness)
-        let phone = Self.makeNativeWebSocket(harness, credential: native.credential, tailscaleLogin: native.tailscaleLogin)
-        phone.resume()
-        defer { phone.cancel(with: .goingAway, reason: nil) }
+        let phone = try await Self.connectGatewayWebSocket(Self.nativeWebSocketRequest(
+            harness, credential: native.credential, tailscaleLogin: native.tailscaleLogin
+        ))
+        defer { Self.closeGatewayWebSocket(phone) }
         try await Self.awaitWebSockets(harness, total: 1)
 
         // One pass of the main thread: the first frame is on its way, the
@@ -1245,7 +1249,7 @@ extension RemoteAccessGatewayServerTests {
 
         var received: [RemoteGatewayStreamMessage] = []
         while received.count < 4 {
-            received.append(try Self.streamMessage(try await phone.receive()))
+            received.append(try await Self.streamMessage(from: phone))
         }
         #expect(received == [
             .conversationLiveText(Self.liveText("I will")),
