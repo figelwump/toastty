@@ -100,10 +100,14 @@ extension AppControlExecutor {
             let names = try Self.webhookStrings("events", args: args).flatMap { raw in
                 raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             }
-            // The list is the whole set: without coordinator_reply, a
-            // webhook that had it stops getting it.
+            // The list is the whole set: without coordinator_reply or
+            // critical, a webhook that had it stops getting it.
             settings.coordinatorReplies = names.contains(TaskWebhook.coordinatorReplyEventName)
-            settings.events = try names.filter { $0 != TaskWebhook.coordinatorReplyEventName }.map { name in
+            settings.criticalEvents = names.contains(TaskWebhookEventType.critical.rawValue)
+            let taskEventNames = names.filter {
+                $0 != TaskWebhook.coordinatorReplyEventName && $0 != TaskWebhookEventType.critical.rawValue
+            }
+            settings.events = try taskEventNames.map { name in
                 guard let event = TaskWebhookEventType(rawValue: name) else {
                     let known = TaskWebhookEventType.allCases.map(\.rawValue) + [TaskWebhook.coordinatorReplyEventName]
                     throw AutomationSocketError.invalidPayload("\(name) is not an event; use: \(known.joined(separator: ", "))")

@@ -438,6 +438,11 @@ struct CodexAppServerSessionTests {
         let answer = try Self.object(line)
         #expect(answer["id"] as? Int == 0)
         #expect((answer["result"] as? [String: Any])?["decision"] as? String == "accept")
+        // The resolution names the decision that Codex got, so that every
+        // chat can show it on the answered card. The host adds who sent it.
+        #expect(Self.resolutions(in: observations) == [ConversationInteractionResolvedPayload(
+            interactionID: interaction.id, resolution: .resolved, answers: [Self.choice("allow")]
+        )])
         Self.ingest(observations, into: &projector)
         #expect(projector.pendingInteractions.isEmpty)
         #expect(projector.state == .working)
@@ -459,19 +464,25 @@ struct CodexAppServerSessionTests {
         _ = session.receive(line: Self.turnStarted("turn-1"), at: Self.start)
         _ = session.receive(line: Self.commandApproval(id: 3), at: Self.start)
         var responseID = try #require(session.pendingResponseIDs.first)
-        guard case .submitted(let deny, _) = session.answer(responseID: responseID, answers: [Self.choice("deny")], at: Self.start) else {
+        guard case .submitted(let deny, let denyObservations) = session.answer(
+            responseID: responseID, answers: [Self.choice("deny")], at: Self.start
+        ) else {
             Issue.record("Expected the deny to be taken")
             return
         }
+        #expect(Self.resolutions(in: denyObservations).map(\.answers) == [[Self.choice("deny")]])
         let denied = try Self.object(deny)
         #expect((denied["result"] as? [String: Any])?["decision"] as? String == "cancel")
 
         _ = session.receive(line: Self.commandApproval(id: 4), at: Self.start)
         responseID = try #require(session.pendingResponseIDs.first)
-        guard case .submitted(let rule, _) = session.answer(responseID: responseID, answers: [Self.choice("always:0")], at: Self.start) else {
+        guard case .submitted(let rule, let ruleObservations) = session.answer(
+            responseID: responseID, answers: [Self.choice("always:0")], at: Self.start
+        ) else {
             Issue.record("Expected the rule to be taken")
             return
         }
+        #expect(Self.resolutions(in: ruleObservations).map(\.answers) == [[Self.choice("always:0")]])
         let ruled = try Self.object(rule)
         let decision = try #require((ruled["result"] as? [String: Any])?["decision"] as? [String: Any])
         let amendment = try #require(decision["acceptWithExecpolicyAmendment"] as? [String: Any])
@@ -731,6 +742,13 @@ struct CodexAppServerSessionTests {
     /// this call: a macro cannot hold a call that changes the session.
     static func requiredObject(_ line: String?) throws -> [String: Any] {
         try object(#require(line))
+    }
+
+    static func resolutions(in observations: [ProviderTranscriptObservation]) -> [ConversationInteractionResolvedPayload] {
+        observations.compactMap { observation in
+            guard case .transcript(.interactionResolved(let payload)) = observation.payload else { return nil }
+            return payload
+        }
     }
 
     static func choice(_ optionID: String) -> RemoteInteractionAnswer {

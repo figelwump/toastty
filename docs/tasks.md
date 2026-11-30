@@ -142,6 +142,7 @@ rules that you already have:
       "Bash(toastty task unwatch *)",
       "Bash(toastty task needs-reply *)",
       "Bash(toastty task waiting *)",
+      "Bash(toastty task production-down *)",
       "Bash(toastty task ready-for-review *)",
       "Bash(toastty coordinator status *)",
       "Bash(toastty coordinator send *)",
@@ -1548,8 +1549,15 @@ What is different from the terminal:
   one answer: the first that fits, from the Mac or a paired iPhone. The
   Mac's chat shows a permission request as a card with the choices of the
   iPhone's card: Allow once, Claude's "always allow" suggestions, and Deny.
-  After your answer, the card names the choice that the Mac sent. An
-  iPhone that may approve requests answers with its own card. A question's
+  An iPhone that may approve requests answers with its own card. An
+  answered card names the answer that Claude took and where it was given,
+  the same on the Mac and on every paired iPhone: "Allowed once · on this
+  Mac", "Denied · on the Mac", or "Always allowed: Bash(git push:*) · on
+  Work iPhone". An iPhone shows the line also for a request that was
+  answered before it connected, and after its app restarts. A question's
+  card says "Claude accepted" with the same place. To show this, the
+  request's resolution carries the decision, and the name and ID of the
+  paired device that gave it, to every paired device. A question's
   card has no Show Terminal button, because nothing waits in the terminal.
   The coordinator's row shows that a request waits, and shows the agent as
   working again from the moment of the answer.
@@ -1599,6 +1607,9 @@ Limits of the prototype:
   that needs a form of its own. A plan's approval works as Allow.
 - On a paired iPhone, text appears one whole message at a time, as with
   the terminal.
+- After a relaunch of Toastty on the Mac, an answered permission request's
+  card is gone, on the Mac and on the iPhone: the history comes from Claude
+  Code's transcript file, which holds no permission request.
 - A Claude Code command that answers with text works as a message, for
   example `/model`, `/model opus`, `/context`, `/compact` and `/mcp` (a
   summary). `/login` and `/permissions` open a screen of Claude Code's
@@ -2271,6 +2282,10 @@ types a short message, a digest, into it only when something may need it:
 
 - **A task moves into Needs you**, for any reason.
 - **A task got an alert.** See [alerts](#alerts).
+- **A task became critical**, or its critical level names another outage:
+  see [Production outage](#production-outage-the-critical-level). It wakes
+  the coordinator once, at once. The level clearing wakes nothing on its
+  own; the task's line waits for the next digest.
 - **A task merged, and something waits for that merge:** the coordinator
   watches the task or its project (see [watches](#the-coordinators-watches)),
   or you asked for a release right after the task merges
@@ -2317,6 +2332,7 @@ A digest looks like this:
 - [Fix the unread dot](toastty://task/8C2F1D3A-…): needsYou (review) at 2026-11-09T18:02:11Z; pull request checks failing
 - [Add the export API](toastty://task/41B7E9C0-…): done, merged at 2026-11-09T18:03:40Z
 - [Port the sync engine](toastty://task/5D0A77E2-…): running at 2026-11-09T18:04:02Z; busy, no output for 30 minutes
+- [Update the Computer](toastty://task/9E4B2C11-…): needsYou (awaitingReply) at 2026-11-09T18:05:30Z; critical: productionDown, vishal.example.app down since 2026-11-09T18:01:25Z
 - Scheduled check: the time you set, 2026-11-09T18:20:00Z, has come.
 Read `toastty task list` for details.
 ```
@@ -2325,8 +2341,11 @@ Read `toastty task list` for details.
 - Each task has one line: its title as a link to `toastty://task/<task-id>`,
   the `stage.group` and `stage.attention` that `task list` reports, `merged`
   for a task whose pull request merged, and the time Toastty counted the
-  change. After it, `; <alert>` for each alert the task has now. A deleted
-  task shows `deleted`. A task that changed again before
+  change. After it, `; <alert>` for each alert the task has now, then
+  `; critical: <reason>, <service> down since <time>` while the task is
+  critical, or `; critical cleared` once the level cleared since the last
+  digest. A task that became critical comes first in the digest. A
+  deleted task shows `deleted`. A task that changed again before
   the digest was typed has its newest stage only. A title is cut after 80
   characters, and control characters in it are not typed.
 - A digest lists up to 40 tasks and counts the rest in one line. It also
@@ -2518,16 +2537,42 @@ toastty webhook add grok https://hooks.example.com/wake --auth bearer \
 3. Toastty then POSTs a small JSON event when a task enters Needs you, or
    needs you for a new reason (`task.needs_you`), merges (`task.merged`),
    finishes (`task.done`), or is archived or deleted. `--events` can also add
-   `running` and `idle`. `--root` and `--external-ref-prefix` limit the
-   events to some tasks.
+   `running`, `idle` and `critical` (see below). `--root` and
+   `--external-ref-prefix` limit the events to some tasks.
 
 Each event has `version` (the payload format, `1` now), `eventID`, `type`,
 `occurredAt`, `webhook`, and `task` with
 its `id`, `title`, `projectRoot`, `externalRef`, `stage` (`group` and
-`attention`), `question`, `pullRequestURL` and `mergedAt`. It never carries
-an agent's reply, the prompt or attachments; read those with `task get`. The
-`Toastty-Event-ID` header repeats the event ID, so a receiver can drop a
-duplicate.
+`attention`), `question`, `pullRequestURL`, `mergedAt` and `critical`. It
+never carries an agent's reply, the prompt or attachments; read those with
+`task get`. The `Toastty-Event-ID` header repeats the event ID, so a
+receiver can drop a duplicate.
+
+`task.critical` is `{reason, service, since}` while the task is
+[critical](#production-outage-the-critical-level), on every event of the
+task, and `null` otherwise. It sits next to `stage`, which still says what
+the task waits for; a receiver that does not know the field reads the stage
+as before. A webhook whose `--events` include `critical` also gets a
+`task.critical` event when a task's level turns on, when it names another
+service, and when it clears, with `task.critical` `null` then:
+
+```json
+{"version": 1, "eventID": "…", "type": "task.needs_you",
+ "occurredAt": "2026-11-29T19:58:20Z", "webhook": "grok",
+ "task": {"id": "…", "title": "Update the Computer",
+          "stage": {"group": "needsYou", "attention": "awaitingReply"},
+          "critical": {"reason": "productionDown", "service": "vishal.example.app",
+                       "since": "2026-11-29T19:51:25Z"},
+          "question": "Roll back to 0.10.2?", "…": "…"}}
+```
+
+A simple rule for a receiver: page on `task.needs_you` with
+`task.critical`; tell once on `task.critical` while the task runs its
+recovery; say that the service is back when a `task.critical` event has
+`task.critical` `null`. Adding `critical` to a webhook, or removing it,
+needs your approval again, and the review sheet lists **Critical** under
+Events. A build of Toastty that does not know the event keeps the webhook's
+other events.
 
 `--auth` sets how a request proves it came from Toastty:
 
@@ -2544,14 +2589,14 @@ can hold a token, and never the secret.
 Delivery:
 
 - A stage that comes from the agent's status counts after it holds for 3
-  seconds, so a passing status sends nothing. Merges, Done, archives and
-  deletions count at once. A review stage and a merge made on GitHub show
+  seconds, so a passing status sends nothing. Merges, Done, archives,
+  deletions and changes of the critical level count at once. A review stage and a merge made on GitHub show
   after the next pull request check, up to 2 minutes later.
 - Toastty saves each event before it sends it, sends one at a time to each
   webhook, and retries failures after 5 s, 15 s, 45 s and so on, up to 10
   minutes apart, for a day. A newer stage replaces an older one still
-  waiting for the same task; merged, done, archived and deleted events are
-  kept. Retries start again when the Mac wakes.
+  waiting for the same task; merged, done, archived, deleted and critical
+  events are kept. Retries start again when the Mac wakes.
 - After a relaunch, Toastty sends the events still waiting, does not repeat
   changes it already sent, and reports changes it missed while it was quit,
   such as a merge on GitHub.
@@ -2678,6 +2723,49 @@ own can be marked ready for review once delivered, even if it suggests
 possible future work. An explanation or proposed fix does not finish
 requested or approved implementation. Once you approve the work, the agent
 continues within that scope instead of asking for the same approval again.
+
+### Production outage: the critical level
+
+When a production service that a task changed or uses is down, its agent
+marks the task as soon as two checks show it, before it knows the cause:
+
+```bash
+toastty task production-down --service "vishal.example.app"
+toastty task production-down --clear   # two checks pass again
+```
+
+- The task's own agent marks its own task. The coordinator marks any task,
+  with the task's ID, such as when a task reports an outage without the
+  mark. Another task's agent can do neither; it tells the coordinator. You
+  can clear a mark from a terminal: `toastty task production-down <task-id>
+  --clear`. Toastty never sets the mark from what an agent writes.
+- While the mark is set, the task is **critical**. Its stage does not
+  change: it is Needs you while it asks you, and Running while its recovery
+  runs. "Critical needs you" is the critical level plus Needs you, the one
+  state where someone must reach you.
+- The Mac lists every critical task first, in red, under the sidebar's Tasks
+  header, above the project cards and in both segments: "Critical ·
+  vishal.example.app down", the task, what it does now ("asks you",
+  "recovery running", or the stage's own word) and the time it started. The
+  task keeps its own row in its card too. The Tasks view lists it in a
+  Critical group above Needs you. The coordinator's chat shows a red bar at
+  its top with each critical task and **Open task**. A paired iPhone shows
+  the same rows first on Home and the same bar on the Coordinator tab; see
+  [Remote access](remote-access.md).
+- Setting the mark wakes the coordinator at once, and its digest line shows
+  the level; see [When Toastty wakes the
+  coordinator](#when-toastty-wakes-the-coordinator). Every
+  [webhook event](#webhooks-for-task-events) of the task carries it, and a
+  webhook can opt in to a `critical` event.
+- Setting the mark again for the same service keeps its time; another
+  service replaces it. It clears with `--clear`, and when the task is Done
+  or archived, also when it is Done another way, such as when it ships.
+  A Done or archived task cannot be marked.
+
+`task get` and `task list` report the mark as `productionDown`, with
+`service`, `since` and `setBy` (`taskAgent` or `coordinator`), and the level
+next to `stage` as `critical`: `{reason: "productionDown", service, since}`,
+or `null`.
 
 ### Wait outside Toastty
 

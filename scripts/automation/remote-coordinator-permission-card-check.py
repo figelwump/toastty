@@ -9,15 +9,25 @@ The check starts its own disposable Toastty instance from the wrapper's build, w
 and user home and TOASTTY_COORDINATOR_CLAUDE_DIRECT_SESSION=1, as remote-coordinator-direct-session-check.py
 does. The instance runs in automation mode, so that it can save frames of its window. The check opens the
 coordinator's chat and presses its buttons through Accessibility (ax-drive `press`), which runs each
-button's own action with no mouse event, so a Screen Sharing display on the host cannot lose a click. A
-seeded device on the loopback gateway sends the messages, in the user's own words, and reads the events;
-it may not approve requests, so only the Mac's card can answer them. The check:
+button's own action with no mouse event, so a Screen Sharing display on the host cannot lose a click. Two
+seeded devices use the loopback gateway. The first sends the messages, in the user's own words, and reads
+the events, as a paired phone receives them; it may not approve requests. The second may approve them.
+The check:
 
 1. catches the chat's notice while the direct session starts;
 2. sends a message that makes Claude ask to run `touch card-allowed.txt`, and presses Allow once on the
-   card: the command runs, and the card names the decision that this Mac sent;
-3. does the same for `touch card-denied.txt` with Deny: the command does not run;
-4. has Claude ask a question: its card has no Show Terminal button, and a choice and Submit answer it.
+   card: the command runs, and the card says "Allowed once · on this Mac", from the request's resolution;
+3. does the same for `touch card-denied.txt` with Deny: the command does not run, and the card says
+   "Denied · on this Mac";
+4. answers one request from the second device and from the Mac's card at the same moment: one answer is
+   taken, and the card names that answer and where it was given;
+5. answers one request from the second device only, with Claude's "always allow" suggestion when the
+   request has one: the Mac's card names the decision and the device;
+6. has Claude ask a question: its card has no Show Terminal button, a choice and Submit answer it, and
+   the card says "Claude accepted · on this Mac".
+
+For each answered request it also reads the `interaction_resolved` event from the gateway and requires the
+decision and the answering device in it.
 
 It uses the real, authenticated Claude CLI and subscription usage, never an API key. The profile gives
 Claude the Bash tool and the question tool only, and allows only `sleep` without a request. The run marks
@@ -31,12 +41,16 @@ the same profile, and a policy.md rule for this check's requests. It needs no --
 for its command in words (a command in its workspace needs no approval), and a Deny ends the turn. When
 Codex declines with no request, the check asks once more. A Codex coordinator can also ask to
 run Toastty's own CLI, which its sandbox does not reach: the check presses Allow once on that card too.
+The second device answers part 5 with Allow once: Codex keeps an "always allow" rule in the host's Codex
+home, which other Codex sessions share. The question's card says "Claude accepted" for Codex too: the
+shared card names no other agent yet.
 
 Evidence goes to remote-coordinator-permission-card-check.json, its frames folder, and the app log, under
 the wrapper's artifacts directory. With --agent codex each name ends in -codex.
 """
 
 import argparse
+import base64
 from datetime import datetime, timezone
 import hashlib
 import importlib.util
@@ -68,6 +82,8 @@ no production change and no code. They change nothing outside this folder.
 QUESTION = ('Use the AskUserQuestion tool to ask me exactly one question, "Which color?", with exactly '
             'two options labelled Red and Blue. After my answer, reply with exactly COLOR- followed by my '
             'answer in capital letters, and nothing else.')
+APPROVER_TOKEN = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip('=')
+APPROVER_NAME = 'Approver phone'
 
 
 def load(name, file):
@@ -153,14 +169,17 @@ def run(check, agent):
         runtime_home, user_home = claude_profile(check, host)
     setting = codex.setting if codex else SETTING
     started = time.time()
-    # A paired device that sends the messages and reads the events. It may not approve requests.
+    # A paired device that sends the messages and reads the events; it may not approve requests. And one
+    # that may: it answers a request as a phone does.
     (runtime_home / 'remote-access').mkdir(parents=True)
     device = dict(id=str(uuid.uuid4()).upper(), name='Check phone', scopes=['read', 'send'], authKind='native',
                   tailscaleLogin=steer.IDENTITY, createdAt=0, permissionApprovalEnabled=False)
-    credential = dict(credentialHash=hashlib.sha256(steer.TOKEN.encode()).hexdigest(), deviceID=device['id'],
-                      issuedAt=0)
+    approver = dict(id=str(uuid.uuid4()).upper(), name=APPROVER_NAME, scopes=['read', 'send'], authKind='native',
+                    tailscaleLogin=steer.IDENTITY, createdAt=0, permissionApprovalEnabled=True)
+    credentials = [dict(credentialHash=hashlib.sha256(token.encode()).hexdigest(), deviceID=owner['id'], issuedAt=0)
+                   for owner, token in ((device, steer.TOKEN), (approver, APPROVER_TOKEN))]
     (runtime_home / 'remote-access/devices.json').write_text(json.dumps(dict(
-        devices=[device], credentials=[credential], nativePairingFailures=[])))
+        devices=[device, approver], credentials=credentials, nativePairingFailures=[])))
 
     frames = check.artifacts / f'{name}-frames'
     shutil.rmtree(frames, ignore_errors=True)
@@ -237,14 +256,20 @@ def run(check, agent):
             check.evidence.setdefault('otherRequests', []).append(dict(preview=preview, allowedOnItsCard=pressed))
 
     def next_interaction(kind):
+        """The next request, with the identifier of its card's row in the chat under `row`."""
         def probe():
             allow_other_requests()
-            return next((e['payload'] for e in events() if e['kind'] == 'interaction_presented'
+            return next((dict(e['payload'], row=f"toastty-mobile-transcript-row-{e['sequence']}")
+                         for e in events() if e['kind'] == 'interaction_presented'
                          and e['payload'].get('kind') == kind and e['payload'].get('responseID')
                          and e['payload']['id'] not in seen), None)
         interaction = wait_for(f'the coordinator to ask ({kind})', probe, timeout=240, interval=0.5)
         seen.add(interaction['id'])
         return interaction
+
+    def card_texts(interaction):
+        """The texts of one request's card. The chat holds the cards of earlier requests too."""
+        return ui.texts(interaction['row'])
 
     def reply(marker, after):
         def probe():
@@ -308,6 +333,54 @@ def run(check, agent):
             require(attempt == 1, f'Codex twice gave no request for `touch {path}`: {result}')
             settle()
 
+    def phone_answer(interaction, option):
+        """The second device's answer, as a phone's card sends it. Returns the gateway's result."""
+        body = dict(protocolVersion='1.0', conversationID=conversation()['conversationID'],
+                    interactionID=interaction['id'], responseID=interaction['responseID'],
+                    expectedInputEpoch=interaction['inputEpoch'], clientRequestID=str(uuid.uuid4()),
+                    answers=[dict(questionID=interaction['questions'][0]['id'], selectedOptionIDs=[option])])
+        code, result = gateway.call('POST', '/api/conversation.question.answer', body, token=APPROVER_TOKEN)
+        require(code == 200, f'The answer call failed: {code} {result}')
+        return result
+
+    def resolution(interaction):
+        """The request's resolution, as the gateway gives it to a paired phone."""
+        found = wait_for('the request\'s resolution', lambda: [
+            e['payload'] for e in events() if e['kind'] == 'interaction_resolved'
+            and e['payload'].get('interactionID') == interaction['id']], timeout=60, interval=0.5)
+        require(len(found) == 1, f'The request has more than one resolution: {found}')
+        if found[0] not in check.evidence.setdefault('resolutions', []):
+            check.evidence['resolutions'].append(found[0])
+        return found[0]
+
+    def require_resolution(interaction, option, answerer):
+        """The resolution names the option that Claude got and who gave it."""
+        payload = resolution(interaction)
+        require(payload.get('resolution') == 'resolved', f'The request is not resolved: {payload}')
+        require(payload.get('answers') == [dict(questionID=interaction['questions'][0]['id'],
+                                                selectedOptionIDs=[option])],
+                f'The resolution does not name the decision {option}: {payload}')
+        answered_by = payload.get('answeredBy') or {}
+        if answerer == 'mac':
+            require(answered_by == dict(kind='mac'), f'The resolution does not name the Mac: {payload}')
+        else:
+            require(answered_by == dict(kind='device', deviceID=answerer['id'], deviceName=answerer['name']),
+                    f'The resolution does not name the device {answerer["name"]}: {payload}')
+        return payload
+
+    def decision_line(option_id, label):
+        """The answered card's words for an option, as ToasttyInteractionOutcomeText writes them."""
+        if option_id == 'allow':
+            return 'Allowed once'
+        if option_id == 'deny':
+            return 'Denied'
+        prefix = 'Always allow '
+        return f'Always allowed: {label[len(prefix):]}' if label.startswith(prefix) else label
+
+    def require_no_sent_line(interaction):
+        texts = card_texts(interaction)
+        require('Sent from' not in texts, f'The card still names only what this Mac sent: {texts[-800:]}')
+
     try:
         instance.wait_until_ready()
         wait_for('the gateway', lambda: gateway.call('GET', '/api/hello', token=None)[0] == 200, timeout=60)
@@ -367,14 +440,17 @@ def run(check, agent):
         capture('permission-card')
         ui.run('press', allow)
         reply('CARD-ALLOWED', after)
-        wait_for('the card to name the decision sent',
-                 lambda: 'Sent from this Mac: Allow once' in ui.texts(), timeout=60)
+        wait_for('the card to name the decision and this Mac',
+                 lambda: 'Allowed once · on this Mac' in card_texts(permission), timeout=60)
+        require_no_sent_line(permission)
+        require(not ui.exists(allow), 'The answered card still has its buttons')
         require((folder / 'card-allowed.txt').exists(), 'The allowed command did not run')
         settle()
         answered = status()
         capture('allowed')
         step('Allow once on the card ran the command', preview=(permission.get('permission') or {}).get('preview'),
-             statusWhileAsked=waiting.get('status'), statusAfter=answered.get('status'))
+             statusWhileAsked=waiting.get('status'), statusAfter=answered.get('status'),
+             resolution=require_resolution(permission, 'allow', 'mac'))
 
         # 3. Deny on the card.
         after, permission = ask_command('card-denied.txt', 'CARD-ALLOWED-2', 'CARD-REFUSED-2')
@@ -382,7 +458,8 @@ def run(check, agent):
         wait_for('the card\'s buttons', lambda: ui.exists(deny), timeout=30)
         capture('second-permission-card')
         ui.run('press', deny)
-        wait_for('the card to name the decision sent', lambda: 'Sent from this Mac: Deny' in ui.texts(), timeout=60)
+        wait_for('the card to name the decision and this Mac',
+                 lambda: 'Denied · on this Mac' in card_texts(permission), timeout=60)
         # A denial can end the turn with no more words.
         settle()
         require(not (folder / 'card-denied.txt').exists(), 'The denied command ran')
@@ -390,9 +467,77 @@ def run(check, agent):
                         and e['sequence'] > after for e in events()),
                 'The coordinator reported a denied command as run')
         capture('denied')
-        step('Deny on the card stopped the command', status=status().get('status'))
+        step('Deny on the card stopped the command', status=status().get('status'),
+             resolution=require_resolution(permission, 'deny', 'mac'))
 
-        # 4. A question in a direct session: its card has no Show Terminal button.
+        # 4. The second device and the Mac's card answer at the same moment: the phone denies, the Mac
+        # allows. One answer is taken. The card names that one and where it was given.
+        after, permission = ask_command('card-race.txt', 'CARD-ALLOWED-3', 'CARD-REFUSED-3')
+        allow = f"toastty-mobile-permission-option-{permission['id']}-allow"
+        wait_for('the card\'s buttons', lambda: ui.exists(allow), timeout=30)
+        outcomes, barrier = {}, threading.Barrier(2)
+
+        def from_phone():
+            barrier.wait()
+            try:
+                outcomes['phone'] = phone_answer(permission, 'deny')
+            except Exception as error:  # noqa: BLE001 - reported below: a lost call is no lost race
+                outcomes['phoneError'] = repr(error)[:300]
+
+        def from_mac():
+            barrier.wait()
+            outcomes['mac'] = ui.run('press', allow, check=False)
+
+        racers = [threading.Thread(target=from_phone), threading.Thread(target=from_mac)]
+        for racer in racers:
+            racer.start()
+        for racer in racers:
+            racer.join(timeout=120)
+        require('phoneError' not in outcomes, f'The device\'s answer did not reach the gateway: {outcomes}')
+        by_phone = outcomes['phone'].get('status') == 'submitted'
+        # The gateway refuses the answer that came second by name.
+        require(by_phone or outcomes['phone'] == dict(status='rejected', reason='not_pending'),
+                f'The device\'s answer was neither taken nor refused as late: {outcomes}')
+        raced = resolution(permission)
+        taken = (raced.get('answers') or [{}])[0].get('selectedOptionIDs')
+        require(taken == (['deny'] if by_phone else ['allow']),
+                f'The resolution names another answer than the one taken: {raced} {outcomes}')
+        require_resolution(permission, 'deny' if by_phone else 'allow', approver if by_phone else 'mac')
+        line = f'Denied · on {APPROVER_NAME}' if by_phone else 'Allowed once · on this Mac'
+        other = 'Allowed once · on this Mac' if by_phone else f'Denied · on {APPROVER_NAME}'
+        wait_for('the card to name the taken answer', lambda: line in card_texts(permission), timeout=60)
+        settle()
+        texts = card_texts(permission)
+        require(other not in texts, f'The card also names the answer that was not taken: {texts[-800:]}')
+        require_no_sent_line(permission)
+        require((folder / 'card-race.txt').exists() != by_phone, 'The command ran against the taken answer')
+        capture('raced')
+        step('two answers at the same moment: one was taken, and the card names it', takenFrom='phone' if by_phone
+             else 'mac', outcomes={key: str(value)[:200] for key, value in outcomes.items()}, resolution=raced)
+
+        # 5. The second device answers alone, with Claude's "always allow" suggestion when there is one.
+        # The Mac's card names the decision and the device.
+        after, permission = ask_command('card-phone.txt', 'CARD-ALLOWED-4', 'CARD-REFUSED-4')
+        allow = f"toastty-mobile-permission-option-{permission['id']}-allow"
+        wait_for('the card\'s buttons', lambda: ui.exists(allow), timeout=30)
+        options = permission['questions'][0]['options']
+        # Codex keeps an "always allow" rule in its own home, which this host's other Codex sessions share,
+        # so a Codex coordinator gets Allow once.
+        chosen = (None if codex else next((o for o in options if o['id'].startswith('always:')), None)) \
+            or next(o for o in options if o['id'] == 'allow')
+        result = phone_answer(permission, chosen['id'])
+        require(result.get('status') == 'submitted', f'The device\'s answer was not taken: {result}')
+        reply('CARD-ALLOWED-4', after)
+        line = f"{decision_line(chosen['id'], chosen['label'])} · on {APPROVER_NAME}"
+        wait_for('the Mac\'s card to name the device\'s decision', lambda: line in card_texts(permission), timeout=60)
+        require(not ui.exists(allow), 'The card that a device answered still has its buttons')
+        require((folder / 'card-phone.txt').exists(), 'The command that the device allowed did not run')
+        settle()
+        capture('answered-by-device')
+        step('a device answered, and the Mac\'s card names the decision and the device', line=line,
+             offered=[o['id'] for o in options], resolution=require_resolution(permission, chosen['id'], approver))
+
+        # 6. A question in a direct session: its card has no Show Terminal button.
         after = send(codex.question_prompt if codex else QUESTION)
         question = next_interaction('question')
         decision = question['questions'][0]
@@ -407,9 +552,14 @@ def run(check, agent):
         time.sleep(1)
         ui.run('press', f"toastty-mobile-interaction-submit-{question['id']}")
         reply('COLOR-BLUE', after)
+        wait_for('the question\'s card to name this Mac',
+                 lambda: 'Claude accepted · on this Mac' in card_texts(question), timeout=60)
         settle()
         capture('question-answered')
-        step('a direct session\'s question was answered on its card without Show Terminal')
+        accepted = resolution(question)
+        require((accepted.get('answeredBy') or {}) == dict(kind='mac') and accepted.get('answers'),
+                f'The question\'s resolution does not name its answers and the Mac: {accepted}')
+        step('a direct session\'s question was answered on its card without Show Terminal', resolution=accepted)
     finally:
         try:
             check.evidence['finalStatus'] = status()

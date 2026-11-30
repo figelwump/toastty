@@ -203,12 +203,14 @@ struct TaskWebhookApprovalSheet: View {
 
     static func explanation(_ webhook: TaskWebhook) -> String {
         let events = webhook.events.map { $0.title.lowercased() }
+            + (webhook.criticalEvents ? ["critical (a production outage starts or ends)"] : [])
         let stopped = webhook.status == .disabled
             ? "Toastty stopped sending after \(webhook.host) refused a request (\(webhook.disabledReason ?? "refused")). "
             : ""
         return stopped + "Toastty will POST an event to this address when a task changes to: \(events.joined(separator: ", ")). "
             + "Each event includes the task's title, project path, external reference, pull request link, "
-            + "and the question an agent asked you. Reply text and attachments are never sent."
+            + "the question an agent asked you, and the service that is down while a task is critical. "
+            + "Reply text and attachments are never sent."
     }
 
     static func taskFilter(_ webhook: TaskWebhook) -> String {

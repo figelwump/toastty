@@ -344,7 +344,9 @@ public struct CodexAppServerSession: DirectSessionDriver {
                 return .invalid
             }
             result = ["decision": codexDecision.jsonValue]
-            acceptedAnswers = nil
+            // The resolution names the decision that Codex got, so that
+            // every chat can show it on the answered card.
+            acceptedAnswers = [RemoteInteractionAnswer(questionID: decision.id, selectedOptionIDs: [choice.optionID])]
         }
         pendingRequests.remove(at: index)
         let line = Self.jsonLine(["id": request.serverRequestID.jsonValue, "result": result])

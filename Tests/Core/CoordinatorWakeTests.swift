@@ -1,5 +1,6 @@
 import CoreState
 import Foundation
+import RemoteProtocol
 import Testing
 
 /// What waits for the coordinator and how it reads: one line for each task,
@@ -16,10 +17,11 @@ struct CoordinatorWakeStateTests {
         _ attention: String? = nil,
         merged: Bool = false,
         alerts: [TaskAlert] = [],
-        title: String = "Fix the login"
+        title: String = "Fix the login",
+        critical: TaskCritical? = nil
     ) -> TaskWebhookTaskState {
         TaskWebhookTaskState(
-            key: .init(group: group, attention: attention, merged: merged, alerts: alerts),
+            key: .init(group: group, attention: attention, merged: merged, alerts: alerts, critical: critical),
             title: title,
             projectRoot: "/repo",
             question: "Is the plan right? Reply with the secret."
@@ -446,6 +448,87 @@ struct CoordinatorWakeStateTests {
         #expect(try #require(feed.wake.digest(now: at(3801))).contains("): running at 2027-01-15T09:03:20Z; busy, no output for 30 minutes"))
         // No alert fires a webhook event.
         #expect(feed.events == [[], [], []])
+    }
+
+    private var outage: TaskCritical {
+        TaskCritical(reason: .productionDown, service: "api.example.com", since: t0)
+    }
+
+    @Test func aCriticalTaskWakesTheCoordinatorAtOnceFirstInTheDigest() throws {
+        var feed = feed([first: state("running"), second: state("running", title: "Add the API")])
+        // A change that wakes nothing waits; the critical task comes first.
+        feed.observe([first: state("running"), second: state("idle", title: "Add the API")], at: at(2))
+        #expect(feed.wake.digest(now: at(2)) == nil)
+        feed.observe([first: state("running", critical: outage), second: state("idle", title: "Add the API")], at: at(5), settleInterval: 3)
+        #expect(try #require(feed.wake.digest(now: at(5))) == """
+        [Toastty] Wake: this message is from Toastty, not from the user.
+        - [Fix the login](toastty://task/11111111-1111-1111-1111-111111111111): running at 2027-01-15T08:00:05Z; critical: productionDown, api.example.com down since 2027-01-15T08:00:00Z
+        - [Add the API](toastty://task/22222222-2222-2222-2222-222222222222): idle at 2027-01-15T08:00:02Z
+        Read `toastty task list` for details.
+        """)
+        feed.wake.markDelivered("digest", at: at(5))
+
+        // The level holds while the stage changes: the line still shows
+        // it, and only the stage decides the wake.
+        let api = state("idle", title: "Add the API")
+        feed.observe([first: state("idle", critical: outage), second: api], at: at(60))
+        #expect(feed.wake.changes.map(\.wakes) == [false])
+        #expect(feed.wake.changes.first?.criticalStarted == false)
+        feed.observe([first: state("needsYou", "awaitingReply", critical: outage), second: api], at: at(70))
+        let asks = try #require(feed.wake.digest(now: at(70)))
+        #expect(asks.contains("): needsYou (awaitingReply) at 2027-01-15T08:01:10Z; critical: productionDown, api.example.com down since"))
+        feed.wake.markDelivered(asks, at: at(70))
+
+        // It clears: the line says so and wakes nothing on its own; the
+        // next digest tells it.
+        feed.observe([first: state("needsYou", "awaitingReply"), second: api], at: at(120))
+        #expect(feed.wake.changes.map(\.wakes) == [false])
+        #expect(feed.wake.digest(now: at(121)) == nil)
+        feed.wake.setRequestedWake(at(180))
+        #expect(try #require(feed.wake.digest(now: at(180))).contains("): needsYou (awaitingReply) at 2027-01-15T08:02:00Z; critical cleared"))
+        // The webhook events: on, the stages, off.
+        #expect(feed.events == [[.idle], [.critical], [.idle], [.needsYou], [.critical]])
+    }
+
+    @Test func aShortOutageWakesNothingAndTheNextDigestTellsItCleared() throws {
+        var feed = feed([first: state("running")])
+        feed.observe([first: state("running", critical: outage)], at: at(5))
+        // Another service replaces it before a digest, then it clears.
+        feed.observe([first: state("running", critical: TaskCritical(reason: .productionDown, service: "db.example.com", since: at(6)))],
+                     at: at(6))
+        feed.observe([first: state("running")], at: at(7))
+        #expect(feed.wake.changes.map(\.wakes) == [false])
+        #expect(feed.wake.changes.first?.criticalCleared == true)
+        feed.wake.setRequestedWake(at(60))
+        #expect(try #require(feed.wake.digest(now: at(60))).contains("): running at 2027-01-15T08:00:07Z; critical cleared"))
+    }
+
+    @Test func aClearThatAFailedDigestToldIsToldAgain() throws {
+        var feed = feed([first: state("running", critical: outage)])
+        feed.observe([first: state("needsYou", "awaitingReply", critical: outage)], at: at(5))
+        feed.wake.markDelivered("digest", at: at(5))
+        feed.observe([first: state("needsYou", "awaitingReply")], at: at(10))
+        feed.wake.setRequestedWake(at(20))
+        let delivered = feed.wake.markDelivered(try #require(feed.wake.digest(now: at(20))), at: at(20))
+        // The turn fails while the task moves on.
+        feed.observe([first: state("running")], at: at(30))
+        feed.wake.tellAgain(delivered, failedAt: at(40))
+        #expect(feed.wake.changes.map(\.criticalCleared) == [true])
+    }
+
+    @Test func aCriticalLevelWhoseDigestFailedWakesAgain() throws {
+        var feed = feed([first: state("running")])
+        feed.observe([first: state("running", critical: outage)], at: at(5))
+        let delivered = feed.wake.markDelivered(try #require(feed.wake.digest(now: at(5))), at: at(5))
+        // Meanwhile the task asks; the level still holds.
+        feed.observe([first: state("idle", critical: outage)], at: at(30))
+        feed.wake.tellAgain(delivered, failedAt: at(40))
+        #expect(feed.wake.changes.map(\.criticalStarted) == [true])
+        #expect(feed.wake.digest(now: at(40 + CoordinatorWakeState.failedTurnRetryDelay)) != nil)
+        // The level survives a save, and a line saved before it has none.
+        let saved = try JSONDecoder().decode(CoordinatorWakeState.self, from: JSONEncoder().encode(feed.wake))
+        #expect(saved.changes.first?.critical == outage)
+        #expect(saved.changes.first?.criticalStarted == true)
     }
 
     @Test func eachAlertWakesOnItsOwn() throws {

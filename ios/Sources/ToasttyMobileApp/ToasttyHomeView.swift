@@ -285,8 +285,14 @@ struct ToasttyHomeView: View {
                     ToasttyNotificationErrorBanner(message: notificationError, retry: retryNotifications)
                 }
                 ToasttyConnectionNotice(controller: controller, refresh: refresh)
-                if controller.snapshot.taskBoard != nil {
+                if let board = controller.snapshot.taskBoard {
                     homeSegmentPicker
+                    // Pinned above both segments, so an outage stays first
+                    // while the cards scroll.
+                    let criticalTasks = board.criticalTasks
+                    if criticalTasks.isEmpty == false {
+                        ToasttyCriticalTaskRows(tasks: criticalTasks, open: openTask)
+                    }
                 } else {
                     workspaceSessionFilterPicker
                 }

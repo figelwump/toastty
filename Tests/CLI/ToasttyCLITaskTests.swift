@@ -325,6 +325,20 @@ struct ToasttyCLITaskTests {
         #expect(throws: ToasttyCLIError.self) { try command(["waiting", "--wake", "2026-12-01T17:00:00Z"]) }
         #expect(throws: ToasttyCLIError.self) { try command(["waiting", "--clear", "--on", "email replies"]) }
         #expect(throws: ToasttyCLIError.self) { try command(["waiting", "not-a-task", "--on", "email replies"]) }
+        // A production outage: the task's agent marks its own task, the
+        // coordinator names one, and either clears the mark.
+        #expect(try command(["production-down", "--service", "api.example.com"])
+            == .appControlRun(kind: .action, id: "task.production-down", args: ["service": .string("api.example.com")]))
+        #expect(try command(["production-down", taskID, "--service", "api.example.com"])
+            == .appControlRun(kind: .action, id: "task.production-down", args: [
+                "taskID": .string(taskID),
+                "service": .string("api.example.com"),
+            ]))
+        #expect(try command(["production-down", "--clear"])
+            == .appControlRun(kind: .action, id: "task.production-down", args: ["clear": .bool(true)]))
+        #expect(throws: ToasttyCLIError.self) { try command(["production-down"]) }
+        #expect(throws: ToasttyCLIError.self) { try command(["production-down", "--clear", "--service", "api.example.com"]) }
+        #expect(throws: ToasttyCLIError.self) { try command(["production-down", "not-a-task", "--clear"]) }
         // An outside caller asks the task's agent to merge.
         #expect(try command(["request-merge", taskID])
             == .appControlRun(kind: .action, id: "task.request-merge", args: ["taskID": .string(taskID)]))

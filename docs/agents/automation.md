@@ -593,10 +593,11 @@ is not touched. Like the direct session check above, it runs with
 subscription usage, the same narrow profile and the same folder trust
 handling. It presses the chat's buttons through Accessibility (`ax-drive
 press`), which runs each button's own action with no mouse event, so a
-Screen Sharing display on the validation Mac cannot lose a click. A seeded
-device on the loopback gateway sends the messages, in the user's own words,
-and reads the events. It may not approve requests, so only the Mac's card
-can answer them.
+Screen Sharing display on the validation Mac cannot lose a click. Two
+seeded devices use the loopback gateway. The first sends the messages, in
+the user's own words, and reads the events as a paired phone receives them;
+it may not approve requests. The second may approve them, and answers as a
+phone's card does.
 
 It checks, in this order:
 
@@ -604,11 +605,22 @@ It checks, in this order:
 - A message makes Claude ask to run a command. The card shows the command
   and the Allow once and Deny buttons, the chat shows no notice, and the
   status is `needs_approval`. Allow once runs the command, and the card then
-  says "Sent from this Mac: Allow once".
+  says "Allowed once · on this Mac".
 - A second request: Deny, the command does not run, and the card says
-  "Sent from this Mac: Deny".
-- A question: its card has no Show Terminal button, and a choice and Submit
-  answer it.
+  "Denied · on this Mac".
+- A third request: the second device denies it and the Mac's card allows it
+  at the same moment. One answer is taken, the command runs or not as that
+  answer says, and the card names that answer and where it was given.
+- A fourth request: the second device answers alone, with Claude's "always
+  allow" suggestion when the request has one. The Mac's card names the
+  decision and the device, such as "Allowed once · on Approver phone".
+- A question: its card has no Show Terminal button, a choice and Submit
+  answer it, and the card says "Claude accepted · on this Mac".
+
+For each answered request, the check reads the `interaction_resolved` event
+from the gateway and requires the decision (`answers`) and the answering
+device (`answeredBy`) in it. The evidence file lists these events under
+`resolutions`.
 
 It writes `remote-coordinator-permission-card-check.json`, its frames under
 `remote-coordinator-permission-card-check-frames/`, the app log and Claude's
@@ -621,8 +633,11 @@ its own. What differs: the message asks Codex to request approval for its
 command, Deny ends the turn, and the start notice is not required (Codex
 starts in about a second). When Codex declines with no request, the check
 asks once more and lists it as `declinedWithoutAsking`. A Codex coordinator can also ask to run Toastty's own CLI; the check
-presses Allow once on that card too and lists it as `otherRequests`. Each
-name of its output ends in `-codex`.
+presses Allow once on that card too and lists it as `otherRequests`. The
+second device answers the fourth request with Allow once, not with Codex's
+"always allow" rule, which Codex keeps in the host's Codex home. The
+question's card says "Claude accepted" for Codex too. Each name of its
+output ends in `-codex`.
 
 ### Prompt reopen
 

@@ -17,6 +17,7 @@ final class ToasttyMobileTaskUITests: XCTestCase {
     /// The task that waits for its workspace on the "pick-workspace" board.
     private let pickWorkspaceTaskID = "D1000000-0000-0000-0000-000000000020"
     private let startingTaskID = "D1000000-0000-0000-0000-000000000004"
+    private let questionTaskID = "D1000000-0000-0000-0000-000000000001"
     private let shippedTaskID = "D1000000-0000-0000-0000-000000000005"
     private let otherProjectTaskID = "D1000000-0000-0000-0000-000000000012"
     private let shareSheetTaskID = "D1000000-0000-0000-0000-000000000016"
@@ -39,6 +40,37 @@ final class ToasttyMobileTaskUITests: XCTestCase {
 
     override func setUp() {
         continueAfterFailure = false
+    }
+
+    /// A critical task shows first on Home, in red, above the project cards
+    /// in both segments, and a tap shows the task. Without one, nothing
+    /// changes.
+    func testACriticalTaskShowsFirstOnHomeInRed() {
+        let before = launchTaskFixture()
+        select(.all, in: before)
+        XCTAssertTrue(before.buttons["toastty-mobile-workspace-\(toasttyWorkspaceID)"].waitForExistence(timeout: 5))
+        XCTAssertFalse(before.buttons["toastty-critical-task-\(questionTaskID)"].exists)
+        attachScreenshot(named: "home-critical-before", of: before)
+        before.terminate()
+
+        let app = launchTaskFixture(tasks: "critical")
+        select(.all, in: app)
+        let row = app.buttons["toastty-critical-task-\(questionTaskID)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.label.hasPrefix("Critical · api.example.com down, asks you, since "), row.label)
+        XCTAssertTrue(row.label.hasSuffix(", early-session-titles"), row.label)
+        let card = app.buttons["toastty-mobile-workspace-\(toasttyWorkspaceID)"]
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertLessThan(row.frame.maxY, card.frame.minY)
+        attachScreenshot(named: "home-critical-all", of: app)
+
+        select(.needsYou, in: app)
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        attachScreenshot(named: "home-critical-needs-you", of: app)
+        row.tap()
+        let title = app.staticTexts["toastty-task-detail-title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertEqual(title.label, "early-session-titles")
     }
 
     func testAllListsEachProjectAsACardWithBuckets() {

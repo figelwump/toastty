@@ -265,7 +265,11 @@ final class AgentDirectSession: DirectConversationSession {
         return process.write(line: line) ? .delivered : .unavailable
     }
 
-    func answer(responseID: String, answers: [RemoteInteractionAnswer]) -> RemoteQuestionAnswerResult {
+    func answer(
+        responseID: String,
+        answers: [RemoteInteractionAnswer],
+        answeredBy: RemoteInteractionAnswerer?
+    ) -> RemoteQuestionAnswerResult {
         guard acceptsInput, let process else { return .rejected(reason: .notBound) }
         switch model.answer(responseID: responseID, answers: answers, at: now()) {
         case .notPending:
@@ -274,7 +278,7 @@ final class AgentDirectSession: DirectConversationSession {
             return .rejected(reason: .invalidAnswers)
         case .submitted(let line, let observations):
             guard process.write(line: line) else { return .rejected(reason: .notBound) }
-            host?.ingestDirectSessionObservations(observations, from: self)
+            host?.ingestDirectSessionObservations(observations.map { $0.answered(by: answeredBy) }, from: self)
             reportWaitingRequest()
             return .submitted
         }

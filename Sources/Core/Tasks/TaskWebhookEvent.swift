@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import RemoteProtocol
 
 /// What a webhook event says about a task. The stage fields decide which
 /// events fire; the rest goes into the payload, and is kept so a deleted
@@ -16,12 +17,20 @@ public struct TaskWebhookTaskState: Codable, Equatable, Sendable {
         /// order. No webhook event reads them: `events(from:to:)` looks at
         /// the stage only, and the payload does not carry them.
         public var alerts: [TaskAlert]
+        /// The task's critical level (`TaskCritical`). The record decides
+        /// it, so a change counts at once, and it fires the `critical`
+        /// event. Every event's payload carries it.
+        public var critical: TaskCritical?
 
-        public init(group: String, attention: String? = nil, merged: Bool = false, alerts: [TaskAlert] = []) {
+        public init(
+            group: String, attention: String? = nil, merged: Bool = false, alerts: [TaskAlert] = [],
+            critical: TaskCritical? = nil
+        ) {
             self.group = group
             self.attention = attention
             self.merged = merged
             self.alerts = alerts
+            self.critical = critical
         }
 
         /// The same stage, whatever the alerts.
@@ -86,13 +95,15 @@ extension TaskWebhookTaskState {
 extension TaskWebhookTaskState.Key {
     /// A key saved before Toastty had alerts has none. An alert this build
     /// does not know, saved by a newer one, is left out, so the saved
-    /// baseline still loads.
+    /// baseline still loads. A key saved before the critical level has
+    /// none.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         group = try container.decode(String.self, forKey: .group)
         attention = try container.decodeIfPresent(String.self, forKey: .attention)
         merged = try container.decode(Bool.self, forKey: .merged)
         alerts = try container.decodeIfPresent([String].self, forKey: .alerts)?.compactMap(TaskAlert.init(rawValue:)) ?? []
+        critical = try container.decodeIfPresent(TaskCritical.self, forKey: .critical)
     }
 }
 
@@ -101,7 +112,8 @@ extension TaskWebhookTaskState.Key {
 /// A stage the live agent decides (needs you, running, idle) must hold for
 /// `settleInterval` before it counts, so a status that flickers at a tool
 /// boundary sends nothing. Stages the record decides (done, to ship,
-/// archived), a merge, and a deletion count at once.
+/// archived), a merge, a deletion and a change of the critical level count
+/// at once.
 ///
 /// The alerts settle on a clock of their own and always wait the settle
 /// interval. A change of the alerts while a stage settles does not restart
@@ -186,12 +198,16 @@ public struct TaskWebhookEventDetector: Codable, Equatable, Sendable {
                 && (state.key.isSettledByRecord || previous.key.merged != state.key.merged
                     || now.timeIntervalSince(stageSince) >= settleInterval)
             let alertsCount = previous.key.alerts != state.key.alerts && now.timeIntervalSince(alertsSince) >= settleInterval
-            guard stageCounts || alertsCount else { continue }
+            // The record decides the critical level, so it never waits.
+            let criticalCounts = previous.key.critical != state.key.critical
+            guard stageCounts || alertsCount || criticalCounts else { continue }
             var counted = state
             if stageCounts == false {
-                counted.key = .init(group: previous.key.group, attention: previous.key.attention,
-                                    merged: previous.key.merged, alerts: state.key.alerts)
-            } else if alertsCount == false {
+                counted.key.group = previous.key.group
+                counted.key.attention = previous.key.attention
+                counted.key.merged = previous.key.merged
+            }
+            if alertsCount == false {
                 counted.key.alerts = previous.key.alerts
             }
             if counted.key == state.key { candidates[id] = nil }
@@ -213,10 +229,15 @@ public struct TaskWebhookEventDetector: Codable, Equatable, Sendable {
     }
 
     /// The events a move from `previous` to `current` fires. `previous` is
-    /// `nil` for a task that did not exist. Only the stage counts: a change
-    /// of only the alerts fires none.
+    /// `nil` for a task that did not exist. The stage and the critical
+    /// level count: a change of only the alerts fires none. `critical`
+    /// fires when the level turns on, when it clears, and when it names
+    /// another outage; it comes first.
     static func events(from previous: TaskWebhookTaskState.Key?, to current: TaskWebhookTaskState.Key) -> [TaskWebhookEventType] {
         var events: [TaskWebhookEventType] = []
+        if previous?.critical != current.critical {
+            events.append(.critical)
+        }
         if current.merged, previous?.merged != true {
             events.append(.merged)
         }
@@ -259,6 +280,9 @@ public struct TaskWebhookPayload: Codable, Equatable, Sendable {
         public var question: String?
         public var pullRequestURL: String?
         public var mergedAt: Date?
+        /// `{reason, service, since}` while the task is critical, else
+        /// null. Next to the stage, never in it.
+        public var critical: TaskCritical?
 
         public func encode(to encoder: any Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
@@ -271,6 +295,7 @@ public struct TaskWebhookPayload: Codable, Equatable, Sendable {
             try container.encode(question, forKey: .question)
             try container.encode(pullRequestURL, forKey: .pullRequestURL)
             try container.encode(mergedAt, forKey: .mergedAt)
+            try container.encode(critical, forKey: .critical)
         }
     }
 
@@ -295,7 +320,8 @@ public struct TaskWebhookPayload: Codable, Equatable, Sendable {
             stage: .init(group: state.key.group, attention: state.key.attention),
             question: state.question,
             pullRequestURL: state.pullRequestURL,
-            mergedAt: state.mergedAt
+            mergedAt: state.mergedAt,
+            critical: state.key.critical
         )
     }
 
