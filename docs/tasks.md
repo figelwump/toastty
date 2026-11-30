@@ -2873,12 +2873,15 @@ toastty task waiting --on "email replies; step 4 work on Dec 1" --wake 2026-12-0
 - A merge that must wait for another pull request uses both. When you press
   Merge and the pull request's description names another pull request that
   must merge first, the agent marks the task as waiting ("pull request 552 to
-  merge first; merge accepted at 3f2a1c9") and watches that pull request's
-  task. When it merges, the agent updates the branch onto the new base,
-  clears the mark and asks Toastty to merge, which waits for the checks. A
-  conflict that needs a decision, a new commit from someone else or a
+  merge first; merge of 3f2a1c9 into main accepted") and watches that pull
+  request's task. When it merges, the agent updates the branch onto the new
+  base, clears the mark and asks Toastty to merge, which waits for the
+  checks. A merge that Toastty starts, such as Merge Without Checks, also
+  clears the mark. A conflict that needs a decision, a new commit or base
+  from someone else, a return to draft, `task cancel-merge`, or a
   prerequisite that closed without a merge ends the wait, and the task
-  returns to Review.
+  returns to Review. When the other pull request has no task, or closes
+  while its task stays open, nothing wakes the agent: press Merge again.
 
 `task get` and `task list` report the mark as `waiting`, with `on`, `since`,
 `wakeAt` and `wokenAt`.

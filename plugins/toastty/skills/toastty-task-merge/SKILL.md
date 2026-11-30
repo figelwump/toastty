@@ -1,6 +1,6 @@
 ---
 name: toastty-task-merge
-description: Use in a Toastty-managed task session when Toastty asks you to merge the task's pull request (its Merge button sends "Use the toastty-task-merge skill."), when the user says "merge it", when a `[Toastty watch` or `[Toastty wake` line ends a merge that waits for another pull request, or when a coordinating task merges its child tasks. Checks review threads, merge prerequisites, tasks that must land first, and CI, then merges with `toastty task merge`, waits for a pull request that must merge first, or reports what blocks the merge.
+description: Use in a Toastty-managed task session when Toastty asks you to merge the task's pull request (its Merge button sends "Use the toastty-task-merge skill."), when the user says "merge it", when a `[Toastty watch` line ends a merge that waits for another pull request, or when a coordinating task merges its child tasks. Checks review threads, merge prerequisites, tasks that must land first, and CI, then merges with `toastty task merge`, waits for a pull request that must merge first, or reports what blocks the merge.
 ---
 
 # Toastty Task Merge
@@ -102,33 +102,43 @@ turn:
 
 1. Find each prerequisite's task: the task in `toastty task list --json`
    whose `pullRequestURL` is the prerequisite's pull request.
-2. Mark this task as waiting, with the prerequisites and the head you checked:
-   `toastty task waiting --on "pull request <number> to merge first; merge accepted at <short headRefOid>"`.
-   When a prerequisite has no task, add `--wake <ISO time>` about six hours
-   ahead, to check it again then. The task then rests in Idle with a clock,
-   not in Review.
+2. Mark this task as waiting, with the prerequisites, the head you checked
+   and the base:
+   `toastty task waiting --on "pull request <number> to merge first; merge of <short headRefOid> into <baseRefName> accepted"`.
+   The task then rests in Idle with a clock, not in Review. The mark is the
+   accepted merge: when it is gone or replaced, the merge does not continue.
 3. For each prerequisite with a task, run
    `toastty task watch <task-id> --until merged`, unless a watch from an
-   earlier Merge in this conversation still waits for it.
-4. Report which pull requests this merge waits for, and that it continues
-   when they merge. End your turn without `task merge`.
+   earlier Merge in this conversation still waits for it. Do not set a
+   `--wake` to check again: each wake starts a turn that the user must read.
+4. Report which pull requests this merge waits for, the head and the base,
+   and that it continues when they merge. When a prerequisite has no task,
+   or closes without a merge while its task stays open, nothing wakes you:
+   say that the user presses Merge again to continue. End your turn without
+   `task merge`.
 
 ## Continue after the wait
 
-A `[Toastty watch` line, a `[Toastty wake` line, or the user's Merge
-continues a waiting merge. Read the prerequisites again with `gh pr view`.
+A `[Toastty watch` line or the user's Merge continues a waiting merge. For
+a watch line, first read this task with `toastty task get --json`. Stop
+without merging, and say why, when its `waiting` mark is gone or names other
+work, or when `mergeCancelledAt` is later than the mark's `since`: the user
+or another step ended the accepted merge. A new Merge from the user is a new
+acceptance. Then read the prerequisites again with `gh pr view`.
 
-- **One has not merged and still can:** keep waiting. Run `task waiting`
-  again with the same reason if the mark cleared, as after a wake, and set a
-  new watch or wake as in the steps above.
+- **One has not merged and still can:** keep waiting. Set the mark again
+  if a new Merge cleared it, and a new watch, as in the steps above.
 - **One closed without a merge, or its task can never merge:** run
   `toastty task waiting --clear`, report it, and end your turn. The task
   returns to Review for the user.
 - **All merged:** run every check in
-  [Check the pull request](#check-the-pull-request) again. The pull request's
-  head must still be the head in the waiting mark, or one that you pushed in
-  this procedure; if another commit arrived, clear the mark, report it, and
-  stop. Then update the branch, which the user accepted with the Merge:
+  [Check the pull request](#check-the-pull-request) again. The pull request
+  must still be open and not a draft, its head must still be the head in the
+  waiting mark, and its base the base in the mark or the prerequisite's merged
+  branch. A pull request that went back to draft, another commit, or another
+  base means that someone changed it after the Merge: clear the mark, report
+  it, and stop. Then update the branch, which the user accepted with the
+  Merge:
   - When the pull request's base is still the prerequisite's merged branch,
     retarget it to the branch that the prerequisite merged into, with
     `gh pr edit <number> --base <branch>`.
