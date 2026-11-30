@@ -64,8 +64,8 @@ public struct SessionBackgroundActivity: Codable, Equatable, Sendable {
 }
 
 /// Provider work that a session waits on but that is not an agent, such as a
-/// background shell command or a workflow. Claude reports these only as a
-/// snapshot at the end of each turn, so they carry no start time.
+/// background shell command or a workflow. Claude's end-of-turn snapshot
+/// has no start time. A completion notice can remove one task by ID.
 public struct SessionPendingBackgroundTask: Codable, Equatable, Sendable {
     public var id: String
     public var kind: SessionWaitingSummary.ItemKind

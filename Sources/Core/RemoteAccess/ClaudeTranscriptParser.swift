@@ -147,9 +147,60 @@ public struct ClaudeTranscriptParser: Sendable {
         }
         return (observations, parser.malformedLineCount)
     }
+
+    /// Claude logs a background completion as a provider notice, including
+    /// when it is folded into a running turn. It is not user input.
+    public static func completedBackgroundTaskIDs(
+        in contents: String, nativeSessionID: UUID, since startedAt: Date, pendingIDs: Set<String>
+    ) -> Set<String> {
+        var completed: Set<String> = []
+        for line in contents.split(separator: "\n").reversed() {
+            guard line.contains("task-notification"),
+                  let record = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
+                  record["isSidechain"] as? Bool != true,
+                  (record["sessionId"] as? String).flatMap(UUID.init(uuidString:)) == nativeSessionID,
+                  let timestamp = parseTimestamp(record["timestamp"]), timestamp >= startedAt,
+                  let content = backgroundNotice(in: record) else { continue }
+            let notice = content.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard notice.hasPrefix("<task-notification>"), notice.hasSuffix("</task-notification>") else { continue }
+            // The summary may contain command output. Read IDs and statuses
+            // only from the provider's fields before that free text.
+            let fields = notice[..<(notice.range(of: "<summary>")?.lowerBound ?? notice.endIndex)]
+            guard let id = field("task-id", in: fields), pendingIDs.contains(id),
+                  let status = field("status", in: fields),
+                  ["completed", "failed", "stopped", "killed"].contains(status) else { continue }
+            completed.insert(id)
+            if completed == pendingIDs { break }
+        }
+        return completed
+    }
 }
 
 private extension ClaudeTranscriptParser {
+    static func backgroundNotice(in record: [String: Any]) -> String? {
+        switch record["type"] as? String {
+        case "user":
+            guard record["promptSource"] as? String == "system",
+                  (record["origin"] as? [String: Any])?["kind"] as? String == "task-notification" else { return nil }
+            return (record["message"] as? [String: Any])?["content"] as? String
+        case "attachment":
+            guard let attachment = record["attachment"] as? [String: Any],
+                  attachment["type"] as? String == "queued_command",
+                  attachment["commandMode"] as? String == "task-notification",
+                  attachment["origin"] == nil
+                    || (attachment["origin"] as? [String: Any])?["kind"] as? String == "task-notification" else { return nil }
+            return attachment["prompt"] as? String
+        default:
+            return nil
+        }
+    }
+
+    static func field(_ name: String, in fields: Substring) -> String? {
+        guard let start = fields.range(of: "<\(name)>")?.upperBound,
+              let end = fields[start...].range(of: "</\(name)>")?.lowerBound else { return nil }
+        return String(fields[start..<end])
+    }
+
     mutating func parseQueuedCommand(_ object: [String: Any], timestamp: Date) -> [ProviderTranscriptObservation] {
         guard let attachment = object["attachment"] as? [String: Any],
               attachment["type"] as? String == "queued_command",

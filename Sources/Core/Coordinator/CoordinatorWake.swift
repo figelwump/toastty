@@ -146,6 +146,22 @@ public struct CoordinatorWakeState: Codable, Equatable, Sendable {
     }
 
     public var fableFallback: FableFallback?
+    /// The replacement pane must confirm the model before receiving a wake.
+    /// Its pane ID survives an app restart even though its managed session ID
+    /// changes. The native ID must still match the conversation Claude opens.
+    public struct FableRecoveryTarget: Codable, Equatable, Sendable {
+        public let panelID: UUID
+        public let nativeSessionID: UUID
+        public let model: String
+
+        public init(panelID: UUID, nativeSessionID: UUID, model: String) {
+            self.panelID = panelID
+            self.nativeSessionID = nativeSessionID
+            self.model = model
+        }
+    }
+
+    public var fableRecoveryTarget: FableRecoveryTarget?
     /// A wake submitted while the coordinator is on its temporary model.
     /// Keep what it told until Toastty observes how the turn ended.
     public var fableWakeInFlight: Delivered?
@@ -419,6 +435,7 @@ public struct CoordinatorWakeState: Codable, Equatable, Sendable {
     /// their own. It names tasks, stages and alerts only: never an agent's
     /// reply, a prompt, a question or an attachment.
     public func digest(now: Date, recoveredFailureAt: Date? = nil) -> String? {
+        guard fableRecoveryTarget == nil else { return nil }
         if let failedTurnAt, recoveredFailureAt != failedTurnAt,
            now < failedTurnAt.addingTimeInterval(Self.failedTurnRetryDelay) { return nil }
         let dueTimer = requestedWakeAt.flatMap { $0 <= now ? $0 : nil }
@@ -488,6 +505,7 @@ extension CoordinatorWakeState {
         quietDigestKeys = try container.decodeIfPresent([String].self, forKey: .quietDigestKeys) ?? []
         failedTurnAt = try container.decodeIfPresent(Date.self, forKey: .failedTurnAt)
         fableFallback = try container.decodeIfPresent(FableFallback.self, forKey: .fableFallback)
+        fableRecoveryTarget = try container.decodeIfPresent(FableRecoveryTarget.self, forKey: .fableRecoveryTarget)
         fableWakeInFlight = try container.decodeIfPresent(Delivered.self, forKey: .fableWakeInFlight)
         recoveredUnconfirmedWake = try container.decodeIfPresent(Bool.self, forKey: .recoveredUnconfirmedWake)
     }

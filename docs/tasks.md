@@ -1563,8 +1563,15 @@ What is different from the terminal:
   one answer: the first that fits, from the Mac or a paired iPhone. The
   Mac's chat shows a permission request as a card with the choices of the
   iPhone's card: Allow once, Claude's "always allow" suggestions, and Deny.
-  After your answer, the card names the choice that the Mac sent. An
-  iPhone that may approve requests answers with its own card. A question's
+  An iPhone that may approve requests answers with its own card. An
+  answered card names the answer that Claude took and where it was given,
+  the same on the Mac and on every paired iPhone: "Allowed once · on this
+  Mac", "Denied · on the Mac", or "Always allowed: Bash(git push:*) · on
+  Work iPhone". An iPhone shows the line also for a request that was
+  answered before it connected, and after its app restarts. A question's
+  card says "Claude accepted" with the same place. To show this, the
+  request's resolution carries the decision, and the name and ID of the
+  paired device that gave it, to every paired device. A question's
   card has no Show Terminal button, because nothing waits in the terminal.
   The coordinator's row shows that a request waits, and shows the agent as
   working again from the moment of the answer.
@@ -1614,6 +1621,9 @@ Limits of the prototype:
   that needs a form of its own. A plan's approval works as Allow.
 - On a paired iPhone, text appears one whole message at a time, as with
   the terminal.
+- After a relaunch of Toastty on the Mac, an answered permission request's
+  card is gone, on the Mac and on the iPhone: the history comes from Claude
+  Code's transcript file, which holds no permission request.
 - A Claude Code command that answers with text works as a message, for
   example `/model`, `/model opus`, `/context`, `/compact` and `/mcp` (a
   summary). `/login` and `/permissions` open a screen of Claude Code's
@@ -2227,9 +2237,16 @@ coordinator can ask Toastty to resume the task's saved conversation in its
 existing workspace on Opus 5.5 at high effort. Recovery requires an empty
 prompt with a recognized permission indicator. It keeps Plan mode and
 otherwise resumes in Manual mode, where Claude can ask for approval. Toastty
-leaves busy agents, occupied prompts, and drafts alone. If the
-coordinator itself hits that limit, Toastty handles its recovery and holds
-wake digests until it can receive them again. Once the reported reset is due,
+leaves busy agents, occupied prompts, and drafts alone. A completion notice
+clears its own background job even if Claude cannot answer it. An accepted
+`task recover-fable` request starts the attempt. Read
+`agentState.modelRecovery` from `task get --json` to see whether Claude
+confirmed the resume or why the attempt failed.
+
+If the coordinator itself hits that limit, Toastty records what holds
+recovery and checks again as session state changes. It holds the saved wake
+until Claude confirms Opus and an open prompt in the same conversation.
+Once the reported reset is due,
 Toastty can return the coordinator to Fable between turns. A shared account
 limit can block Opus too.
 
