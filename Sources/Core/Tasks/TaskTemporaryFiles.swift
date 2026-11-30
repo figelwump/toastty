@@ -123,19 +123,19 @@ public enum TaskTemporaryFiles {
     }
 }
 
-/// What Toastty did with a finished task's temporary folders. Saved after
-/// each pass; a pass runs again while `finishedAt` is `nil`, so a folder
-/// that was open the last time is checked again.
+/// What Toastty did with an ended task's temporary folders. Saved after
+/// each pass. Passes run only when the task ends: a kept folder is checked
+/// again when the same task ends again, such as at Archive.
 public struct TaskTemporaryFilesCleanup: Codable, Equatable, Sendable {
     public struct Kept: Codable, Equatable, Sendable {
         public enum Reason: String, Codable, Sendable {
             /// A running process had a file in it open, or used it as its
-            /// working directory. The next pass checks again.
+            /// working directory.
             case inUse
             /// A kept Scratchpad document names a path in it: evidence a
             /// report links to.
             case linkedFromScratchpad
-            /// Removing it failed. The next pass tries again.
+            /// Removing it failed.
             case removeFailed
         }
 
@@ -155,18 +155,10 @@ public struct TaskTemporaryFilesCleanup: Codable, Equatable, Sendable {
     /// The folders the last pass kept, and why.
     public var kept: [Kept]
     public var lastPassAt: Date
-    /// Set when no pass is left to run: nothing was in use or failed.
-    public var finishedAt: Date?
 
-    public init(removed: [String] = [], kept: [Kept] = [], lastPassAt: Date, finishedAt: Date? = nil) {
+    public init(removed: [String] = [], kept: [Kept] = [], lastPassAt: Date) {
         self.removed = removed
         self.kept = kept
         self.lastPassAt = lastPassAt
-        self.finishedAt = finishedAt
-    }
-
-    /// Whether a later pass should look at the task again.
-    public var needsAnotherPass: Bool {
-        finishedAt == nil
     }
 }

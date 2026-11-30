@@ -433,7 +433,7 @@ extension TaskCoordinator {
         } else {
             // With its task space already closed, the task's temporary
             // folders can go now.
-            scheduleTemporaryFilesPass()
+            scheduleTemporaryFilesPass(for: [taskID])
         }
         return records.record(id: taskID)!
     }

@@ -425,15 +425,20 @@ final class TaskCoordinator: ObservableObject {
     /// Archives and release cleanups running in the background.
     var cleanupTasks: [UUID: Task<Void, Never>] = [:]
     /// Where finished tasks' temporary folders are; see
-    /// `removeFinishedTemporaryFiles`. `nil` turns their removal off, as
+    /// `removeTemporaryFiles(ofTasks:)`. `nil` turns their removal off, as
     /// in tests that leave it unset.
     var temporaryFileLocations: TaskTemporaryFileLocations?
-    /// The pass that removes finished tasks' temporary folders, while it
-    /// runs, and whether another was asked for meanwhile.
+    /// The pass that removes ended tasks' temporary folders, while it
+    /// runs, and the tasks that ended meanwhile.
     var temporaryFilesPass: Task<Void, Never>?
-    var temporaryFilesPassRequested = false
-    /// A pass that waits for the sessions of a closed task space to exit.
+    var temporaryFilesPassRequested: Set<UUID> = []
+    /// A pass that waits for the sessions of a closed task space to exit,
+    /// and the tasks it is for.
     var delayedTemporaryFilesPass: Task<Void, Never>?
+    var temporaryFilesEndedTasks: Set<UUID> = []
+    /// How long a closed task space's sessions get to exit before its
+    /// temporary folders are checked.
+    var temporaryFilesCloseDelay: Duration = .seconds(10)
     var isCheckingReleases = false
     /// `toastty task watch --wait` watches, which only last while the app runs.
     var waitWatches: [UUID: TaskWaitWatch] = [:]

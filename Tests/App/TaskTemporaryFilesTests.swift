@@ -69,9 +69,14 @@ struct TaskTemporaryFilesTests {
 
         func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
 
-        func pass() async {
-            fixture.coordinator.removeFinishedTemporaryFiles()
+        /// The pass that runs when `task` ends.
+        func pass(_ task: TaskRecord) async {
+            fixture.coordinator.removeTemporaryFiles(ofTasks: [task.id])
             await fixture.waitUntil("the temporary files pass ends") { fixture.coordinator.temporaryFilesPass == nil }
+        }
+
+        func taskFolder(_ task: TaskRecord) -> URL {
+            temporary.appendingPathComponent("toastty-task-\(task.id.uuidString)", isDirectory: true)
         }
 
         func startedTask() async throws -> TaskRecord {
@@ -105,7 +110,7 @@ struct TaskTemporaryFilesTests {
 
         // An open task space keeps everything, also once the task is done.
         try fixture.coordinator.markDone(taskID: task.id)
-        await folders.pass()
+        await folders.pass(task)
         #expect(folders.exists(script))
         #expect(folders.exists(conversationFolder))
         #expect(fixture.record(task.id)?.temporaryFiles == nil)
@@ -113,27 +118,26 @@ struct TaskTemporaryFilesTests {
         // Closed, but a process has the script open: that folder waits.
         _ = fixture.store.send(.closeWorkspace(workspaceID: try #require(task.taskSpaceWorkspaceID)))
         folders.open.set([script.path])
-        await folders.pass()
+        await folders.pass(task)
         #expect(folders.exists(script))
         #expect(folders.exists(conversationFolder) == false)
         var cleanup = try #require(fixture.record(task.id)?.temporaryFiles)
         #expect(cleanup.removed == [conversationFolder.path])
         #expect(cleanup.kept == [.init(path: taskFolder.path, reason: .inUse, detail: script.path)])
-        #expect(cleanup.finishedAt == nil)
 
-        // Without a list of open files, nothing goes.
+        // When the task ends again, such as at Archive, a folder kept then
+        // is checked again. Without a list of open files, nothing goes.
         folders.open.set(nil)
-        await folders.pass()
+        await folders.pass(task)
         #expect(folders.exists(script))
         #expect(fixture.record(task.id)?.temporaryFiles?.kept.first?.reason == .inUse)
 
         folders.open.set([])
-        await folders.pass()
+        await folders.pass(task)
         #expect(folders.exists(taskFolder) == false)
         cleanup = try #require(fixture.record(task.id)?.temporaryFiles)
         #expect(cleanup.removed == [conversationFolder.path, taskFolder.path])
         #expect(cleanup.kept.isEmpty)
-        #expect(cleanup.finishedAt != nil)
 
         #expect(folders.exists(otherTaskFolder))
         #expect(folders.exists(otherConversation))
@@ -187,7 +191,7 @@ struct TaskTemporaryFilesTests {
 
         try fixture.coordinator.markDone(taskID: task.id)
         _ = fixture.store.send(.closeWorkspace(workspaceID: try #require(task.taskSpaceWorkspaceID)))
-        await folders.pass()
+        await folders.pass(task)
 
         #expect(folders.exists(ranHere) == false)
         #expect(folders.exists(ranElsewhere))
@@ -198,29 +202,61 @@ struct TaskTemporaryFilesTests {
         let cleanup = try #require(fixture.record(task.id)?.temporaryFiles)
         #expect(cleanup.removed == [ranHere.path])
         #expect(cleanup.kept == [.init(path: linked.path, reason: .linkedFromScratchpad, detail: linked.path)])
-        // Evidence is kept for good: no later pass looks again.
-        #expect(cleanup.finishedAt != nil)
     }
 
-    @Test func aTaskThatLeavesDoneIsCheckedAgainWhenItFinishesNext() async throws {
+    /// Cleanup runs when a task ends, for that task only: never at launch
+    /// or on a schedule, and never for another finished task.
+    @Test func onlyTheTaskThatEndsLosesItsFoldersAndOnlyWhenItEnds() async throws {
         let folders = try Folders()
         let fixture = folders.fixture
-        let task = try await folders.startedTask()
-        try fixture.coordinator.markDone(taskID: task.id)
-        _ = fixture.store.send(.closeWorkspace(workspaceID: try #require(task.taskSpaceWorkspaceID)))
-        await folders.pass()
-        #expect(fixture.record(task.id)?.temporaryFiles?.finishedAt != nil)
+        fixture.coordinator.temporaryFilesCloseDelay = .milliseconds(10)
+        let earlier = try await folders.startedTask()
+        let ending = try await folders.startedTask()
+        let notDone = try await folders.startedTask()
+        for task in [earlier, ending, notDone] {
+            try folders.makeFolder(folders.taskFolder(task))
+        }
+        // A task that finished before this launch, with its task space
+        // closed: its end came and went.
+        fixture.coordinator.records.update(id: earlier.id) { $0.doneAt = Date() }
+        _ = fixture.store.send(.closeWorkspace(workspaceID: try #require(earlier.taskSpaceWorkspaceID)))
 
-        fixture.coordinator.records.update(id: task.id) { $0.doneAt = nil }
-        await folders.pass()
-        #expect(fixture.record(task.id)?.temporaryFiles?.finishedAt == nil)
+        // Launch, with the release monitor's loop running often.
+        let board = TaskBoardStore(
+            coordinator: fixture.coordinator,
+            store: fixture.store,
+            sessionRuntimeStore: fixture.sessionRuntimeStore,
+            pullRequests: PullRequestStateCache(runner: TaskAppControlTests.OfflineGitHub()),
+            refreshInterval: nil,
+            releaseCheckInterval: .milliseconds(10)
+        )
+        fixture.coordinator.board = board
+        try await Task.sleep(for: .milliseconds(200))
+        // Plain values: a failure then reports them, not the fixture.
+        let passedAtLaunch = fixture.coordinator.temporaryFilesPass != nil
+            || fixture.record(earlier.id)?.temporaryFiles != nil
+        let earlierFolderAfterLaunch = folders.exists(folders.taskFolder(earlier))
+        #expect(passedAtLaunch == false)
+        #expect(earlierFolderAfterLaunch)
 
-        let taskFolder = folders.temporary.appendingPathComponent("toastty-task-\(task.id.uuidString)", isDirectory: true)
-        try folders.makeFolder(taskFolder)
-        fixture.coordinator.records.update(id: task.id) { $0.doneAt = Date() }
-        await folders.pass()
-        #expect(folders.exists(taskFolder) == false)
-        #expect(fixture.record(task.id)?.temporaryFiles?.finishedAt != nil)
+        // Closing a task space that is not finished does not end its task.
+        _ = fixture.store.send(.closeWorkspace(workspaceID: try #require(notDone.taskSpaceWorkspaceID)))
+        // The ending task: Done, then its task space closes.
+        try fixture.coordinator.markDone(taskID: ending.id)
+        _ = fixture.store.send(.closeWorkspace(workspaceID: try #require(ending.taskSpaceWorkspaceID)))
+        await fixture.waitUntil("the ending task's folders are checked") {
+            fixture.record(ending.id)?.temporaryFiles != nil && fixture.coordinator.temporaryFilesPass == nil
+        }
+        let endingFolder = folders.exists(folders.taskFolder(ending))
+        let earlierFolder = folders.exists(folders.taskFolder(earlier))
+        let notDoneFolder = folders.exists(folders.taskFolder(notDone))
+        let othersChecked = fixture.record(earlier.id)?.temporaryFiles != nil
+            || fixture.record(notDone.id)?.temporaryFiles != nil
+        #expect(endingFolder == false)
+        #expect(earlierFolder)
+        #expect(notDoneFolder)
+        #expect(othersChecked == false)
+        withExtendedLifetime(board) {}
     }
 
     @Test func temporaryRootsAreNamedAsOpenFilesAreReportedWithEveryLinkResolved() throws {
@@ -288,7 +324,7 @@ struct TaskTemporaryFilesTests {
         await fixture.waitForSetup(created.id)
         try fixture.coordinator.markDone(taskID: created.id)
         _ = fixture.store.send(.closeWorkspace(workspaceID: try #require(fixture.record(created.id)?.taskSpaceWorkspaceID)))
-        fixture.coordinator.removeFinishedTemporaryFiles()
+        fixture.coordinator.removeTemporaryFiles(ofTasks: [created.id])
         #expect(fixture.coordinator.temporaryFilesPass == nil)
         #expect(fixture.record(created.id)?.temporaryFiles == nil)
         #expect(fixture.coordinator.temporaryDirectoryPath(taskID: created.id) == nil)

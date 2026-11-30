@@ -55,19 +55,16 @@ struct TaskTemporaryFilesJob: Sendable {
 }
 
 extension TaskCoordinator {
-    /// How long a closed task space's sessions get to exit before its
-    /// temporary folders are checked.
-    static let temporaryFilesCloseDelay: Duration = .seconds(10)
-
-    /// Removes the temporary folders of tasks that are Done or Archived
-    /// with their task space closed, as `TaskTemporaryFiles` describes.
-    /// Runs at launch, with the release monitor, and after a finished
-    /// task's task space closes. A folder in use is checked again by a
-    /// later pass; one a Scratchpad links to stays.
-    func removeFinishedTemporaryFiles() {
-        guard let locations = temporaryFileLocations else { return }
+    /// Removes the temporary folders of tasks that just ended, as
+    /// `TaskTemporaryFiles` describes: each must be Done or Archived with
+    /// its task space closed. Runs only when a task ends, never on a
+    /// schedule: a folder in use or one that could not be removed stays,
+    /// and is checked again when the same task ends again, such as at
+    /// Archive. One a Scratchpad links to stays.
+    func removeTemporaryFiles(ofTasks taskIDs: Set<UUID>) {
+        guard let locations = temporaryFileLocations, taskIDs.isEmpty == false else { return }
         guard temporaryFilesPass == nil else {
-            temporaryFilesPassRequested = true
+            temporaryFilesPassRequested.formUnion(taskIDs)
             return
         }
         guard let config = try? configLoader() else { return }
@@ -95,17 +92,8 @@ extension TaskCoordinator {
                 || isDoneThroughChildren(record)
         }
         var jobs: [TaskTemporaryFilesJob] = []
-        for record in records.records {
-            guard isFinishedAndClosed(record) else {
-                // A task that left Done, or whose task space opened again,
-                // can make new temporary files: check it again when it
-                // finishes next.
-                if record.temporaryFiles?.finishedAt != nil {
-                    records.update(id: record.id) { $0.temporaryFiles?.finishedAt = nil }
-                }
-                continue
-            }
-            guard record.temporaryFiles?.needsAnotherPass ?? true else { continue }
+        for taskID in taskIDs.sorted(by: { $0.uuidString < $1.uuidString }) {
+            guard let record = records.record(id: taskID), isFinishedAndClosed(record) else { continue }
             let worktreePath = record.operation.worktree?.path
             var projectDirectories: [String] = []
             for directory in [worktreePath, record.projectRoot, record.operation.worktree?.checkoutRoot].compactMap({ $0 })
@@ -134,13 +122,10 @@ extension TaskCoordinator {
                     cleanup.removed.append(contentsOf: outcome.removed)
                     cleanup.kept = outcome.kept
                     cleanup.lastPassAt = date
-                    if outcome.kept.allSatisfy({ $0.reason == .linkedFromScratchpad }) {
-                        cleanup.finishedAt = date
-                    }
                     record.temporaryFiles = cleanup
                 }
                 if outcome.removed.isEmpty == false || outcome.kept.isEmpty == false {
-                    ToasttyLog.info("Checked a finished task's temporary folders", category: .tasks, metadata: [
+                    ToasttyLog.info("Checked an ended task's temporary folders", category: .tasks, metadata: [
                         "task_id": taskID.uuidString,
                         "removed": String(outcome.removed.count),
                         "kept": String(outcome.kept.count),
@@ -148,21 +133,26 @@ extension TaskCoordinator {
                 }
             }
             self.temporaryFilesPass = nil
-            if self.temporaryFilesPassRequested {
-                self.temporaryFilesPassRequested = false
-                self.removeFinishedTemporaryFiles()
-            }
+            let requested = self.temporaryFilesPassRequested
+            self.temporaryFilesPassRequested = []
+            self.removeTemporaryFiles(ofTasks: requested)
         }
     }
 
-    /// A pass after the sessions of a closed task space had time to exit.
-    func scheduleTemporaryFilesPass(after delay: Duration = TaskCoordinator.temporaryFilesCloseDelay) {
-        guard temporaryFileLocations != nil else { return }
+    /// A pass for tasks that just ended, after the sessions of their closed
+    /// task space had time to exit. Tasks that end meanwhile join it.
+    func scheduleTemporaryFilesPass(for taskIDs: Set<UUID>) {
+        guard temporaryFileLocations != nil, taskIDs.isEmpty == false else { return }
+        let delay = temporaryFilesCloseDelay
+        temporaryFilesEndedTasks.formUnion(taskIDs)
         delayedTemporaryFilesPass?.cancel()
         delayedTemporaryFilesPass = Task { [weak self] in
             do { try await Task.sleep(for: delay) } catch { return }
-            self?.delayedTemporaryFilesPass = nil
-            self?.removeFinishedTemporaryFiles()
+            guard let self else { return }
+            self.delayedTemporaryFilesPass = nil
+            let ended = self.temporaryFilesEndedTasks
+            self.temporaryFilesEndedTasks = []
+            self.removeTemporaryFiles(ofTasks: ended)
         }
     }
 

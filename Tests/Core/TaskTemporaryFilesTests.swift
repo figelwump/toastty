@@ -70,6 +70,5 @@ struct TaskTemporaryFilesTests {
         )
         let again = try JSONDecoder().decode(TaskRecord.self, from: encoder.encode(record))
         #expect(again.temporaryFiles == record.temporaryFiles)
-        #expect(again.temporaryFiles?.needsAnotherPass == true)
     }
 }

@@ -1211,7 +1211,6 @@ extension AppControlExecutor {
                     ])
                 }),
                 "lastPassAt": date(temporaryFiles.lastPassAt),
-                "finishedAt": date(temporaryFiles.finishedAt),
             ])
         }
         if let release = record.release {
