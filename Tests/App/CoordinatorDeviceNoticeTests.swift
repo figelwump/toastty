@@ -423,7 +423,7 @@ struct CoordinatorDeviceNoticeTests {
         #expect(queue.heldEntries.map(\.id) == ["recovered-uuid-phone-steer", "phone-1"])
         #expect(queue.heldEntries.map(\.originalID) == ["phone-steer", nil])
         #expect(queue.heldEntries.map(\.text) == ["Only this week", "From the phone"])
-        #expect(queue.heldEntries.allSatisfy(\.quitBeforeTaken))
+        #expect(queue.heldEntries.allSatisfy { $0.quitBeforeTaken })
         #expect(queue.heldSetToken != nil)
 
         // A second quit before the user acts: the same entries, each once.
