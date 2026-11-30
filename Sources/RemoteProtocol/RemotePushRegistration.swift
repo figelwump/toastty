@@ -200,10 +200,29 @@ public enum RemotePushTaskAlertReason: String, Codable, Equatable, Sendable, Cas
     case moveFailed = "move_failed"
     /// The cleanup after a merge, archive or release stopped.
     case cleanupStopped = "cleanup_stopped"
+    /// The task has the production-down mark: "Production down: <service>",
+    /// at the Time Sensitive level. A relay deployed before it refuses it.
+    case productionDown = "production_down"
+    /// The production-down mark cleared: "Back up: <service>".
+    case productionUp = "production_up"
+
+    /// Whether the alert reports the production-down mark.
+    public var isProduction: Bool { self == .productionDown || self == .productionUp }
 }
 
-/// A task alert, as the Mac sends it to the relay. Every key is present, as
-/// `null` when empty: the relay accepts exactly these keys.
+/// What the task of a production-down alert does now; the relay words it.
+public enum RemotePushTaskState: String, Codable, Equatable, Sendable {
+    case working
+    /// The task waits for the user, with its question when it asked one.
+    case waiting
+    case idle
+}
+
+/// A task alert, as the Mac sends it to the relay. Every key of the reason
+/// is present, as `null` when empty: the relay accepts exactly these keys.
+/// Only the production reasons have `service` and `downMinutes`, and only
+/// `productionDown` has `taskState`, so a relay deployed before them still
+/// accepts every other task alert.
 public struct RemotePushTaskNotification: Codable, Equatable, Sendable {
     public var eventID: UUID
     public var taskID: UUID
@@ -211,10 +230,21 @@ public struct RemotePushTaskNotification: Codable, Equatable, Sendable {
     public var conversationID: RemoteConversationID?
     public var reason: RemotePushTaskAlertReason
     public var taskTitle: String
-    /// The agent's question; only `question` carries one.
+    /// The agent's question; only `question`, and `productionDown` while the
+    /// task waits for the user, carry one.
     public var detail: String?
     /// Only `review` and `mergeStopped` carry one.
     public var pullRequestNumber: Int?
+    /// The service that is down; only the production reasons carry it.
+    public var service: String?
+    /// Only `productionDown` carries it.
+    public var taskState: RemotePushTaskState?
+    /// How long the service is or was down, in whole minutes: a repeated
+    /// `productionDown` and every `productionUp` carry it.
+    public var downMinutes: Int?
+
+    /// The longest outage an alert reports: one year, as the relay accepts.
+    public static let maximumDownMinutes = 525_600
 
     public init(
         eventID: UUID,
@@ -223,24 +253,39 @@ public struct RemotePushTaskNotification: Codable, Equatable, Sendable {
         reason: RemotePushTaskAlertReason,
         taskTitle: String,
         detail: String? = nil,
-        pullRequestNumber: Int? = nil
+        pullRequestNumber: Int? = nil,
+        service: String? = nil,
+        taskState: RemotePushTaskState? = nil,
+        downMinutes: Int? = nil
     ) {
         self.eventID = eventID
         self.taskID = taskID
         self.conversationID = conversationID
         self.reason = reason
         self.taskTitle = RemotePushPolicy.notificationTitle(taskTitle, fallback: "Toastty task")
-        self.detail = reason == .question ? detail.flatMap { RemotePushPolicy.notificationDetail($0) } : nil
+        self.taskState = reason == .productionDown ? taskState ?? .working : nil
+        let carriesDetail = reason == .question || self.taskState == .waiting
+        self.detail = carriesDetail ? detail.flatMap { RemotePushPolicy.notificationDetail($0) } : nil
         switch reason {
         case .review, .mergeStopped:
             self.pullRequestNumber = pullRequestNumber.flatMap { (1...Int(Int32.max)).contains($0) ? $0 : nil }
-        case .question, .setupFailed, .moveFailed, .cleanupStopped:
+        case .question, .setupFailed, .moveFailed, .cleanupStopped, .productionDown, .productionUp:
             self.pullRequestNumber = nil
+        }
+        if reason.isProduction {
+            self.service = service.flatMap { RemotePushPolicy.notificationDetail($0) } ?? "A production service"
+            let minutes = downMinutes.map { min(max($0, 0), Self.maximumDownMinutes) }
+            // A "back up" alert always says how long the service was down.
+            self.downMinutes = reason == .productionUp ? minutes ?? 0 : minutes
+        } else {
+            self.service = nil
+            self.downMinutes = nil
         }
     }
 
     private enum CodingKeys: String, CodingKey {
         case kind, eventID, taskID, conversationID, reason, taskTitle, detail, pullRequestNumber
+        case service, taskState, downMinutes
     }
 
     public init(from decoder: any Decoder) throws {
@@ -255,7 +300,10 @@ public struct RemotePushTaskNotification: Codable, Equatable, Sendable {
             reason: try container.decode(RemotePushTaskAlertReason.self, forKey: .reason),
             taskTitle: try container.decode(String.self, forKey: .taskTitle),
             detail: try container.decodeIfPresent(String.self, forKey: .detail),
-            pullRequestNumber: try container.decodeIfPresent(Int.self, forKey: .pullRequestNumber)
+            pullRequestNumber: try container.decodeIfPresent(Int.self, forKey: .pullRequestNumber),
+            service: try container.decodeIfPresent(String.self, forKey: .service),
+            taskState: try container.decodeIfPresent(RemotePushTaskState.self, forKey: .taskState),
+            downMinutes: try container.decodeIfPresent(Int.self, forKey: .downMinutes)
         )
     }
 
@@ -269,6 +317,10 @@ public struct RemotePushTaskNotification: Codable, Equatable, Sendable {
         try container.encode(taskTitle, forKey: .taskTitle)
         try container.encode(detail, forKey: .detail)
         try container.encode(pullRequestNumber, forKey: .pullRequestNumber)
+        guard reason.isProduction else { return }
+        try container.encode(service, forKey: .service)
+        if reason == .productionDown { try container.encode(taskState, forKey: .taskState) }
+        try container.encode(downMinutes, forKey: .downMinutes)
     }
 }
 

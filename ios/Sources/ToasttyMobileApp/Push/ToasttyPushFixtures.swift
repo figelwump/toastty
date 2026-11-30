@@ -8,6 +8,11 @@ enum ToasttyPushFixtureMode: String, Equatable, Sendable {
     case systemIntro = "system-intro"
     case turningOff = "turning-off"
     case missedProofs = "missed-proofs"
+    /// Alerts are on, and iOS has Time Sensitive turned off for Toastty.
+    case timeSensitiveOff = "time-sensitive-off"
+
+    /// Alerts are set up and delivered.
+    var isEnabled: Bool { self == .enabled || self == .timeSensitiveOff }
 }
 
 @MainActor
@@ -26,9 +31,9 @@ enum ToasttyPushFixtures {
         let registration = MobilePushRegistration(pairingID: credential.device.id, gatewayURL: credential.gatewayURL,
             relayURL: config.relayURL, relayID: config.relayID, deviceToken: String(repeating: "ab", count: 32),
             managementToken: String(repeating: "A", count: 43), sendToken: String(repeating: "A", count: 43),
-            stage: mode == .enabled ? .enabled : mode == .pending || mode == .missedProofs ? .pending : .relayActive,
+            stage: mode.isEnabled ? .enabled : mode == .pending || mode == .missedProofs ? .pending : .relayActive,
             expiresAt: Date().addingTimeInterval(300))
-        if mode == .enabled { state.active = registration }
+        if mode.isEnabled { state.active = registration }
         if mode == .pending || mode == .error || mode == .missedProofs { state.pending = registration }
         if mode == .missedProofs { state.missedProofs = ToasttyPushController.missedProofsBeforeHint }
         if mode == .turningOff { state.cleanup = [registration] }
@@ -75,6 +80,7 @@ private final class FixturePushNotifications: ToasttyPushNotificationClient {
     func register() {}
     func deliveredPayloads() async -> [RemotePushPayload] { [] }
     func removeVerificationNotifications(registrationIDs: Set<UUID>) async {}
+    func timeSensitiveAlertsOff() async -> Bool { mode == .timeSensitiveOff }
 }
 private struct FixturePushRelay: PushRelayClientProtocol {
     let mode: ToasttyPushFixtureMode
@@ -102,7 +108,7 @@ private struct FixtureNativePush: NativePushClientProtocol {
     let registrationID: UUID
     func configuration() async throws -> RemoteGatewayPushConfigurationResponse {
         RemoteGatewayPushConfigurationResponse(relayID: "toastty-push-dev-v1", apnsEnvironment: .development,
-            registrationID: mode == .enabled ? registrationID : nil)
+            registrationID: mode.isEnabled ? registrationID : nil)
     }
     func setRegistration(_ registration: RemoteGatewayPushRegistration?) async throws -> RemoteGatewayPushRegistrationResponse {
         if mode == .error || mode == .pending { throw PushRelayFailure.network }

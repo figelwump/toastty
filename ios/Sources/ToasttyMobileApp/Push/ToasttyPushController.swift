@@ -31,6 +31,9 @@ struct ToasttyPushTaskTap: Equatable, Sendable {
 @Observable
 final class ToasttyPushController {
     private(set) var permission: ToasttyNotificationPermission = .undetermined
+    /// iOS has Time Sensitive alerts off for Toastty while alerts are
+    /// allowed; read with the permission.
+    private(set) var timeSensitiveOff = false
     private(set) var errorMessage: String?
     private(set) var configurationMatches = false
     private(set) var pendingConversationID: UUID?
@@ -371,6 +374,7 @@ final class ToasttyPushController {
         guard storedState != nil else { return }
         await cleanupRegistrations()
         permission = await notifications.permission()
+        if permission == .allowed { timeSensitiveOff = await notifications.timeSensitiveAlertsOff() } else { timeSensitiveOff = false }
         guard isForeground, let configuration, let context, context.connected, context.supported else { return }
         if automaticallyReconciles, transientRetryAt.map({ now() < $0 }) == true { return }
         transientRetryAt = nil

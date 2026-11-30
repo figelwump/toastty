@@ -2796,6 +2796,11 @@ toastty task production-down --clear   # two checks pass again
   its top with each critical task and **Open task**. A paired iPhone shows
   the same rows first on Home and the same bar on the Coordinator tab; see
   [Remote access](remote-access.md).
+- A paired iPhone gets **Production down: <service>** at once, also while
+  you use the Mac, at the iOS Time Sensitive level, and again every 10
+  minutes while the task waits for you, at most 3 times. **Back up** follows
+  when the mark clears; see [Production-down
+  alerts](remote-access.md#production-down-alerts).
 - Setting the mark wakes the coordinator at once, and its digest line shows
   the level; see [When Toastty wakes the
   coordinator](#when-toastty-wakes-the-coordinator). Every
