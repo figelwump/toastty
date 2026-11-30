@@ -399,6 +399,23 @@ private extension RemoteProtocolGoldenTests {
                 RemoteGatewayStreamMessage.resnapshotRequired(conversationID: conversationID)
             ),
             try fixture(
+                "stream-conversation-live-text.json",
+                RemoteGatewayStreamMessage.conversationLiveText(RemoteConversationLiveText(
+                    conversationID: conversationID,
+                    text: .init(
+                        id: .init(session: "6F3A0C52-2F4B-4E0B-9B55-0D2B8C8E4A11", serial: 3),
+                        text: "The build is **green**.\n\nTwo tasks wait for your review.",
+                        rowEventIDs: ["claude:assistant-text-7"]
+                    )
+                ))
+            ),
+            try fixture(
+                "stream-conversation-live-text-ended.json",
+                RemoteGatewayStreamMessage.conversationLiveText(
+                    RemoteConversationLiveText(conversationID: conversationID, text: nil)
+                )
+            ),
+            try fixture(
                 "send-request.json",
                 RemoteMessageSendRequest(
                     conversationID: conversationID,

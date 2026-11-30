@@ -224,7 +224,7 @@ final class LiveGatewayIntegrationTests: XCTestCase {
             switch try await subscription.nextMessage() {
             case .sessionList(let snapshot):
                 return snapshot
-            case .conversationEvents, .resnapshotRequired, .ignoredUnknown:
+            case .conversationEvents, .resnapshotRequired, .conversationLiveText, .ignoredUnknown:
                 continue
             }
         }
@@ -366,7 +366,7 @@ private actor LiveGatewaySocketProbe {
             switch try await subscription.nextMessage() {
             case .sessionList(let snapshot):
                 return snapshot
-            case .conversationEvents, .resnapshotRequired, .ignoredUnknown:
+            case .conversationEvents, .resnapshotRequired, .conversationLiveText, .ignoredUnknown:
                 continue
             }
         }

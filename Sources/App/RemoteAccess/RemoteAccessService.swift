@@ -808,6 +808,10 @@ final class RemoteAccessService: ObservableObject {
     /// transcript file gives the conversation's history up to that moment.
     /// The session gives everything after it.
     private var directSessionSyncByConversationID: [RemoteConversationID: (bindingID: UUID, at: Date)] = [:]
+    /// Gives a direct session's live text to the paired devices.
+    private lazy var liveTextBroadcaster = RemoteLiveTextBroadcaster { [weak self] liveText in
+        self?.server.broadcastLiveText(liveText) ?? 0
+    }
     private var activeSessionIDByConversationID: [RemoteConversationID: String] = [:]
     private var panelIDByConversationID: [RemoteConversationID: UUID] = [:]
     private var conversationIDByPanelID: [UUID: RemoteConversationID] = [:]
@@ -1109,6 +1113,7 @@ final class RemoteAccessService: ObservableObject {
         server.onWebSocketCountsChanged = { [weak self] counts in
             guard let self else { return }
             let previousCount = self.connectedClientCount
+            let previousNativeCount = self.connectedNativeClientCount
             self.connectedClientCount = counts.total
             self.connectedNativeClientCount = counts.native
             self.updatePanelMetadataPolling()
@@ -1117,6 +1122,10 @@ final class RemoteAccessService: ObservableObject {
                 // instead of waiting for the next registry change.
                 self.broadcastSessionList()
             }
+            self.liveTextBroadcaster.noteNativeClients(
+                connected: counts.native > 0,
+                newClient: counts.native > previousNativeCount
+            )
         }
         server.onListenerReady = { [weak self] port in
             guard let self else { return }
@@ -3397,6 +3406,9 @@ final class RemoteAccessService: ObservableObject {
         providerFeedIdentityByConversationID.removeValue(forKey: conversationID)
         providerFeedLastFingerprintByConversationID.removeValue(forKey: conversationID)
         directSessionSyncByConversationID.removeValue(forKey: conversationID)
+        // No report of the session reaches this conversation from here
+        // on, so its text must not be given to a device later.
+        liveTextBroadcaster.forget(conversationID)
         pendingSendCorrelator.discard(for: conversationID)
         discardQueuedEntries(sendQueue.removeAll(for: conversationID))
         sendQueue.removeConversation(conversationID)
@@ -3767,8 +3779,24 @@ final class RemoteAccessService: ObservableObject {
         directSessionsByPanelID.removeValue(forKey: session.panelID)
         if let conversationID = conversationIDByPanelID[session.panelID] {
             directSessionSyncByConversationID.removeValue(forKey: conversationID)
+            liveTextBroadcaster.forget(conversationID)
         }
         syncConversations()
+    }
+
+    /// Takes the text that a direct session's agent writes now, for the
+    /// paired devices. The text goes into no event and no saved state.
+    func noteDirectSessionPartialText(
+        _ text: ClaudeStreamSession.PartialText?,
+        from session: any DirectConversationSession
+    ) {
+        guard directSessionsByPanelID[session.panelID] === session,
+              let conversationID = conversationIDByPanelID[session.panelID] else { return }
+        // Only the session that the conversation follows has rows to come.
+        liveTextBroadcaster.note(
+            directSession(forPanel: session.panelID) === session ? text : nil,
+            for: conversationID
+        )
     }
 
     /// The panel's direct session, while the managed session that it runs
