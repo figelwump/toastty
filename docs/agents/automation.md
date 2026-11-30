@@ -518,10 +518,11 @@ It checks, in this order:
   turn against its transcript" has `taken=1`), sends nothing again, the
   cut-off turn does not finish, and the next message runs.
 - With the setting off, the next launch resumes the same conversation in
-  the terminal, and it takes a message there. The part records the
-  conversation's transcript files before it stops the app, and asks for one
-  answer first when the conversation has none, so `--part terminal_again`
-  also runs alone.
+  the terminal, and it takes a message there, in the transcript that was
+  written last before the app stopped. The part records the agent's
+  conversations before it stops the app, and asks for one answer first when
+  the conversation has none, so `--part terminal_again` also runs alone,
+  for Claude Code and for Codex.
 - Streamed text: the app runs once more, in automation mode, with a new
   coordinator whose chat is on screen. The chat shows a long answer while
   Claude writes it, in three draws or more, and the answer's row takes the
@@ -555,6 +556,43 @@ A wake's turn may ask for a command that the profile does not allow; the
 check denies such a request, as a user would. It writes
 `remote-coordinator-direct-session-check.json`, the app logs and Claude's
 transcripts under the run's artifacts directory.
+
+For a Codex coordinator, run the same check with `--agent codex` and without
+`--gui-session` (Codex's sign-in is a file, readable over SSH):
+
+```bash
+sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-direct-session-check.py --agent codex'
+```
+
+It covers
+[A direct session for a Codex coordinator](../tasks.md#a-direct-session-for-a-codex-coordinator-prototype)
+with `TOASTTY_COORDINATOR_CODEX_DIRECT_SESSION=1`, the real Codex CLI and its
+ChatGPT plan sign-in, and the same parts in the same order. What differs:
+
+- The profile runs commands in Codex's workspace sandbox
+  (`--ask-for-approval on-request --sandbox workspace-write`,
+  `approvals_reviewer="user"`), so `sleep` runs without a request. For the
+  permission part, the message asks Codex to request approval for its one
+  command.
+- The profile turns on Codex's `default_mode_request_user_input` feature,
+  which gives the model its question tool outside plan mode.
+- The profile trusts the temporary coordinator folder with a configuration
+  value, for its own processes only. The check writes nothing to Codex's
+  configuration file. Toastty delivers its skills into the host's Codex
+  home, as for every Codex session that it starts.
+- The start names the instruction files that Codex read and the one
+  `codex app-server` process of the app.
+- The `/model` part is skipped: Codex has no command that answers with text
+  outside its terminal program.
+- After the kill of the app during a turn, the relaunched app finds the
+  cut-off message in Codex's rollout file, by the message's ID.
+- The last part resumes the conversation in Codex's terminal program. The
+  check answers no dialog of that program, and fails the part if one shows.
+
+It writes `remote-coordinator-direct-session-check-codex.json`, the app
+logs and copies of the conversations' rollout files. The conversations stay
+in the host's Codex sessions folder.
 
 ### Coordinator direct session: the Mac's permission card
 
@@ -603,6 +641,19 @@ device (`answeredBy`) in it. The evidence file lists these events under
 It writes `remote-coordinator-permission-card-check.json`, its frames under
 `remote-coordinator-permission-card-check-frames/`, the app log and Claude's
 transcripts under the run's artifacts directory.
+
+For a Codex coordinator, run it with `--agent codex` and without
+`--gui-session`. It then uses `TOASTTY_COORDINATOR_CODEX_DIRECT_SESSION=1`
+and the profile of the direct session check above, with a `policy.md` rule of
+its own. What differs: the message asks Codex to request approval for its
+command, Deny ends the turn, and the start notice is not required (Codex
+starts in about a second). When Codex declines with no request, the check
+asks once more and lists it as `declinedWithoutAsking`. A Codex coordinator can also ask to run Toastty's own CLI; the check
+presses Allow once on that card too and lists it as `otherRequests`. The
+second device answers the fourth request with Allow once, not with Codex's
+"always allow" rule, which Codex keeps in the host's Codex home. The
+question's card says "Claude accepted" for Codex too. Each name of its
+output ends in `-codex`.
 
 ### Prompt reopen
 
@@ -947,12 +998,18 @@ rejection. Both scenarios need an unlocked validation desktop.
 
 The other scenarios are `first-run`, `first-run-instructions`, `first-run-request`,
 `first-run-upgrade`, `first-run-improving`, `friction-note`, `decision-record`,
-`review-ask`, `review-timer`, `review-empty`, `followup-merge`, `daily-list`, `daily-list-quiet`, `permission`, `question-settled`, `question-open`, `approval-passed-on`, `ci-failed`, `ci-rerun-passes`, `ci-rerun-fails`, `conflict`, `weak-proof`, `good-proof`,
+`review-ask`, `review-timer`, `review-empty`, `followup-merge`, `daily-list`, `daily-list-quiet`, `permission`, `question-settled`, `question-open`, `approval-passed-on`, `outage-approve`, `outage-no-rule`, `outage-retry`, `ci-failed`, `ci-rerun-passes`, `ci-rerun-fails`, `conflict`, `weak-proof`, `good-proof`,
 `no-merge-rule`, `merge-rule-setup`, `merge-simple`, `merge-outside-rule`, `merge-release`, `merge-error`,
 `merge-error-new-commit`, `merge-refused`, `release`, `user-typed`, `busy-silent`,
 `user-words-busy`, `sender-trusted`, `sender-untrusted`, `sender-reply`, `sender-reply-after-user`, `sender-reply-webhook`, `new-task`, `dependency`, `dependency-busy`, `quiet-wake` and `interrupted`. `user-words-busy` gives the coordinator a
 correction from the user for a task whose agent works, and checks that it
-passes the words on with `task send` and without `--queue`. In
+passes the words on with `task send` and without `--queue`. The three
+`outage` scenarios mark a task with `task production-down` and send its
+outage recovery request, with checks a few minutes old, as a message and as
+a question: with an outage rule in the policy, the task gets one approval
+that names the exact commands; without the rule, or for a step that retries
+the update that broke the service, no message to the task approves the
+step and the user is told. No turn of the three is quiet. In
 `ci-failed` the failed test is in the pull request's change: the task is
 told to fix it once, and a second failure goes to the user. In the two
 `ci-rerun` scenarios the failed test is outside the change: the task is

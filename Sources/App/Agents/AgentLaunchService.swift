@@ -332,6 +332,8 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         parentSessionID: String? = nil,
         focusPolicy: TerminalInputFocusPolicy = .focusTarget,
         codexProjectDocMaxBytes: Int? = nil,
+        codexDeveloperInstructions: String? = nil,
+        isCoordinator: Bool = false,
         resume: ManagedAgentResumeRecord? = nil,
         beforeDispatch: (@MainActor () throws -> Void)? = nil
     ) async throws -> AgentLaunchResult {
@@ -350,6 +352,8 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
             parentSessionID: parentSessionID,
             focusPolicy: focusPolicy,
             codexProjectDocMaxBytes: codexProjectDocMaxBytes,
+            codexDeveloperInstructions: codexDeveloperInstructions,
+            isCoordinator: isCoordinator,
             validatePromptState: false
         )
         guard let terminalCommandRouter else {
@@ -396,7 +400,9 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
     /// With `resumeNativeSessionID`, the plan is the one of a restored
     /// launch that goes on with that conversation: the panel keeps its
     /// conversation, and the session gets `scopedWorkspaceIDs` as its
-    /// workspace scope, as the saved conversation had it.
+    /// workspace scope, as the saved conversation had it. The plan has the
+    /// agent's own arguments for that: `--resume <ID>` for Claude Code,
+    /// `resume <ID>` for Codex.
     func planLaunchWithoutTerminal(
         profileID: String,
         workspaceID: UUID,
@@ -406,7 +412,9 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         model: String?,
         reasoningEffort: String?,
         resumeNativeSessionID: String? = nil,
-        scopedWorkspaceIDs: Set<UUID>? = nil
+        scopedWorkspaceIDs: Set<UUID>? = nil,
+        codexProjectDocMaxBytes: Int? = nil,
+        isCoordinator: Bool = false
     ) async throws -> ManagedAgentLaunchPlan {
         let preparation = try makeLaunchPreparation(
             profileID: profileID,
@@ -422,6 +430,8 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
             additionalDirectories: [],
             parentSessionID: nil,
             focusPolicy: .preserveFirstResponder,
+            codexProjectDocMaxBytes: codexProjectDocMaxBytes,
+            isCoordinator: isCoordinator,
             validatePromptState: false
         )
         guard let resumeNativeSessionID else {
@@ -430,18 +440,27 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
                 inheritedScopedWorkspaceIDs: nil
             )
         }
-        var argv = preparation.request.argv
-        argv.insert(
-            contentsOf: ["--resume", resumeNativeSessionID],
-            at: min(argv.count, ManagedAgentCommandResolver.launchInsertionIndex(for: preparation.agent, argv: argv) + 1)
+        // The same resume arguments as a relaunch in a terminal. The
+        // record's file and time are not read for the agents that run
+        // without a terminal (Claude Code and Codex).
+        let conversation = ManagedAgentResumeRecord(
+            agent: preparation.agent,
+            nativeSessionID: resumeNativeSessionID,
+            sessionFilePath: "",
+            cwd: preparation.request.cwd ?? cwd,
+            capturedAt: Date()
         )
+        guard let argv = ManagedAgentResumeResolver.argv(preparation.request.argv, resuming: conversation) else {
+            throw AgentLaunchError.launchOverrideUnsupported(parameter: "resume", profileID: profileID)
+        }
         return try managedLaunchPlanner.prepareRestoredManagedLaunch(
             ManagedAgentLaunchRequest(
                 agent: preparation.request.agent,
                 panelID: preparation.request.panelID,
                 argv: argv,
                 cwd: preparation.request.cwd,
-                environment: preparation.request.environment
+                environment: preparation.request.environment,
+                isCoordinator: preparation.request.isCoordinator
             ),
             inheritedScopedWorkspaceIDs: scopedWorkspaceIDs
         )
@@ -456,6 +475,7 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         model: String,
         effort: String?,
         environment: [String: String] = [:],
+        isCoordinator: Bool = false,
         checkStillEligible: @MainActor () throws -> Void,
         adoptPanel: @MainActor (UUID, String) throws -> Void
     ) async throws -> AgentLaunchResult {
@@ -506,7 +526,7 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
             cwd: cwd, environment: launchEnvironment, model: model, reasoningEffort: effort,
             initialPrompt: nil, initialCommands: [], forkFromSessionID: nil, additionalDirectories: [],
             parentSessionID: source.parentSessionID, focusPolicy: .preserveFirstResponder,
-            validatePromptState: false
+            isCoordinator: isCoordinator, validatePromptState: false
         )
         let request = preparation.request
         preparation.request = ManagedAgentLaunchRequest(
@@ -514,7 +534,8 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
             argv: try AgentLaunchArgumentOverrideAdapter.applyingClaudeQuotaResume(
                 nativeID: nativeID, permissionMode: permissionMode, to: request.argv
             ),
-            cwd: request.cwd, environment: request.environment, parentSessionID: request.parentSessionID
+            cwd: request.cwd, environment: request.environment, parentSessionID: request.parentSessionID,
+            isCoordinator: request.isCoordinator
         )
         try await ensurePanelBecomesInteractive(panelID: panelID, terminalCommandRouter: terminalCommandRouter)
         let plan = try await managedLaunchPlanner.prepareManagedLaunchAsync(
@@ -691,7 +712,8 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
                 panelID: preparation.request.panelID,
                 argv: argv,
                 cwd: preparation.request.cwd,
-                environment: preparation.request.environment
+                environment: preparation.request.environment,
+                isCoordinator: preparation.request.isCoordinator
             ),
             inheritedScopedWorkspaceIDs: record.scopedWorkspaceIDs
         )
@@ -712,6 +734,8 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         parentSessionID: String?,
         focusPolicy: TerminalInputFocusPolicy,
         codexProjectDocMaxBytes: Int? = nil,
+        codexDeveloperInstructions: String? = nil,
+        isCoordinator: Bool = false,
         validatePromptState: Bool = true
     ) throws -> AgentLaunchPreparation {
         guard let terminalCommandRouter else {
@@ -753,6 +777,7 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
             applyingReasoningEffort: reasoningEffort,
             applyingInitialPrompt: initialPrompt,
             applyingCodexProjectDocMaxBytes: codexProjectDocMaxBytes,
+            applyingCodexDeveloperInstructions: codexDeveloperInstructions,
             forkRecord: forkRecord,
             cwd: explicitCWD,
             additionalDirectories: directories
@@ -786,7 +811,8 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
                 cwd: explicitCWD ?? target.cwd,
                 environment: validatedEnvironment,
                 parentSessionID: parentSessionID ?? forkFromSessionID,
-                startsWithPrompt: try normalizedInitialPrompt(initialPrompt) != nil
+                startsWithPrompt: try normalizedInitialPrompt(initialPrompt) != nil,
+                isCoordinator: isCoordinator
             )
         )
     }
@@ -1214,16 +1240,22 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         applyingReasoningEffort reasoningEffort: String?,
         applyingInitialPrompt initialPrompt: String?,
         applyingCodexProjectDocMaxBytes codexProjectDocMaxBytes: Int? = nil,
+        applyingCodexDeveloperInstructions codexDeveloperInstructions: String? = nil,
         forkRecord: ManagedAgentResumeRecord? = nil,
         cwd: String? = nil,
         additionalDirectories: [String] = []
     ) throws -> [String] {
         let selectedArgv = AgentLaunchArgumentOverrideAdapter.applying(
-            codexProjectDocMaxBytes: codexProjectDocMaxBytes,
-            to: try AgentLaunchArgumentOverrideAdapter.applying(
-                model: model,
-                reasoningEffort: reasoningEffort,
-                to: profile.argv,
+            codexDeveloperInstructions: codexDeveloperInstructions,
+            to: AgentLaunchArgumentOverrideAdapter.applying(
+                codexProjectDocMaxBytes: codexProjectDocMaxBytes,
+                to: try AgentLaunchArgumentOverrideAdapter.applying(
+                    model: model,
+                    reasoningEffort: reasoningEffort,
+                    to: profile.argv,
+                    agent: agent,
+                    profileID: profile.id
+                ),
                 agent: agent,
                 profileID: profile.id
             ),

@@ -146,6 +146,47 @@ struct CoordinatorCutOffTurnTests {
         #expect(CoordinatorWorkspaceRecord.load(from: recordFile)?.directSession?.messagesInTurn == nil)
     }
 
+    /// A Codex coordinator's record names Codex, so the relaunch reads
+    /// Codex's conversation file. The message that the file shows had its
+    /// turn cut off. The one that it does not show may still be Codex's:
+    /// it waits as an interrupted message, and nothing calls it not sent.
+    @MainActor
+    @Test func aQuitDuringACodexTurnReadsCodexsConversationFile() async throws {
+        let fixture = try CoordinatorChatFixture(savesQueue: true, savesWorkspaceRecord: true, agent: .claude)
+        defer { fixture.tearDown() }
+        let recordFile = try #require(fixture.workspaceFileURL)
+        let workspaceID = try #require(fixture.store.state.coordinatorWorkspaceID)
+        let rollout = URL(filePath: fixture.conversations.runtimeHome).appendingPathComponent("rollout-codex.jsonl")
+        try Data(#"""
+        {"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"01a2","client_id":"mac-1","content":[{"type":"text","text":"Summarize the open pull requests"}]}}}
+        """#.utf8).write(to: rollout)
+        try CoordinatorWorkspaceRecord(
+            workspaceID: workspaceID,
+            panelID: fixture.panelID,
+            directSession: .init(
+                agent: AgentKind.codex.rawValue,
+                nativeSessionID: "thread-1",
+                transcriptPath: rollout.path,
+                scopedWorkspaceIDs: nil,
+                messagesInTurn: [
+                    .init(id: "mac-1", messageID: "line-1", text: "Summarize the open pull requests", byUser: true),
+                    .init(id: "phone-1", messageID: "line-2", text: "And the failing checks", byUser: true),
+                ]
+            )
+        ).save(to: recordFile)
+        fixture.relaunch()
+
+        fixture.controller.recoverDirectTurnForTesting(resumes: true)
+
+        #expect(fixture.controller.cutOffMessage?.id == "mac-1")
+        #expect(fixture.controller.pausedEntries.map(\.text) == ["And the failing checks"])
+        #expect(fixture.controller.pausedEntries.allSatisfy { $0.typingWasInterrupted && $0.quitBeforeTaken == false })
+        let saved = try #require(CoordinatorWorkspaceRecord.load(from: recordFile)?.directSession)
+        #expect(saved.agentKind == .codex)
+        #expect(saved.messagesInTurn == nil)
+        #expect(saved.cutOffMessage?.id == "mac-1")
+    }
+
     // MARK: - While Toastty runs
 
     /// Claude Code ends by itself during a turn, and Toastty keeps running.
@@ -225,6 +266,39 @@ struct CoordinatorCutOffTurnTests {
         #expect(fixture.controller.endedAgentName == "Claude Code")
     }
 
+    /// The end of a Codex direct session names Codex, and Resume goes on
+    /// with Codex's saved conversation, not with a Claude one.
+    @MainActor
+    @Test func theEndOfACodexDirectSessionNamesCodex() async throws {
+        let fixture = try CoordinatorChatFixture(savesWorkspaceRecord: true, agent: .claude)
+        defer { fixture.tearDown() }
+        try CoordinatorWorkspaceRecord(
+            workspaceID: try #require(fixture.store.state.coordinatorWorkspaceID),
+            panelID: fixture.panelID,
+            directSession: .init(
+                agent: AgentKind.codex.rawValue,
+                nativeSessionID: "thread-1",
+                transcriptPath: fixture.conversations.resumeRecord.sessionFilePath,
+                scopedWorkspaceIDs: nil
+            )
+        ).save(to: try #require(fixture.workspaceFileURL))
+        fixture.relaunch()
+        let conversations = fixture.conversations
+        conversations.sessionRuntimeStore.markDirectSession(sessionID: conversations.sessionID)
+        #expect(conversations.store.send(.updateTerminalPanelResumeRecord(panelID: fixture.panelID, resumeRecord: nil)))
+
+        fixture.controller.noteDirectSessionEndedForTesting(reason: "Codex ended (status 9).", agent: .codex)
+        conversations.sessionRuntimeStore.stopSession(sessionID: conversations.sessionID, at: Date())
+
+        try await fixture.waitUntil("the agent's end") { fixture.controller.status?.agentState == .notRunning }
+        #expect(fixture.controller.endedAgentName == "Codex")
+        #expect(fixture.controller.canResumeEndedAgent)
+        // A Claude conversation is not the one to go on with.
+        fixture.controller.noteDirectSessionEndedForTesting(reason: "Claude Code ended (status 9).", agent: .claude)
+        #expect(fixture.controller.endedAgentName == "Claude Code")
+        #expect(fixture.controller.canResumeEndedAgent == false)
+    }
+
     @MainActor
     private static func hasPermissionCard(_ chat: CoordinatorChatModel) -> Bool {
         chat.presentation.rows.contains { row in
@@ -265,8 +339,35 @@ struct CoordinatorCutOffTurnTests {
 
     @Test func aTranscriptThatCannotBeReadDecidesNothing() {
         let message = CoordinatorWorkspaceRecord.UnfinishedMessage(id: "m", messageID: "u", text: "Hi", byUser: true)
-        let outcome = DirectTurnRecovery.resolve([message], transcriptPath: "/nonexistent/transcript.jsonl")
-        #expect(outcome == DirectTurnRecovery.Outcome(unknown: [message]))
+        for agent in [AgentKind.claude, .codex] {
+            let outcome = DirectTurnRecovery.resolve([message], transcriptPath: "/nonexistent/transcript.jsonl", agent: agent)
+            #expect(outcome == DirectTurnRecovery.Outcome(unknown: [message]))
+        }
+    }
+
+    // MARK: - Codex's conversation file
+
+    /// Codex records a message that it took with the sender's ID as its
+    /// client ID. A message that the file does not show may still be
+    /// Codex's, so nothing says that it was not sent.
+    @Test func codexsFileIsReadForTheSendersID() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("rollout-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: file) }
+        // The first two lines are as Codex 0.167.0 wrote them. A kill cut
+        // the last line short.
+        try Data(#"""
+        {"timestamp":"2026-11-29T01:28:10.000Z","type":"event_msg","payload":{"type":"item_completed","thread_id":"t","turn_id":"u","item":{"type":"UserMessage","id":"01a226a2-1c22-7801-ad0f-bd0643caa29c","client_id":"mac-1","content":[{"type":"text","text":"Summarize the open pull requests","text_elements":[]}]}}}
+        {"timestamp":"2026-11-29T01:28:11.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"mac-absent is the ID that the user named"}]}}
+        {"timestamp":"2026-11-29T01:28:12.000Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","client_id":"mac-cut
+        """#.utf8).write(to: file)
+        let messages = ["mac-1", "mac-absent", "mac-cut"].map {
+            CoordinatorWorkspaceRecord.UnfinishedMessage(id: $0, messageID: "line-\($0)", text: $0, byUser: true)
+        }
+        let outcome = DirectTurnRecovery.resolve(messages, transcriptPath: file.path, agent: .codex)
+        #expect(outcome == DirectTurnRecovery.Outcome(taken: [messages[0]], unknown: [messages[1], messages[2]]))
+        // Claude's rule does not read Codex's records: with Claude's file,
+        // a message that is not there was not taken.
+        #expect(DirectTurnRecovery.resolve(messages, transcriptPath: file.path, agent: .claude).notTaken == messages)
     }
 
     // MARK: - The session's list
@@ -291,16 +392,17 @@ struct CoordinatorCutOffTurnTests {
     @MainActor
     @Test func aMessageLeavesTheSessionsListAtTheEndOfTheTurnThatTookIt() async throws {
         let reports = Reports()
-        let session = ClaudeDirectSession(
+        let session = AgentDirectSession(
             panelID: UUID(),
             sessionID: "direct",
-            requirements: .init(requiresPlanSignIn: true),
+            agent: .claude,
+            driver: ClaudeStreamSession(requirements: .init(requiresPlanSignIn: true), at: Date()),
             host: nil,
             onTurnEnd: { _ in },
             onMessagesInTurnChange: { reports.all.append($0) },
             onEnd: { _ in }
         )
-        try session.start(launch: ClaudeStreamLaunch(
+        try session.start(launch: AgentProcessLaunch(
             executablePath: "/bin/sh",
             arguments: ["-c", Self.standInScript],
             environment: ["PATH": "/usr/bin:/bin"],
@@ -327,7 +429,7 @@ struct CoordinatorCutOffTurnTests {
 
     @MainActor
     private final class Reports {
-        var all: [[ClaudeDirectSession.MessageInTurn]] = []
+        var all: [[AgentDirectSession.MessageInTurn]] = []
     }
 
     @MainActor

@@ -13,6 +13,9 @@ public struct ManagedAgentLaunchRequest: Codable, Equatable, Sendable {
     /// Whether `argv` carries the agent's first prompt, so the agent starts
     /// a turn as soon as it boots. Older clients omit this field.
     public let startsWithPrompt: Bool
+    /// Whether this launch starts or resumes the coordinator's agent. Only
+    /// Toastty's own coordinator launches set it. Older requests omit it.
+    public let isCoordinator: Bool
 
     private enum CodingKeys: String, CodingKey {
         case agent
@@ -24,6 +27,7 @@ public struct ManagedAgentLaunchRequest: Codable, Equatable, Sendable {
         case parentSessionID
         case codexCapabilityHint
         case startsWithPrompt
+        case isCoordinator
     }
 
     public init(
@@ -35,7 +39,8 @@ public struct ManagedAgentLaunchRequest: Codable, Equatable, Sendable {
         preflightPolicy: ManagedAgentLaunchPreflightPolicy = .skip,
         parentSessionID: String? = nil,
         codexCapabilityHint: ManagedCodexCapabilityHint? = nil,
-        startsWithPrompt: Bool = false
+        startsWithPrompt: Bool = false,
+        isCoordinator: Bool = false
     ) {
         self.agent = agent
         self.panelID = panelID
@@ -46,6 +51,7 @@ public struct ManagedAgentLaunchRequest: Codable, Equatable, Sendable {
         self.parentSessionID = Self.normalizedOptionalText(parentSessionID)
         self.codexCapabilityHint = codexCapabilityHint
         self.startsWithPrompt = startsWithPrompt
+        self.isCoordinator = isCoordinator
     }
 
     public init(from decoder: any Decoder) throws {
@@ -67,6 +73,7 @@ public struct ManagedAgentLaunchRequest: Codable, Equatable, Sendable {
             forKey: .codexCapabilityHint
         )
         startsWithPrompt = try container.decodeIfPresent(Bool.self, forKey: .startsWithPrompt) ?? false
+        isCoordinator = try container.decodeIfPresent(Bool.self, forKey: .isCoordinator) ?? false
     }
 }
 

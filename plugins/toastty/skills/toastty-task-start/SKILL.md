@@ -113,6 +113,43 @@ installed-version receipts and checks Recovery HTTPS status, use
 `toastty task needs-reply --fleet-version <version> --fleet-targets <id,id>`.
 List the exact targets. Only that form can use an enrolled bot's grant.
 
+## Production outage
+
+When a production service that this task changed or uses is down, its
+recovery can go on without the user, when the coordinator's policy allows
+it. Down means that the service's public address, or a path that every
+user needs such as sign-in or sign-up, fails or answers HTTP 5xx on every
+request in two checks at least one minute apart, and a read-only check of
+the service itself confirms it.
+
+0. As soon as two checks show that the service is down, mark the task:
+   `toastty task production-down --service "<name>"`. Clear the mark
+   with `--clear` when two checks pass again. The mark tells the user and
+   the coordinator at once; do not wait until you have the cause.
+1. Find the cause and one recovery step that only returns the service to
+   its last working state, as the system records it: the system's own
+   rollback or recovery, a restart, or a file's owner, mode or setting put
+   back to what the system's own check requires. The step changes no data,
+   deletes nothing, changes no secret or other permission, and touches only
+   that service.
+2. Get any second opinion that your instructions require. When it does not
+   agree with the cause and the exact step, or does not answer, send no
+   request: ask the user.
+3. Write the request to a file whose first line is
+   `Outage recovery request`, and send it with
+   `toastty coordinator send --text-file <path>`. Give the service and its
+   address, the two failed checks with their times, the check of the
+   service itself, the cause, the exact commands, the state they return
+   to, why they change no data, and the second opinion's verdict. Then run
+   `toastty task needs-reply --approval --question "Outage recovery: <the exact step>"`,
+   so that the user sees the request too.
+4. When an approval names the step, run it once. When the user declined
+   the step, a later approval from the coordinator does not count: ask the
+   user. Check the service again,
+   and report the result to the coordinator and the user. Run no other
+   step for the same outage without a new approval. A retry of the change
+   that broke the service is a new production change: ask the user.
+
 ## Name other tasks by title
 
 Name another task by its `markdownLink`, `[title](toastty://task/<id>)`, from
@@ -176,7 +213,8 @@ requires the user's explicit approval or a user-approved Merging rule that
 covers it, as `toastty-task-merge` describes. Deployment, production changes
 and deleting the user's data still need the user's explicit approval. The
 user gives it in this task, or the coordinator gives it for the user; see
-[Who speaks to you](#who-speaks-to-you).
+[Who speaks to you](#who-speaks-to-you). When a production service is
+down, see [Production outage](#production-outage).
 
 ## Move this task into a worktree
 
