@@ -262,7 +262,8 @@ final class NotificationAccessGuidancePresenterTests: XCTestCase {
             },
             openSystemSettings: {
                 XCTFail("Did not expect System Settings to open")
-            }
+            },
+            runDialog: { $0() }
         )
 
         presenter.schedule(issue: .denied)
@@ -292,7 +293,8 @@ final class NotificationAccessGuidancePresenterTests: XCTestCase {
             },
             openSystemSettings: {
                 openedSystemSettingsCount += 1
-            }
+            },
+            runDialog: { $0() }
         )
 
         presenter.schedule(issue: .unavailable)
