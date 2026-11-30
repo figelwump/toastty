@@ -608,14 +608,29 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
     /// coordinator's git ceiling, so the shell's startup files cannot
     /// replace it. A Codex coordinator's command also raises
     /// `project_doc_max_bytes`, as its first start does, so it reads all of
-    /// its instructions. Another restored agent's command gets neither.
+    /// its instructions, and passes the policy of its folder as developer
+    /// instructions. A Claude coordinator's settings allow its outage
+    /// approval. Another agent that someone started in the coordinator's
+    /// terminal, in a folder with its own `policy.md`, gets neither the
+    /// policy nor the approval. Another restored agent's command gets none
+    /// of these.
     func testRestoredCoordinatorResumeCommandSetsTheCoordinatorEnvironmentOnly() async throws {
         let docLimit = "--config project_doc_max_bytes=\(CoordinatorFolder.codexProjectDocMaxBytes)"
+        let policyRule = "- Outage: api.example.com may take one recovery step."
         for agent in [AgentKind.claude, .codex] {
-            for isCoordinator in [true, false] {
-                let label = "agent: \(agent.rawValue), isCoordinator: \(isCoordinator)"
+            for (isCoordinator, runsInCoordinatorFolder) in [(true, true), (true, false), (false, false)] {
+                let label = "agent: \(agent.rawValue), isCoordinator: \(isCoordinator), "
+                    + "runsInCoordinatorFolder: \(runsInCoordinatorFolder)"
                 let fixture = try makeRuntimeResumeFixture()
                 defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+                let coordinatorDirectoryURL = runsInCoordinatorFolder
+                    ? fixture.cwdURL
+                    : fixture.rootURL.appendingPathComponent("coordinator", isDirectory: true)
+                let gitCeiling = try XCTUnwrap(
+                    CoordinatorFolder.gitEnvironment(for: coordinatorDirectoryURL)["GIT_CEILING_DIRECTORIES"]
+                )
+                try Data("# Coordinator policy\n\n## Unblocking\n\(policyRule)\n".utf8)
+                    .write(to: fixture.cwdURL.appendingPathComponent("policy.md"))
                 let panelID = UUID()
                 let workspaceID = UUID()
                 let nativeSessionID = agent == .codex
@@ -652,7 +667,7 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
                 registry.setTerminalProfileProvider(profileProvider, restoredTerminalPanelIDs: [panelID])
                 registry.bind(sessionLifecycleTracker: sessionRuntimeStore)
                 registry.setRestoredManagedLaunchPlanner(restoredManagedLaunchPlanner)
-                registry.setCoordinatorLaunchEnvironment(["GIT_CEILING_DIRECTORIES": "/Users/someone/.toastty"])
+                registry.setCoordinatorDirectory(coordinatorDirectoryURL)
                 registry.bind(store: store)
                 var promptState = TerminalPromptState.busy
                 let checkedPrompt = expectation(description: "Checked the starting shell: \(label)")
@@ -690,7 +705,7 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
                     command
                 )
                 XCTAssertEqual(
-                    command.contains("GIT_CEILING_DIRECTORIES=/Users/someone/.toastty"),
+                    command.contains("GIT_CEILING_DIRECTORIES=\(gitCeiling)"),
                     isCoordinator,
                     "\(label): \(command)"
                 )
@@ -699,6 +714,19 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
                     agent == .codex && isCoordinator,
                     "\(label): \(command)"
                 )
+                XCTAssertEqual(
+                    command.contains("--config 'developer_instructions=\"") && command.contains(policyRule),
+                    agent == .codex && runsInCoordinatorFolder,
+                    "\(label): \(command)"
+                )
+                if agent == .claude {
+                    XCTAssertEqual(
+                        try claudeAutoModeAllowList(inCommand: command)
+                            .contains(AgentLaunchInstrumentation.claudeCoordinatorAutoModeAllowEntry),
+                        runsInCoordinatorFolder,
+                        "\(label): \(command)"
+                    )
+                }
             }
         }
     }
