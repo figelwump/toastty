@@ -1,7 +1,7 @@
 import RemoteProtocol
 import SwiftUI
 
-/// A Claude permission request: what it would do, and one button per decision.
+/// An agent's permission request: what it would do, and one button per decision.
 /// The decision is the interaction's single question; a tap selects that one
 /// option and sends it, the same way a question answer is sent.
 struct ToasttyPermissionRequestContent: View {
@@ -13,6 +13,8 @@ struct ToasttyPermissionRequestContent: View {
     let sentOptionID: String?
     /// Who gave the decision that the resolution names, when it says so.
     let answeredBy: RemoteInteractionAnswerer?
+    /// The agent of the conversation, which the line of a sent decision names.
+    let agent: AgentKind
     let readOnlyMessage: String
     let onChoose: (String) -> Void
     @Environment(\.toasttyTranscriptOptions) private var options
@@ -129,8 +131,8 @@ struct ToasttyPermissionRequestContent: View {
             Text("Sending…")
                 .conversationFont(.caption)
                 .foregroundStyle(ConversationDesignTokens.mutedText)
-        case .awaitingClaude:
-            Label("Sent · \(sentLabel ?? "decision") · waiting for Claude", systemImage: "hourglass")
+        case .awaitingAgent:
+            Label(ToasttyInteractionOutcomeText.decisionSent(sentLabel, waitingFor: agent), systemImage: "hourglass")
                 .conversationFont(.caption)
                 .foregroundStyle(ConversationDesignTokens.amberText)
         case .failed(let message), .unavailable(let message):
@@ -144,8 +146,8 @@ struct ToasttyPermissionRequestContent: View {
     }
 
     /// A resolution that names the decision gives the line: the answer
-    /// that Claude took, and where it was given. Without it, no fact says
-    /// which answer Claude took when another device answered at the same
+    /// that the agent took, and where it was given. Without it, no fact says
+    /// which answer the agent took when another device answered at the same
     /// moment, so the device reports only what it sent.
     @ViewBuilder
     private var outcome: some View {
@@ -178,7 +180,7 @@ struct ToasttyPermissionRequestContent: View {
         }
     }
 
-    /// The option that Claude got, from a resolved request's resolution.
+    /// The option that the agent got, from a resolved request's resolution.
     private var takenOption: RemotePendingInteraction.Option? {
         guard interaction.state == .resolved,
               let answer = interaction.answers?.first(where: { $0.questionID == decision.id }),
@@ -194,7 +196,7 @@ struct ToasttyPermissionRequestContent: View {
     private static func isChoosable(_ status: ToasttyInteractionAnswerStatus) -> Bool {
         switch status {
         case .editing, .failed: true
-        case .submitting, .awaitingClaude, .unavailable, .resolved: false
+        case .submitting, .awaitingAgent, .unavailable, .resolved: false
         }
     }
 }

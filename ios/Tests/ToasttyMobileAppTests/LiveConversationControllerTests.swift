@@ -1240,7 +1240,7 @@ final class LiveConversationControllerTests: XCTestCase {
             ToasttyOutcomeFeedback(sequence: 1, outcome: .failure)
         )
         await subject.submitInteractionAnswer(interactionID: questionInteraction.id)
-        XCTAssertEqual(subject.interactionAnswerStates[questionInteraction.id]?.status, .awaitingClaude)
+        XCTAssertEqual(subject.interactionAnswerStates[questionInteraction.id]?.status, .awaitingAgent)
         XCTAssertEqual(
             subject.interactionAnswerStates[questionInteraction.id]?.lastSubmission,
             ToasttyOutcomeFeedback(sequence: 2, outcome: .success)
@@ -1278,7 +1278,7 @@ final class LiveConversationControllerTests: XCTestCase {
         XCTAssertEqual(subject.interactionAnswerStates[questionInteraction.id]?.canSubmit, true)
 
         await subject.submitInteractionAnswer(interactionID: questionInteraction.id)
-        XCTAssertEqual(subject.interactionAnswerStates[questionInteraction.id]?.status, .awaitingClaude)
+        XCTAssertEqual(subject.interactionAnswerStates[questionInteraction.id]?.status, .awaitingAgent)
         let requests = await recorder.requests()
         XCTAssertEqual(requests.count, 2)
         XCTAssertNotEqual(requests[0].clientRequestID, requests[1].clientRequestID)

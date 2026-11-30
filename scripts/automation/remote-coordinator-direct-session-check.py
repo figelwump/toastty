@@ -1077,13 +1077,27 @@ def run(check, agent_type, frames, only=()):
         time.sleep(15)
         copies = [t for t in user_texts() if 'SHOULD-NOT-FINISH-AFTER-CRASH' in t]
         require(len(copies) == 1, f'The message of the crashed turn is in the transcript {len(copies)} times')
+        notice = cut_off_notice()
         ask(word('AFTER-CRASH-OK'), 'AFTER-CRASH-OK', 'after-crash')
         copies = [t for t in user_texts() if 'SHOULD-NOT-FINISH-AFTER-CRASH' in t]
         require(len(copies) == 1, f'The message of the crashed turn was sent again: {len(copies)} copies')
         require(crashed_turn_tool_calls() == tool_calls,
                 f'The turn went on after the crash: {tool_calls} tool calls then, {crashed_turn_tool_calls()} now')
         step('after a crash during a turn nothing was sent again and the next message ran', childEnded=death,
-             toolCallsOfTheCutOffTurn=tool_calls)
+             toolCallsOfTheCutOffTurn=tool_calls, cutOffNotice=notice)
+
+    def cut_off_notice():
+        """With --frames, the chat's notice of the cut-off turn, read through Accessibility: it names the
+        conversation's agent. Without --frames the chat is not in a window, and the check reads nothing."""
+        if not frames:
+            return None
+        cli('coordinator', 'open')
+        ui = load('coordinator_chat_check', 'remote-coordinator-chat-check.py').UI(check.artifacts, app_pid())
+        expected = f'Toastty or {agent.display} quit during it'
+        text = wait_for('the cut-off notice to name the agent',
+                        lambda: (t := ui.texts('coordinator.chat.notice')) and expected in t and t, timeout=60)
+        capture('cut-off-notice')
+        return text[-400:]
 
     crashed_turn_tool_calls = agent.sleep_calls
 

@@ -356,7 +356,9 @@ final class ToasttyMobileFixtureUITests: XCTestCase {
                 "toastty-mobile-interaction-accepted-fixture-question-interaction"
             ].waitForExistence(timeout: 5)
         )
-        XCTAssertTrue(app.staticTexts["Claude accepted"].exists)
+        // The fixture's conversation is a Codex conversation: the card
+        // names its agent.
+        XCTAssertTrue(app.staticTexts["Codex accepted"].exists)
         XCTAssertTrue(app.staticTexts["Approach"].exists)
         XCTAssertTrue(app.staticTexts["Checks"].exists)
         XCTAssertTrue(app.staticTexts["Release note"].exists)

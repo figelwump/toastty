@@ -24,7 +24,7 @@ The check:
 5. answers one request from the second device only, with Claude's "always allow" suggestion when the
    request has one: the Mac's card names the decision and the device;
 6. has Claude ask a question: its card has no Show Terminal button, a choice and Submit answer it, and
-   the card says "Claude accepted · on this Mac".
+   the card says "Claude accepted · on this Mac" ("Codex accepted" with --agent codex).
 
 For each answered request it also reads the `interaction_resolved` event from the gateway and requires the
 decision and the answering device in it.
@@ -42,8 +42,7 @@ for its command in words (a command in its workspace needs no approval), and a D
 Codex declines with no request, the check asks once more. A Codex coordinator can also ask to
 run Toastty's own CLI, which its sandbox does not reach: the check presses Allow once on that card too.
 The second device answers part 5 with Allow once: Codex keeps an "always allow" rule in the host's Codex
-home, which other Codex sessions share. The question's card says "Claude accepted" for Codex too: the
-shared card names no other agent yet.
+home, which other Codex sessions share. The question's card names Codex: "Codex accepted · on this Mac".
 
 Evidence goes to remote-coordinator-permission-card-check.json, its frames folder, and the app log, under
 the wrapper's artifacts directory. With --agent codex each name ends in -codex.
@@ -553,8 +552,9 @@ def run(check, agent):
         time.sleep(1)
         ui.run('press', f"toastty-mobile-interaction-submit-{question['id']}")
         reply('COLOR-BLUE', after)
-        wait_for('the question\'s card to name this Mac',
-                 lambda: 'Claude accepted · on this Mac' in card_texts(question), timeout=60)
+        accepted_line = f"{'Codex' if codex else 'Claude'} accepted · on this Mac"
+        wait_for('the question\'s card to name its agent and this Mac',
+                 lambda: accepted_line in card_texts(question), timeout=60)
         settle()
         capture('question-answered')
         accepted = resolution(question)

@@ -355,6 +355,16 @@ final class ConversationUIRenderTests: XCTestCase {
 
         XCTAssertEqual(Text.line("Denied", place: "on the Mac"), "Denied · on the Mac")
         XCTAssertEqual(Text.line("Denied", place: nil), "Denied")
+
+        // The card names the conversation's agent, and "the agent" for one
+        // that it has no name for.
+        XCTAssertEqual(Text.accepted(by: .claude), "Claude accepted")
+        XCTAssertEqual(Text.accepted(by: .codex), "Codex accepted")
+        XCTAssertEqual(Text.accepted(by: .pi), "The agent accepted")
+        XCTAssertEqual(Text.answerSent(waitingFor: .codex), "Answer sent · waiting for Codex")
+        XCTAssertEqual(Text.decisionSent("Allow once", waitingFor: .codex), "Sent · Allow once · waiting for Codex")
+        XCTAssertEqual(Text.decisionSent(nil, waitingFor: .claude), "Sent · decision · waiting for Claude")
+        XCTAssertEqual(Text.answerSent(waitingFor: .pi), "Answer sent · waiting for the agent")
     }
 
     /// A resolution that names the answer and who gave it reaches its card,

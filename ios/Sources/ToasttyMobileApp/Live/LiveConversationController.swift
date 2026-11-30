@@ -594,7 +594,7 @@ final class LiveConversationController {
               current.status == .submitting else { return }
         switch result {
         case .success(.submitted), .success(.duplicate):
-            current.status = .awaitingClaude
+            current.status = .awaitingAgent
             current.lastSubmission = .next(after: current.lastSubmission, .success)
         case .success(.rejected(let reason)):
             current.retryRequest = nil
