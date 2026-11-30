@@ -447,6 +447,7 @@
         "TaskBoardTests.swift",
         "TaskCoordinatorTests.swift",
         "TaskStateTimesTests.swift",
+        "TaskTemporaryFilesTests.swift",
         "TaskGitTestRepository.swift",
         "TaskLifecyclePresentationTests.swift",
         "TaskLifecycleTests.swift",

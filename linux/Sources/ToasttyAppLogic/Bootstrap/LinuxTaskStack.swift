@@ -63,6 +63,9 @@ struct LinuxTaskStack {
             triageRunner: TaskLiveTriageRunner(),
             recentWorkspaces: recentWorkspaces
         )
+        // Before the board exists: its launch pass removes finished tasks'
+        // temporary folders.
+        coordinator.temporaryFileLocations = .live(runtimePaths: runtimePaths)
         coordinator.reconcileAfterLaunch()
 
         let pullRequests = PullRequestStateCache(
