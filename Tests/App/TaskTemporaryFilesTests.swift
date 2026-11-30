@@ -237,6 +237,16 @@ struct TaskTemporaryFilesTests {
         let paths = try #require(TaskOpenPaths.read())
         #expect(paths.contains(file.path))
         #expect(paths.contains(FileManager.default.currentDirectoryPath))
+
+        // The lsof reader, as on macOS, where lsof is installed. It returns
+        // within its timeout either way.
+        if ["/usr/sbin/lsof", "/usr/bin/lsof"].contains(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
+            let started = Date()
+            let listed = TaskOpenPaths.fromLsof(timeout: 20)
+            #expect(Date().timeIntervalSince(started) < 25)
+            let lsofPaths = try #require(listed)
+            #expect(lsofPaths.contains(file.path))
+        }
     }
 
     @Test func withoutLocationsNothingIsRemovedAndTaskGetNamesNoFolder() async throws {

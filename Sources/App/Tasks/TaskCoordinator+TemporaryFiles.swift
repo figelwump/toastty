@@ -332,25 +332,61 @@ enum TaskOpenPaths {
         return paths
     }
 
-    static func fromLsof() -> [String]? {
+    /// How long `lsof` may take. It can stop on an unresponsive process
+    /// or mount; a pass that waited for it would hold up every later pass.
+    static let lsofTimeout: TimeInterval = 30
+
+    static func fromLsof(timeout: TimeInterval = lsofTimeout) -> [String]? {
         let executable = ["/usr/sbin/lsof", "/usr/bin/lsof"].first { FileManager.default.isExecutableFile(atPath: $0) }
         guard let executable else { return nil }
         let process = Process()
         process.executableURL = URL(filePath: executable)
-        // No name or port lookups, no warnings, and no kernel calls that
-        // can block; `n` lines carry the paths, working directories too.
-        process.arguments = ["-n", "-P", "-w", "-b", "-F", "n"]
+        // This user's processes only, the ones that can hold the user's
+        // private temporary folders. No name or port lookups and no
+        // warnings; `n` lines carry the paths, working directories too.
+        process.arguments = ["-n", "-P", "-w", "-F", "n", "-u", String(getuid())]
         let output = Pipe()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
         do { try process.run() } catch { return nil }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
+        let reader = OutputReader()
+        let finished = DispatchSemaphore(value: 0)
+        let handle = output.fileHandleForReading
+        DispatchQueue.global(qos: .utility).async {
+            reader.set(handle.readDataToEndOfFile())
+            finished.signal()
+        }
+        guard finished.wait(timeout: .now() + timeout) == .success else {
+            // Without a full list, every folder counts as in use.
+            process.terminate()
+            _ = finished.wait(timeout: .now() + 2)
+            return nil
+        }
         process.waitUntilExit()
         // lsof exits 1 when some processes could not be read; the rest is
         // still a full list of what it could read.
         guard process.terminationStatus == 0 || process.terminationStatus == 1 else { return nil }
-        return String(decoding: data, as: UTF8.self)
+        return String(decoding: reader.get(), as: UTF8.self)
             .split(whereSeparator: \.isNewline)
             .compactMap { $0.first == "n" && $0.dropFirst().first == "/" ? String($0.dropFirst()) : nil }
+    }
+
+    /// `lsof`'s output, handed from the reading thread.
+    private final class OutputReader: @unchecked Sendable {
+        private let lock = NSLock()
+        private var data = Data()
+
+        func set(_ value: Data) {
+            lock.lock()
+            defer { lock.unlock() }
+            data = value
+        }
+
+        func get() -> Data {
+            lock.lock()
+            defer { lock.unlock() }
+            return data
+        }
     }
 }
