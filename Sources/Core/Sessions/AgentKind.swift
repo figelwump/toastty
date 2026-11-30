@@ -51,6 +51,10 @@ public enum ManagedAgentCommandResolver {
         guard commandBasenames.isEmpty == false else {
             return 0
         }
+        // A directory in an env assignment can itself end in "/claude".
+        if agent == .claude, let config = claudeConfigDirectoryAssignment(in: argv) {
+            return config.commandIndex
+        }
 
         for (index, argument) in argv.enumerated() {
             if commandBasenames.contains(commandBasename(argument)) {
@@ -59,6 +63,38 @@ public enum ManagedAgentCommandResolver {
         }
 
         return 0
+    }
+
+    public static func claudeConfigDirectoryAssignment(
+        in argv: [String]
+    ) -> (directory: String, commandIndex: Int)? {
+        guard let prefix = leadingEnvAssignments(in: argv),
+              let directory = prefix.assignments["CLAUDE_CONFIG_DIR"], directory.isEmpty == false,
+              argv.indices.contains(prefix.commandIndex),
+              launchCommandBasenames(for: .claude).contains(commandBasename(argv[prefix.commandIndex])) else {
+            return nil
+        }
+        return (directory, prefix.commandIndex)
+    }
+
+    /// Reads a simple `env NAME=value command` prefix. An unwrapped command
+    /// has no assignments. An env option such as `-u NAME` needs a different
+    /// environment model, so return nil for that prefix.
+    public static func leadingEnvAssignments(
+        in argv: [String]
+    ) -> (assignments: [String: String], commandIndex: Int)? {
+        guard let executable = argv.first,
+              URL(filePath: executable).lastPathComponent == "env" else { return ([:], 0) }
+        var assignments: [String: String] = [:]
+        for index in argv.indices.dropFirst() {
+            let argument = argv[index]
+            guard argument.hasPrefix("-") == false else { return nil }
+            guard let separator = argument.firstIndex(of: "="), separator != argument.startIndex else {
+                return (assignments, index)
+            }
+            assignments[String(argument[..<separator])] = String(argument[argument.index(after: separator)...])
+        }
+        return (assignments, argv.endIndex)
     }
 
     public static func inferManagedAgent(commandName: String, argv: [String]) -> AgentKind? {

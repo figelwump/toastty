@@ -400,7 +400,9 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
     /// With `resumeNativeSessionID`, the plan is the one of a restored
     /// launch that goes on with that conversation: the panel keeps its
     /// conversation, and the session gets `scopedWorkspaceIDs` as its
-    /// workspace scope, as the saved conversation had it.
+    /// workspace scope, as the saved conversation had it. The plan has the
+    /// agent's own arguments for that: `--resume <ID>` for Claude Code,
+    /// `resume <ID>` for Codex.
     func planLaunchWithoutTerminal(
         profileID: String,
         workspaceID: UUID,
@@ -411,6 +413,7 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         reasoningEffort: String?,
         resumeNativeSessionID: String? = nil,
         scopedWorkspaceIDs: Set<UUID>? = nil,
+        codexProjectDocMaxBytes: Int? = nil,
         isCoordinator: Bool = false
     ) async throws -> ManagedAgentLaunchPlan {
         let preparation = try makeLaunchPreparation(
@@ -427,6 +430,7 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
             additionalDirectories: [],
             parentSessionID: nil,
             focusPolicy: .preserveFirstResponder,
+            codexProjectDocMaxBytes: codexProjectDocMaxBytes,
             isCoordinator: isCoordinator,
             validatePromptState: false
         )
@@ -436,11 +440,19 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
                 inheritedScopedWorkspaceIDs: nil
             )
         }
-        var argv = preparation.request.argv
-        argv.insert(
-            contentsOf: ["--resume", resumeNativeSessionID],
-            at: min(argv.count, ManagedAgentCommandResolver.launchInsertionIndex(for: preparation.agent, argv: argv) + 1)
+        // The same resume arguments as a relaunch in a terminal. The
+        // record's file and time are not read for the agents that run
+        // without a terminal (Claude Code and Codex).
+        let conversation = ManagedAgentResumeRecord(
+            agent: preparation.agent,
+            nativeSessionID: resumeNativeSessionID,
+            sessionFilePath: "",
+            cwd: preparation.request.cwd ?? cwd,
+            capturedAt: Date()
         )
+        guard let argv = ManagedAgentResumeResolver.argv(preparation.request.argv, resuming: conversation) else {
+            throw AgentLaunchError.launchOverrideUnsupported(parameter: "resume", profileID: profileID)
+        }
         return try managedLaunchPlanner.prepareRestoredManagedLaunch(
             ManagedAgentLaunchRequest(
                 agent: preparation.request.agent,

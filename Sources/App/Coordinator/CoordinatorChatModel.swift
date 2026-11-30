@@ -86,12 +86,14 @@ final class CoordinatorChatModel: ObservableObject {
         /// tell whether Claude took it.
         case directMessageInterrupted
         /// A direct session's process did not confirm that it took a
-        /// message. Its terminal shows nothing of the agent.
-        case directDeliveryNotConfirmed
+        /// message. Its terminal shows nothing of the agent. `agent` is the
+        /// conversation's agent, which the notice names.
+        case directDeliveryNotConfirmed(agent: AgentKind)
         /// Toastty quit, or the direct session's process ended, during the
-        /// turn of this message (its display text, shortened). Claude took
-        /// the message, so the reply may be missing or incomplete.
-        case turnCutOff(message: String)
+        /// turn of this message (its display text, shortened). The agent of
+        /// the conversation (`agent`) took the message, so the reply may be
+        /// missing or incomplete.
+        case turnCutOff(message: String, agent: AgentKind)
         /// The Codex coordinator may read only part of its instructions:
         /// its profile's arguments cannot take the raised limit.
         case instructionsMayBeCut
@@ -492,7 +494,7 @@ final class CoordinatorChatModel: ObservableObject {
         )
         switch subscription.answerQuestion(request) {
         case .submitted, .duplicate:
-            state.status = .awaitingClaude
+            state.status = .awaitingAgent
             // Until the request's resolution comes, the card names the
             // decision that this Mac sent.
             state.retryRequest = request
@@ -854,7 +856,12 @@ final class CoordinatorChatModel: ObservableObject {
             return ids.contains(where: pendingRequestsWithoutForm.contains) ? .awaitingAnswerOutsideChat : nil
         }
         if let cutOff = controller.cutOffMessage {
-            return .turnCutOff(message: Self.excerpt(of: cutOff.text))
+            // The saved record keeps the cut-off message with the agent
+            // of its conversation.
+            return .turnCutOff(
+                message: Self.excerpt(of: cutOff.text),
+                agent: controller.directSessionAgent ?? summary.provider
+            )
         }
         if controller.hasInterruptedEntry { return .directMessageInterrupted }
         return nil
@@ -929,7 +936,7 @@ final class CoordinatorChatModel: ObservableObject {
                       pendingSends.contains(where: { $0.id == payload.clientRequestID }) {
                 pendingSends.removeAll { $0.id == payload.clientRequestID }
                 transientNotice = controller?.status?.agentIsDirectSession == true
-                    ? .directDeliveryNotConfirmed
+                    ? .directDeliveryNotConfirmed(agent: event.provider)
                     : .deliveryNotConfirmed
             }
         }

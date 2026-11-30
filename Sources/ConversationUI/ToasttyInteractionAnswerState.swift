@@ -28,7 +28,7 @@ public struct ToasttyInteractionQuestionDraft: Equatable, Sendable {
 public enum ToasttyInteractionAnswerStatus: Equatable, Sendable {
     case editing
     case submitting
-    case awaitingClaude
+    case awaitingAgent
     case failed(String)
     case unavailable(String)
     case resolved([RemoteInteractionAnswer])
@@ -86,7 +86,7 @@ public struct ToasttyInteractionAnswerState: Equatable, Sendable {
         guard connectionIsLive, canonicalAnswers != nil else { return false }
         return switch status {
         case .editing, .failed: true
-        case .submitting, .awaitingClaude, .unavailable, .resolved: false
+        case .submitting, .awaitingAgent, .unavailable, .resolved: false
         }
     }
 

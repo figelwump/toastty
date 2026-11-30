@@ -510,7 +510,7 @@ final class TranscriptView {
             }
             let id = presentation.interaction.id
             let card = InteractionCard(
-                presentation: presentation, answer: answer,
+                presentation: presentation, agent: row.provider, answer: answer,
                 edit: { [weak self] edit in self?.actions.editAnswer(id, edit) },
                 submit: { [weak self] in self?.actions.submitAnswer(id) },
                 showTerminal: showTerminal

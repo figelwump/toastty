@@ -2,6 +2,7 @@
 import CGtk
 import CGtkShim
 @testable import ConversationUI
+import CoreState
 import Foundation
 import RemoteProtocol
 @testable import ToasttyAppLogic
@@ -13,6 +14,7 @@ import RemoteProtocol
 final class InteractionCard {
     let root: WidgetPtr
     let id: RemotePendingInteraction.ID
+    private let agent: AgentKind
     private let status: WidgetPtr
     private let submitButton: WidgetPtr
     private let edit: (ToasttyInteractionAnswerEdit) -> Void
@@ -28,12 +30,14 @@ final class InteractionCard {
 
     init(
         presentation: ToasttyInteractionPresentation,
+        agent: AgentKind,
         answer: ToasttyInteractionAnswerState,
         edit: @escaping (ToasttyInteractionAnswerEdit) -> Void,
         submit: @escaping () -> Void,
         showTerminal: @escaping () -> Void
     ) {
         id = presentation.interaction.id
+        self.agent = agent
         self.edit = edit
         root = Self.shell(presentation.interaction)
         status = Gtk.label("", classes: ["interaction-status"], ellipsize: false)
@@ -81,7 +85,7 @@ final class InteractionCard {
             Gtk.setVisible(control.entry, draft.usesCustomText)
             gtk_widget_set_sensitive(control.entry, isEditable.gboolean)
         }
-        let message = Self.statusText(answer.status) ?? ""
+        let message = statusText(answer.status) ?? ""
         if gtk_label_get_text(cast(status)).map({ String(cString: $0) }) != message {
             Gtk.setLabel(status, message)
         }
@@ -188,11 +192,11 @@ final class InteractionCard {
         return button
     }
 
-    private static func statusText(_ status: ToasttyInteractionAnswerStatus) -> String? {
+    private func statusText(_ status: ToasttyInteractionAnswerStatus) -> String? {
         switch status {
         case .editing: nil
         case .submitting: "Sending your answer…"
-        case .awaitingClaude: "Waiting for Claude to confirm the answer…"
+        case .awaitingAgent: "Waiting for \(agent.displayName) to confirm the answer…"
         case .failed(let message): message
         case .unavailable(let message): message
         case .resolved(let answers): "Answered: " + answers.map { answer in
