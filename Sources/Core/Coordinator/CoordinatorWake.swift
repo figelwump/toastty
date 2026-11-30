@@ -8,6 +8,8 @@ import RemoteProtocol
 /// Toastty wakes the coordinator only when something may need it:
 /// - a task moves into Needs you;
 /// - a task gets an alert (`TaskAlert`);
+/// - a task becomes critical (`TaskCritical`), or its critical level names
+///   another outage;
 /// - a task merges and something waits for that merge: the coordinator
 ///   watches the task or its project, or the user asked for a release
 ///   right after the merge;
@@ -74,12 +76,22 @@ public struct CoordinatorWakeState: Codable, Equatable, Sendable {
         /// The alerts that started since the coordinator was last told.
         /// Each wakes it once.
         public var newAlerts: [TaskAlert]
+        /// The task's critical level now.
+        public var critical: TaskCritical?
+        /// The level started, or names another outage, since the
+        /// coordinator was last told, and still holds. It wakes the
+        /// coordinator once.
+        public var criticalStarted: Bool
+        /// The level cleared since the coordinator was last told, and stays
+        /// clear. It wakes nothing on its own.
+        public var criticalCleared: Bool
 
         /// Whether this line wakes the coordinator.
-        public var wakes: Bool { stageWakes || newAlerts.isEmpty == false }
+        public var wakes: Bool { stageWakes || newAlerts.isEmpty == false || criticalStarted }
 
         enum CodingKeys: String, CodingKey {
             case taskID, title, group, attention, merged, deleted, at, alerts, newAlerts
+            case critical, criticalStarted, criticalCleared
             case stageWakes = "wakes"
         }
     }
@@ -134,6 +146,22 @@ public struct CoordinatorWakeState: Codable, Equatable, Sendable {
     }
 
     public var fableFallback: FableFallback?
+    /// The replacement pane must confirm the model before receiving a wake.
+    /// Its pane ID survives an app restart even though its managed session ID
+    /// changes. The native ID must still match the conversation Claude opens.
+    public struct FableRecoveryTarget: Codable, Equatable, Sendable {
+        public let panelID: UUID
+        public let nativeSessionID: UUID
+        public let model: String
+
+        public init(panelID: UUID, nativeSessionID: UUID, model: String) {
+            self.panelID = panelID
+            self.nativeSessionID = nativeSessionID
+            self.model = model
+        }
+    }
+
+    public var fableRecoveryTarget: FableRecoveryTarget?
     /// A wake submitted while the coordinator is on its temporary model.
     /// Keep what it told until Toastty observes how the turn ended.
     public var fableWakeInFlight: Delivered?
@@ -160,9 +188,10 @@ public struct CoordinatorWakeState: Codable, Equatable, Sendable {
     /// approval.
     ///
     /// The line wakes the coordinator for what it was not told yet and
-    /// still holds: a stage change that may need it, and each alert that
-    /// started. A change of only the alerts keeps what the waiting line
-    /// says about the stage, and an alert that clears wakes nothing.
+    /// still holds: a stage change that may need it, each alert that
+    /// started, and a critical level that started. A change of only the
+    /// alerts keeps what the waiting line says about the stage, and an
+    /// alert or a critical level that clears wakes nothing.
     public mutating func record(_ change: TaskWebhookEventDetector.Change, at: Date) {
         guard isFollowing else { return }
         let key = change.state.key
@@ -177,6 +206,13 @@ public struct CoordinatorWakeState: Codable, Equatable, Sendable {
         let newAlerts = alerts.filter { alert in
             change.previous?.alerts.contains(alert) != true || waiting?.newAlerts.contains(alert) == true
         }
+        let critical = deleted ? nil : key.critical
+        let previousCritical = change.previous?.critical
+        let criticalStarted = critical != nil
+            && (critical != previousCritical || (waiting?.criticalStarted == true && waiting?.critical == critical))
+        // Told also when the start was not: a short outage is news.
+        let criticalCleared = critical == nil && deleted == false
+            && (previousCritical != nil || waiting?.criticalCleared == true)
         changes.append(TaskChange(
             taskID: change.taskID,
             title: change.state.title,
@@ -187,7 +223,10 @@ public struct CoordinatorWakeState: Codable, Equatable, Sendable {
             at: at,
             stageWakes: stageWakes,
             alerts: alerts,
-            newAlerts: newAlerts
+            newAlerts: newAlerts,
+            critical: critical,
+            criticalStarted: criticalStarted,
+            criticalCleared: criticalCleared
         ))
         // The watch waited for this task's merge or end, and it came.
         if stageChanged, key.merged || Self.ends(group: key.group, deleted: deleted) {
@@ -278,6 +317,9 @@ public struct CoordinatorWakeState: Codable, Equatable, Sendable {
             let newer = changes[index]
             changes[index].stageWakes = newer.stageWakes || Self.stillWakes(told, newer: newer)
             changes[index].newAlerts = newer.alerts.filter { newer.newAlerts.contains($0) || told.newAlerts.contains($0) }
+            changes[index].criticalStarted = newer.criticalStarted
+                || (told.criticalStarted && newer.critical != nil && told.critical == newer.critical)
+            changes[index].criticalCleared = newer.criticalCleared || (told.criticalCleared && newer.critical == nil)
         }
         // The told lines are older than every line recorded since.
         changes = restored + changes
@@ -393,6 +435,7 @@ public struct CoordinatorWakeState: Codable, Equatable, Sendable {
     /// their own. It names tasks, stages and alerts only: never an agent's
     /// reply, a prompt, a question or an attachment.
     public func digest(now: Date, recoveredFailureAt: Date? = nil) -> String? {
+        guard fableRecoveryTarget == nil else { return nil }
         if let failedTurnAt, recoveredFailureAt != failedTurnAt,
            now < failedTurnAt.addingTimeInterval(Self.failedTurnRetryDelay) { return nil }
         let dueTimer = requestedWakeAt.flatMap { $0 <= now ? $0 : nil }
@@ -403,7 +446,10 @@ public struct CoordinatorWakeState: Codable, Equatable, Sendable {
         } else if let failedTurnAt {
             lines.append("- Your turn for Toastty's last wake ended with an error at \(Self.timestamp(failedTurnAt)). Its changes are listed again.")
         }
-        lines += changes.prefix(Self.maximumListedTasks).map(Self.line)
+        // A critical task that started comes first, so the limit never
+        // leaves it out.
+        let ordered = changes.filter(\.criticalStarted) + changes.filter { $0.criticalStarted == false }
+        lines += ordered.prefix(Self.maximumListedTasks).map(Self.line)
         if changes.count > Self.maximumListedTasks {
             lines.append("- \(changes.count - Self.maximumListedTasks) more tasks changed.")
         }
@@ -415,8 +461,11 @@ public struct CoordinatorWakeState: Codable, Equatable, Sendable {
     }
 
     /// `- [title](toastty://task/<id>): <group> (<attention>), merged at <time>`,
-    /// then `; <alert>` for each alert the task has. The stage words are the
-    /// ones `task list` reports.
+    /// then `; <alert>` for each alert the task has, then
+    /// `; critical: productionDown, <service> down since <time>` while the
+    /// task is critical, or `; critical cleared` once the level cleared
+    /// since the last digest. The stage words are the ones
+    /// `task list` reports.
     static func line(_ change: TaskChange) -> String {
         var stage = change.deleted ? "deleted" : change.group
         if change.deleted == false, let attention = change.attention {
@@ -426,7 +475,13 @@ public struct CoordinatorWakeState: Codable, Equatable, Sendable {
             stage += ", merged"
         }
         let alerts = change.alerts.map { "; \($0.digestText)" }.joined()
-        return "- [\(CoordinatorTaskLink.linkText(change.title))](toastty://task/\(change.taskID.uuidString)): \(stage) at \(timestamp(change.at))\(alerts)"
+        var critical = ""
+        if let level = change.critical {
+            critical = "; critical: \(level.reason.rawValue), \(level.service) down since \(timestamp(level.since))"
+        } else if change.criticalCleared {
+            critical = "; critical cleared"
+        }
+        return "- [\(CoordinatorTaskLink.linkText(change.title))](toastty://task/\(change.taskID.uuidString)): \(stage) at \(timestamp(change.at))\(alerts)\(critical)"
     }
 
     static func timestamp(_ date: Date) -> String {
@@ -450,6 +505,7 @@ extension CoordinatorWakeState {
         quietDigestKeys = try container.decodeIfPresent([String].self, forKey: .quietDigestKeys) ?? []
         failedTurnAt = try container.decodeIfPresent(Date.self, forKey: .failedTurnAt)
         fableFallback = try container.decodeIfPresent(FableFallback.self, forKey: .fableFallback)
+        fableRecoveryTarget = try container.decodeIfPresent(FableRecoveryTarget.self, forKey: .fableRecoveryTarget)
         fableWakeInFlight = try container.decodeIfPresent(Delivered.self, forKey: .fableWakeInFlight)
         recoveredUnconfirmedWake = try container.decodeIfPresent(Bool.self, forKey: .recoveredUnconfirmedWake)
     }
@@ -475,6 +531,10 @@ extension CoordinatorWakeState.TaskChange {
         }
         alerts = try decodeAlerts(.alerts)
         newAlerts = try decodeAlerts(.newAlerts)
+        // A change saved before the critical level has none.
+        critical = try container.decodeIfPresent(TaskCritical.self, forKey: .critical)
+        criticalStarted = try container.decodeIfPresent(Bool.self, forKey: .criticalStarted) ?? false
+        criticalCleared = try container.decodeIfPresent(Bool.self, forKey: .criticalCleared) ?? false
     }
 }
 

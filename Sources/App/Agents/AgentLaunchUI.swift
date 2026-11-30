@@ -92,7 +92,7 @@ enum AgentLaunchUI {
         alert.informativeText = error.localizedDescription
         alert.alertStyle = .warning
         alert.addButton(withTitle: "OK")
-        alert.runModal()
+        ModalDialogQueue.show(alert)
     }
 
     static func codexStatusHooksPreflightState(

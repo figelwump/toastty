@@ -170,6 +170,7 @@ struct ToasttyMobileAppConfiguration: Equatable, Sendable {
         if taskFixture == "pick-workspace" { return ToasttyMobileFixture.pickWorkspaceTaskHome }
         if taskFixture == "long-names" { return ToasttyMobileFixture.longNamesTaskHome }
         if taskFixture == "families" { return ToasttyMobileFixture.familiesTaskHome }
+        if taskFixture == "critical" { return ToasttyMobileFixture.criticalTaskHome }
         return runtimeMode == .fixture && coordinatorFixture != nil ? ToasttyMobileFixture.home : nil
     }
 #endif

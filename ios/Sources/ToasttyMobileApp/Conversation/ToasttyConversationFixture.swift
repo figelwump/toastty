@@ -131,6 +131,17 @@ enum ToasttyConversationFixture {
     static var usesPermissionRequest: Bool {
         ProcessInfo.processInfo.environment["TOASTTY_MOBILE_FIXTURE_PERMISSION"] == "1"
     }
+    /// Set with the permission request to resolve it as a direct session
+    /// does: the resolution names the decision that Claude took and who
+    /// gave it. `phone` takes this phone's decision. `mac` takes a Deny
+    /// from the Mac, whatever this phone sent: the Mac's answer came first.
+    /// `phone-replaced` is `phone` after Claude asked twice for the tool
+    /// call: the card of the first request shows above, replaced.
+    static var permissionAnswerer: String? {
+        ProcessInfo.processInfo.environment["TOASTTY_MOBILE_FIXTURE_PERMISSION_ANSWERER"]
+    }
+    /// The fixture's own paired device, as `fixtureCredential` names it.
+    static let fixtureDeviceID = UUID(uuidString: "C1000000-0000-0000-0000-000000000001")!
     static let permissionCommand = """
         xcodebuild -workspace toastty.xcworkspace -scheme ToasttyApp \\
           -destination 'platform=macOS,arch=arm64' -derivedDataPath Derived test \\
@@ -415,8 +426,23 @@ enum ToasttyConversationFixture {
         let timestamp = Date(timeIntervalSince1970: 1_786_406_400)
         let state: RemotePendingInteraction.State = answers == nil ? .pending : .resolved
         let permission = usesPermissionRequest
-        // A permission resolves without accepted answers: no provider fact
-        // says which decision won, so the phone shows only what it sent.
+        // A terminal agent's permission resolves without accepted answers:
+        // no provider fact says which decision won, so the phone shows only
+        // what it sent. A direct session's resolution names the decision.
+        var acceptedAnswers = permission ? nil : answers
+        var answeredBy: RemoteInteractionAnswerer?
+        if permission, answers != nil {
+            switch permissionAnswerer {
+            case "phone", "phone-replaced":
+                acceptedAnswers = answers
+                answeredBy = .device(id: fixtureDeviceID, name: "Fixture iPhone")
+            case "mac":
+                acceptedAnswers = [RemoteInteractionAnswer(questionID: permissionQuestion.id, selectedOptionIDs: ["deny"])]
+                answeredBy = .mac
+            default:
+                break
+            }
+        }
         let interaction = RemotePendingInteraction(
             id: questionInteractionID,
             kind: permission ? .permission : .question,
@@ -430,7 +456,7 @@ enum ToasttyConversationFixture {
             questions: answerQuestions,
             responseID: answers == nil ? questionResponseID : nil,
             responseExpiresAt: Date(timeIntervalSince1970: 1_786_410_000),
-            answers: permission ? nil : answers,
+            answers: acceptedAnswers,
             permission: permission
                 ? RemotePermissionRequestDetail(toolName: "Bash", description: "Run the permission broker tests",
                                                 preview: permissionCommand)
@@ -443,17 +469,31 @@ enum ToasttyConversationFixture {
                 timestamp,
                 .assistantMessage(text: "I need a few choices before I continue.", phase: .commentary)
             ),
-            row(
+        ]
+        if permission, permissionAnswerer == "phone-replaced" {
+            // The first request for the tool call, which the second
+            // replaced under the same interaction ID.
+            var replaced = interaction
+            replaced.state = .superseded
+            replaced.responseID = nil
+            replaced.answers = nil
+            rows.append(row(
                 conversationID,
                 2,
                 timestamp,
-                .interaction(ToasttyInteractionPresentation(interaction: interaction))
-            ),
-        ]
+                .interaction(ToasttyInteractionPresentation(interaction: replaced, isReplaced: true))
+            ))
+        }
+        rows.append(row(
+            conversationID,
+            UInt64(rows.count + 1),
+            timestamp,
+            .interaction(ToasttyInteractionPresentation(interaction: interaction, answeredBy: answeredBy))
+        ))
         if answers != nil {
             rows.append(row(
                 conversationID,
-                3,
+                UInt64(rows.count + 1),
                 timestamp,
                 .interactionResolved(interactionID: questionInteractionID, resolution: .resolved)
             ))

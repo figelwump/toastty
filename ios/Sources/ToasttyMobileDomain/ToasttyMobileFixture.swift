@@ -423,6 +423,22 @@ public enum ToasttyMobileFixture {
         )
     }()
 
+    /// `taskHome` while a production service is down: the question task
+    /// has the production-down mark, so Home and the Coordinator tab list it
+    /// first, in red.
+    public static let criticalTaskHome: MobileHomeSnapshot = {
+        var board = taskHome.taskBoard!.source
+        board.tasks = board.tasks.map { task in
+            guard task.id == questionTaskID else { return task }
+            var critical = task
+            critical.critical = TaskCritical(
+                reason: .productionDown, service: "api.example.com", since: Date().addingTimeInterval(-28 * 60)
+            )
+            return critical
+        }
+        return MobileHomeSnapshot(hostName: taskHome.hostName, workspaces: taskHome.workspaces, taskBoard: MobileTaskBoard(board))
+    }()
+
     /// A Mac with the task system on where nothing needs the user: one
     /// session works, one task runs and one is idle. Home's Needs you
     /// segment shows its empty state.

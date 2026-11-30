@@ -185,6 +185,8 @@ struct ToasttyMobileRootView: View {
             }
         }
         .environment(\.toasttyPreviewService, sessionController.previewService)
+        // An answered card says "on this iPhone" for this phone's answer.
+        .environment(\.toasttyReaderDeviceID, sessionController.currentDeviceSummary?.id)
         .background {
             AppIconBadgeSync(sessionController: sessionController, controller: appIconBadgeController)
         }

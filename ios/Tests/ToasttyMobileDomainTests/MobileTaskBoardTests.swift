@@ -26,6 +26,16 @@ final class MobileTaskBoardTests: XCTestCase {
         XCTAssertEqual(question.mark, .question)
         XCTAssertEqual(question.rowSummary, "Asks: Badge counts tasks or sessions?")
         XCTAssertEqual(question.projectWorkspaceID, uuid(200))
+        // The critical level comes next to the group, which stays Needs
+        // you; a task without the field, as from an older Mac, has none.
+        // Ten minutes before its activity, 2026-08-08T14:30:00.125Z.
+        XCTAssertEqual(question.critical, TaskCritical(
+            reason: .productionDown, service: "api.example.com", since: question.activityAt.addingTimeInterval(-600)
+        ))
+        XCTAssertEqual(question.criticalStateText, "asks you")
+        XCTAssertEqual(board.tasks.filter { $0.critical != nil }.map(\.id), [uuid(301)])
+        XCTAssertEqual(board.criticalTasks.map(\.id), [uuid(301)])
+        XCTAssertEqual(board.criticalTasks.first?.critical.headline, "Critical · api.example.com down")
         let review = try XCTUnwrap(board.task(id: uuid(302)))
         XCTAssertEqual(review.pullRequest, RemoteTaskPullRequest(
             number: 263, url: URL(string: "https://github.com/example/toastty/pull/263")!, state: .open
@@ -114,6 +124,48 @@ final class MobileTaskBoardTests: XCTestCase {
             XCTAssertNil(task.parentTaskTitle)
             XCTAssertNil(task.childProgress)
         }
+    }
+
+    /// The critical level is optional: an older Mac sends none, and a value
+    /// this phone cannot read reads as not critical. Neither drops a task,
+    /// and a reason from a newer Mac still shows the task as critical.
+    func testTheCriticalLevelIsOptional() throws {
+        let older = UUID(), malformed = UUID(), critical = UUID(), newerReason = UUID()
+        func task(_ id: UUID, extra: [String: Any] = [:]) -> [String: Any] {
+            [
+                "id": id.uuidString, "hasRecord": true, "title": "Task", "group": "running",
+                "statusLine": "Line", "stageTitle": "Stage", "stageReason": "Why",
+                "activityAt": "2026-11-06T12:00:00.000Z",
+            ].merging(extra) { _, new in new }
+        }
+        let data = try JSONSerialization.data(withJSONObject: ["protocolVersion": "1.0", "snapshot": [
+            "projectionRunID": UUID().uuidString, "conversations": [], "generatedAt": "2026-11-06T12:00:00.000Z",
+            "tasks": [
+                "tasks": [
+                    task(older),
+                    task(malformed, extra: ["critical": ["reason": "productionDown", "service": "api.example.com", "since": 7]]),
+                    task(critical, extra: [
+                        "group": "needs_you", "mark": "question",
+                        "critical": ["reason": "productionDown", "service": "api.example.com", "since": "2026-11-06T11:30:00.000Z"],
+                    ]),
+                    task(newerReason, extra: [
+                        "critical": ["reason": "securityIncident", "service": "auth.example.com", "since": "2026-11-06T11:00:00.000Z"],
+                    ]),
+                ],
+                "needsYou": [["taskID": critical.uuidString]],
+                "running": [older, malformed, newerReason].map { ["taskID": $0.uuidString] },
+                "idle": [], "toShip": [], "doneCount": 0, "finishedByProject": [],
+            ],
+        ]])
+        let board = try XCTUnwrap(GatewayCompatibilityDecoder().decodeSessionListResponse(data).presentation().taskBoard)
+        XCTAssertEqual(board.tasks.map(\.id), [older, malformed, critical, newerReason])
+        XCTAssertNil(board.task(id: older)?.critical)
+        XCTAssertNil(board.task(id: malformed)?.critical)
+        XCTAssertEqual(board.task(id: critical)?.critical?.service, "api.example.com")
+        XCTAssertEqual(board.task(id: newerReason)?.critical?.reason.rawValue, "securityIncident")
+        // The oldest outage first, with what each task does now.
+        XCTAssertEqual(board.criticalTasks.map(\.id), [newerReason, critical])
+        XCTAssertEqual(board.criticalTasks.map(\.state), ["recovery running", "asks you"])
     }
 
     /// A lane's full task list is optional: an older Mac omits it, and a

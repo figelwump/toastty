@@ -30,8 +30,13 @@ protocol DirectConversationSession: AnyObject {
     func interrupt() -> TerminalInputDeliveryResult
 
     /// Answers the request that waits under `responseID`. A request takes
-    /// one answer: the first that fits.
-    func answer(responseID: String, answers: [RemoteInteractionAnswer]) -> RemoteQuestionAnswerResult
+    /// one answer: the first that fits. The request's resolution names
+    /// `answeredBy` as the one who gave it.
+    func answer(
+        responseID: String,
+        answers: [RemoteInteractionAnswer],
+        answeredBy: RemoteInteractionAnswerer?
+    ) -> RemoteQuestionAnswerResult
 
     /// The turn state and the waiting requests now, for a projection that
     /// starts to follow the session after it began. Empty until the agent

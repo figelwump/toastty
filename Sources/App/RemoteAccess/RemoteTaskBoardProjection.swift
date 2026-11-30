@@ -191,7 +191,8 @@ enum RemoteTaskBoardProjection {
             parentTaskID: parent?.taskID,
             parentTaskTitle: parent?.title,
             childProgress: family.childProgress(of: item),
-            macStep: macStep(item)
+            macStep: macStep(item),
+            critical: item.critical
         )
     }
 

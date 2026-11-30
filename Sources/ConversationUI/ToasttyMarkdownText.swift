@@ -5,6 +5,9 @@ struct ToasttyMarkdownText: View {
     let text: String
     var preparedBlocks: [ToasttyMarkdownBlock]?
     var textColor: Color = ConversationDesignTokens.primaryText
+    /// Writes each link's address after its label, for text that the user
+    /// approves as written. See `ConversationMarkdownText`.
+    var showsLinkAddresses = false
     @Environment(\.conversationLinkPresenter) private var linkPresenter
     @Environment(\.toasttyDrawsOfferCards) private var drawsOfferCards
     @Environment(\.toasttyDrawsMessageCards) private var drawsMessageCards
@@ -164,7 +167,36 @@ struct ToasttyMarkdownText: View {
     /// text is drawn, after the parsed-block cache, because its answer can
     /// change while the message does not.
     private func presented(_ content: AttributedString) -> AttributedString {
-        ConversationLinkDecoration.apply(content, presenter: linkPresenter)
+        let content = showsLinkAddresses ? withLinkAddresses(content) : content
+        return ConversationLinkDecoration.apply(content, presenter: linkPresenter)
+    }
+
+    /// The content with the address of each web link or image after its
+    /// label, as in "label (https://…)", unless the label is the address.
+    /// A link that the presenter draws, such as a task's chip, stays as is.
+    @MainActor
+    private func withLinkAddresses(_ content: AttributedString) -> AttributedString {
+        var result = AttributedString()
+        var label = ""
+        var current: URL?
+        func closeLink() {
+            if let url = current, label != url.absoluteString {
+                result.append(AttributedString(" (\(url.absoluteString))"))
+            }
+            current = nil
+            label = ""
+        }
+        for run in content.runs {
+            let url = run.link ?? run.imageURL
+            if url != current { closeLink() }
+            if let url, linkPresenter?.presentation(url) == nil {
+                current = url
+                label += String(content[run.range].characters)
+            }
+            result.append(AttributedString(content[run.range]))
+        }
+        closeLink()
+        return result
     }
 
     /// Parsed-block cache: with eager transcript layout every message re-parses
@@ -278,5 +310,32 @@ enum ToasttyMarkdownSegment: Identifiable, Equatable {
         }
         if !run.isEmpty { segments.append(.text(run)) }
         return segments
+    }
+}
+
+/// Markdown drawn as the transcript draws a message: paragraphs, lists,
+/// code spans and code blocks. A `toastty://task/<id>` link becomes that
+/// task's chip when the environment's `conversationLinkPresenter` knows the
+/// task. For text that the host shows outside the transcript, such as a
+/// task's approval question.
+public struct ConversationMarkdownText: View {
+    private let text: String
+    private let textColor: Color
+    private let showsLinkAddresses: Bool
+
+    /// `showsLinkAddresses` writes each web link's address after its label,
+    /// so text that the user approves cannot hide where a link goes.
+    public init(
+        _ text: String,
+        textColor: Color = ConversationDesignTokens.primaryText,
+        showsLinkAddresses: Bool = false
+    ) {
+        self.text = text
+        self.textColor = textColor
+        self.showsLinkAddresses = showsLinkAddresses
+    }
+
+    public var body: some View {
+        ToasttyMarkdownText(text: text, textColor: textColor, showsLinkAddresses: showsLinkAddresses)
     }
 }
