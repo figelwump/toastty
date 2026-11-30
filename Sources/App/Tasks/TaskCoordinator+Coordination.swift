@@ -270,28 +270,32 @@ extension TaskCoordinator {
     /// A single continuation on Opus, for the exact stopped task the
     /// coordinator saw. Keep the provider conversation and worktree.
     func recoverFableTask(taskID: UUID, expectedSessionID: String) throws {
-        guard let launcher = launcher as? AgentLaunchService,
-              let task = records.record(id: taskID), task.setup.isStarted,
-              task.doneAt == nil, task.archivedAt == nil, task.replyRequest == nil,
-              task.mergeFailure == nil, task.startWork?.state != .running,
-              let session = liveAgentSession(of: task, ownAgentOnly: true),
-              session.workspaceID == task.taskSpaceWorkspaceID,
-              [task.operation.taskSpace?.panelID, task.operation.worktreeSession?.panelID].contains(session.panelID),
-              session.sessionID == expectedSessionID, !session.hasBackgroundWork,
-              let source = launcher.claudeRecoverySource(sessionID: session.sessionID),
-              let quota = source.status?.claudeFableQuota,
-              let access = launcher.quotaRecoveryConversationAccess else {
-            throw TaskError("The selected task has no confirmed, recoverable Fable quota failure.")
-        }
-        guard recoveringFableTasks.insert(taskID).inserted else {
+        guard recoveringFableTaskPanels[taskID] == nil else {
             throw TaskError("Toastty is already recovering this task.")
         }
+        guard let launcher = launcher as? AgentLaunchService, let access = launcher.quotaRecoveryConversationAccess else {
+            throw TaskError("Claude conversation recovery is unavailable.")
+        }
+        let task = try fableRecoveryTaskRecord(taskID)
+        guard let session = liveAgentSession(of: task, ownAgentOnly: true),
+              session.workspaceID == task.taskSpaceWorkspaceID,
+              [task.operation.taskSpace?.panelID, task.operation.worktreeSession?.panelID].contains(session.panelID) else {
+            throw TaskError("The task has no active agent in its own terminal.")
+        }
+        guard session.sessionID == expectedSessionID else {
+            throw TaskError("The task's agent session changed. Read the task again before requesting recovery.")
+        }
+        guard let source = launcher.claudeRecoverySource(sessionID: session.sessionID),
+              let quota = source.status?.claudeFableQuota else {
+            throw TaskError("The selected Claude session has no confirmed Fable quota failure.")
+        }
+        try checkFableTaskContinuation(taskID: taskID, expectedSessionID: expectedSessionID, session: session)
+        fableRecoveryResults[taskID] = .starting
         recoveringFableTaskPanels[taskID] = source.panelID
         let oldSubscription = access.subscribeToConversation(inPanel: source.panelID)
         Task { @MainActor [weak self, weak launcher] in
             defer {
                 oldSubscription.cancel()
-                self?.recoveringFableTasks.remove(taskID)
                 self?.recoveringFableTaskPanels.removeValue(forKey: taskID)
             }
             guard let self, let launcher else { return }
@@ -310,9 +314,10 @@ extension TaskCoordinator {
                 let launch = try await launcher.resumeClaudeAfterQuota(
                     source: source, nativeID: quota.nativeSessionID,
                     model: ClaudeFableQuota.fallbackModel, effort: ClaudeFableQuota.fallbackEffort,
-                    isStillEligible: {
-                        self.mayStillRecoverFableTask(taskID: taskID, expectedSessionID: expectedSessionID, session: session)
-                            && launcher.claudeRecoveryPromptIsFree(source: source)
+                    checkStillEligible: {
+                        try self.checkFableTaskContinuation(
+                            taskID: taskID, expectedSessionID: expectedSessionID, session: session
+                        )
                     },
                     adoptPanel: { panelID, sessionID in
                         try self.records.save(id: taskID) { record in
@@ -333,21 +338,25 @@ extension TaskCoordinator {
                     launch, nativeID: quota.nativeSessionID, model: ClaudeFableQuota.fallbackModel
                 )
                 defer { subscription.cancel() }
-                guard let record = self.records.record(id: taskID), record.replyRequest == nil,
-                      record.doneAt == nil, record.archivedAt == nil,
-                      let current = self.liveAgentSession(of: record, ownAgentOnly: true),
-                      current.sessionID == launch.sessionID, current.lastTurnEndedAt == nil,
-                      case .openPrompt(let epoch) = summary.inputAvailability else { return }
+                self.fableRecoveryResults[taskID] = .confirmed(sessionID: launch.sessionID)
                 self.saveOrDefer(taskID: taskID) { record in
                     record.resolved?.model = ClaudeFableQuota.fallbackModel
                     record.resolved?.effort = ClaudeFableQuota.fallbackEffort
                 }
+                guard let record = self.records.record(id: taskID), record.replyRequest == nil,
+                      record.doneAt == nil, record.archivedAt == nil,
+                      let current = self.liveAgentSession(of: record, ownAgentOnly: true),
+                      current.sessionID == launch.sessionID, current.lastTurnEndedAt == nil,
+                      self.promptOccupant(of: current) == nil,
+                      !self.hasWaitingSteerMessage(for: current),
+                      case .openPrompt(let epoch) = summary.inputAvailability else { return }
                 _ = subscription.send(RemoteMessageSendRequest(
                     conversationID: summary.conversationID, clientRequestID: UUID().uuidString,
                     expectedInputEpoch: epoch,
                     text: "Fable reached its usage limit. Continue the task on Opus 5.5 at high effort. Check the effects of any action already taken before retrying it."
                 ), byUser: false)
             } catch {
+                self.fableRecoveryResults[taskID] = .failed(reason: error.localizedDescription)
                 ToasttyLog.warning("Fable task recovery stopped", category: .tasks, metadata: [
                     "task_id": taskID.uuidString, "reason": error.localizedDescription,
                 ])
@@ -361,12 +370,36 @@ extension TaskCoordinator {
     /// free. A `task send` message that waits for that prompt goes first:
     /// the recovery's own message would take the prompt from it.
     func mayStillRecoverFableTask(taskID: UUID, expectedSessionID: String, session: TaskSessionInfo) -> Bool {
-        guard !isTerminating, let record = records.record(id: taskID),
-              record.doneAt == nil, record.archivedAt == nil, record.replyRequest == nil,
-              record.mergeFailure == nil, record.startWork?.state != .running,
-              liveAgentSession(of: record, ownAgentOnly: true)?.sessionID == expectedSessionID,
-              promptOccupant(of: session) == nil else { return false }
-        return !hasWaitingSteerMessage(for: session)
+        (try? checkFableTaskContinuation(taskID: taskID, expectedSessionID: expectedSessionID, session: session)) != nil
+    }
+
+    private func fableRecoveryTaskRecord(_ taskID: UUID) throws -> TaskRecord {
+        guard let record = records.record(id: taskID), record.setup.isStarted else {
+            throw TaskError("The task has not started.")
+        }
+        guard record.doneAt == nil, record.archivedAt == nil else { throw TaskError("The task has finished.") }
+        guard record.replyRequest == nil else { throw TaskError("The task is waiting for the user's reply.") }
+        guard record.mergeFailure == nil else { throw TaskError("The task has an unresolved merge failure.") }
+        guard record.startWork?.state != .running else { throw TaskError("The task is moving to its worktree.") }
+        return record
+    }
+
+    private func checkFableTaskContinuation(taskID: UUID, expectedSessionID: String, session: TaskSessionInfo) throws {
+        guard !isTerminating else { throw TaskError("Toastty is quitting.") }
+        let record = try fableRecoveryTaskRecord(taskID)
+        guard let current = liveAgentSession(of: record, ownAgentOnly: true),
+              current.sessionID == expectedSessionID, current.panelID == session.panelID else {
+            throw TaskError("The task's agent session changed. Read the task again before requesting recovery.")
+        }
+        guard !current.hasBackgroundWork else { throw TaskError("Claude still has background work.") }
+        switch promptOccupant(of: current) {
+        case .none: break
+        case .interaction: throw TaskError("Claude is waiting at a question, approval, or dialog.")
+        default: throw TaskError("Claude's prompt may contain unsent input.")
+        }
+        guard !hasWaitingSteerMessage(for: current) else {
+            throw TaskError("The task has a saved message waiting for Claude's prompt.")
+        }
     }
 
     /// Saves a watch on `notifyTaskID`'s record, or keeps it in memory for

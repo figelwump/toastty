@@ -415,7 +415,12 @@ final class TaskCoordinator: ObservableObject {
     var closeFinishedTaskSpace: ((UUID) -> Bool)?
     /// Merge prompts waiting for an agent's input to be ready.
     var mergeDeliveryTasks: [UUID: Task<Void, Never>] = [:]
-    var recoveringFableTasks: Set<UUID> = []
+    enum FableRecoveryResult {
+        case starting
+        case confirmed(sessionID: String)
+        case failed(reason: String)
+    }
+    var fableRecoveryResults: [UUID: FableRecoveryResult] = [:]
     var recoveringFableTaskPanels: [UUID: UUID] = [:]
     /// Archives and release cleanups running in the background.
     var cleanupTasks: [UUID: Task<Void, Never>] = [:]
