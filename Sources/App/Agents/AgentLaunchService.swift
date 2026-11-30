@@ -318,6 +318,7 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         parentSessionID: String? = nil,
         focusPolicy: TerminalInputFocusPolicy = .focusTarget,
         codexProjectDocMaxBytes: Int? = nil,
+        resume: ManagedAgentResumeRecord? = nil,
         beforeDispatch: (@MainActor () throws -> Void)? = nil
     ) async throws -> AgentLaunchResult {
         let preparation = try makeLaunchPreparation(
@@ -344,10 +345,15 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
             panelID: preparation.target.panelID,
             terminalCommandRouter: terminalCommandRouter
         )
-        var plan = try await managedLaunchPlanner.prepareManagedLaunchAsync(
-            preparation.request,
-            inheritedScopedWorkspaceIDs: inheritedScopedWorkspaceIDs
-        )
+        var plan: ManagedAgentLaunchPlan
+        if let resume {
+            plan = try plannedResume(of: resume, preparation: preparation, profileID: profileID)
+        } else {
+            plan = try await managedLaunchPlanner.prepareManagedLaunchAsync(
+                preparation.request,
+                inheritedScopedWorkspaceIDs: inheritedScopedWorkspaceIDs
+            )
+        }
         // An agent that Toastty knows did not get its skills gets the first
         // message that says where they are.
         if plan.lacksShippedSkills, let initialPrompt, let initialPromptWithoutSkills,
@@ -614,6 +620,34 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
             try await Task.sleep(for: .milliseconds(200))
         }
         throw TaskError("Claude did not confirm the resumed conversation, model and open prompt.")
+    }
+
+    /// The plan of a launch that goes on with `record`'s conversation in a
+    /// running terminal, as a relaunch resumes it: the profile's arguments
+    /// with the agent's resume arguments, and the conversation's own
+    /// workspace scope. The profile must run the record's agent.
+    private func plannedResume(
+        of record: ManagedAgentResumeRecord,
+        preparation: AgentLaunchPreparation,
+        profileID: String
+    ) throws -> ManagedAgentLaunchPlan {
+        guard preparation.agent == record.agent,
+              let argv = ManagedAgentResumeResolver.argv(preparation.request.argv, resuming: record) else {
+            throw AgentLaunchError.invalidLaunchOverride(
+                parameter: "resume",
+                message: "profile \(profileID) cannot resume a \(record.agent.displayName) conversation"
+            )
+        }
+        return try managedLaunchPlanner.prepareRestoredManagedLaunch(
+            ManagedAgentLaunchRequest(
+                agent: preparation.request.agent,
+                panelID: preparation.request.panelID,
+                argv: argv,
+                cwd: preparation.request.cwd,
+                environment: preparation.request.environment
+            ),
+            inheritedScopedWorkspaceIDs: record.scopedWorkspaceIDs
+        )
     }
 
     private func makeLaunchPreparation(

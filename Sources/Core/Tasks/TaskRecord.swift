@@ -92,6 +92,11 @@ public struct TaskRecord: Codable, Equatable, Identifiable, Sendable {
     /// wake started begins. Optional so records saved before it existed
     /// still load.
     public var waiting: TaskWaiting?
+    /// Set while a production service that the task changed or uses is
+    /// down (`task.production-down`): the task is critical
+    /// (`TaskCritical`). Optional so records saved before it existed still
+    /// load.
+    public var productionDown: TaskProductionDown?
     /// When the pull request was seen merged, and the commit it made. The
     /// commit is what a release tag must contain for the task to ship.
     public var mergedAt: Date?
