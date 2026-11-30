@@ -221,10 +221,10 @@ and upload.
 
 Full manual CI retains app/domain correctness tests in both iOS configurations,
 the complete Debug UI suite, and the provisional performance budget. Release
-excludes the Debug-only UI bundle. The path-selected Debug PR build and
-focused tests do not substitute for release validation. The release task checks for existing green full
-evidence on the exact main SHA before dispatching another run. TestFlight
-does not repeat simulator tests or download CI build artifacts.
+excludes the Debug-only UI bundle. Native iOS builds and tests are manual-only.
+The release task checks for existing green full evidence on the exact main SHA
+before dispatching another run. TestFlight does not repeat simulator tests or
+download CI build artifacts.
 
 ## Choose the source commit
 
