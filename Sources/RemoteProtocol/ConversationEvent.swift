@@ -161,16 +161,91 @@ public struct ConversationStatusChangedPayload: Codable, Equatable, Sendable {
 public struct ConversationInteractionResolvedPayload: Codable, Equatable, Sendable {
     public var interactionID: RemotePendingInteraction.ID
     public var resolution: RemotePendingInteraction.State
+    /// The answers that the agent took. For a permission request it is the
+    /// decision: one answer to the request's single question. Absent when
+    /// the host does not know them: a request that was withdrawn, a
+    /// permission request that a terminal's agent settled, or an older host.
     public var answers: [RemoteInteractionAnswer]?
+    /// Who gave `answers`, when the host knows it. Absent from older hosts
+    /// and for an agent in a terminal, where the hooks do not say whose
+    /// answer the agent took.
+    public var answeredBy: RemoteInteractionAnswerer?
 
     public init(
         interactionID: RemotePendingInteraction.ID,
         resolution: RemotePendingInteraction.State,
-        answers: [RemoteInteractionAnswer]? = nil
+        answers: [RemoteInteractionAnswer]? = nil,
+        answeredBy: RemoteInteractionAnswerer? = nil
     ) {
         self.interactionID = interactionID
         self.resolution = resolution
         self.answers = answers
+        self.answeredBy = answeredBy
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        interactionID = try container.decode(RemotePendingInteraction.ID.self, forKey: .interactionID)
+        resolution = try container.decode(RemotePendingInteraction.State.self, forKey: .resolution)
+        answers = try container.decodeIfPresent([RemoteInteractionAnswer].self, forKey: .answers)
+        // A reader drops an event that it cannot decode. A shape of this
+        // field that a reader does not know must not cost the resolution.
+        answeredBy = (try? container.decodeIfPresent(RemoteInteractionAnswerer.self, forKey: .answeredBy)) ?? nil
+    }
+}
+
+/// Who gave the answer that an agent took for a question or a permission
+/// request. Every paired device reads it, so it holds only what the Mac's
+/// list of paired devices shows: a device's ID and its name.
+public struct RemoteInteractionAnswerer: Codable, Equatable, Sendable {
+    /// The Mac that runs the agent: its chat, or a command on it.
+    public static let macKind = "mac"
+    /// A paired device.
+    public static let deviceKind = "device"
+
+    /// `macKind` or `deviceKind`. A plain string: a reader treats a kind
+    /// that it does not know as an answerer that it cannot name.
+    public var kind: String
+    /// The paired device's ID, as the Mac's device record has it.
+    public var deviceID: String?
+    /// The paired device's name on one line: without control characters,
+    /// with each run of spaces or line separators as one space, and no
+    /// longer than a paired device's name can be.
+    public var deviceName: String?
+
+    public static let mac = RemoteInteractionAnswerer(kind: macKind)
+
+    public static func device(id: UUID, name: String) -> RemoteInteractionAnswerer {
+        RemoteInteractionAnswerer(kind: deviceKind, deviceID: id.uuidString, deviceName: name)
+    }
+
+    public init(kind: String, deviceID: String? = nil, deviceName: String? = nil) {
+        self.kind = kind
+        self.deviceID = deviceID
+        // A card draws the name inside its own line of text. A name that
+        // could start a new line there could add words that read as the
+        // card's.
+        self.deviceName = deviceName.map {
+            RemoteWirePreviewText.sanitized(
+                $0.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " "),
+                maximumGraphemeCount: RemoteGatewayProtocol.maximumDeviceNameLength
+            )
+        }
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            kind: try container.decode(String.self, forKey: .kind),
+            deviceID: try container.decodeIfPresent(String.self, forKey: .deviceID),
+            deviceName: try container.decodeIfPresent(String.self, forKey: .deviceName)
+        )
+    }
+
+    /// The answer came from the paired device with this ID.
+    public func isDevice(_ id: UUID?) -> Bool {
+        guard kind == Self.deviceKind, let id, let deviceID else { return false }
+        return UUID(uuidString: deviceID) == id
     }
 }
 
