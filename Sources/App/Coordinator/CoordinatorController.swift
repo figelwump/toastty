@@ -969,6 +969,16 @@ final class CoordinatorController: ObservableObject {
         instructionsLimitCheck = (record.sessionID, argv)
     }
 
+    /// `policy.md` in this Toastty instance's coordinator folder, under its
+    /// runtime home, or `nil` when no file is there. The folder outlives
+    /// the coordinator's workspace, so the policy can be there while no
+    /// coordinator is open. Tasks read its Agents section to choose models
+    /// for their own child tasks and subagents.
+    var policyFileURL: URL? {
+        let url = folder.directoryURL.appending(path: CoordinatorFolder.policyFileName, directoryHint: .notDirectory)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
     /// `nil` when there is no coordinator.
     var status: Status? {
         guard let location else { return nil }

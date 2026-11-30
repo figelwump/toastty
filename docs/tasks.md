@@ -615,6 +615,14 @@ Setup makes the worktree before the task space, so the task space's terminal
 and the agent both start in it. The agent's first message names the worktree
 and branch, then gives the prompt and the task text.
 
+The creating agent chooses the agent, model and effort of each new task, and
+of its own subagents, from the first of these that gives them: your choice,
+in its task or its brief; a rule for choosing models in your own instruction
+files, such as a global `AGENTS.md`; and the Agents section of the
+coordinator's `policy.md`, whose path `toastty coordinator status` gives as
+`policyPath`. With none of them, it chooses from the work, and `[defaults]`
+in `tasks.toml` fills what it leaves out.
+
 A task created from another task's agent records that task as its parent. A
 parent that has no pull request and no worktree of its own finishes when its
 child tasks finish: once each child is To ship, Done or Archived and at least
@@ -2278,7 +2286,9 @@ text.
   every agent. The Agents section then keeps only rules for the
   coordinator's own tasks, which win over the file for those tasks, and the
   coordinator makes a task to change the file when you change how models
-  are chosen. It checks task history for the IDs of models named in
+  are chosen. With no such rule in your files, your tasks read the Agents
+  section itself for their subagents and child tasks; see
+  [Split work into new tasks](#split-work-into-new-tasks). It checks task history for the IDs of models named in
   imported rules or chat. In a user turn it can also check official
   provider documentation with its agent's web tool before it asks which
   model to use.
