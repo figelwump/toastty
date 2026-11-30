@@ -299,6 +299,12 @@ enum AgentLaunchInstrumentation {
                 workingDirectory: workingDirectory,
                 fileManager: fileManager
             )
+            let userSettingsFile = claudeUserSettingsFile(
+                argv: existingSettings.argvWithoutSettings,
+                workingDirectory: workingDirectory,
+                launchEnvironment: launchEnvironment,
+                fileManager: fileManager
+            )
             var mergedSettings = mergeClaudeAutoModeEntry(
                 claudeAutoModeEnvironmentEntry,
                 intoList: "environment",
@@ -308,7 +314,7 @@ enum AgentLaunchInstrumentation {
                 ),
                 userDefinesList: claudeUserSettingsDefineAutoModeList(
                     "environment",
-                    launchEnvironment: launchEnvironment,
+                    userSettingsFile: userSettingsFile,
                     fileManager: fileManager
                 )
             )
@@ -319,7 +325,7 @@ enum AgentLaunchInstrumentation {
                     of: mergedSettings,
                     userDefinesList: claudeUserSettingsDefineAutoModeList(
                         "allow",
-                        launchEnvironment: launchEnvironment,
+                        userSettingsFile: userSettingsFile,
                         fileManager: fileManager
                     )
                 )
@@ -807,25 +813,64 @@ extension AgentLaunchInstrumentation {
         return mergedSettings
     }
 
+    private static func claudeUserSettingsFile(
+        argv: [String],
+        workingDirectory: String?,
+        launchEnvironment: [String: String],
+        fileManager: FileManager
+    ) -> URL? {
+        if let config = ManagedAgentCommandResolver.claudeConfigDirectoryAssignment(in: argv) {
+            guard claudeIncludesUserSettings(arguments: argv.dropFirst(config.commandIndex + 1)) else { return nil }
+            let directory = config.directory
+            if directory.hasPrefix("/") {
+                return URL(filePath: directory, directoryHint: .isDirectory)
+                    .appending(path: "settings.json", directoryHint: .notDirectory)
+            }
+            if let workingDirectory {
+                return URL(filePath: workingDirectory, directoryHint: .isDirectory)
+                    .appending(path: directory, directoryHint: .isDirectory)
+                    .appending(path: "settings.json", directoryHint: .notDirectory)
+            }
+        }
+        let configDirectory = normalizedNonEmptyValue(launchEnvironment["CLAUDE_CONFIG_DIR"])
+            ?? normalizedNonEmptyValue(ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"])
+            ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent(".claude", isDirectory: true).path
+        return URL(fileURLWithPath: (configDirectory as NSString).expandingTildeInPath, isDirectory: true)
+            .appendingPathComponent("settings.json", isDirectory: false)
+    }
+
+    private static func claudeIncludesUserSettings(arguments: ArraySlice<String>) -> Bool {
+        let options = arguments.prefix { $0 != "--" }
+        for index in options.indices.reversed() {
+            let option = options[index]
+            let sources: Substring
+            if option == "--setting-sources", index + 1 < options.endIndex {
+                sources = options[index + 1][...]
+            } else if option.hasPrefix("--setting-sources=") {
+                sources = option.dropFirst("--setting-sources=".count)
+            } else {
+                continue
+            }
+            return sources.split(separator: ",").contains {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines) == "user"
+            }
+        }
+        return true
+    }
+
     /// Whether a settings file that Claude Code reads for each session on
     /// this Mac has its own `autoMode` list named `key`: the user's
     /// settings, in `CLAUDE_CONFIG_DIR` or `~/.claude`, or the managed
     /// settings. Claude Code does not read `autoMode` from a project's
     /// settings. A file that is missing or that Toastty cannot read counts
     /// as no list.
-    static func claudeUserSettingsDefineAutoModeList(
+    private static func claudeUserSettingsDefineAutoModeList(
         _ key: String,
-        launchEnvironment: [String: String],
+        userSettingsFile: URL?,
         fileManager: FileManager
     ) -> Bool {
-        let configDirectory = normalizedNonEmptyValue(launchEnvironment["CLAUDE_CONFIG_DIR"])
-            ?? normalizedNonEmptyValue(ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"])
-            ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent(".claude", isDirectory: true).path
-        let paths = [
-            URL(fileURLWithPath: (configDirectory as NSString).expandingTildeInPath, isDirectory: true)
-                .appendingPathComponent("settings.json", isDirectory: false).path,
-            "/Library/Application Support/ClaudeCode/managed-settings.json",
-        ]
+        let managedSettings = "/Library/Application Support/ClaudeCode/managed-settings.json"
+        let paths = [userSettingsFile?.path, managedSettings].compactMap { $0 }
         return paths.contains { path in
             guard let data = fileManager.contents(atPath: path),
                   let settings = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

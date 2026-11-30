@@ -69,10 +69,10 @@ struct ClaudeFolderTrust: Sendable {
         environment: [String: String],
         fileManager: FileManager = .default
     ) -> URL? {
-        guard let assignments = environmentAssignments(inArgv: profileArgv) else { return nil }
+        guard let prefix = ManagedAgentCommandResolver.leadingEnvAssignments(in: profileArgv) else { return nil }
         // What the profile sets wins over what the terminal inherits, for
         // the config folder and for the home folder.
-        let environment = environment.merging(assignments) { _, profileValue in profileValue }
+        let environment = environment.merging(prefix.assignments) { _, profileValue in profileValue }
         let configDirectory = environment["CLAUDE_CONFIG_DIR"].flatMap { $0.isEmpty ? nil : $0 }
         let file: URL
         let legacyFile: URL
@@ -92,21 +92,6 @@ struct ClaudeFolderTrust: Sendable {
             return nil
         }
         return file
-    }
-
-    /// The variables that a profile such as `env NAME=value claude` sets, or
-    /// `nil` when the profile changes the environment in a way this does
-    /// not read, such as `env -u NAME`.
-    static func environmentAssignments(inArgv argv: [String]) -> [String: String]? {
-        guard let executable = argv.first,
-              URL(filePath: executable).lastPathComponent == "env" else { return [:] }
-        var assignments: [String: String] = [:]
-        for argument in argv.dropFirst() {
-            guard argument.hasPrefix("-") == false else { return nil }
-            guard let separator = argument.firstIndex(of: "="), separator != argument.startIndex else { break }
-            assignments[String(argument[..<separator])] = String(argument[argument.index(after: separator)...])
-        }
-        return assignments
     }
 
     /// The home folder as Claude Code finds it: `HOME`, else the account's.

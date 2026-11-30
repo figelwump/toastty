@@ -116,6 +116,9 @@ final class AgentLaunchInstrumentationTests: XCTestCase {
         let noList = try configDirectory("no-list", settings: #"{"autoMode":{"allow":["y"]},"model":"opus"}"#)
         let noFile = try configDirectory("no-file", settings: nil)
         let ownList = try configDirectory("own-list", settings: #"{"autoMode":{"environment":["Only my entry"]}}"#)
+        let profileSettings = #"{"autoMode":{"allow":["Profile rule"],"environment":["Profile context"]}}"#
+        let profileLists = try configDirectory("claude", settings: profileSettings)
+        _ = try configDirectory("profile config", settings: profileSettings)
         let entry = AgentLaunchInstrumentation.claudeAutoModeEnvironmentEntry
         let allowEntry = AgentLaunchInstrumentation.claudeCoordinatorAutoModeAllowEntry
         let callerRule = "Deploys go to staging.acme.example"
@@ -129,6 +132,16 @@ final class AgentLaunchInstrumentationTests: XCTestCase {
             // So does the list of the profile's own settings.
             (["claude", "--settings", callerSettings], noList, [callerRule, entry], ["x", allowEntry]),
             (["claude", "--settings", callerSettings], ownList, [callerRule, entry], ["x", allowEntry]),
+            // The profile's assignment wins over the launch environment, in both directions.
+            (["env", "CLAUDE_CONFIG_DIR=\(profileLists)", "claude"], noFile, [entry], [allowEntry]),
+            (["/usr/bin/env", "CLAUDE_CONFIG_DIR=\(noFile)", "claude"], profileLists, ["$defaults", entry], ["$defaults", allowEntry]),
+            (["env", "CLAUDE_CONFIG_DIR=profile config", "claude", "--resume", UUID().uuidString], noFile, [entry], [allowEntry]),
+            (["env", "CLAUDE_CONFIG_DIR=\(profileLists)", "claude", "--settings", callerSettings], noFile, [callerRule, entry], ["x", allowEntry]),
+            (["env", "CLAUDE_CONFIG_DIR=\(profileLists)", "claude", "--setting-sources", "project,local"], profileLists, ["$defaults", entry], ["$defaults", allowEntry]),
+            (["env", "CLAUDE_CONFIG_DIR=\(profileLists)", "claude", "--setting-sources="], noFile, ["$defaults", entry], ["$defaults", allowEntry]),
+            (["env", "CLAUDE_CONFIG_DIR=\(profileLists)", "claude", "--setting-sources", "local, user"], noFile, [entry], [allowEntry]),
+            (["env", "CLAUDE_CONFIG_DIR=\(profileLists)", "claude", "--", "--setting-sources="], noFile, [entry], [allowEntry]),
+            (["env", "CLAUDE_CONFIG_DIR=profile config", "env", "CLAUDE_CONFIG_DIR=\(noFile)", "claude"], noFile, ["$defaults", entry], ["$defaults", allowEntry]),
         ]
         for testCase in cases {
             for isCoordinator in [false, true] {
@@ -138,13 +151,15 @@ final class AgentLaunchInstrumentationTests: XCTestCase {
                     argv: testCase.argv,
                     cliExecutablePath: "/bin/sh",
                     sessionID: "test-\(UUID().uuidString)",
-                    workingDirectory: nil,
+                    workingDirectory: root.path,
                     fileManager: fileManager,
                     launchEnvironment: ["CLAUDE_CONFIG_DIR": testCase.configDirectory],
                     isCoordinator: isCoordinator
                 )
                 defer { cleanup([prepared]) }
                 let settingsIndex = try XCTUnwrap(prepared.argv.firstIndex(of: "--settings"))
+                let commandIndex = try XCTUnwrap(prepared.argv.firstIndex(of: "claude"))
+                XCTAssertEqual(settingsIndex, commandIndex + 1, label)
                 let settingsPath = try XCTUnwrap(prepared.argv[safe: settingsIndex + 1])
                 let settings = try XCTUnwrap(
                     JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: settingsPath)))
@@ -152,7 +167,7 @@ final class AgentLaunchInstrumentationTests: XCTestCase {
                 )
                 let autoMode = try XCTUnwrap(settings["autoMode"] as? [String: Any], label)
                 XCTAssertEqual(autoMode["environment"] as? [String], testCase.expected, label)
-                let callerAllow: [String]? = testCase.argv.count > 1 ? ["x"] : nil
+                let callerAllow: [String]? = testCase.argv.contains("--settings") ? ["x"] : nil
                 XCTAssertEqual(autoMode["allow"] as? [String], isCoordinator ? testCase.coordinatorAllow : callerAllow, label)
             }
         }
