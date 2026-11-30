@@ -1101,8 +1101,17 @@ def run(check, agent_type, frames, only=()):
 
     crashed_turn_tool_calls = agent.sleep_calls
 
-    # 14. The way back: with the setting off, the same conversation goes on in the terminal.
+    # 14. The way back: with the setting off, the same conversation goes on in the terminal. The part
+    #     makes its own record of the agent's conversations before it stops the app, so it also runs alone.
     def terminal_again():
+        if not any(e['kind'] == 'assistant_message' for e in events()):
+            # Run alone: the conversation has no answer yet, so there is nothing for the terminal to go on with.
+            ask(word('BEFORE-TERMINAL'), 'BEFORE-TERMINAL', 'before-terminal')
+        files = agent.conversations()
+        transcripts = agent.transcripts()
+        require(files and transcripts, f'The conversation has no transcript before the terminal start: {files}')
+        # The full sequence leaves the transcripts of two coordinators. The one written last is the open one.
+        active = max(transcripts, key=lambda path: path.stat().st_mtime)
         kill_app(child_deadline=30)
         mark_log()
         launch(terminal)
@@ -1126,19 +1135,26 @@ def run(check, agent_type, frames, only=()):
             sent = cli('coordinator', 'send', word('TERMINAL-OK'))
         wait_for('the message to be taken in the terminal', lambda: agent.took_in_the_terminal('TERMINAL-OK'),
                  timeout=240, interval=2)
-        require(agent.conversations() == state.get('files'),
-                f'The terminal started another conversation: {agent.conversations()}')
+        require(agent.conversations() == files,
+                f'The terminal started another conversation: {files} before, {agent.conversations()} after')
+        require('TERMINAL-OK' in active.read_text(),
+                f'The terminal went on with another conversation than {active.name}')
         if agent.streams_text:
             # Without Codex's hooks, Toastty does not follow a terminal Codex session before its first turn.
-            wait_for('the events of the terminal turn on the device',
-                     lambda: any(f['type'] == 'conversation_events' for f in device.taken()), timeout=30, interval=0.5)
+            terminal_reply = find(lambda e: e['kind'] == 'assistant_message'
+                                  and 'TERMINAL-OK' in e['payload'].get('text', ''), "the terminal reply's event",
+                                  timeout=60)
+            # Live text would come before its row, so the frames up to the reply's row hold any that came.
+            wait_for("the terminal reply's event on the device", lambda: any(
+                f['type'] == 'conversation_events' and terminal_reply['eventID'] in f['eventIDs']
+                for f in device.taken()), timeout=30, interval=0.5)
         frames_seen = device.taken()
         device.close()
         require(not [f for f in frames_seen if f['type'] == 'conversation_live_text'],
                 'A coordinator in a terminal sent live text to a device')
         capture('the-same-conversation-in-the-terminal')
         step('with the setting off the same conversation went on in the terminal', sent=sent, screen=screen()[-600:],
-             deviceFrames=sorted({f['type'] for f in frames_seen}))
+             conversations=files, deviceFrames=sorted({f['type'] for f in frames_seen}))
 
     # 15. Streamed text. The app runs once more, in automation mode, which can draw its window into a
     #     file, with a new coordinator whose chat is on screen. The chat shows Claude's answer while
