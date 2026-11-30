@@ -42,6 +42,20 @@ struct AgentLaunchResult: Equatable {
     let commandLine: String
 }
 
+enum ClaudeRecoveryHold: String, LocalizedError {
+    case sessionChanged = "Claude's session or last turn changed. Check its current state."
+    case turnRunning = "Claude has no finished turn at an idle prompt."
+    case backgroundWork = "Claude still has background work."
+    case promptInput = "Input reached Claude's terminal after its last turn."
+    case promptUnavailable = "Claude has not reported an open prompt."
+    case permissionModeUnavailable = "Toastty could not verify an empty Claude prompt and its permission mode."
+    case permissionModeChanged = "Claude's permission mode changed while preparing model recovery."
+    case coordinatorStarting = "Toastty is still starting the Coordinator."
+    case requiresTerminal = "This Coordinator session does not support terminal-based model recovery."
+
+    var errorDescription: String? { rawValue }
+}
+
 enum AgentLaunchError: LocalizedError, Equatable {
     case serviceUnavailable
     case noProfilesConfigured
@@ -318,6 +332,8 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         parentSessionID: String? = nil,
         focusPolicy: TerminalInputFocusPolicy = .focusTarget,
         codexProjectDocMaxBytes: Int? = nil,
+        codexDeveloperInstructions: String? = nil,
+        isCoordinator: Bool = false,
         resume: ManagedAgentResumeRecord? = nil,
         beforeDispatch: (@MainActor () throws -> Void)? = nil
     ) async throws -> AgentLaunchResult {
@@ -336,6 +352,8 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
             parentSessionID: parentSessionID,
             focusPolicy: focusPolicy,
             codexProjectDocMaxBytes: codexProjectDocMaxBytes,
+            codexDeveloperInstructions: codexDeveloperInstructions,
+            isCoordinator: isCoordinator,
             validatePromptState: false
         )
         guard let terminalCommandRouter else {
@@ -395,7 +413,8 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         reasoningEffort: String?,
         resumeNativeSessionID: String? = nil,
         scopedWorkspaceIDs: Set<UUID>? = nil,
-        codexProjectDocMaxBytes: Int? = nil
+        codexProjectDocMaxBytes: Int? = nil,
+        isCoordinator: Bool = false
     ) async throws -> ManagedAgentLaunchPlan {
         let preparation = try makeLaunchPreparation(
             profileID: profileID,
@@ -412,6 +431,7 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
             parentSessionID: nil,
             focusPolicy: .preserveFirstResponder,
             codexProjectDocMaxBytes: codexProjectDocMaxBytes,
+            isCoordinator: isCoordinator,
             validatePromptState: false
         )
         guard let resumeNativeSessionID else {
@@ -439,7 +459,8 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
                 panelID: preparation.request.panelID,
                 argv: argv,
                 cwd: preparation.request.cwd,
-                environment: preparation.request.environment
+                environment: preparation.request.environment,
+                isCoordinator: preparation.request.isCoordinator
             ),
             inheritedScopedWorkspaceIDs: scopedWorkspaceIDs
         )
@@ -454,7 +475,8 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         model: String,
         effort: String?,
         environment: [String: String] = [:],
-        isStillEligible: @MainActor () -> Bool,
+        isCoordinator: Bool = false,
+        checkStillEligible: @MainActor () throws -> Void,
         adoptPanel: @MainActor (UUID, String) throws -> Void
     ) async throws -> AgentLaunchResult {
         guard let store, let terminalCommandRouter,
@@ -466,12 +488,13 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
               resumeRecord.agent == .claude, UUID(uuidString: resumeRecord.nativeSessionID) == nativeID,
               let binding = sessionRuntimeStore?.nativeSessionBindingConfirmation(for: source.sessionID),
               binding.panelID == source.panelID, binding.sessionFilePath == resumeRecord.sessionFilePath,
+              UUID(uuidString: binding.nativeSessionID) == nativeID,
               let cwd = try normalizedExplicitWorkingDirectory(resumeRecord.cwd),
-              FileManager.default.fileExists(atPath: resumeRecord.sessionFilePath),
-              let permissionMode = claudeRecoveryPermissionMode(source: source),
-              isStillEligible() else {
-            throw TaskError("Claude's stopped conversation is not ready for model recovery.")
+              FileManager.default.fileExists(atPath: resumeRecord.sessionFilePath) else {
+            throw TaskError("Toastty could not verify the Claude conversation's resume record.")
         }
+        try checkStillEligible()
+        let permissionMode = try claudeRecoveryPrompt(source: source).get()
         guard store.send(.splitPanel(
             workspaceID: source.workspaceID, tabID: tabID, panelID: source.panelID,
             direction: .right, profileBinding: nil, activate: false, useDefaultProfile: false
@@ -503,7 +526,7 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
             cwd: cwd, environment: launchEnvironment, model: model, reasoningEffort: effort,
             initialPrompt: nil, initialCommands: [], forkFromSessionID: nil, additionalDirectories: [],
             parentSessionID: source.parentSessionID, focusPolicy: .preserveFirstResponder,
-            validatePromptState: false
+            isCoordinator: isCoordinator, validatePromptState: false
         )
         let request = preparation.request
         preparation.request = ManagedAgentLaunchRequest(
@@ -511,7 +534,8 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
             argv: try AgentLaunchArgumentOverrideAdapter.applyingClaudeQuotaResume(
                 nativeID: nativeID, permissionMode: permissionMode, to: request.argv
             ),
-            cwd: request.cwd, environment: request.environment, parentSessionID: request.parentSessionID
+            cwd: request.cwd, environment: request.environment, parentSessionID: request.parentSessionID,
+            isCoordinator: request.isCoordinator
         )
         try await ensurePanelBecomesInteractive(panelID: panelID, terminalCommandRouter: terminalCommandRouter)
         let plan = try await managedLaunchPlanner.prepareManagedLaunchAsync(
@@ -527,10 +551,12 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
               sessionRuntimeStore?.nativeSessionBindingConfirmation(for: source.sessionID) == binding,
               let currentTab = store.state.workspacesByID[source.workspaceID]?.tab(id: tabID),
               case .terminal(let latest)? = currentTab.panels[source.panelID],
-              latest.resumeRecord == resumeRecord, currentTab.panels[panelID] != nil,
-              claudeRecoveryPermissionMode(source: source) == permissionMode,
-              isStillEligible() else {
-            throw TaskError("Claude's session or prompt changed while preparing model recovery.")
+              latest.resumeRecord == resumeRecord, currentTab.panels[panelID] != nil else {
+            throw TaskError("Claude's session or replacement terminal changed while preparing model recovery.")
+        }
+        try checkStillEligible()
+        guard try claudeRecoveryPrompt(source: source).get() == permissionMode else {
+            throw ClaudeRecoveryHold.permissionModeChanged
         }
         try adoptPanel(panelID, plan.sessionID)
         adopted = true
@@ -552,28 +578,38 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
 
     /// A failed turn can be followed by a Claude dialog. Require the
     /// conversation and the terminal to agree that the composer is empty.
-    func claudeRecoveryPromptIsFree(source: SessionRecord) -> Bool {
-        claudeRecoveryPermissionMode(source: source) != nil
-    }
-
-    private func claudeRecoveryPermissionMode(
+    func claudeRecoveryPrompt(
         source: SessionRecord
-    ) -> AgentLaunchArgumentOverrideAdapter.ClaudeQuotaRecoveryMode? {
+    ) -> Result<AgentLaunchArgumentOverrideAdapter.ClaudeQuotaRecoveryMode, ClaudeRecoveryHold> {
         guard let runtime = sessionRuntimeStore,
               let session = runtime.sessionRegistry.activeSession(for: source.panelID),
               session.sessionID == source.sessionID,
               session.lastTurnEndedAt == source.lastTurnEndedAt,
-              session.turnStartedAt == nil,
-              session.status == source.status,
+              session.status == source.status else {
+            return .failure(.sessionChanged)
+        }
+        guard session.turnStartedAt == nil, let turnEnd = session.lastTurnEndedAt else {
+            return .failure(.turnRunning)
+        }
+        guard
               session.backgroundActivitiesByID.isEmpty, session.pendingBackgroundTaskCount == 0,
-              runtime.panelStatus(for: source.panelID)?.projection == SessionStatusProjection.none,
-              let turnEnd = session.lastTurnEndedAt,
-              (runtime.lastPromptInputAt(panelID: source.panelID) ?? .distantPast) <= turnEnd,
+              runtime.panelStatus(for: source.panelID)?.projection == SessionStatusProjection.none else {
+            return .failure(.backgroundWork)
+        }
+        guard (runtime.lastPromptInputAt(panelID: source.panelID) ?? .distantPast) <= turnEnd else {
+            return .failure(.promptInput)
+        }
+        guard
               case .openPrompt? = quotaRecoveryConversationAccess?.inputAvailability(
                   panelID: source.panelID, sessionID: source.sessionID
-              ),
-              let screen = terminalCommandRouter?.readVisibleText(panelID: source.panelID) else { return nil }
-        return Self.claudeRecoveryPermissionMode(screen: screen)
+              ) else {
+            return .failure(.promptUnavailable)
+        }
+        guard let screen = terminalCommandRouter?.readVisibleText(panelID: source.panelID),
+              let mode = Self.claudeRecoveryPermissionMode(screen: screen) else {
+            return .failure(.permissionModeUnavailable)
+        }
+        return .success(mode)
     }
 
     nonisolated static func claudeRecoveryPermissionMode(
@@ -610,28 +646,48 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(25))
         var confirmed = false
+        var problem = "Claude did not reopen its resumed conversation."
         defer { if !confirmed { subscription.cancel() } }
         while clock.now < deadline {
             try Task.checkCancellation()
-            guard let current = claudeRecoverySource(sessionID: launch.sessionID) else { break }
-            if current.status?.kind == .error { break }
-            if let binding = sessionRuntimeStore?.nativeSessionBindingConfirmation(for: launch.sessionID),
-               binding.panelID == launch.panelID, UUID(uuidString: binding.nativeSessionID) == nativeID,
-               let feed = sessionRuntimeStore?.providerConversationFeed(managedSessionID: launch.sessionID),
-               feed.observations.contains(where: { observation in
-                   guard observation.fingerprint.hasPrefix("managed:claude:session-model:"),
-                         case .executionProfileReported(let profile) = observation.payload else { return false }
-                   return profile.modelIdentifier == model
-               }),
-               let summary = subscription.snapshot(at: nowProvider())?.summary,
-               summary.executionProfile?.modelIdentifier == model,
-               case .openPrompt = summary.inputAvailability {
+            guard let current = claudeRecoverySource(sessionID: launch.sessionID) else {
+                throw TaskError("Claude's replacement session ended before it confirmed recovery.")
+            }
+            guard current.status?.kind != .error else {
+                throw TaskError("Claude reported an error before it confirmed recovery.")
+            }
+            if !recoveredClaudeHasBinding(sessionID: launch.sessionID, panelID: launch.panelID, nativeID: nativeID) {
+                problem = "Claude did not confirm the original conversation in the replacement terminal."
+            } else if !recoveredClaudeHasModel(sessionID: launch.sessionID, panelID: launch.panelID, nativeID: nativeID, model: model) {
+                problem = "Claude did not confirm that it resumed on \(model)."
+            } else if let summary = subscription.snapshot(at: nowProvider())?.summary,
+                      case .openPrompt = summary.inputAvailability {
                 confirmed = true
                 return (subscription, summary)
+            } else {
+                problem = "Claude confirmed the model but did not report an open prompt."
             }
             try await Task.sleep(for: .milliseconds(200))
         }
-        throw TaskError("Claude did not confirm the resumed conversation, model and open prompt.")
+        throw TaskError(problem)
+    }
+
+    func recoveredClaudeHasModel(sessionID: String, panelID: UUID, nativeID: UUID, model: String) -> Bool {
+        guard recoveredClaudeHasBinding(sessionID: sessionID, panelID: panelID, nativeID: nativeID),
+              let feed = sessionRuntimeStore?.providerConversationFeed(managedSessionID: sessionID),
+              feed.provider == .claude, UUID(uuidString: feed.nativeSessionID) == nativeID,
+              let lastModel = feed.observations.last(where: {
+                  $0.fingerprint.hasPrefix("managed:claude:session-model:")
+              }),
+              case .executionProfileReported(let profile) = lastModel.payload else { return false }
+        // The start hook belongs to the replacement process. Its transcript
+        // can still show the previous model until the first new response.
+        return profile.modelIdentifier == model
+    }
+
+    private func recoveredClaudeHasBinding(sessionID: String, panelID: UUID, nativeID: UUID) -> Bool {
+        guard let binding = sessionRuntimeStore?.nativeSessionBindingConfirmation(for: sessionID) else { return false }
+        return binding.agent == .claude && binding.panelID == panelID && UUID(uuidString: binding.nativeSessionID) == nativeID
     }
 
     /// The plan of a launch that goes on with `record`'s conversation in a
@@ -656,7 +712,8 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
                 panelID: preparation.request.panelID,
                 argv: argv,
                 cwd: preparation.request.cwd,
-                environment: preparation.request.environment
+                environment: preparation.request.environment,
+                isCoordinator: preparation.request.isCoordinator
             ),
             inheritedScopedWorkspaceIDs: record.scopedWorkspaceIDs
         )
@@ -677,6 +734,8 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         parentSessionID: String?,
         focusPolicy: TerminalInputFocusPolicy,
         codexProjectDocMaxBytes: Int? = nil,
+        codexDeveloperInstructions: String? = nil,
+        isCoordinator: Bool = false,
         validatePromptState: Bool = true
     ) throws -> AgentLaunchPreparation {
         guard let terminalCommandRouter else {
@@ -718,6 +777,7 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
             applyingReasoningEffort: reasoningEffort,
             applyingInitialPrompt: initialPrompt,
             applyingCodexProjectDocMaxBytes: codexProjectDocMaxBytes,
+            applyingCodexDeveloperInstructions: codexDeveloperInstructions,
             forkRecord: forkRecord,
             cwd: explicitCWD,
             additionalDirectories: directories
@@ -751,7 +811,8 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
                 cwd: explicitCWD ?? target.cwd,
                 environment: validatedEnvironment,
                 parentSessionID: parentSessionID ?? forkFromSessionID,
-                startsWithPrompt: try normalizedInitialPrompt(initialPrompt) != nil
+                startsWithPrompt: try normalizedInitialPrompt(initialPrompt) != nil,
+                isCoordinator: isCoordinator
             )
         )
     }
@@ -1179,16 +1240,22 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         applyingReasoningEffort reasoningEffort: String?,
         applyingInitialPrompt initialPrompt: String?,
         applyingCodexProjectDocMaxBytes codexProjectDocMaxBytes: Int? = nil,
+        applyingCodexDeveloperInstructions codexDeveloperInstructions: String? = nil,
         forkRecord: ManagedAgentResumeRecord? = nil,
         cwd: String? = nil,
         additionalDirectories: [String] = []
     ) throws -> [String] {
         let selectedArgv = AgentLaunchArgumentOverrideAdapter.applying(
-            codexProjectDocMaxBytes: codexProjectDocMaxBytes,
-            to: try AgentLaunchArgumentOverrideAdapter.applying(
-                model: model,
-                reasoningEffort: reasoningEffort,
-                to: profile.argv,
+            codexDeveloperInstructions: codexDeveloperInstructions,
+            to: AgentLaunchArgumentOverrideAdapter.applying(
+                codexProjectDocMaxBytes: codexProjectDocMaxBytes,
+                to: try AgentLaunchArgumentOverrideAdapter.applying(
+                    model: model,
+                    reasoningEffort: reasoningEffort,
+                    to: profile.argv,
+                    agent: agent,
+                    profileID: profile.id
+                ),
                 agent: agent,
                 profileID: profile.id
             ),

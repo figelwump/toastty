@@ -10,9 +10,10 @@ import RemoteProtocol
 protocol CoordinatorAgentLaunching: AnyObject {
     /// Launches into the given terminal without moving focus and with no
     /// first message. A Codex agent reads all of the coordinator's
-    /// instructions (`CoordinatorFolder.codexProjectDocMaxBytes`). With
-    /// `resume`, the agent goes on with that conversation, as a relaunch
-    /// resumes it.
+    /// instructions (`CoordinatorFolder.codexProjectDocMaxBytes`) and gets
+    /// the policy in `cwd` as its developer instructions
+    /// (`CoordinatorFolder.codexDeveloperInstructions()`). With `resume`,
+    /// the agent goes on with that conversation, as a relaunch resumes it.
     func launchCoordinator(
         profileID: String,
         workspaceID: UUID,
@@ -87,7 +88,8 @@ extension AgentLaunchService: CoordinatorAgentLaunching {
             reasoningEffort: reasoningEffort,
             resumeNativeSessionID: resumeNativeSessionID,
             scopedWorkspaceIDs: scopedWorkspaceIDs,
-            codexProjectDocMaxBytes: CoordinatorFolder.codexProjectDocMaxBytes
+            codexProjectDocMaxBytes: CoordinatorFolder.codexProjectDocMaxBytes,
+            isCoordinator: true
         )
     }
 
@@ -111,6 +113,11 @@ extension AgentLaunchService: CoordinatorAgentLaunching {
             reasoningEffort: reasoningEffort,
             focusPolicy: .preserveFirstResponder,
             codexProjectDocMaxBytes: CoordinatorFolder.codexProjectDocMaxBytes,
+            // Read for Codex only: another agent does not use the text.
+            codexDeveloperInstructions: profileID == AgentKind.codex.rawValue
+                ? CoordinatorFolder(directoryURL: URL(fileURLWithPath: cwd, isDirectory: true)).codexDeveloperInstructions()
+                : nil,
+            isCoordinator: true,
             resume: resume
         )
     }
@@ -833,14 +840,25 @@ final class CoordinatorController: ObservableObject {
         return config.effort
     }
 
-    func canRecoverClaude(_ source: SessionRecord) -> Bool {
+    func claudeRecoveryHold(_ source: SessionRecord) -> ClaudeRecoveryHold? {
         // The recovery types a resume command into the agent's terminal.
         // A direct session's agent does not run there.
-        guard directSession?.sessionID != source.sessionID else { return false }
-        guard !isStarting, let launcher = launcher as? AgentLaunchService,
-              session?.sessionID == source.sessionID else { return false }
+        guard directSession?.sessionID != source.sessionID,
+              let launcher = launcher as? AgentLaunchService else { return .requiresTerminal }
+        guard !isStarting else { return .coordinatorStarting }
+        guard session?.sessionID == source.sessionID else { return .sessionChanged }
         _ = syncConversationSubscription()
-        return launcher.claudeRecoveryPromptIsFree(source: source)
+        if case .failure(let reason) = launcher.claudeRecoveryPrompt(source: source) { return reason }
+        return nil
+    }
+
+    func confirmedClaudeRecovery(sessionID: String, nativeID: UUID, model: String) -> Bool {
+        guard let launcher = launcher as? AgentLaunchService,
+              let source = session, source.sessionID == sessionID, source.status?.kind != .error,
+              launcher.recoveredClaudeHasModel(sessionID: sessionID, panelID: source.panelID, nativeID: nativeID, model: model),
+              let summary = syncConversationSubscription()?.snapshot(at: now())?.summary,
+              case .openPrompt = summary.inputAvailability else { return false }
+        return true
     }
 
     func isRunningFallbackClaude(_ source: SessionRecord, nativeID: UUID) -> Bool {
@@ -854,11 +872,10 @@ final class CoordinatorController: ObservableObject {
     /// separate user action that starts a fresh conversation.
     func resumeClaudeAfterQuota(
         source: SessionRecord, nativeID: UUID, model: String, effort: String?,
-        beforeRetiring: @MainActor () -> Void
-    ) async throws {
-        guard let launcher = launcher as? AgentLaunchService, canRecoverClaude(source) else {
-            throw CoordinatorError("The coordinator's Claude prompt is occupied or unavailable.")
-        }
+        beforeRetiring: @MainActor (UUID) -> Void
+    ) async throws -> AgentLaunchResult {
+        if let hold = claudeRecoveryHold(source) { throw hold }
+        guard let launcher = launcher as? AgentLaunchService else { throw ClaudeRecoveryHold.requiresTerminal }
         startingWorkspaceID = source.workspaceID
         defer {
             if startingWorkspaceID == source.workspaceID { startingWorkspaceID = nil }
@@ -867,20 +884,21 @@ final class CoordinatorController: ObservableObject {
         let launch = try await launcher.resumeClaudeAfterQuota(
             source: source, nativeID: nativeID, model: model, effort: effort,
             environment: CoordinatorFolder.gitEnvironment(for: folder.directoryURL),
-            isStillEligible: {
-                self.location?.workspaceID == source.workspaceID
-                    && self.session?.sessionID == source.sessionID
-                    && launcher.claudeRecoveryPromptIsFree(source: source)
+            isCoordinator: true,
+            checkStillEligible: {
+                guard self.location?.workspaceID == source.workspaceID,
+                      self.session?.sessionID == source.sessionID else { throw ClaudeRecoveryHold.sessionChanged }
             },
             adoptPanel: { panelID, _ in
                 guard self.store.send(.setCoordinatorPanel(panelID: panelID)) else {
                     throw CoordinatorError("Toastty could not attach the recovered coordinator terminal.")
                 }
-                beforeRetiring()
+                beforeRetiring(panelID)
             }
         )
         let (subscription, _) = try await launcher.waitForRecoveredClaude(launch, nativeID: nativeID, model: model)
         subscription.cancel()
+        return launch
     }
 
     /// Why the last start of the current coordinator's agent did not work.

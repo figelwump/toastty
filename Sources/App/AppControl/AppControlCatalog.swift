@@ -572,7 +572,7 @@ enum AppControlActionID: String, CaseIterable, Sendable {
             return .init(
                 id: rawValue,
                 kind: .action,
-                summary: "The coordinator requests one recovery of a stopped Fable task on Opus 5.5 at high effort.",
+                summary: "The coordinator requests one recovery of a stopped Fable task on Opus 5.5 at high effort. The response confirms acceptance. Read agentState.modelRecovery in task.get for the resume result.",
                 selectors: [],
                 parameters: [
                     .taskID(required: true),

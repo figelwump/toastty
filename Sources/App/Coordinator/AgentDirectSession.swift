@@ -50,6 +50,15 @@ protocol DirectConversationSessionHost: AnyObject {
         _ observations: [ProviderTranscriptObservation],
         from session: any DirectConversationSession
     )
+    /// Takes the text that the session's agent writes now
+    /// (`DirectSessionPartialText`), or `nil` when it has none. A
+    /// text that went to the conversation comes here before the
+    /// observations that carry it, so the host can name the text's rows to
+    /// a remote reader before that reader gets the rows.
+    func noteDirectSessionPartialText(
+        _ text: DirectSessionPartialText?,
+        from session: any DirectConversationSession
+    )
 }
 
 extension RemoteAccessService: DirectConversationSessionHost {}
@@ -90,6 +99,7 @@ final class AgentDirectSession: DirectConversationSession {
     /// session stops or ends.
     private let onPartialTextChange: @MainActor (DirectSessionPartialText?) -> Void
     private var reportedPartialTextRevision = 0
+    private var hostPartialTextRevision = 0
     /// Called once when the session ends by itself, with the reason. Not
     /// called after `stop`.
     private let onEnd: @MainActor (String) -> Void
@@ -223,6 +233,7 @@ final class AgentDirectSession: DirectConversationSession {
         process?.terminate()
         // No line of the process is read from here on.
         onPartialTextChange(nil)
+        host?.noteDirectSessionPartialText(nil, from: self)
     }
 
     /// Ends the session for a reason that the owner must show.
@@ -233,6 +244,7 @@ final class AgentDirectSession: DirectConversationSession {
         Self.runningProcesses.removeValue(forKey: ObjectIdentifier(self))
         process?.terminate()
         onPartialTextChange(nil)
+        host?.noteDirectSessionPartialText(nil, from: self)
         ToasttyLog.warning("A direct session ended", category: .tasks, metadata: [
             "session_id": sessionID,
             "reason": reason,
@@ -318,6 +330,14 @@ final class AgentDirectSession: DirectConversationSession {
         onPartialTextChange(isAdmitted ? model.partialText : nil)
     }
 
+    /// Before the observations of the same line go to the host; see
+    /// `DirectConversationSessionHost.noteDirectSessionPartialText`.
+    private func reportPartialTextToHost() {
+        guard model.partialTextRevision != hostPartialTextRevision else { return }
+        hostPartialTextRevision = model.partialTextRevision
+        host?.noteDirectSessionPartialText(isAdmitted ? model.partialText : nil, from: self)
+    }
+
     // MARK: - The process
 
     private func receive(_ event: AgentLineProcess.Event) {
@@ -325,7 +345,9 @@ final class AgentDirectSession: DirectConversationSession {
         switch event {
         case .line(let line):
             guard isStopped == false else { return }
-            for output in model.receive(line: line, at: now()) {
+            let outputs = model.receive(line: line, at: now())
+            reportPartialTextToHost()
+            for output in outputs {
                 switch output {
                 case .observations(let observations):
                     noteReceipts(in: observations)
@@ -363,6 +385,7 @@ final class AgentDirectSession: DirectConversationSession {
             didEnd = true
             // Text that Claude Code wrote as no message is in no transcript.
             onPartialTextChange(nil)
+            host?.noteDirectSessionPartialText(nil, from: self)
             let detail = errorOutput.trimmingCharacters(in: .whitespacesAndNewlines)
                 .split(separator: "\n").suffix(3).joined(separator: " ")
             let reason = "\(agent.displayName) ended (status \(status))" + (detail.isEmpty ? "." : ": \(detail)")

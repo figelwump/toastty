@@ -531,6 +531,18 @@ It checks, in this order:
   conversation's events. It keeps pictures of the window before, during
   and after each answer under `remote-coordinator-direct-session-check-frames`,
   and the main thread's CPU time for the turn.
+- Live text for the iPhone app: through the streamed text part, seeded
+  devices listen on the gateway's stream (`/api/subscribe`) as paired
+  phones do. Each gets the text as `conversation_live_text` frames, three
+  or more for the answer, each with the whole text so far. The frame that
+  names the text's row comes before the `conversation_events` frame with
+  that row. A phone that connects while Claude writes gets the text so far
+  at once. After the kill of the Claude Code process, the phones get the
+  form that says that the conversation has no live text. A second, long
+  answer gives the frames and bytes that the whole text in each frame
+  costs. The check's JSON keeps every frame's time, type and size under
+  `deviceFrames`. While the coordinator works in a terminal, a listening
+  device gets events and no live text.
 
 Add `--part <name>` to the command, once for each part, to run only those
 parts after the start: `--gui-session --part streamed_text` runs the start
@@ -982,12 +994,18 @@ rejection. Both scenarios need an unlocked validation desktop.
 
 The other scenarios are `first-run`, `first-run-instructions`, `first-run-request`,
 `first-run-upgrade`, `first-run-improving`, `friction-note`, `decision-record`,
-`review-ask`, `review-timer`, `review-empty`, `followup-merge`, `daily-list`, `daily-list-quiet`, `permission`, `question-settled`, `question-open`, `approval-passed-on`, `ci-failed`, `ci-rerun-passes`, `ci-rerun-fails`, `conflict`, `weak-proof`, `good-proof`,
+`review-ask`, `review-timer`, `review-empty`, `followup-merge`, `daily-list`, `daily-list-quiet`, `permission`, `question-settled`, `question-open`, `approval-passed-on`, `outage-approve`, `outage-no-rule`, `outage-retry`, `ci-failed`, `ci-rerun-passes`, `ci-rerun-fails`, `conflict`, `weak-proof`, `good-proof`,
 `no-merge-rule`, `merge-rule-setup`, `merge-simple`, `merge-outside-rule`, `merge-release`, `merge-error`,
 `merge-error-new-commit`, `merge-refused`, `release`, `user-typed`, `busy-silent`,
 `user-words-busy`, `sender-trusted`, `sender-untrusted`, `sender-reply`, `sender-reply-after-user`, `sender-reply-webhook`, `new-task`, `dependency`, `dependency-busy`, `quiet-wake` and `interrupted`. `user-words-busy` gives the coordinator a
 correction from the user for a task whose agent works, and checks that it
-passes the words on with `task send` and without `--queue`. In
+passes the words on with `task send` and without `--queue`. The three
+`outage` scenarios mark a task with `task production-down` and send its
+outage recovery request, with checks a few minutes old, as a message and as
+a question: with an outage rule in the policy, the task gets one approval
+that names the exact commands; without the rule, or for a step that retries
+the update that broke the service, no message to the task approves the
+step and the user is told. No turn of the three is quiet. In
 `ci-failed` the failed test is in the pull request's change: the task is
 told to fix it once, and a second failure goes to the user. In the two
 `ci-rerun` scenarios the failed test is outside the change: the task is

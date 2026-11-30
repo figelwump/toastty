@@ -969,6 +969,9 @@ final class SessionRuntimeStore: ObservableObject {
         status: SessionStatus,
         at now: Date
     ) {
+        if status.kind == .error {
+            reconcileClaudeBackgroundCompletions(sessionID: sessionID, at: now)
+        }
         // Claude Code reports Ready again when its prompt has been idle for
         // a minute. After a turn that an API error ended, that reminder is
         // not a result: the failure stays until the next turn starts. Only
@@ -1531,12 +1534,16 @@ final class SessionRuntimeStore: ObservableObject {
                 at: now
             ) == false
         }
+        let pendingTasks = pendingBackgroundTasks.filter {
+            sessionRegistry.sessionsByID[sessionID]?.agent != .claude
+                || !isBackgroundActivityFinishTombstoned(sessionID: sessionID, activityID: $0.id, at: now)
+        }
         var nextRegistry = sessionRegistry
         guard nextRegistry.syncBackgroundActivities(
             sessionID: sessionID,
             kind: kind,
             entries: filteredEntries,
-            pendingBackgroundTasks: pendingBackgroundTasks,
+            pendingBackgroundTasks: pendingTasks,
             preserveUnlistedActivities: preserveUnlistedActivities,
             at: now
         ) else {
@@ -1550,11 +1557,51 @@ final class SessionRuntimeStore: ObservableObject {
                 "activity_kind": kind.rawValue,
                 "entry_count": String(filteredEntries.count),
                 "skipped_tombstoned_entry_count": String(entries.count - filteredEntries.count),
-                "pending_background_task_count": String(pendingBackgroundTasks.count),
+                "pending_background_task_count": String(pendingTasks.count),
             ]
         )
         publish(nextRegistry, reason: "sync_background_activities", at: now)
         return true
+    }
+
+    /// StopFailure replaces the normal Stop snapshot. A finished job can
+    /// still be identified by its completion notice in the bound transcript.
+    private func reconcileClaudeBackgroundCompletions(sessionID: String, at now: Date) {
+        guard let record = sessionRegistry.activeSession(sessionID: sessionID),
+              record.agent == .claude, !record.pendingBackgroundTasks.isEmpty,
+              let binding = nativeSessionBindingConfirmation(for: sessionID),
+              binding.panelID == record.panelID, binding.agent == .claude,
+              let nativeID = UUID(uuidString: binding.nativeSessionID),
+              let attributes = try? FileManager.default.attributesOfItem(atPath: binding.sessionFilePath),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              let handle = FileHandle(forReadingAtPath: binding.sessionFilePath) else { return }
+        defer { try? handle.close() }
+        let limit = 4 * 1024 * 1024
+        guard let size = try? handle.seekToEnd() else { return }
+        let offset = size > UInt64(limit) ? size - UInt64(limit) : 0
+        do {
+            try handle.seek(toOffset: offset)
+            guard let data = try handle.read(upToCount: limit) else { return }
+            var contents = String(decoding: data, as: UTF8.self)[...]
+            if offset > 0 {
+                guard let newline = contents.firstIndex(of: "\n") else { return }
+                contents = contents[contents.index(after: newline)...]
+            }
+            let ids = ClaudeTranscriptParser.completedBackgroundTaskIDs(
+                in: String(contents), nativeSessionID: nativeID, since: record.startedAt,
+                pendingIDs: Set(record.pendingBackgroundTasks.map(\.id))
+            )
+            guard !ids.isEmpty else { return }
+            for id in ids {
+                recordBackgroundActivityFinishTombstone(sessionID: sessionID, activityID: id, at: now)
+            }
+            var nextRegistry = sessionRegistry
+            if nextRegistry.finishPendingBackgroundTasks(sessionID: sessionID, ids: ids, at: now) {
+                publish(nextRegistry, reason: "finish_claude_background_tasks", at: now)
+            }
+        } catch {
+            // A missing or unreadable transcript proves no completion.
+        }
     }
 
     @discardableResult

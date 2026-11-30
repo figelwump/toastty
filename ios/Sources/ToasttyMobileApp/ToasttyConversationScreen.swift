@@ -68,6 +68,9 @@ struct ToasttyConversationScreen: View {
     let newMessages: ToasttyNewMessagesMarker?
     /// Retry on the notice that shows while the chat is offline.
     let retryConnection: () async -> Void
+    /// The coordinator's answer while its agent writes it, or `nil` when
+    /// the chat shows none. The transcript's last row observes its text.
+    let liveMessage: ToasttyLiveMessage?
 
     init(
         conversationID: UUID,
@@ -102,7 +105,8 @@ struct ToasttyConversationScreen: View {
         offerAnswers: ToasttyOfferAnswers = ToasttyOfferAnswers(),
         sendOfferAnswers: @escaping ([CoordinatorOfferAnswer], _ offeredAt: Date) -> Bool = { _, _ in false },
         newMessages: ToasttyNewMessagesMarker? = nil,
-        retryConnection: @escaping () async -> Void = {}
+        retryConnection: @escaping () async -> Void = {},
+        liveMessage: ToasttyLiveMessage? = nil
     ) {
         self.conversationID = conversationID
         self.controller = controller
@@ -134,6 +138,7 @@ struct ToasttyConversationScreen: View {
         self.sendOfferAnswers = sendOfferAnswers
         self.newMessages = newMessages
         self.retryConnection = retryConnection
+        self.liveMessage = liveMessage
     }
 
     /// The coordinator's offers as cards, as in the Mac's coordinator chat.
@@ -204,7 +209,8 @@ struct ToasttyConversationScreen: View {
                         if replyToMessage(CoordinatorReplyTarget(request)) { isComposerFocused = true }
                     } : nil,
                     offers: isCoordinatorRoot ? offerCards : nil,
-                    newMessages: newMessages
+                    newMessages: newMessages,
+                    liveMessage: isCoordinatorRoot ? liveMessage : nil
                 )
                 // The phone has a transcript only while the conversation is
                 // open, and each opening loads it again; another tab, or a

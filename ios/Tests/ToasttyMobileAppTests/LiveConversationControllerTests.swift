@@ -115,6 +115,139 @@ final class LiveConversationControllerTests: XCTestCase {
         XCTAssertEqual(subject.projectionRunID, runID(2))
     }
 
+    /// The coordinator's answer shows while its agent writes it, and its
+    /// row takes its place in the pass that brings the row: the answer is
+    /// never there twice and never missing. A piece of the text changes
+    /// nothing that the chat's screen observes.
+    func testTheCoordinatorsAnswerShowsWhileItIsWrittenAndItsRowTakesItsPlaceInOnePass() async throws {
+        let subject = LiveConversationController(
+            conversationID: conversationID.rawValue,
+            runtime: ConversationRuntime(conversationID: conversationID)
+        )
+        subject.consumeIsCoordinatorChat(true)
+        subject.consumeConnectionState(.init(phase: .live))
+        var live = state(runID: runID(1), events: [event(1)], phase: .live)
+        subject.consume(live)
+        XCTAssertFalse(subject.showsLiveMessage)
+        let prepared = subject.transcriptPresentation.preparedTranscript
+        /// How many times the chat shows the answer: as live text, as its
+        /// row, or both.
+        func copies() -> Int {
+            (subject.showsLiveMessage ? 1 : 0) + subject.transcriptPresentation.rows.filter { $0.id.sequence == 2 }.count
+        }
+
+        let id = RemoteConversationLiveText.ID(session: "process-1", serial: 1)
+        live.liveText = .init(id: id, text: "The sky")
+        subject.consume(live)
+        XCTAssertTrue(subject.showsLiveMessage)
+        XCTAssertEqual(subject.liveMessage.text, "The sky")
+        XCTAssertEqual(copies(), 1)
+
+        // More of the text, after the pace's interval.
+        final class Flag: @unchecked Sendable { var isSet = false }
+        let screenChanged = Flag()
+        withObservationTracking {
+            _ = subject.transcriptPresentation
+            _ = subject.showsLiveMessage
+            _ = subject.presentedComposerAuthority
+            _ = subject.events
+            _ = subject.phase
+            _ = subject.change
+            _ = subject.offerAnswers
+            _ = subject.interactionAnswerStates
+        } onChange: {
+            screenChanged.isSet = true
+        }
+        try await Task.sleep(for: RemoteConversationLiveText.updateInterval(textBytes: 0) + .milliseconds(50))
+        live.liveText = .init(id: id, text: "The sky is")
+        subject.consume(live)
+        XCTAssertEqual(subject.liveMessage.text, "The sky is")
+        XCTAssertFalse(screenChanged.isSet)
+        XCTAssertTrue(subject.transcriptPresentation.preparedTranscript === prepared)
+
+        // The Mac gave the text to the conversation: the frame that names
+        // the row comes before the row.
+        live.liveText = .init(id: id, text: "The sky is blue.", rowEventIDs: ["claude:answer-1"])
+        subject.consume(live)
+        XCTAssertEqual(copies(), 1)
+        XCTAssertTrue(subject.showsLiveMessage)
+
+        // The row comes. The same pass hides the text.
+        var withRow = state(runID: runID(1), events: [event(1), event(2, id: "claude:answer-1")], phase: .live)
+        withRow.liveText = live.liveText
+        subject.consume(withRow)
+        XCTAssertEqual(copies(), 1)
+        XCTAssertFalse(subject.showsLiveMessage)
+        XCTAssertEqual(subject.liveMessage.text, "")
+
+        // The turn's next text is a new one.
+        withRow.liveText = .init(id: .init(session: "process-1", serial: 2), text: "Two files.")
+        subject.consume(withRow)
+        XCTAssertTrue(subject.showsLiveMessage)
+        XCTAssertEqual(subject.liveMessage.text, "Two files.")
+        // It ended with no row, as when the process ends.
+        withRow.liveText = nil
+        subject.consume(withRow)
+        XCTAssertFalse(subject.showsLiveMessage)
+    }
+
+    /// The state stream keeps only the newest state. When one state has a
+    /// new piece of text and the end of the older history, both show.
+    func testAPieceOfLiveTextDoesNotHideAChangeOfTheOlderHistory() {
+        let subject = LiveConversationController(
+            conversationID: conversationID.rawValue,
+            runtime: ConversationRuntime(conversationID: conversationID)
+        )
+        subject.consumeIsCoordinatorChat(true)
+        subject.consumeConnectionState(.init(phase: .live))
+        var withOlder = state(runID: runID(1), events: [event(5)], oldestObservedSequence: 5, phase: .live)
+        withOlder.liveText = .init(id: .init(session: "process-1", serial: 1), text: "The sky")
+        subject.consume(withOlder)
+        XCTAssertTrue(subject.hasOlder)
+        XCTAssertTrue(subject.transcriptPresentation.hasOlder)
+
+        var atTheStart = state(runID: runID(1), events: [event(5)], oldestObservedSequence: 1, phase: .live)
+        atTheStart.liveText = .init(id: .init(session: "process-1", serial: 1), text: "The sky is")
+        subject.consume(atTheStart)
+        XCTAssertFalse(subject.hasOlder)
+        XCTAssertFalse(subject.transcriptPresentation.hasOlder)
+    }
+
+    func testLiveTextShowsOnlyInTheCoordinatorsChatAndOnlyWhileConnected() {
+        let subject = LiveConversationController(
+            conversationID: conversationID.rawValue,
+            runtime: ConversationRuntime(conversationID: conversationID)
+        )
+        subject.consumeConnectionState(.init(phase: .live))
+        var live = state(runID: runID(1), events: [event(1)], phase: .live)
+        live.liveText = .init(id: .init(session: "process-1", serial: 1), text: "Half a sen")
+        // A task's session has no live text.
+        subject.consume(live)
+        XCTAssertFalse(subject.showsLiveMessage)
+
+        subject.consumeIsCoordinatorChat(true)
+        XCTAssertTrue(subject.showsLiveMessage)
+        XCTAssertEqual(subject.liveMessage.text, "Half a sen")
+
+        // The connection is lost: the chat shows what it last had, and no
+        // text that nobody writes to any more.
+        subject.consumeConnectionPhase(.reconnecting(failureCount: 1, showsBanner: false))
+        XCTAssertFalse(subject.showsLiveMessage)
+        XCTAssertEqual(subject.liveMessage.text, "")
+        subject.consumeConnectionPhase(.live)
+        XCTAssertTrue(subject.showsLiveMessage)
+
+        // The transcript loads again after a lost page: the text stays.
+        var resyncing = state(runID: runID(1), events: [event(1)], phase: .catchingUp)
+        resyncing.liveText = live.liveText
+        subject.consume(resyncing)
+        XCTAssertEqual(subject.phase, .resynchronizing(reason: nil))
+        XCTAssertTrue(subject.showsLiveMessage)
+
+        subject.consumeIsCoordinatorChat(false)
+        XCTAssertFalse(subject.showsLiveMessage)
+    }
+
     /// The Mac names the coordinator's session. Its chat then shows the
     /// messages that Toastty typed as the coordinator chat does, and goes
     /// back to the plain rows when the session is no longer the
