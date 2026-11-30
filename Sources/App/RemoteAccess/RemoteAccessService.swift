@@ -1743,6 +1743,17 @@ final class RemoteAccessService: ObservableObject {
         case .registrationUnavailable:
             clearPushRegistration(registration)
         case .unsupportedAlert:
+            // A relay deployed before production alerts refuses them
+            // without sending anything. Send the task's normal alert in
+            // place of one, also while the Mac is in use.
+            if let fallback = alert.fallback {
+                ToasttyLog.info("Notification relay refused a production alert; sending the task alert", category: .automation)
+                await deliverTaskAlert(
+                    RemoteTaskAlerts.TaskAlert(notification: fallback, replaced: alert.replaced),
+                    to: registration, configuration: configuration
+                )
+                return
+            }
             // A relay deployed before task alerts refuses them without
             // sending anything. Send the session alerts this one replaced,
             // as the Mac did before task alerts.
@@ -1804,9 +1815,12 @@ final class RemoteAccessService: ObservableObject {
             conversationID: { [weak self] item in self?.taskConversationID(item) }
         )
         // As for session alerts: drop alerts while the Mac is in use. A held
-        // alert whose user came back to the Mac during the hold goes too.
-        guard deliveries.isEmpty == false, pushMacPresence().allowsPush else { return }
-        for delivery in deliveries {
+        // alert whose user came back to the Mac during the hold goes too. A
+        // production alert goes out also while the Mac is in use: an outage
+        // must reach the phone at once.
+        guard deliveries.isEmpty == false else { return }
+        let allowsPush = pushMacPresence().allowsPush
+        for delivery in deliveries where allowsPush || delivery.goesOutWhileMacInUse {
             switch delivery {
             case .session(let notification):
                 startPushDelivery(eventID: notification.eventID, configuration: pushConfiguration) { [weak self] registration in

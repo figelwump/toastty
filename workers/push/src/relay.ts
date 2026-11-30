@@ -173,8 +173,16 @@ export class PushRelayState extends DurableObject<RelayEnv> {
       ? { kind: "session", registrationID: row.id, pairingID: row.pairing_id, conversationID: alert.conversationID, eventID: alert.eventID }
       : { kind: "task", registrationID: row.id, pairingID: row.pairing_id, taskID: alert.taskID,
           ...(alert.conversationID === null ? {} : { conversationID: alert.conversationID }), eventID: alert.eventID };
+    // A production-down alert passes a Focus that allows Time Sensitive
+    // alerts and skips the Scheduled Summary. Both production alerts of a
+    // task group in one thread.
+    const production = alert.kind === "task" && (alert.reason === "production_down" || alert.reason === "production_up");
     const result = await apns.send(row.token, {
-      aps: { alert: alertText(alert), sound: "default" },
+      aps: {
+        alert: alertText(alert), sound: "default",
+        ...(production ? { "thread-id": `task-${alert.taskID}` } : {}),
+        ...(alert.kind === "task" && alert.reason === "production_down" ? { "interruption-level": "time-sensitive" } : {})
+      },
       toastty: { version: 1, ...routing }
     }, timestamp + 300, alert.eventID);
     store.transaction(() => {

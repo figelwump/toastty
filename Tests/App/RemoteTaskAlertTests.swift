@@ -135,6 +135,57 @@ struct TaskAlertDetectorTests {
         #expect(run(obs(review), cancelled).isEmpty)
     }
 
+    /// Failure modes for a task with the production-down mark: its normal
+    /// alert as well as the production alert; no alert when the mark is set
+    /// while it works or while it already waits; an alert for a change
+    /// inside Needs you; "Back up" for a task that finished; the question
+    /// sent again when the mark clears; silence after a relaunch.
+    @Test func aCriticalTaskSendsAProductionAlertInPlaceOfItsNormalOne() {
+        let down = TaskCritical(reason: .productionDown, service: "api.example.com", since: t0)
+        let other = TaskCritical(reason: .productionDown, service: "sign-in", since: t0)
+        func run(_ initial: (TaskStage, TaskCritical?), _ steps: [(TaskStage, TaskCritical?)]) -> [RemotePushTaskAlertReason] {
+            var detector = TaskAlertDetector()
+            _ = detector.observe([task: .init(stage: initial.0, isMerging: false, critical: initial.1)], now: t0)
+            var reasons: [RemotePushTaskAlertReason] = []
+            for (index, step) in steps.enumerated() {
+                let sample = [task: TaskAlertDetector.Observation(stage: step.0, isMerging: false, critical: step.1)]
+                reasons += detector.observe(sample, now: t0.addingTimeInterval(TimeInterval(index + 1))).map(\.reason)
+            }
+            return reasons
+        }
+        func held(_ stage: TaskStage, _ critical: TaskCritical?) -> [(TaskStage, TaskCritical?)] {
+            Array(repeating: (stage, critical), count: 4)
+        }
+        let asks = TaskStage.needsYou(.awaitingReply)
+        // The mark is set while the task works, or while it already waits.
+        #expect(run((.running, nil), held(.running, down)) == [.productionDown])
+        #expect(run((asks, nil), held(asks, down)) == [.productionDown])
+        // It starts to wait: the production alert takes the question's place.
+        #expect(run((.running, down), held(asks, down)) == [.productionDown])
+        #expect(run((.running, down), held(.needsYou(.review), down)) == [.productionDown])
+        // A change inside Needs you, or back to work, sends nothing.
+        #expect(run((.needsYou(.agentFinished), down), held(asks, down)).isEmpty)
+        #expect(run((asks, down), held(.running, down)).isEmpty)
+        // Another service is another outage.
+        #expect(run((.running, down), held(.running, other)) == [.productionDown])
+        // The mark clears while the task goes on: the service is back up.
+        #expect(run((.running, down), held(.running, nil)) == [.productionUp])
+        #expect(run((asks, down), held(asks, nil)) == [.productionUp])
+        #expect(run((asks, down), held(.needsYou(.review), nil)) == [.productionUp, .review])
+        // Done or archived clears the level without the service coming back.
+        #expect(run((asks, down), held(.done, nil)).isEmpty)
+        #expect(run((.running, down), held(.archived, nil)).isEmpty)
+        // A mark that flips back quickly sends nothing.
+        #expect(run((.running, nil), [(.running, down), (.running, down)] + held(.running, nil)).isEmpty)
+        // After a relaunch, a critical task that waits alerts at once; one
+        // that works does not.
+        var relaunched = TaskAlertDetector()
+        #expect(relaunched.observe([task: .init(stage: asks, isMerging: false, critical: down)], now: t0).map(\.reason)
+            == [.productionDown])
+        var working = TaskAlertDetector()
+        #expect(working.observe([task: .init(stage: .running, isMerging: false, critical: down)], now: t0).isEmpty)
+    }
+
     @Test func aNewTaskThatFailedFiresAtOnceAndADeletedTaskIsForgotten() {
         var detector = TaskAlertDetector()
         _ = detector.observe([:], now: t0)
@@ -301,6 +352,142 @@ struct RemoteTaskAlertsPlannerTests {
         #expect(passes(alerts, [item(asking, .needsYou(.awaitingReply))], seconds: 10).isEmpty)
     }
 
+    private func marked(_ record: TaskRecord, service: String = "vishal.emptyos.app") -> TaskRecord {
+        var record = record
+        record.productionDown = TaskProductionDown(service: service, since: clock.now, setBy: .taskAgent)
+        return record
+    }
+
+    private func taskAlerts(_ deliveries: [RemoteTaskAlerts.Delivery]) -> [RemoteTaskAlerts.TaskAlert] {
+        deliveries.compactMap { if case .task(let alert) = $0 { alert } else { nil } }
+    }
+
+    /// Failure modes: no alert while the task works; the question alert as
+    /// well as the production alert; repeats while the task works, after the
+    /// limit, or at the wrong time; a held turn alert that also goes out.
+    @Test func aProductionOutageAlertsAtOnceAndAgainEveryTenMinutesWhileItWaitsAtMostThreeTimes() throws {
+        let alerts = planner()
+        var task = record("EmptyOS iOS app")
+        #expect(alerts.pass(items: [item(task, .running)]) { _ in nil }.isEmpty)
+        task = marked(task)
+        // The mark is set while the agent works on the cause.
+        var sent = taskAlerts(passes(alerts, [item(task, .running)], seconds: 5))
+        let first = try #require(sent.first)
+        #expect(sent.count == 1)
+        #expect(first.notification.reason == .productionDown)
+        #expect(first.notification.service == "vishal.emptyos.app")
+        #expect(first.notification.taskState == .working)
+        #expect(first.notification.downMinutes == nil)
+        // No normal alert exists for a task that works.
+        #expect(first.fallback == nil)
+        #expect(RemoteTaskAlerts.Delivery.task(first).goesOutWhileMacInUse)
+        // Work goes on for ten minutes: nothing repeats.
+        clock.advance(600)
+        #expect(alerts.pass(items: [item(task, .running)]) { _ in nil }.isEmpty)
+
+        // The task asks: one production alert replaces the question alert
+        // and the turn's held Ready alert.
+        task.replyRequest = TaskReplyRequest(askedAt: clock.now, question: "Run the prepared recovery?")
+        let turn = turnAlert()
+        alerts.hold(turn, taskID: task.id)
+        let deliveries = passes(alerts, [item(task, .needsYou(.awaitingReply))], seconds: 12)
+        sent = taskAlerts(deliveries)
+        let asks = try #require(sent.first)
+        #expect(sent.count == 1)
+        #expect(deliveries.contains(.session(turn)) == false)
+        #expect(asks.replaced == [turn])
+        #expect(asks.notification.reason == .productionDown)
+        #expect(asks.notification.taskState == .waiting)
+        #expect(asks.notification.detail == "Run the prepared recovery?")
+        #expect(asks.notification.downMinutes == nil)
+        // An older relay gets the question alert instead.
+        #expect(asks.fallback?.reason == .question)
+        #expect(asks.fallback?.detail == "Run the prepared recovery?")
+
+        // Every ten minutes while it waits, with how long it is down, at
+        // most three times.
+        var repeats: [RemotePushTaskNotification] = []
+        for _ in 0..<5 {
+            clock.advance(300)
+            repeats += taskAlerts(alerts.pass(items: [item(task, .needsYou(.awaitingReply))]) { _ in nil }).map(\.notification)
+            clock.advance(300)
+            repeats += taskAlerts(alerts.pass(items: [item(task, .needsYou(.awaitingReply))]) { _ in nil }).map(\.notification)
+        }
+        #expect(repeats.map(\.reason) == [.productionDown, .productionDown, .productionDown])
+        #expect(repeats.map(\.downMinutes) == [20, 30, 40])
+        #expect(repeats.allSatisfy { $0.taskState == .waiting && $0.detail == "Run the prepared recovery?" })
+        #expect(Set(repeats.map(\.eventID)).count == 3)
+    }
+
+    /// An answer stops the repeats; the next wait alerts again, and the
+    /// repeats of the outage go on to the limit. A critical task that waits
+    /// when sampling starts, as after a relaunch, alerts at once.
+    @Test func anAnswerStopsTheRepeatsAndTheNextWaitAlertsAgain() {
+        let alerts = planner()
+        let task = marked(record("EmptyOS iOS app", question: "Retry the update?"))
+        let waiting = [item(task, .needsYou(.awaitingReply))]
+        var reasons: [(RemotePushTaskAlertReason, Int?)] = []
+        func note(_ deliveries: [RemoteTaskAlerts.Delivery]) {
+            reasons += taskAlerts(deliveries).map { ($0.notification.reason, $0.notification.downMinutes) }
+        }
+        note(alerts.pass(items: waiting) { _ in nil })
+        clock.advance(600)
+        note(alerts.pass(items: waiting) { _ in nil })
+        // The user answers: the task works, and nothing repeats.
+        note(passes(alerts, [item(task, .running)], seconds: 5))
+        clock.advance(1200)
+        note(alerts.pass(items: [item(task, .running)]) { _ in nil })
+        // It waits again.
+        note(passes(alerts, waiting, seconds: 5))
+        for _ in 0..<3 {
+            clock.advance(600)
+            note(alerts.pass(items: waiting) { _ in nil })
+        }
+        #expect(reasons.map { $0.0 } == [.productionDown, .productionDown, .productionDown, .productionDown, .productionDown])
+        // The first alert and the alert of the new wait carry no duration;
+        // the repeats do, and stop after three.
+        #expect(reasons.map { $0.1 } == [nil, 10, nil, 40, 50])
+    }
+
+    /// Failure modes: "Back up" for an outage the phone never heard of, for
+    /// a task that finished, or with the question sent again.
+    @Test func clearingTheMarkSendsBackUpOnlyForAnOutageThatAlerted() throws {
+        let alerts = planner()
+        let fixed = marked(record("Fixed by rollback"))
+        let quiet = marked(record("Marked before the relaunch"))
+        let finished = marked(record("Archived during the outage"))
+        let asking = marked(record("Still asks", question: "Retry?"))
+        let start = [item(fixed, .idle), item(quiet, .running), item(finished, .idle), item(asking, .idle)]
+        #expect(alerts.pass(items: start) { _ in nil }.isEmpty)
+        // Three of them start to wait and alert. The one that works was
+        // marked before sampling started, so the phone heard nothing of it.
+        let alerted = taskAlerts(passes(alerts, [
+            item(fixed, .needsYou(.agentFinished)), item(quiet, .running), item(finished, .needsYou(.agentFinished)),
+            item(asking, .needsYou(.awaitingReply)),
+        ], seconds: 5))
+        #expect(alerted.map(\.notification.taskID).sorted { $0.uuidString < $1.uuidString }
+            == [fixed.id, finished.id, asking.id].sorted { $0.uuidString < $1.uuidString })
+        clock.advance(28 * 60)
+        let cleared = [fixed, quiet, asking].map { record -> TaskRecord in
+            var record = record
+            record.productionDown = nil
+            return record
+        }
+        var done = finished
+        done.productionDown = nil
+        done.archivedAt = clock.now
+        let sent = taskAlerts(passes(alerts, [
+            item(cleared[0], .running), item(cleared[1], .running), item(done, .archived),
+            item(cleared[2], .needsYou(.awaitingReply)),
+        ], seconds: 5))
+        #expect(sent.allSatisfy { $0.notification.reason == .productionUp })
+        #expect(Set(sent.map(\.notification.taskID)) == [fixed.id, asking.id])
+        let backUp = try #require(sent.first { $0.notification.taskID == fixed.id })
+        #expect(backUp.notification.service == "vishal.emptyos.app")
+        #expect(backUp.notification.downMinutes == 28)
+        #expect(backUp.replaced.isEmpty && backUp.fallback == nil)
+    }
+
     @Test func resetDropsHeldAlertsAndStartsFromTheCurrentStages() {
         let alerts = planner()
         let asking = record("Task", question: "Q?")
@@ -355,6 +542,50 @@ struct RemoteTaskAlertServiceTests {
         #expect(fallback.conversationID == harness.conversationID)
         #expect(harness.relay.calls.allSatisfy { $0.registrationID == harness.registrationID })
         await harness.pass(seconds: 10)
+        #expect(harness.relay.calls.count == 2)
+    }
+
+    /// A production outage reaches the phone while the user uses the Mac:
+    /// when the mark is set, when the task asks, and when the mark clears.
+    @Test func aProductionOutageReachesThePhoneWhileTheMacIsInUse() async throws {
+        let harness = try await Harness()
+        defer { harness.removeRuntimeFiles() }
+        harness.macInUse = true
+        try harness.fixture.coordinator.setProductionDown(
+            taskID: harness.taskID, service: "vishal.emptyos.app", setBy: .taskAgent)
+        await harness.passUntil { harness.relay.calls.count == 1 }
+        harness.finishTurn(asking: "Run the prepared recovery?")
+        await harness.passUntil { harness.relay.calls.count == 2 }
+        _ = try harness.fixture.coordinator.clearProductionDown(taskID: harness.taskID)
+        await harness.passUntil { harness.relay.calls.count == 3 }
+        await harness.pass(seconds: 10)
+        let alerts = harness.relay.calls.compactMap { if case .task(let alert) = $0.alert { alert } else { nil } }
+        #expect(harness.relay.calls.count == 3)
+        #expect(alerts.map(\.reason) == [.productionDown, .productionDown, .productionUp])
+        #expect(alerts.map(\.taskState) == [.working, .waiting, nil])
+        #expect(alerts[1].detail == "Run the prepared recovery?")
+        #expect(alerts.allSatisfy { $0.service == "vishal.emptyos.app" && $0.taskID == harness.taskID })
+    }
+
+    /// The relay deploy is separate. Until it is live, the relay refuses
+    /// production alerts with HTTP 400, and the Mac sends the task's normal
+    /// alert, also while the Mac is in use.
+    @Test func aRelayWithoutProductionAlertsGetsTheTaskAlertInstead() async throws {
+        let harness = try await Harness()
+        defer { harness.removeRuntimeFiles() }
+        harness.macInUse = true
+        harness.relay.refusedReasons = [.productionDown, .productionUp]
+        try harness.fixture.coordinator.setProductionDown(
+            taskID: harness.taskID, service: "vishal.emptyos.app", setBy: .taskAgent)
+        harness.finishTurn(asking: "Ship it?")
+        await harness.passUntil { harness.relay.calls.count == 2 }
+        await harness.pass(seconds: 10)
+        let reasons = harness.relay.calls.compactMap { call -> RemotePushTaskAlertReason? in
+            if case .task(let alert) = call.alert { alert.reason } else { nil }
+        }
+        // The mark and the question settle together into one alert, which
+        // the relay refuses; the question alert goes out in its place.
+        #expect(reasons == [.productionDown, .question])
         #expect(harness.relay.calls.count == 2)
     }
 
@@ -541,6 +772,8 @@ private final class TaskAlertRelaySpy: RemotePushRelaying {
 
     var calls: [Call] = []
     var taskOutcome: RemotePushSendOutcome = .accepted
+    /// Reasons a relay deployed before them refuses with HTTP 400.
+    var refusedReasons: Set<RemotePushTaskAlertReason> = []
 
     func send(_ notification: RemotePushSessionNotification, to registration: RemoteDevicePushRegistration) async -> RemotePushSendOutcome {
         calls.append(Call(alert: .session(notification), registrationID: registration.registrationID))
@@ -549,7 +782,7 @@ private final class TaskAlertRelaySpy: RemotePushRelaying {
 
     func send(_ notification: RemotePushTaskNotification, to registration: RemoteDevicePushRegistration) async -> RemotePushSendOutcome {
         calls.append(Call(alert: .task(notification), registrationID: registration.registrationID))
-        return taskOutcome
+        return refusedReasons.contains(notification.reason) ? .unsupportedAlert : taskOutcome
     }
 
     func revoke(_ registration: RemoteDevicePushRegistration) async -> Bool { true }
