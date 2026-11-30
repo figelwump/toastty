@@ -2272,9 +2272,16 @@ text.
   table. It suggests a rule for choosing a model that your own agent
   instruction files hold, such as a global `AGENTS.md`, then the history of
   your tasks, then a starter table that keeps the agent's default model.
-  It checks task history for the IDs of models named in imported rules or
-  chat. In a user turn it can also check official provider documentation
-  with its agent's web tool before it asks which model to use.
+  For a rule in your instruction files, it suggests that the Agents section
+  point to that file, not copy it. Your tasks choose the models of their own
+  subagents and child tasks from that file, so one change there reaches
+  every agent. The Agents section then keeps only rules for the
+  coordinator's own tasks, which win over the file for those tasks, and the
+  coordinator makes a task to change the file when you change how models
+  are chosen. It checks task history for the IDs of models named in
+  imported rules or chat. In a user turn it can also check official
+  provider documentation with its agent's web tool before it asks which
+  model to use.
 - **Projects:** which work goes to which project, drafted from the history
   and your open projects. It asks only when that is unclear.
 - **Talking:** whether it answers questions itself or makes a task for each
