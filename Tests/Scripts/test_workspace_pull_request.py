@@ -228,7 +228,7 @@ class WorkspacePullRequestTests(unittest.TestCase):
 
     def run_script(self, action, number, url=None, workspace=None, repo=None, env=None, head=None, expect_head=None,
                    accepted_base="main", worktree=None, worktree_branch=None, expect_absent_worktree=False,
-                   expect_error=False):
+                   allow_failing_checks=False, expect_error=False):
         """Runs the script as Toastty does, from the workspace's checkout: the
         task's worktree unless `repo` says otherwise. `head` is a waiting
         merge's accepted commit; `expect_head` the commit a merge skill checked."""
@@ -241,6 +241,7 @@ class WorkspacePullRequestTests(unittest.TestCase):
              *(["--head", head] if head else []),
              *(["--base", accepted_base] if head and accepted_base else []),
              *(["--expect-head", expect_head] if expect_head else []),
+             *(["--allow-failing-checks"] if allow_failing_checks else []),
              *(["--worktree", str(worktree), "--worktree-branch", worktree_branch or f"task-{number}"]
                if worktree else []),
              *(["--expect-absent-worktree"] if expect_absent_worktree else [])],
@@ -431,6 +432,57 @@ class WorkspacePullRequestTests(unittest.TestCase):
         result = self.run_script("merge", 1, head=head)
         self.assertEqual(result["status"], "refused", result)
         self.assertIn("failing checks: CI gate", result["detail"])
+        self.assertEqual(self.actions(), [])
+
+    def test_merge_without_checks_merges_past_a_failing_check_github_does_not_require(self):
+        self.task(1, state="OPEN")
+        head = self.prs[0]["headRefOid"]
+        # GitHub's state for a mergeable PR whose only failing check is not required.
+        self.prs[0]["statusCheckRollup"].append({"name": "ios-simulator", "status": "COMPLETED",
+                                                 "conclusion": "FAILURE"})
+        self.prs[0]["mergeStateStatus"] = "UNSTABLE"
+        refused = self.run_script("merge", 1)
+        self.assertEqual(refused["status"], "refused", refused)
+        self.assertIn("failing checks: ios-simulator", refused["detail"])
+        self.assertEqual(self.actions(), [])
+
+        result = self.run_script("merge", 1, allow_failing_checks=True)
+        self.assertEqual(result["status"], "merged", result)
+        self.assertEqual(self.actions(), [self.merge_call(1, head)])
+
+    def test_merge_without_checks_waits_for_running_checks_then_merges_past_a_failure(self):
+        self.task(1, state="OPEN")
+        head = self.prs[0]["headRefOid"]
+        self.prs[0]["statusCheckRollup"] += [
+            {"name": "lint", "status": "COMPLETED", "conclusion": "FAILURE"},
+            {"name": "slow", "status": "IN_PROGRESS", "conclusion": None},
+        ]
+        self.prs[0]["mergeStateStatus"] = "BLOCKED"
+        waiting = self.run_script("merge", 1, allow_failing_checks=True)
+        self.assertEqual(waiting["status"], "waiting", waiting)
+        self.assertIn("slow", waiting["detail"])
+
+        self.prs[0]["statusCheckRollup"][-1].update(status="COMPLETED", conclusion="FAILURE")
+        self.prs[0]["mergeStateStatus"] = "UNSTABLE"
+        result = self.run_script("merge", 1, head=head, allow_failing_checks=True)
+        self.assertEqual(result["status"], "merged", result)
+        self.assertEqual(self.actions(), [self.merge_call(1, head)])
+
+    def test_merge_without_checks_refuses_a_failing_check_github_requires(self):
+        self.task(1, state="OPEN")
+        self.prs[0]["statusCheckRollup"][-1].update(conclusion="FAILURE")
+        self.prs[0]["mergeStateStatus"] = "BLOCKED"
+        for head in (None, self.prs[0]["headRefOid"]):
+            with self.subTest(waiting=head is not None):
+                result = self.run_script("merge", 1, head=head, allow_failing_checks=True)
+                self.assertEqual(result["status"], "refused", result)
+                self.assertIn("GitHub blocks the merge", result["detail"])
+                self.assertIn("failing checks: CI gate", result["detail"])
+        # Conflicts still refuse.
+        self.prs[0]["mergeable"] = "CONFLICTING"
+        self.prs[0]["mergeStateStatus"] = "DIRTY"
+        result = self.run_script("merge", 1, allow_failing_checks=True)
+        self.assertIn("merge conflicts", result["detail"])
         self.assertEqual(self.actions(), [])
 
     def test_merge_refuses_a_pr_that_already_has_auto_merge_on(self):

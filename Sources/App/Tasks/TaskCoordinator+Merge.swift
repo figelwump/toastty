@@ -7,8 +7,13 @@ enum TaskMergeRoute: Equatable {
     /// `merge_prompt`, checks the pull request with its merge skill, and
     /// calls `task.merge`.
     case agent
-    /// Toastty merges at once: "Merge Without Checks", or `merge = "direct"`.
+    /// Toastty merges at once: `merge = "direct"`. Failing checks refuse
+    /// the merge.
     case direct
+    /// "Merge Without Checks": Toastty merges at once, and failing checks
+    /// that GitHub does not require do not refuse the merge. The user's
+    /// click is the override; GitHub's merge state still decides.
+    case withoutChecks
 }
 
 extension TaskCoordinator {
@@ -142,8 +147,10 @@ extension TaskCoordinator {
         let workspaceConfig = record.projectRoot.flatMap { config?.workspace(forProjectRoot: $0, homeDirectoryPath: homeDirectoryPath) }
         let mode = workspaceConfig?.merge ?? config?.defaults.merge ?? .agent
         let route = requestedRoute ?? (mode == .direct ? .direct : .agent)
-        if route == .direct {
-            _ = try startMerge(record, target: target, expectedHead: nil)
+        if route != .agent {
+            _ = try startMerge(
+                record, target: target, expectedHead: nil, allowsFailingChecks: route == .withoutChecks
+            )
             return
         }
         let mergeSkill = workspaceConfig?.mergeSkill ?? config?.defaults.mergeSkill
@@ -763,7 +770,7 @@ extension TaskCoordinator {
 
     @discardableResult
     private func startMerge(
-        _ record: TaskRecord, target: MergeTarget, expectedHead: String?
+        _ record: TaskRecord, target: MergeTarget, expectedHead: String?, allowsFailingChecks: Bool = false
     ) throws -> (record: TaskRecord, answer: Task<WorkspaceMergeCoordinator.MergeAnswer, Never>) {
         guard let merges else {
             throw TaskError("Merging is not available in this Toastty instance.")
@@ -790,7 +797,8 @@ extension TaskCoordinator {
             repoPath: target.repoPath,
             thenCleanUp: record.release == nil,
             releasePreparation: record.release != nil,
-            expectedHead: expectedHead
+            expectedHead: expectedHead,
+            allowsFailingChecks: allowsFailingChecks
         ) else {
             throw TaskError("A merge of \(record.title) is already under way.")
         }
@@ -798,6 +806,7 @@ extension TaskCoordinator {
             "task_id": record.id.uuidString,
             "pull_request": String(target.pullRequest.number),
             "expected_head": expectedHead ?? "",
+            "allows_failing_checks": String(allowsFailingChecks),
         ])
         return (records.record(id: record.id) ?? record, answer)
     }

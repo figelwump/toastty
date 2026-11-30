@@ -159,7 +159,9 @@ asks about the merge later, read `mergedAt`, `merge` and `mergeFailure` with
 
 If something blocks, report each blocker with its link and end your turn. Do
 not run `task merge`. The task then waits for the user in the Tasks view, who can
-fix the blocker and press Merge again, or choose Merge Without Checks.
+fix the blocker and press Merge again, or choose Merge Without Checks. Merge
+Without Checks skips this skill and lets failing checks through when GitHub
+does not require them, so name it when the only blocker is such a check.
 
 If `task merge` refuses because the user cancelled the merge, do not retry it.
 Do not run `task merge` again for any other refusal in the same turn either:

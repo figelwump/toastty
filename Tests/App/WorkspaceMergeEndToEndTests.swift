@@ -45,6 +45,37 @@ struct WorkspaceMergeEndToEndTests: AutomationSocketServerTestSupport {
         }
     }
 
+    /// GitHub reports the pull request mergeable (UNSTABLE) and only a check
+    /// that it does not require fails. Merge refuses it; Merge Without
+    /// Checks merges it.
+    @Test
+    func mergeWithoutChecksMergesPastAFailingCheckThatGitHubDoesNotRequire() async throws {
+        let checks: [[String: Any]] = [
+            ["name": "rust", "status": "COMPLETED", "conclusion": "SUCCESS"],
+            ["name": "ios-simulator", "status": "COMPLETED", "conclusion": "FAILURE"],
+        ]
+        try await withScenario(pullRequestState: "OPEN", checks: checks, mergeStateStatus: "UNSTABLE") { scenario in
+            let refused = await scenario.coordinator.merge(
+                workspaceID: scenario.taskWorkspaceID,
+                pullRequest: scenario.pullRequest,
+                repoPath: scenario.worktree,
+                thenCleanUp: false
+            )?.value
+            #expect(refused == .stopped(reason: "failing checks: ios-simulator", cause: .refused))
+            #expect(FileManager.default.fileExists(atPath: scenario.mergedPullRequestMarker) == false)
+
+            let merged = await scenario.coordinator.merge(
+                workspaceID: scenario.taskWorkspaceID,
+                pullRequest: scenario.pullRequest,
+                repoPath: scenario.worktree,
+                thenCleanUp: false,
+                allowsFailingChecks: true
+            )?.value
+            #expect(merged == .merged, "\(scenario.notifications)")
+            #expect(FileManager.default.fileExists(atPath: scenario.mergedPullRequestMarker))
+        }
+    }
+
     @Test
     func closeWithoutMergingClosesThePullRequestAndCleansUpButKeepsTheRemoteBranch() async throws {
         try await withScenario(pullRequestState: "OPEN") { scenario in
@@ -111,6 +142,8 @@ struct WorkspaceMergeEndToEndTests: AutomationSocketServerTestSupport {
     /// script, CLI, and socket.
     private func withScenario(
         pullRequestState: String,
+        checks: [[String: Any]] = [],
+        mergeStateStatus: String = "CLEAN",
         _ body: (Scenario) async throws -> Void
     ) async throws {
         let root = URL(filePath: NSTemporaryDirectory())
@@ -137,8 +170,8 @@ struct WorkspaceMergeEndToEndTests: AutomationSocketServerTestSupport {
         let pullRequest: [String: Any] = [
             "number": 7, "title": "task", "state": pullRequestState, "isDraft": false, "headRefName": "task-7",
             "headRefOid": head, "baseRefName": "main", "isCrossRepository": false,
-            "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "url": "https://github.com/test/repo/pull/7",
-            "statusCheckRollup": [], "body": "",
+            "mergeable": "MERGEABLE", "mergeStateStatus": mergeStateStatus, "url": "https://github.com/test/repo/pull/7",
+            "statusCheckRollup": checks, "body": "",
         ]
         var mergedPullRequest = pullRequest
         mergedPullRequest["state"] = "MERGED"
