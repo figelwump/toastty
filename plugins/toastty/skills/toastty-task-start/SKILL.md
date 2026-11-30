@@ -456,12 +456,12 @@ subagent of your own, take them from the first of these that gives them:
    `toastty coordinator status --json` and read the file at
    `result.policyPath`. Read only its Agents section, and a file that it
    points to: the other sections are rules for the coordinator, not for
-   tasks.
+   tasks. Skip a rule that holds only for the coordinator's own tasks.
 
-When none gives them, as when `policyPath` is `null` or the command fails,
-choose from the work, and leave out what you have no reason to set:
-`[defaults]` in `tasks.toml` fills it. Depart from a rule only for a reason
-specific to the work, and say why in the brief.
+When none gives them, as when `policyPath` is `null` or the command fails or
+is refused, choose from the work, and leave out what you have no reason to
+set: for a child task, `[defaults]` in `tasks.toml` fills it. Depart from a
+rule only for a reason specific to the work, and say why in the brief.
 
 ## Wait for other tasks
 

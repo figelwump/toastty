@@ -621,7 +621,7 @@ in its task or its brief; a rule for choosing models in your own instruction
 files, such as a global `AGENTS.md`; and the Agents section of the
 coordinator's `policy.md`, whose path `toastty coordinator status` gives as
 `policyPath`. With none of them, it chooses from the work, and `[defaults]`
-in `tasks.toml` fills what it leaves out.
+in `tasks.toml` fills what it leaves out of `task create`.
 
 A task created from another task's agent records that task as its parent. A
 parent that has no pull request and no worktree of its own finishes when its
