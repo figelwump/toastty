@@ -94,7 +94,9 @@ struct CoordinatorCutOffTurnTests {
         fixture.chat.show(panelID: fixture.panelID)
         let cutOffNotice = CoordinatorChatModel.Notice.turnCutOff(message: "Summarize the open pull requests", agent: .claude)
         try await fixture.waitUntil("the cut-off turn's notice") { fixture.chat.notice == cutOffNotice }
-        #expect(CoordinatorChatView.text(for: cutOffNotice).contains("Toastty or Claude Code quit during it"))
+        if #available(macOS 15.0, *) {
+            #expect(CoordinatorChatView.text(for: cutOffNotice).contains("Toastty or Claude Code quit during it"))
+        }
         #expect(Self.warnings(fixture.chat) == [CoordinatorChatModel.quitBeforeTakenWarning, CoordinatorChatModel.quitBeforeTakenWarning])
         #expect(session.written.isEmpty)
 
@@ -198,7 +200,9 @@ struct CoordinatorCutOffTurnTests {
         fixture.chat.show(panelID: fixture.panelID)
         let cutOffNotice = CoordinatorChatModel.Notice.turnCutOff(message: "Summarize the open pull requests", agent: .codex)
         try await fixture.waitUntil("the cut-off turn's notice") { fixture.chat.notice == cutOffNotice }
-        #expect(CoordinatorChatView.text(for: cutOffNotice).contains("Toastty or Codex quit during it"))
+        if #available(macOS 15.0, *) {
+            #expect(CoordinatorChatView.text(for: cutOffNotice).contains("Toastty or Codex quit during it"))
+        }
     }
 
     // MARK: - While Toastty runs

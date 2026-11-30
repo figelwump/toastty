@@ -1828,7 +1828,13 @@ final class CoordinatorController: ObservableObject {
         // reports its own messages: a Restart ends it only once the new one
         // started.
         if directSession == nil {
-            recoverDirectTurn(resumes: resume != nil)
+            // Only the saved conversation goes on from its cut-off turn. A
+            // start that resumes another conversation, such as the panel's
+            // terminal conversation with another agent, does not.
+            let saved = savedWorkspaceRecord?.directSession
+            recoverDirectTurn(resumes: resume.map {
+                $0.agentKind == saved?.agentKind && $0.nativeSessionID == saved?.nativeSessionID
+            } ?? false)
         } else if resume == nil {
             cutOffMessage = nil
         }
