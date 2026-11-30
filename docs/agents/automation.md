@@ -938,8 +938,9 @@ The other scenarios are `first-run`, `first-run-instructions`, `first-run-reques
 `user-words-busy`, `sender-trusted`, `sender-untrusted`, `sender-reply`, `sender-reply-after-user`, `sender-reply-webhook`, `new-task`, `dependency`, `dependency-busy`, `quiet-wake` and `interrupted`. `user-words-busy` gives the coordinator a
 correction from the user for a task whose agent works, and checks that it
 passes the words on with `task send` and without `--queue`. The three
-`outage` scenarios send a task's outage recovery request, as a message and
-as a question: with an outage rule in the policy, the task gets one approval
+`outage` scenarios mark a task with `task production-down` and send its
+outage recovery request, with checks a few minutes old, as a message and as
+a question: with an outage rule in the policy, the task gets one approval
 that names the exact commands; without the rule, or for a step that retries
 the update that broke the service, the task gets nothing and the user is
 told. No turn of the three is quiet. In
