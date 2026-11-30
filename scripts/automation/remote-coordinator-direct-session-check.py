@@ -800,6 +800,8 @@ def run(check, only=()):
             ask(word('BEFORE-TERMINAL'), 'BEFORE-TERMINAL', 'before-terminal')
         files = sorted(p.name for p in project.glob('*.jsonl'))
         require(files, 'The conversation has no transcript file before the terminal start')
+        # The full sequence leaves the transcripts of two coordinators. The one written last is the open one.
+        active = max(project.glob('*.jsonl'), key=lambda p: p.stat().st_mtime)
         kill_app(child_deadline=30)
         mark_log()
         launch(terminal)
@@ -822,8 +824,14 @@ def run(check, only=()):
         require(sorted(p.name for p in project.glob('*.jsonl')) == files,
                 f'The terminal started another conversation: {files} before, '
                 f'{sorted(p.name for p in project.glob("*.jsonl"))} after')
-        wait_for('the events of the terminal turn on the device',
-                 lambda: any(f['type'] == 'conversation_events' for f in device.taken()), timeout=30, interval=0.5)
+        require('TERMINAL-OK' in active.read_text(),
+                f'The terminal went on with another conversation than {active.name}')
+        terminal_reply = find(lambda e: e['kind'] == 'assistant_message' and 'TERMINAL-OK' in e['payload'].get('text', ''),
+                              "the terminal reply's event", timeout=60)
+        # Live text would come before its row, so the frames up to the reply's row hold any that came.
+        wait_for("the terminal reply's event on the device", lambda: any(
+            f['type'] == 'conversation_events' and terminal_reply['eventID'] in f['eventIDs'] for f in device.taken()),
+            timeout=30, interval=0.5)
         frames = device.taken()
         device.close()
         require(not [f for f in frames if f['type'] == 'conversation_live_text'],
