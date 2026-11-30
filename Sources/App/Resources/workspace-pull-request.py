@@ -2,7 +2,7 @@
 """Merge, clean up, or close one task pull request for a Toastty subspace.
 
 Usage: workspace-pull-request.py ACTION --pr NUMBER --pr-url URL --workspace ID --repo PATH [--head SHA --base BRANCH]
-       [--expect-head SHA] [--worktree PATH --worktree-branch BRANCH]
+       [--expect-head SHA] [--allow-failing-checks] [--worktree PATH --worktree-branch BRANCH]
 
 Toastty runs this for a subspace's Merge button; it is not a user command.
 ACTION is one of:
@@ -24,7 +24,10 @@ ACTION is one of:
             the version a merge skill checked. It merges into the PR's current
             base branch, including a feature branch. It refuses, changing nothing,
             if the PR has conflicts, failing checks, or a branch GitHub requires
-            to be updated. It does not read the PR's
+            to be updated. --allow-failing-checks, which Merge Without Checks
+            passes, lets failing checks through when GitHub does not require
+            them: GitHub's merge state then decides, and a failing check that
+            GitHub requires still refuses. It does not read the PR's
             description: a merge skill, or the user, judges what it asks. A draft
             is marked ready first. The merge method is the first one the
             repository allows: merge commit, squash, then rebase.
@@ -189,6 +192,9 @@ class Context:
     clicked_head: str | None = None
     # For a merge click: the commit the caller checked, which HEAD must be.
     expected_head: str | None = None
+    # Merge Without Checks: failing checks that GitHub does not require do
+    # not refuse the merge.
+    allow_failing_checks: bool = False
     # The release's pending managed merge supplies acceptance without a Done mark.
     release_preparation_url: str | None = None
     # The task record's path, which may already have been removed externally.
@@ -351,8 +357,13 @@ def merge(ctx: Context, accepted: str | None, accepted_base: str | None) -> tupl
         reasons.append("it has merge conflicts")
     if pr.get("mergeStateStatus") == "BEHIND":
         reasons.append(f"its branch is behind {pr['baseRefName']} and must be updated")
-    if failing:
+    if failing and not ctx.allow_failing_checks:
         reasons.append("failing checks: " + ", ".join(failing))
+    if failing and ctx.allow_failing_checks and not pending and pr.get("mergeStateStatus") == "BLOCKED":
+        # Every check has finished, so a wait would not end: a check that
+        # failed is required, or a review is.
+        reasons.append("GitHub blocks the merge: a check that failed is required, or a review is "
+                       f"(failing checks: {', '.join(failing)})")
     if reasons:
         raise Refusal("; ".join(reasons))
     method = next((flag for key, flag in MERGE_METHODS if ctx.repo_info.get(key)), None)
@@ -834,6 +845,7 @@ def load(options: argparse.Namespace) -> Context:
         other_worktrees=[w.path for w in worktrees if worktree is None or w.path != worktree.path],
         workspace_id=options.workspace, checkout=checkout, clicked_head=clicked_head,
         expected_head=options.expect_head,
+        allow_failing_checks=options.allow_failing_checks,
         release_preparation_url=options.pr_url if options.release_preparation else None,
         expected_worktree_path=options.worktree,
         expected_worktree_branch=worktree_branch, recorded_task_branch=recorded_task_branch)
@@ -849,6 +861,8 @@ def main() -> None:
     parser.add_argument("--head", help="with merge: the commit the user accepted, from an earlier waiting report")
     parser.add_argument("--base", help="with --head: the target branch from the earlier waiting report")
     parser.add_argument("--expect-head", help="with merge and no --head: the commit the checkout must be at")
+    parser.add_argument("--allow-failing-checks", action="store_true",
+                        help="with merge: let failing checks that GitHub does not require through")
     parser.add_argument("--release-preparation", action="store_true",
                         help="with merge: check release acceptance in place of a workspace Done mark")
     parser.add_argument("--worktree", help="with clean-up: the worktree path from the task record")
@@ -864,6 +878,8 @@ def main() -> None:
         parser.error("--expect-head is only for a merge without --head")
     if options.release_preparation and options.action != "merge":
         parser.error("--release-preparation is only for merge")
+    if options.allow_failing_checks and options.action != "merge":
+        parser.error("--allow-failing-checks is only for merge")
     if (options.worktree is not None or options.worktree_branch is not None) and (
             options.action != "clean-up" or not options.worktree or not options.worktree_branch):
         parser.error("--worktree and --worktree-branch are only valid together with clean-up")

@@ -9,7 +9,7 @@ import SwiftUI
 enum TaskActions {
     static func mergeWithoutChecks(workspaceID: UUID, store: AppStore, sessionRuntimeStore: SessionRuntimeStore) {
         WorkspaceMergeController.live(store: store, sessionRuntimeStore: sessionRuntimeStore)
-            .requestMerge(workspaceID: workspaceID, mode: .mergeAndCleanUp, route: .direct)
+            .requestMerge(workspaceID: workspaceID, mode: .mergeAndCleanUp, route: .withoutChecks)
     }
 
     /// Retry Clean Up from a task space's header or sidebar menu. A task
@@ -87,7 +87,7 @@ enum TaskActions {
         case .merge:
             try coordinator.requestMerge(taskID: taskID)
         case .mergeWithoutChecks:
-            try coordinator.requestMerge(taskID: taskID, route: .direct)
+            try coordinator.requestMerge(taskID: taskID, route: .withoutChecks)
         case .cancelMerge:
             try coordinator.cancelMerge(taskID: taskID)
         case .markDone:

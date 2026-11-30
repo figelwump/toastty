@@ -3078,7 +3078,12 @@ itself runs only from an agent in the task's task space or in its parent
 task's, so a shell or an outside coordinator cannot skip the agent's checks
 by mistake. **Merge Without
 Checks**, or `merge = "direct"` for the project, skips the agent and merges at
-once. **Cancel Merge** stops a merge while the agent checks or Toastty waits for
+once. **Merge Without Checks** also overrides failing checks that GitHub does
+not require: when GitHub reports the pull request mergeable, for example
+UNSTABLE because only an optional check failed, Toastty merges it. It still
+waits for checks that run, and refuses conflicts, a branch that must be
+updated, and a failing check or a review that GitHub requires. With
+`merge = "direct"`, Merge still refuses failing checks. **Cancel Merge** stops a merge while the agent checks or Toastty waits for
 checks: a `task merge` from the agent's turn that was checking is then refused.
 
 A parent task needs your approval or a rule in the Merging section of your

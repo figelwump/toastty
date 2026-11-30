@@ -590,7 +590,9 @@ anything:
   merge uses the pull request's current target branch, including a feature
   branch. That branch does not need to merge into the default branch first.
 - Toastty refuses a pull request with merge conflicts, failing checks, or a
-  branch that GitHub requires to be updated first. It does not read the
+  branch that GitHub requires to be updated first. A task's **Merge Without
+  Checks** lets failing checks through when GitHub does not require them. It
+  does not read the
   description: check its merge prerequisites before you click. For a task,
   the merge skill does that check.
 - Toastty also refuses a pull request that already has auto-merge on, because

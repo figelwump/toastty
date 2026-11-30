@@ -176,12 +176,15 @@ private final class MergeFixture {
         answeringMerge(thenCleanUp: thenCleanUp).map { answer in Task { _ = await answer.value } }
     }
 
-    func answeringMerge(thenCleanUp: Bool) -> Task<WorkspaceMergeCoordinator.MergeAnswer, Never>? {
+    func answeringMerge(
+        thenCleanUp: Bool, allowsFailingChecks: Bool = false
+    ) -> Task<WorkspaceMergeCoordinator.MergeAnswer, Never>? {
         coordinator.merge(
             workspaceID: taskWorkspaceID,
             pullRequest: Self.pullRequest,
             repoPath: "/work/fix-question",
-            thenCleanUp: thenCleanUp
+            thenCleanUp: thenCleanUp,
+            allowsFailingChecks: allowsFailingChecks
         )
     }
 
@@ -311,6 +314,34 @@ struct WorkspaceMergeCoordinatorTests {
         #expect(fixture.isDone)
         #expect(fixture.notifications.map(\.title) == ["Merged PR #59"])
         #expect(fixture.runner.checkCalls.isEmpty)
+    }
+
+    /// Merge Without Checks lets failing checks that GitHub does not require
+    /// through: every merge run passes the flag, also the runs while the
+    /// merge waits, after a relaunch too; the cleanup does not.
+    @Test
+    func mergeWithoutChecksPassesTheOverrideToEveryMergeRun() async throws {
+        let fixture = try MergeFixture()
+        fixture.runner.setPullRequestStates(["MERGED"])
+        fixture.runner.scriptResults = [
+            "merge": MergeFixture.mergeReport("waiting", "waiting for checks: slow"),
+            "clean-up": FakeMergeRunner.report(status: "cleaned", detail: "closed fix-question-lifetime"),
+        ]
+        fixture.runner.waitingMergeResults = [MergeFixture.mergeReport("merged", "merged PR #59")]
+        fixture.runner.onScript["clean-up"] = { fixture.closeTaskWorkspace() }
+
+        _ = await fixture.answeringMerge(thenCleanUp: true, allowsFailingChecks: true)?.value
+        let saved = try JSONDecoder().decode([String: WorkspaceMergeRequest].self, from: #require(fixture.savedRequests))
+        #expect(saved[fixture.taskWorkspaceID.uuidString]?.allowsFailingChecks == true)
+        try await fixture.waitUntil { fixture.request == nil }
+
+        let merges = fixture.runner.scriptCalls.filter { $0.first == "merge" }
+        #expect(merges == [
+            fixture.arguments("merge") + ["--allow-failing-checks"],
+            fixture.arguments("merge") + ["--allow-failing-checks", "--head", MergeFixture.acceptedHead, "--base", "feat/integration"],
+        ])
+        #expect(fixture.runner.scriptCalls.last == fixture.arguments("clean-up"))
+        #expect(fixture.mergeFailures.isEmpty)
     }
 
     @Test
