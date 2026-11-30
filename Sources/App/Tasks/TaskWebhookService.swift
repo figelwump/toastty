@@ -141,7 +141,7 @@ final class TaskWebhookService: ObservableObject {
         webhooks = Self.load(TaskWebhooksSnapshot.self, from: webhooksFileURL)?.webhooks ?? []
         let outbox = Self.load(TaskWebhookOutboxSnapshot.self, from: outboxFileURL)
         detector = outbox?.detector ?? TaskWebhookEventDetector()
-        entries = outbox?.entries ?? []
+        entries = outbox?.allEntries ?? []
         coordinatorWake = outbox?.coordinator
         coordinatorReplies = Self.load(CoordinatorReplies.self, from: coordinatorRepliesFileURL) ?? CoordinatorReplies()
         lastEventSequence = max(entries.compactMap(\.sequence).max() ?? 0, coordinatorReplies.events.map(\.sequence).max() ?? 0)
@@ -266,7 +266,7 @@ final class TaskWebhookService: ObservableObject {
         var queued = false
         for change in changes {
             for type in change.events {
-                for webhook in active where webhook.events.contains(type)
+                for webhook in active where webhook.receives(type)
                     && webhook.matches(projectRoot: change.state.projectRoot, externalRefID: change.state.externalRef?.id) {
                     enqueue(type: type, taskID: change.taskID, state: change.state, webhook: webhook, at: at)
                     queued = true
@@ -528,6 +528,9 @@ final class TaskWebhookService: ObservableObject {
         /// Whether the webhook gets `coordinator.reply` events. Set with
         /// `events`: `--events` names the whole list.
         var coordinatorReplies: Bool?
+        /// Whether the webhook gets `task.critical` events. Set with
+        /// `events`, as `coordinatorReplies` is.
+        var criticalEvents: Bool?
         var roots: [String]?
         /// `.some(nil)` clears the filter.
         var externalRefPrefix: String??
@@ -706,12 +709,15 @@ final class TaskWebhookService: ObservableObject {
 
     private func apply(_ settings: Settings, to webhook: inout TaskWebhook) throws {
         if let events = settings.events {
-            guard events.isEmpty == false else {
+            let critical = settings.criticalEvents ?? false
+            guard events.isEmpty == false || critical else {
                 throw TaskWebhookValidationError(
                     "A webhook needs at least one task event, such as needs_you. \(TaskWebhook.coordinatorReplyEventName) comes in addition to them."
                 )
             }
-            webhook.events = TaskWebhookEventType.allCases.filter(events.contains)
+            // `critical` is kept apart from `events`; see `criticalEvents`.
+            webhook.events = TaskWebhookEventType.allCases.filter { $0 != .critical && events.contains($0) }
+            webhook.criticalEvents = critical
             webhook.coordinatorReplies = settings.coordinatorReplies ?? false
         }
         if let roots = settings.roots {
@@ -846,9 +852,33 @@ private struct TaskWebhooksSnapshot: Codable {
 private struct TaskWebhookOutboxSnapshot: Codable {
     var version: Int
     var detector: TaskWebhookEventDetector
+    /// The waiting events, except the `task.critical` ones.
     var entries: [TaskWebhookOutboxEntry]
+    /// The waiting `task.critical` events, kept apart: a build that does
+    /// not know the event could not read `entries` with them in it, and
+    /// would lose every waiting event and the coordinator's state. It skips
+    /// this key. Absent in a file written before the event, and when none
+    /// waits.
+    var criticalEntries: [TaskWebhookOutboxEntry]?
     /// Absent in a file written before the coordinator had wakes.
     var coordinator: CoordinatorWakeState?
+
+    init(version: Int, detector: TaskWebhookEventDetector, entries all: [TaskWebhookOutboxEntry], coordinator: CoordinatorWakeState?) {
+        self.version = version
+        self.detector = detector
+        entries = all.filter { $0.type != .critical }
+        let critical = all.filter { $0.type == .critical }
+        criticalEntries = critical.isEmpty ? nil : critical
+        self.coordinator = coordinator
+    }
+
+    /// Every waiting event, in the order they wait: by sequence, and an
+    /// event from a build before sequences first.
+    var allEntries: [TaskWebhookOutboxEntry] {
+        (entries + (criticalEntries ?? [])).enumerated()
+            .sorted { ($0.element.sequence ?? Int.min, $0.offset) < ($1.element.sequence ?? Int.min, $1.offset) }
+            .map(\.element)
+    }
 }
 
 extension TaskWebhookService {
@@ -860,7 +890,7 @@ extension TaskWebhookService {
             var attention: String?
             if case .needsYou(let reason) = item.stage { attention = reason.name }
             states[record.id] = TaskWebhookTaskState(
-                key: .init(group: "\(item.stage.group)", attention: attention, merged: item.hasMerged),
+                key: .init(group: "\(item.stage.group)", attention: attention, merged: item.hasMerged, critical: item.critical),
                 title: record.title,
                 projectRoot: record.projectRoot,
                 externalRef: record.externalRef,

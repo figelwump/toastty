@@ -437,7 +437,7 @@ final class CommandPaletteActionHandler: CommandPaletteActionHandling {
     }
 
     func toggleFocusedPanelModeTitle(originWindowID: UUID) -> String {
-        let focusedPanelModeActive = store?.commandSelection(preferredWindowID: originWindowID)?.workspace.focusedPanelModeActive ?? false
+        let focusedPanelModeActive = store?.commandSelection(preferredWindowID: originWindowID)?.workspace.singlePanelViewActive ?? false
         return ToasttyBuiltInCommand.toggleFocusedPanelModeTitle(
             focusedPanelModeActive: focusedPanelModeActive
         )

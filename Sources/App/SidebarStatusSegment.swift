@@ -1,4 +1,5 @@
 import CoreState
+import RemoteProtocol
 import SwiftUI
 
 extension SidebarStatusSections {
@@ -291,5 +292,99 @@ struct SidebarShowMoreToShipButton: View {
                 .frame(width: 0, height: 0)
                 .allowsHitTesting(false)
         }
+    }
+}
+
+/// The critical tasks, in red, at the top of the sidebar's task list: above
+/// every project card and both segments, so a production outage is the
+/// first thing the list shows, whichever project the task is in. Each row
+/// says "Critical · <service> down", the task, and what it does now. The
+/// task keeps its own row in its card too. A click opens the task's space,
+/// or the Tasks view for a task whose space is closed.
+struct SidebarCriticalTasks: View {
+    let tasks: [CriticalTaskItem]
+    let open: (UUID) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(tasks) { task in
+                SidebarCriticalTaskRow(task: task) { open(task.id) }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.bottom, 6)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("sidebar.critical")
+    }
+}
+
+private struct SidebarCriticalTaskRow: View {
+    let task: CriticalTaskItem
+    let open: () -> Void
+
+    @State private var isHovered = false
+
+    private var label: String {
+        "\(task.critical.headline) since \(task.critical.sinceText()), \(task.title), \(task.state)"
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(ToastyTheme.sessionErrorText)
+                .frame(width: 12, height: 17)
+                .accessibilityHidden(true)
+            // One line each for the service, the task and what it does now,
+            // so a narrow sidebar cuts none of them short. Plain text: a
+            // title is not Markdown.
+            VStack(alignment: .leading, spacing: 1) {
+                Text(task.critical.headline)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ToastyTheme.sessionErrorText)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(minHeight: 17, alignment: .leading)
+                Text(task.title)
+                    .font(ToastyTheme.fontSidebarSummary)
+                    .foregroundStyle(ToastyTheme.sidebarSessionAgentText)
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(task.state)
+                        .font(ToastyTheme.fontSidebarSummary)
+                        .foregroundStyle(ToastyTheme.sessionErrorText)
+                        .lineLimit(1)
+                    Text("since \(task.critical.sinceText())")
+                        .font(ToastyTheme.fontSidebarSummary)
+                        .foregroundStyle(ToastyTheme.sidebarSessionPathText)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+        }
+        .padding(.vertical, 5)
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            ToastyTheme.sessionErrorBackground.opacity(isHovered ? 1.6 : 1),
+            in: RoundedRectangle(cornerRadius: 5)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 5)
+                .strokeBorder(ToastyTheme.sessionErrorText.opacity(0.45), lineWidth: 1)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 5))
+        .onTapGesture(perform: open)
+        .onHover { isHovered = $0 }
+        .background {
+            SidebarSemanticTextBridge(text: label)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default, open)
+        .accessibilityIdentifier("sidebar.critical.\(task.id.uuidString)")
     }
 }

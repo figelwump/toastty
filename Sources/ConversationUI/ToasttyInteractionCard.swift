@@ -10,14 +10,22 @@ public typealias ToasttyInteractionAnswerFeedback = (
 
 struct ToasttyInteractionCard: View {
     let presentation: ToasttyInteractionPresentation
-    let answerState: ToasttyInteractionAnswerState?
+    /// The host's answer state for the interaction's ID.
+    let interactionAnswerState: ToasttyInteractionAnswerState?
     let answerFeedback: ToasttyInteractionAnswerFeedback
     let onEdit: (ToasttyInteractionAnswerEdit) -> Void
     let onSubmit: () -> Void
     @Environment(\.toasttyTranscriptOptions) private var options
+    @Environment(\.toasttyReaderDeviceID) private var readerDeviceID
     @Environment(\.showQuestionTerminal) private var showQuestionTerminal
 
     private var interaction: RemotePendingInteraction { presentation.interaction }
+
+    /// The answer state of this card's own request. A replaced card has
+    /// none: the state under its ID is the newer request's.
+    private var answerState: ToasttyInteractionAnswerState? {
+        presentation.isReplaced ? nil : interactionAnswerState
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -31,6 +39,7 @@ struct ToasttyInteractionCard: View {
                     answerState: interaction.state == .pending && presentation.responseClosedReason == nil
                         ? answerState : nil,
                     sentOptionID: answerState?.sentOptionID,
+                    answeredBy: presentation.answeredBy,
                     readOnlyMessage: readOnlyMessage,
                     onChoose: { optionID in
                         onEdit(.selectOnly(questionID: decision.id, optionID: optionID))
@@ -299,9 +308,15 @@ struct ToasttyInteractionCard: View {
 
     private func resolvedAnswers(_ answers: [RemoteInteractionAnswer]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Claude accepted", systemImage: "checkmark.circle.fill")
+            Label(
+                ToasttyInteractionOutcomeText.line("Claude accepted", place: ToasttyInteractionOutcomeText.place(
+                    of: presentation.answeredBy, reader: options.answeringDevice, readerDeviceID: readerDeviceID
+                )),
+                systemImage: "checkmark.circle.fill"
+            )
                 .conversationFont(.caption, weight: .semibold)
                 .foregroundStyle(ConversationDesignTokens.green)
+                .fixedSize(horizontal: false, vertical: true)
             ForEach(answers, id: \.questionID) { answer in
                 let question = interaction.questions?.first { $0.id == answer.questionID }
                 let labels = question?.options.filter {

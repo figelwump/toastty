@@ -1199,6 +1199,7 @@ public enum ToasttyCLI {
       toastty [--json] [--socket-path <path>] task needs-reply --fleet-version <version> --fleet-targets <id,id>
       toastty [--json] [--socket-path <path>] task answer <task-id> <question-id> <approve|decline> --webhook <id> < signature.txt
       toastty [--json] [--socket-path <path>] task waiting [<task-id>] (--on <text> [--wake <ISO time>] | --clear)
+      toastty [--json] [--socket-path <path>] task production-down [<task-id>] (--service <name> | --clear)
       toastty [--json] [--socket-path <path>] task mark-done <task-id>
       toastty [--json] [--socket-path <path>] task archive <task-id> [--close-pr] [--delete-unpushed] [--discard-changes] [--dry-run]
       toastty [--json] [--socket-path <path>] task release [--workspace <id>] [--agent <id>] [--model <id>] [--effort <level>]
@@ -2576,6 +2577,26 @@ public enum ToasttyCLI {
                 args["taskID"] = .string(taskID)
             }
             return CLIInvocation(options: options, command: .appControlRun(kind: .action, id: "task.waiting", args: args))
+
+        case "production-down":
+            let parsed = try parseCommandArguments(remaining, valueOptions: ["--service"], flagOptions: ["--clear"])
+            guard parsed.positionals.count <= 1 else {
+                throw ToasttyCLIError.usage("task production-down takes at most one task ID\n\n\(usage)")
+            }
+            let service = parsed.singleValue("--service")
+            guard parsed.hasFlag("--clear") != (service != nil) else {
+                throw ToasttyCLIError.usage(
+                    "task production-down takes --service <the service that is down>, or --clear alone\n\n\(usage)"
+                )
+            }
+            var args: [String: AutomationJSONValue] = service.map { ["service": .string($0)] } ?? ["clear": .bool(true)]
+            if let taskID = parsed.positionals.first {
+                guard UUID(uuidString: taskID) != nil else {
+                    throw ToasttyCLIError.usage("task production-down takes a task ID\n\n\(usage)")
+                }
+                args["taskID"] = .string(taskID)
+            }
+            return CLIInvocation(options: options, command: .appControlRun(kind: .action, id: "task.production-down", args: args))
 
         case "adopt":
             let parsed = try parseCommandArguments(remaining, valueOptions: ["--workspace"])

@@ -1,4 +1,5 @@
 import CoreState
+import RemoteProtocol
 import SwiftUI
 
 /// The words the sidebar and the Tasks view use for a task. Kept apart from
@@ -24,6 +25,32 @@ enum TaskBoardPresentation {
     }
 
     /// One line on what the task is doing or waiting for.
+    /// What a critical task does now, in the words its red row and the
+    /// coordinator's bar use: "asks you", "needs you", "recovery running",
+    /// or the stage's own word. The iPhone reads the same words from the
+    /// task's group and mark (`RemoteTaskSummary.criticalStateText`).
+    static func criticalStateText(_ item: TaskBoardItem) -> String {
+        let group: RemoteTaskGroup = switch item.stage.group {
+        case .needsYou: .needsYou
+        case .running: .running
+        case .idle: .idle
+        case .toShip: .toShip
+        case .done: .done
+        case .archived: .archived
+        }
+        return TaskCritical.stateText(group: group, asksUser: item.stage == .needsYou(.awaitingReply))
+    }
+
+    /// The critical tasks, as the coordinator's bar and the sidebar's red
+    /// rows list them: the oldest outage first.
+    static func criticalTasks(_ items: [TaskBoardItem]) -> [(item: TaskBoardItem, task: CriticalTaskItem)] {
+        items.compactMap { item -> (item: TaskBoardItem, task: CriticalTaskItem)? in
+            guard let taskID = item.taskID, let critical = item.critical else { return nil }
+            return (item, CriticalTaskItem(id: taskID, title: item.title, critical: critical, state: criticalStateText(item)))
+        }
+        .sorted { CriticalTaskItem.precedes($0.task, $1.task) }
+    }
+
     static func statusLine(_ item: TaskBoardItem, now: Date = Date()) -> String {
         let line = stageStatusLine(item, now: now)
         guard let until = item.cleanupHeldUntil else { return line }

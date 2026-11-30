@@ -1,6 +1,7 @@
 import Combine
 import CoreState
 import Foundation
+import RemoteProtocol
 
 /// One task on the board: a task with a record, or a task space without one
 /// that Toastty only watches until someone adopts it.
@@ -54,6 +55,12 @@ struct TaskBoardItem: Identifiable, Equatable {
     var activityAt: Date
 
     var taskID: UUID? { record?.id }
+
+    /// The task's critical level, next to its stage: set while it has the
+    /// production-down mark and is not Done or archived.
+    var critical: TaskCritical? {
+        record.flatMap { TaskCritical.level(of: $0, stage: stage) }
+    }
 
     /// Whether the task's work merged: its own pull request, or for a task
     /// that finished through its child tasks, theirs.

@@ -261,6 +261,7 @@ Canonical action IDs are machine-first and parameterized. Common actions include
 - `task.needs-reply`
 - `task.answer`
 - `task.waiting`
+- `task.production-down`
 - `task.mark-done`
 - `task.archive`
 - `task.release`
@@ -570,6 +571,18 @@ Notable action-specific behavior:
     `task.mark-done` requires `taskID`, sets `doneAt`, and marks the task space
     done. Linux also requires an agent waiting at the prompt in that task's
     space.
+- `task.production-down`
+  - takes optional `taskID`, and either `service`, one line of plain text
+    of at most 120 characters naming the production service that is down
+    (no control characters; a line break becomes a space), or `clear: true`
+    alone. It sets or removes `productionDown` (`{service, since, setBy}`)
+    and returns the task, whose `critical` is then
+    `{reason: "productionDown", service, since}` or `null`. Without
+    `taskID`, the caller's own task. Only an agent session in the task's
+    space, or the coordinator's session for any task, may set or clear it;
+    a caller outside every agent session may only clear it. Setting it again
+    for the same service keeps `since`. A Done or archived task is refused,
+    and Done or an archive clears the mark. The stage does not change.
 - `task.set-release`
   - requires the boolean `afterMerge` and takes optional `taskID`; without it,
     a task's own agent sets it on its own task. `afterMerge=true` saves the
@@ -1667,9 +1680,10 @@ Result:
     otherwise), and `readable` (false when the user marked the panel private
     to other sessions).
   - web entries add `webDefinition` and `title`.
-- `rightPanel: { isVisible, width, hasCustomWidth, tabCount, activeTabID, activePanelID, focusedPanelID, tabIDs, panelIDs, tabs }`
+- `rightPanel: { isVisible, width, hasCustomWidth, isMaximized, tabCount, activeTabID, activePanelID, focusedPanelID, tabIDs, panelIDs, tabs }`
   - describes the selected workspace tab's right panel; switching workspace tabs changes this object with the selected tab
   - `width` is the stored custom width. When `hasCustomWidth` is false, the visible panel width is resolved responsively from the workspace width.
+  - `isMaximized` is true while the right panel fills the workspace tab and hides the main area. Maximize never changes `width`, and it is not saved across relaunches.
   - each `tabs` entry contains `tabID`, `panelID`, `panelKind`, `webDefinition`, and `title`; model-backed identity fields are `filePath` for local documents, `url` for browsers, and `scratchpadDocumentID`, `scratchpadRevision`, and `scratchpadSessionID` for Scratchpads. Non-applicable fields are null.
 - `layoutSignature: String`
 

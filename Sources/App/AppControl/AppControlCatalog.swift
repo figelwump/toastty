@@ -92,6 +92,7 @@ enum AppControlActionID: String, CaseIterable, Sendable {
     case taskNeedsReply = "task.needs-reply"
     case taskAnswer = "task.answer"
     case taskWaiting = "task.waiting"
+    case taskProductionDown = "task.production-down"
     case taskMarkDone = "task.mark-done"
     case taskArchive = "task.archive"
     case taskRelease = "task.release"
@@ -635,7 +636,7 @@ enum AppControlActionID: String, CaseIterable, Sendable {
             return .init(
                 id: rawValue,
                 kind: .action,
-                summary: "The coordinator requests one recovery of a stopped Fable task on Opus 5.5 at high effort.",
+                summary: "The coordinator requests one recovery of a stopped Fable task on Opus 5.5 at high effort. The response confirms acceptance. Read agentState.modelRecovery in task.get for the resume result.",
                 selectors: [],
                 parameters: [
                     .taskID(required: true),
@@ -855,6 +856,18 @@ enum AppControlActionID: String, CaseIterable, Sendable {
                     .init(name: "on", summary: "What the task waits for, in a few words; the task's row shows it. Required unless clear is true.", valueType: .string, required: false),
                     .init(name: "wakeAt", summary: "When Toastty sends the agent its wake line, as an ISO 8601 time in the future, such as 2026-12-01T17:00:00Z.", valueType: .string, required: false),
                     .init(name: "clear", summary: "Remove the mark: the task no longer waits.", valueType: .boolean, required: false),
+                ]
+            )
+        case .taskProductionDown:
+            return .init(
+                id: rawValue,
+                kind: .action,
+                summary: "Mark that a production service that a task changed or uses is down, or clear that mark. While it is set, the task is critical: task.get, task.list, the coordinator's wake digest, webhook events and the paired iPhone report critical {reason: productionDown, service, since} next to the stage, which does not change, and the Mac and the iPhone show the task first, in red. Setting it wakes the coordinator. The task's own agent may set or clear it on its task, and the coordinator on any task; a caller outside every agent session, such as the user at a terminal, may only clear it. Setting it again for the same service keeps its since time. It clears when the task is Done or archived. Without taskID, a task's agent marks its own task.",
+                selectors: [],
+                parameters: [
+                    .taskID(required: false),
+                    .init(name: "service", summary: "The service that is down, such as its address; one line of at most 120 characters. Required unless clear is true.", valueType: .string, required: false),
+                    .init(name: "clear", summary: "Remove the mark: the service is up again.", valueType: .boolean, required: false),
                 ]
             )
         case .taskMarkDone:
@@ -1473,7 +1486,7 @@ private extension AppControlParameterDescriptor {
     static func webhookEvents(required: Bool) -> Self {
         .init(
             name: "events",
-            summary: "Events to send. Defaults to needs_you, merged, done, archived, deleted. coordinator_reply adds an event each time the coordinator replies to a message from coordinator.send; it needs at least one task event with it.",
+            summary: "Events to send. Defaults to needs_you, merged, done, archived, deleted. critical adds a task.critical event each time a task's critical level (a production-down mark) turns on or clears. coordinator_reply adds an event each time the coordinator replies to a message from coordinator.send; it needs at least one task event with it.",
             valueType: .string,
             required: required,
             repeatable: true,

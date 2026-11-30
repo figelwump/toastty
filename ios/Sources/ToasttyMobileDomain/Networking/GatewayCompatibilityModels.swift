@@ -476,5 +476,7 @@ public enum CompatibleGatewayStreamMessage: Equatable, Sendable {
     case sessionList(CompatibleSessionListSnapshot)
     case conversationEvents(CompatibleConversationEventPage)
     case resnapshotRequired(conversationID: RemoteConversationID)
+    /// The text of an answer while the agent writes it; in no event.
+    case conversationLiveText(RemoteConversationLiveText)
     case ignoredUnknown(type: String)
 }

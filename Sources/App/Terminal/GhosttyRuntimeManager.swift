@@ -397,13 +397,20 @@ private func ghosttyCloseSurfaceCallback(userdata: UnsafeMutableRawPointer?, con
     // Ghostty passes surface userdata here, which Toastty sets to the host
     // view pointer. Defer close handling to the next main-queue turn so
     // Ghostty can finish unwinding Surface.close/childExited before Toastty
-    // invalidates the controller and frees the surface.
+    // invalidates the controller and frees the surface. The close can ask
+    // whether to stop a running process, so it starts from a run-loop block,
+    // which keeps main-actor work running while it asks. It does not wait
+    // for a dialog that shows: a shell that exited asks nothing, and a
+    // person's close key cannot reach a terminal while an app-modal dialog
+    // shows.
     Task { @MainActor in
-        handleGhosttyCloseSurfaceRequestOnMain(
-            hostViewHandle: hostViewHandle,
-            confirmed: confirmed,
-            callbackThread: callbackThread
-        )
+        ModalDialogQueue.performWithoutWaiting {
+            handleGhosttyCloseSurfaceRequestOnMain(
+                hostViewHandle: hostViewHandle,
+                confirmed: confirmed,
+                callbackThread: callbackThread
+            )
+        }
     }
 }
 

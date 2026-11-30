@@ -153,6 +153,7 @@ rules that you already have:
       "Bash(toastty task unwatch *)",
       "Bash(toastty task needs-reply *)",
       "Bash(toastty task waiting *)",
+      "Bash(toastty task production-down *)",
       "Bash(toastty task ready-for-review *)",
       "Bash(toastty coordinator status *)",
       "Bash(toastty coordinator send *)",
@@ -1007,6 +1008,18 @@ it are in [the policy file](#the-policy-file).
   agent that still runs is ended: the new session starts in a new terminal,
   and then the old terminal closes. A start that fails leaves the running
   agent alone. A terminal at its shell prompt is used again.
+- **When the agent ends by itself** (it exits, crashes or is killed, or you
+  type `/exit`), the chat keeps the conversation's rows and says so above
+  the field: "Claude Code ended. Resume goes on with this conversation.
+  Restart Coordinator starts a new one." **Resume** runs the agent's resume
+  command (such as `claude --resume <ID>` or `codex resume <ID>`) in the same
+  terminal, and Open Coordinator does the same. A request that waited for an
+  answer keeps its card, which says that the agent ended before it was
+  answered. When Toastty has no conversation to go on with (the agent ended
+  before it reported one, its transcript is gone, or Toastty cannot resume
+  that agent), the notice offers only **Restart Coordinator**, and Open
+  starts a new conversation. Toastty keeps what it needs for Resume only
+  while it runs: after a relaunch, Open starts a new conversation.
 - After a relaunch, Toastty restores the workspace and resumes the agent's
   conversation, as it does for any agent pane. When there is nothing to
   resume, the row shows **Not running** until you open or restart it.
@@ -1139,7 +1152,9 @@ decides itself.
 
 What the coordinator may decide is set in one place: its own instructions
 and your policy. Its instructions keep fixed limits, such as never changing
-production outside a release task, and it asks for a merge only when you
+production outside a release task, except that an outage rule of your
+policy lets it approve a task's recovery of a service that is down (see
+[What the coordinator does](#what-the-coordinator-does)), and it asks for a merge only when you
 tell it to or one of your Merging rules covers the change; see [What the coordinator does](#what-the-coordinator-does)
 and [Merges by the coordinator](#merges-by-the-coordinator). A task does not
 check those limits again.
@@ -1172,6 +1187,19 @@ Three parts make this work:
   them. Toastty names Claude Code's built-in entries (`$defaults`) only when
   neither your Claude settings nor the profile's `--settings` have an
   `autoMode.environment` list.
+- **The coordinator's own check.** When an outage rule of your policy lets
+  the coordinator approve a task's recovery (see
+  [What the coordinator does](#what-the-coordinator-does)), the coordinator's
+  own check judges the `task send` that carries the approval. That check
+  does not read what a command returns, so it does not see a rule that the
+  coordinator reads from `policy.md`; see
+  [Your policy and the permission check](#your-policy-and-the-permission-check).
+  For a Claude coordinator, Toastty also adds one `autoMode.allow` entry to
+  the coordinator's settings file, and to no other session's: it allows the
+  `task send` of one outage recovery approval to the task that asked for it,
+  when your policy's outage rule covers the service, and nothing else.
+  Codex has no such list. When the check still refuses, the coordinator
+  tells you at once.
 
 Limits:
 
@@ -1189,6 +1217,8 @@ Limits:
 A task can ask a yes-or-no question using
 `toastty task needs-reply --approval --question "<exact action and scope>"`.
 Use **Approve** or **Decline** on its card in the Mac Coordinator chat.
+The card names the task that asks and shows the question as Markdown, so a
+question can put commands in backticks and its details in a second paragraph.
 Toastty records the answer for that question and delivers it at the task's
 next safe prompt in the conversation that asked the question. The question
 expires after 24 hours. A task that replaces the question or starts a new
@@ -1544,22 +1574,34 @@ What is different from the terminal:
   one answer: the first that fits, from the Mac or a paired iPhone. The
   Mac's chat shows a permission request as a card with the choices of the
   iPhone's card: Allow once, Claude's "always allow" suggestions, and Deny.
-  After your answer, the card names the choice that the Mac sent. An
-  iPhone that may approve requests answers with its own card. A question's
+  An iPhone that may approve requests answers with its own card. An
+  answered card names the answer that Claude took and where it was given,
+  the same on the Mac and on every paired iPhone: "Allowed once · on this
+  Mac", "Denied · on the Mac", or "Always allowed: Bash(git push:*) · on
+  Work iPhone". An iPhone shows the line also for a request that was
+  answered before it connected, and after its app restarts. A question's
+  card says "Claude accepted" with the same place. To show this, the
+  request's resolution carries the decision, and the name and ID of the
+  paired device that gave it, to every paired device. A question's
   card has no Show Terminal button, because nothing waits in the terminal.
   The coordinator's row shows that a request waits, and shows the agent as
   working again from the moment of the answer.
 - **The terminal of the coordinator's panel is a plain shell.** Keys typed
   there are not a draft and do not reach the agent.
-- **The Mac's chat shows an answer while Claude writes it.** The text
-  stands where the finished message will stand, and the message takes its
-  place without a change on screen. Claude often writes a sentence before
-  it calls a tool. That text shows too, and folds into the turn's work as a
-  note when the tool call starts. After a Stop, the text so far is a note
-  of the stopped turn. When the process ends in mid-text, the text goes:
-  no message holds it. The text is not part of the conversation until
-  Claude Code writes the message, so a paired iPhone shows a message when
-  it is complete. Offer cards show with the complete message.
+- **The chat shows an answer while Claude writes it,** on the Mac and in
+  the iPhone app's Coordinator chat. The text stands where the finished
+  message will stand, and the message takes its place without a change on
+  screen. Claude often writes a sentence before it calls a tool. That text
+  shows too, and folds into the turn's work as a note when the tool call
+  starts. After a Stop, the text so far is a note of the stopped turn. When
+  the process ends in mid-text, the text goes: no message holds it. The
+  text is not part of the conversation until Claude Code writes the
+  message. The Mac gives it to the iPhone app as live text, apart from the
+  conversation's events: a few times each second, the whole text so far.
+  An iPhone that loses its connection drops the text and gets the text of
+  that moment when it connects again. An older iPhone app and the web
+  client show a message when it is complete. Offer cards show with the
+  complete message.
 
 Before the first message, Toastty checks three things and fails the start
 with the reason when one does not hold:
@@ -1595,6 +1637,9 @@ Limits of the prototype:
   that needs a form of its own. A plan's approval works as Allow.
 - On a paired iPhone, text appears one whole message at a time, as with
   the terminal.
+- After a relaunch of Toastty on the Mac, an answered permission request's
+  card is gone, on the Mac and on the iPhone: the history comes from Claude
+  Code's transcript file, which holds no permission request.
 - A Claude Code command that answers with text works as a message, for
   example `/model`, `/model opus`, `/context`, `/compact` and `/mcp` (a
   summary). `/login` and `/permissions` open a screen of Claude Code's
@@ -1677,6 +1722,7 @@ sets its next check.
 | CI runs for more than 30 minutes | Looks at the run, and tells you when it is queued or hangs. |
 | The pull request has merge conflicts | Tells the task to rebase and resolve them. |
 | An agent is busy, with no output for 30 minutes | Never interrupts. Tells you which command seems to hang. |
+| A production service is down, and a task asks to recover it | Only with an outage rule in the Unblocking section of your policy: approves one recovery step for you when the request shows that the service is down (two failed checks a minute apart, and a check of the service itself), the step only returns the service to its last working state (the system's own rollback or recovery, a restart, or a file's owner, mode or setting that the system's own check requires), and it changes no data, deletes nothing, retries nothing that broke the service and deploys no new code. It tells you in the same turn. A second step, another owner's system, or a request that fails a condition goes to you at once. Without the rule, every such request goes to you. |
 | Setup failed | Retries it once, then tells you. |
 | An agent stopped with an error, for example when the computer slept | Tells the task to continue, and tells you. If the agent asked a question or a merge stopped, it handles that first, as for any question or stopped merge. If the task stops with an error again within an hour, it tells you and sends nothing more. It waits for your typing as after a restart. |
 | No agent runs, or a merge or cleanup stopped | Tells you, with the reason. |
@@ -1978,7 +2024,7 @@ coordinator to resume, Toastty makes sure that the folder holds these files:
 
 | File | Written by | What it is |
 | --- | --- | --- |
-| `AGENTS.md`, `CLAUDE.md` | Toastty | The agent's instructions: the text of the shipped `toastty-coordinator` skill. `CLAUDE.md` imports `AGENTS.md` for Claude Code. |
+| `AGENTS.md`, `CLAUDE.md` | Toastty | The agent's instructions: the text of the shipped `toastty-coordinator` skill. `CLAUDE.md` imports `AGENTS.md` and your `policy.md` for Claude Code. |
 | `references/` | Toastty | The skill's reference files, which the instructions tell the agent to read when it needs them. `references/merging.md` holds the rules for [merges by the coordinator](#merges-by-the-coordinator), `references/improving.md` the rules for [its two records and its review](#how-the-coordinator-improves-the-work), `references/first-run.md` the questions of [the first run](#the-policy-file), and `references/releases.md` the rules for [releases](#release). Your own rules go in `policy.md`. |
 | `policy.md` | you and the coordinator | Your rules. See [the policy file](#the-policy-file). |
 | `ledger.md` | the coordinator | What it must not repeat or forget: each message it sent to a task, what it told or asked you, the outside pull requests it watches, and the tests that failed and then passed on a rerun. |
@@ -2008,6 +2054,21 @@ coordinator to resume, Toastty makes sure that the folder holds these files:
   instruction file stays under 128 KiB, and the reference files hold the
   rules that the coordinator reads only when it needs them. An agent
   that reads neither file can load the `toastty-coordinator` skill by name.
+- <a id="your-policy-and-the-permission-check"></a>**Your policy and the
+  permission check.** Claude Code's auto mode and Codex's approval reviewer
+  judge the commands that the coordinator runs. Neither reads what a command
+  returns, so neither sees a rule that the coordinator reads from
+  `policy.md`. So `CLAUDE.md` also imports `policy.md`, and Toastty starts a
+  Codex coordinator, and resumes it after a relaunch, with the text of
+  `policy.md` as Codex's developer instructions (`developer_instructions`,
+  for that command only). Both read your policy when the session starts: a
+  rule that you or the coordinator add to `policy.md` reaches the check at
+  the coordinator's next start or resume, while the coordinator itself
+  follows it at once. Toastty leaves out a `policy.md` larger than 32 KiB,
+  and a Codex profile whose arguments cannot take the setting, as for
+  `project_doc_max_bytes`. In the coordinator's session, these developer
+  instructions take the place of any `developer_instructions` in your own
+  Codex configuration.
   If Toastty cannot write the instructions, it does not start the
   coordinator's agent, and after a relaunch it does not resume it: the row
   says **Not running**, and `toastty coordinator status` gives the reason as
@@ -2155,6 +2216,10 @@ types a short message, a digest, into it only when something may need it:
 
 - **A task moves into Needs you**, for any reason.
 - **A task got an alert.** See [alerts](#alerts).
+- **A task became critical**, or its critical level names another outage:
+  see [Production outage](#production-outage-the-critical-level). It wakes
+  the coordinator once, at once. The level clearing wakes nothing on its
+  own; the task's line waits for the next digest.
 - **A task merged, and something waits for that merge:** the coordinator
   watches the task or its project (see [watches](#the-coordinators-watches)),
   or you asked for a release right after the task merges
@@ -2188,9 +2253,16 @@ coordinator can ask Toastty to resume the task's saved conversation in its
 existing workspace on Opus 5.5 at high effort. Recovery requires an empty
 prompt with a recognized permission indicator. It keeps Plan mode and
 otherwise resumes in Manual mode, where Claude can ask for approval. Toastty
-leaves busy agents, occupied prompts, and drafts alone. If the
-coordinator itself hits that limit, Toastty handles its recovery and holds
-wake digests until it can receive them again. Once the reported reset is due,
+leaves busy agents, occupied prompts, and drafts alone. A completion notice
+clears its own background job even if Claude cannot answer it. An accepted
+`task recover-fable` request starts the attempt. Read
+`agentState.modelRecovery` from `task get --json` to see whether Claude
+confirmed the resume or why the attempt failed.
+
+If the coordinator itself hits that limit, Toastty records what holds
+recovery and checks again as session state changes. It holds the saved wake
+until Claude confirms Opus and an open prompt in the same conversation.
+Once the reported reset is due,
 Toastty can return the coordinator to Fable between turns. A shared account
 limit can block Opus too.
 
@@ -2201,6 +2273,7 @@ A digest looks like this:
 - [Fix the unread dot](toastty://task/8C2F1D3A-…): needsYou (review) at 2026-11-09T18:02:11Z; pull request checks failing
 - [Add the export API](toastty://task/41B7E9C0-…): done, merged at 2026-11-09T18:03:40Z
 - [Port the sync engine](toastty://task/5D0A77E2-…): running at 2026-11-09T18:04:02Z; busy, no output for 30 minutes
+- [Update the Computer](toastty://task/9E4B2C11-…): needsYou (awaitingReply) at 2026-11-09T18:05:30Z; critical: productionDown, vishal.example.app down since 2026-11-09T18:01:25Z
 - Scheduled check: the time you set, 2026-11-09T18:20:00Z, has come.
 Read `toastty task list` for details.
 ```
@@ -2209,8 +2282,11 @@ Read `toastty task list` for details.
 - Each task has one line: its title as a link to `toastty://task/<task-id>`,
   the `stage.group` and `stage.attention` that `task list` reports, `merged`
   for a task whose pull request merged, and the time Toastty counted the
-  change. After it, `; <alert>` for each alert the task has now. A deleted
-  task shows `deleted`. A task that changed again before
+  change. After it, `; <alert>` for each alert the task has now, then
+  `; critical: <reason>, <service> down since <time>` while the task is
+  critical, or `; critical cleared` once the level cleared since the last
+  digest. A task that became critical comes first in the digest. A
+  deleted task shows `deleted`. A task that changed again before
   the digest was typed has its newest stage only. A title is cut after 80
   characters, and control characters in it are not typed.
 - A digest lists up to 40 tasks and counts the rest in one line. It also
@@ -2402,16 +2478,42 @@ toastty webhook add grok https://hooks.example.com/wake --auth bearer \
 3. Toastty then POSTs a small JSON event when a task enters Needs you, or
    needs you for a new reason (`task.needs_you`), merges (`task.merged`),
    finishes (`task.done`), or is archived or deleted. `--events` can also add
-   `running` and `idle`. `--root` and `--external-ref-prefix` limit the
-   events to some tasks.
+   `running`, `idle` and `critical` (see below). `--root` and
+   `--external-ref-prefix` limit the events to some tasks.
 
 Each event has `version` (the payload format, `1` now), `eventID`, `type`,
 `occurredAt`, `webhook`, and `task` with
 its `id`, `title`, `projectRoot`, `externalRef`, `stage` (`group` and
-`attention`), `question`, `pullRequestURL` and `mergedAt`. It never carries
-an agent's reply, the prompt or attachments; read those with `task get`. The
-`Toastty-Event-ID` header repeats the event ID, so a receiver can drop a
-duplicate.
+`attention`), `question`, `pullRequestURL`, `mergedAt` and `critical`. It
+never carries an agent's reply, the prompt or attachments; read those with
+`task get`. The `Toastty-Event-ID` header repeats the event ID, so a
+receiver can drop a duplicate.
+
+`task.critical` is `{reason, service, since}` while the task is
+[critical](#production-outage-the-critical-level), on every event of the
+task, and `null` otherwise. It sits next to `stage`, which still says what
+the task waits for; a receiver that does not know the field reads the stage
+as before. A webhook whose `--events` include `critical` also gets a
+`task.critical` event when a task's level turns on, when it names another
+service, and when it clears, with `task.critical` `null` then:
+
+```json
+{"version": 1, "eventID": "…", "type": "task.needs_you",
+ "occurredAt": "2026-11-29T19:58:20Z", "webhook": "grok",
+ "task": {"id": "…", "title": "Update the Computer",
+          "stage": {"group": "needsYou", "attention": "awaitingReply"},
+          "critical": {"reason": "productionDown", "service": "vishal.example.app",
+                       "since": "2026-11-29T19:51:25Z"},
+          "question": "Roll back to 0.10.2?", "…": "…"}}
+```
+
+A simple rule for a receiver: page on `task.needs_you` with
+`task.critical`; tell once on `task.critical` while the task runs its
+recovery; say that the service is back when a `task.critical` event has
+`task.critical` `null`. Adding `critical` to a webhook, or removing it,
+needs your approval again, and the review sheet lists **Critical** under
+Events. A build of Toastty that does not know the event keeps the webhook's
+other events.
 
 `--auth` sets how a request proves it came from Toastty:
 
@@ -2428,14 +2530,14 @@ can hold a token, and never the secret.
 Delivery:
 
 - A stage that comes from the agent's status counts after it holds for 3
-  seconds, so a passing status sends nothing. Merges, Done, archives and
-  deletions count at once. A review stage and a merge made on GitHub show
+  seconds, so a passing status sends nothing. Merges, Done, archives,
+  deletions and changes of the critical level count at once. A review stage and a merge made on GitHub show
   after the next pull request check, up to 2 minutes later.
 - Toastty saves each event before it sends it, sends one at a time to each
   webhook, and retries failures after 5 s, 15 s, 45 s and so on, up to 10
   minutes apart, for a day. A newer stage replaces an older one still
-  waiting for the same task; merged, done, archived and deleted events are
-  kept. Retries start again when the Mac wakes.
+  waiting for the same task; merged, done, archived, deleted and critical
+  events are kept. Retries start again when the Mac wakes.
 - After a relaunch, Toastty sends the events still waiting, does not repeat
   changes it already sent, and reports changes it missed while it was quit,
   such as a merge on GitHub.
@@ -2562,6 +2664,49 @@ own can be marked ready for review once delivered, even if it suggests
 possible future work. An explanation or proposed fix does not finish
 requested or approved implementation. Once you approve the work, the agent
 continues within that scope instead of asking for the same approval again.
+
+### Production outage: the critical level
+
+When a production service that a task changed or uses is down, its agent
+marks the task as soon as two checks show it, before it knows the cause:
+
+```bash
+toastty task production-down --service "vishal.example.app"
+toastty task production-down --clear   # two checks pass again
+```
+
+- The task's own agent marks its own task. The coordinator marks any task,
+  with the task's ID, such as when a task reports an outage without the
+  mark. Another task's agent can do neither; it tells the coordinator. You
+  can clear a mark from a terminal: `toastty task production-down <task-id>
+  --clear`. Toastty never sets the mark from what an agent writes.
+- While the mark is set, the task is **critical**. Its stage does not
+  change: it is Needs you while it asks you, and Running while its recovery
+  runs. "Critical needs you" is the critical level plus Needs you, the one
+  state where someone must reach you.
+- The Mac lists every critical task first, in red, under the sidebar's Tasks
+  header, above the project cards and in both segments: "Critical ·
+  vishal.example.app down", the task, what it does now ("asks you",
+  "recovery running", or the stage's own word) and the time it started. The
+  task keeps its own row in its card too. The Tasks view lists it in a
+  Critical group above Needs you. The coordinator's chat shows a red bar at
+  its top with each critical task and **Open task**. A paired iPhone shows
+  the same rows first on Home and the same bar on the Coordinator tab; see
+  [Remote access](remote-access.md).
+- Setting the mark wakes the coordinator at once, and its digest line shows
+  the level; see [When Toastty wakes the
+  coordinator](#when-toastty-wakes-the-coordinator). Every
+  [webhook event](#webhooks-for-task-events) of the task carries it, and a
+  webhook can opt in to a `critical` event.
+- Setting the mark again for the same service keeps its time; another
+  service replaces it. It clears with `--clear`, and when the task is Done
+  or archived, also when it is Done another way, such as when it ships.
+  A Done or archived task cannot be marked.
+
+`task get` and `task list` report the mark as `productionDown`, with
+`service`, `since` and `setBy` (`taskAgent` or `coordinator`), and the level
+next to `stage` as `critical`: `{reason: "productionDown", service, since}`,
+or `null`.
 
 ### Wait outside Toastty
 

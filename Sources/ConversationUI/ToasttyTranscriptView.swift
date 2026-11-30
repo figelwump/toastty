@@ -526,6 +526,10 @@ public struct ToasttyTranscriptView: View {
     @ViewBuilder
     private var transcriptStackContent: some View {
         olderHistoryControl
+        if options.showsHistoryNoticeAtOldestActivity,
+           state.historyTruncated, !state.hasOlder, !state.isLoadingOlder {
+            historyNotice
+        }
 
         let workingLine = self.workingLine
         let items = displayItems(workingLine: workingLine)
@@ -853,20 +857,28 @@ public struct ToasttyTranscriptView: View {
             EmptyView()
         }
 
-        if state.historyTruncated {
-            Label(
-                "Earlier activity is no longer retained by Toastty",
-                systemImage: "clock.badge.exclamationmark"
-            )
-            .transcriptBannerStyle(color: ConversationDesignTokens.mutedText)
-            .accessibilityIdentifier("toastty-mobile-transcript-history-truncated")
+        if showsPinnedHistoryNotice {
+            historyNotice
         }
+    }
+
+    private var historyNotice: some View {
+        Label(
+            "Earlier activity is no longer retained by Toastty",
+            systemImage: "clock.badge.exclamationmark"
+        )
+        .transcriptBannerStyle(color: ConversationDesignTokens.mutedText)
+        .accessibilityIdentifier("toastty-mobile-transcript-history-truncated")
+    }
+
+    private var showsPinnedHistoryNotice: Bool {
+        state.historyTruncated && !options.showsHistoryNoticeAtOldestActivity
     }
 
     private var showsStatusContent: Bool {
         switch state.phase {
-        case .live: state.historyTruncated
-        case .resyncing, .stale, .failure: options.showsConnectionStatus || state.historyTruncated
+        case .live: showsPinnedHistoryNotice
+        case .resyncing, .stale, .failure: options.showsConnectionStatus || showsPinnedHistoryNotice
         case .loading: true
         }
     }
@@ -2488,7 +2500,7 @@ private struct ToasttyTranscriptRowView: View {
             let interaction = presentation.interaction
             ToasttyInteractionCard(
                 presentation: presentation,
-                answerState: interactionAnswerStates[interaction.id],
+                interactionAnswerState: interactionAnswerStates[interaction.id],
                 answerFeedback: interactionAnswerFeedback,
                 onEdit: { editInteractionAnswer(interaction.id, $0) },
                 onSubmit: { submitInteractionAnswer(interaction.id) }

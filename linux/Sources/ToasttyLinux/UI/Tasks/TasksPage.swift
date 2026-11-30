@@ -255,7 +255,15 @@ final class TasksPage {
                 style: hot ? "hot" : "", collapsible: collapsible, isExpanded: expanded
             )
         }
-        var items: [ListItem] = [header(.needsYou, count: sections.needsYou.count, hot: sections.needsYou.isEmpty == false)]
+        var items: [ListItem] = []
+        if sections.critical.isEmpty == false {
+            items.append(.header(
+                title: "Critical", id: "critical", count: sections.critical.count,
+                style: "hot", collapsible: false, isExpanded: true
+            ))
+            items += rows(sections.critical)
+        }
+        items.append(header(.needsYou, count: sections.needsYou.count, hot: sections.needsYou.isEmpty == false))
         items += rows(sections.needsYou)
         if sections.readyToReview.isEmpty == false {
             items.append(.header(

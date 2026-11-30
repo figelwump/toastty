@@ -155,6 +155,100 @@ final class GatewayCompatibilityDecoderTests: XCTestCase {
         XCTAssertEqual(page.continuationCursor?.afterSequence, 3)
     }
 
+    func testStreamLiveTextDecodesWhileWrittenInConversationAndEnded() throws {
+        func decode(_ liveText: String) throws -> CompatibleGatewayStreamMessage {
+            try decoder.decodeStreamMessage(Data(
+                #"{"protocolVersion":"1.0","type":"conversation_live_text","liveText":\#(liveText)}"#.utf8
+            ))
+        }
+        let conversationID = RemoteConversationID(rawValue: UUID(uuidString: "11111111-1111-1111-1111-111111111111")!)
+        let id = RemoteConversationLiveText.ID(session: "process-1", serial: 3)
+
+        // While the agent writes: no rows yet. A field of a later Mac is
+        // ignored.
+        XCTAssertEqual(
+            try decode(#"{"conversationID":"11111111-1111-1111-1111-111111111111","id":{"session":"process-1","serial":3},"text":"The sky","futureField":{"a":1}}"#),
+            .conversationLiveText(.init(conversationID: conversationID, text: .init(id: id, text: "The sky")))
+        )
+        // The text went to the conversation, and it is over one frame's
+        // limit.
+        XCTAssertEqual(
+            try decode(#"{"conversationID":"11111111-1111-1111-1111-111111111111","id":{"session":"process-1","serial":3},"text":"The sky is blue.","rowEventIDs":["claude:answer-1"],"truncated":true}"#),
+            .conversationLiveText(.init(conversationID: conversationID, text: .init(
+                id: id, text: "The sky is blue.", rowEventIDs: ["claude:answer-1"], isTruncated: true
+            )))
+        )
+        // The ended form: the conversation has no live text now.
+        XCTAssertEqual(
+            try decode(#"{"conversationID":"11111111-1111-1111-1111-111111111111"}"#),
+            .conversationLiveText(.init(conversationID: conversationID, text: nil))
+        )
+        // The canonical fixtures of the Mac's encoder.
+        let fixtures = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "v1", withExtension: nil))
+        for name in ["stream-conversation-live-text", "stream-conversation-live-text-ended"] {
+            let message = try decoder.decodeStreamMessage(
+                Data(contentsOf: fixtures.appending(path: "\(name).json", directoryHint: .notDirectory))
+            )
+            guard case .conversationLiveText = message else { return XCTFail("Expected live text in \(name)") }
+        }
+    }
+
+    func testStreamLiveTextThatCannotBeReadIsIgnoredAndKeepsTheConnection() throws {
+        // Live text is presentation: a body that this app cannot read
+        // must not throw, because a throw ends the connection attempt.
+        for body in [
+            #""liveText":{"id":{"session":"process-1","serial":3},"text":"No conversation"}"#,
+            // Half a text is not the ended form: it must not take a text away.
+            #""liveText":{"conversationID":"11111111-1111-1111-1111-111111111111","text":"No ID"}"#,
+            #""liveText":{"conversationID":"11111111-1111-1111-1111-111111111111","id":{"session":"s","serial":1}}"#,
+            #""liveText":{"conversationID":"not-a-uuid","text":"x","id":{"session":"s","serial":1}}"#,
+            #""liveText":{"conversationID":"11111111-1111-1111-1111-111111111111","id":"future-shape","text":"x"}"#,
+            #""liveText":"future-shape""#,
+            #""page":{}"#,
+        ] {
+            XCTAssertEqual(
+                try decoder.decodeStreamMessage(Data(
+                    #"{"protocolVersion":"1.0","type":"conversation_live_text",\#(body)}"#.utf8
+                )),
+                .ignoredUnknown(type: "conversation_live_text"),
+                body
+            )
+        }
+    }
+
+    /// A resolution keeps its answers whether the host names who gave them,
+    /// names nobody (an older host), or names them in a shape that this app
+    /// does not know (a newer host).
+    func testAResolutionIsKeptWithAndWithoutAnAnswererThisAppKnows() throws {
+        func event(_ sequence: Int, _ payload: String) -> String {
+            #"{"conversationID":"11111111-1111-1111-1111-111111111111","eventID":"resolved-\#(sequence)","kind":"interaction_resolved","payload":\#(payload),"provider":"claude","schemaVersion":1,"sequence":\#(sequence),"timestamp":"2026-08-08T14:40:00.125Z"}"#
+        }
+        let answers = #""answers":[{"questionID":"decision","selectedOptionIDs":["allow"]}]"#
+        let base = #""interactionID":"claude:call:toolu_1","resolution":"resolved""#
+        let events = [
+            event(1, "{\(base)}"),
+            event(2, "{\(base),\(answers),\"answeredBy\":{\"kind\":\"device\",\"deviceID\":\"C1000000-0000-0000-0000-000000000001\",\"deviceName\":\"Phone\"}}"),
+            event(3, "{\(base),\(answers),\"answeredBy\":{\"kind\":\"mac\",\"future\":true}}"),
+            event(4, "{\(base),\(answers),\"answeredBy\":\"somebody\"}"),
+        ].joined(separator: ",")
+        let json = #"{"outcome":"page","page":{"conversationID":"11111111-1111-1111-1111-111111111111","events":[\#(events)],"firstAvailableSequence":1,"historyTruncated":false,"latestSequence":4,"projectionGeneration":7,"projectionRunID":"22222222-2222-2222-2222-222222222222"},"protocolVersion":"1.0"}"#
+        guard case .page(let page) = try decoder.decodeEventsResponse(Data(json.utf8)) else {
+            return XCTFail("Expected a compatible page")
+        }
+        let resolutions = page.events.compactMap { event -> ConversationInteractionResolvedPayload? in
+            guard case .known(let known) = event, case .interactionResolved(let payload) = known.payload else { return nil }
+            return payload
+        }
+        let allow = [RemoteInteractionAnswer(questionID: "decision", selectedOptionIDs: ["allow"])]
+        XCTAssertEqual(resolutions.map(\.answers), [nil, allow, allow, allow])
+        XCTAssertEqual(resolutions.map(\.answeredBy), [
+            nil,
+            .device(id: UUID(uuidString: "C1000000-0000-0000-0000-000000000001")!, name: "Phone"),
+            .mac,
+            nil,
+        ])
+    }
+
     func testStreamUsesSameTolerantPageDecoder() throws {
         let message = try decoder.decodeStreamMessage(CompatibilityFixture.data("stream-unknown-middle"))
         guard case .conversationEvents(let page) = message else { return XCTFail("Expected event page") }

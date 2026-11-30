@@ -206,10 +206,21 @@ final class CoordinatorChatView {
         switch notice {
         case .agentNotRunning:
             button("Restart", "restart") { [weak self] in self?.restart() }
+        case .agentEnded:
+            button("Resume", "resume") { [weak self] in
+                guard let self else { return }
+                self.controller?.perform(.resume, windowID: self.windowID)
+            }
+            button("Restart", "restart") { [weak self] in self?.restart() }
         case .agentStarting, .startWaitsInTerminal, .awaitingAnswerInTerminal, .typingInterrupted:
             button("Show Terminal", "show-terminal") { [weak self] in self?.showTerminal() }
-        case .directAgentStarting, .awaitingAnswerOutsideChat:
+        case .directAgentStarting, .awaitingAnswerOutsideChat, .directMessageInterrupted:
             break
+        case .directDeliveryNotConfirmed:
+            button("Dismiss", "dismiss") { [weak self] in self?.model?.dismissNotice() }
+        case .turnCutOff:
+            button("Send Again", "send-again") { [weak self] in self?.model?.sendCutOffMessageAgain() }
+            button("Dismiss", "dismiss") { [weak self] in self?.controller?.dismissCutOffMessage() }
         case .terminalDraft:
             button("Show Terminal", "show-terminal") { [weak self] in self?.showTerminal() }
             button("Send Anyway", "send-anyway") { [weak self] in self?.model?.sendPastTerminalDraft() }

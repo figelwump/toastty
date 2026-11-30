@@ -1,5 +1,6 @@
 import CoreState
 import Foundation
+import RemoteProtocol
 import Testing
 @testable import ToasttyApp
 
@@ -460,6 +461,85 @@ struct CoordinatorControllerTests {
         #expect(second.location == first.location)
         #expect(second.sessionID != first.sessionID)
         #expect(try fixture.session().panelID == panelID)
+    }
+
+    /// The agent in the coordinator's terminal ends by itself after it
+    /// reported its conversation. The terminal drops the saved conversation
+    /// when the command finishes; the controller read it while the agent
+    /// ran. Open (and the chat's Resume) types the agent's resume command
+    /// in the same terminal. Restart starts a new conversation.
+    @Test func openGoesOnWithTheConversationOfAnAgentThatEndedByItself() async throws {
+        let fixture = try Fixture()
+        fixture.tasks.config.coordinator = TasksConfig.Coordinator(agent: "claude")
+        let first = try await fixture.openAtPrompt()
+        let panelID = try #require(first.location.panelID)
+        let session = try fixture.session()
+        let binding = try #require(fixture.sessions.nativeSessionBindingConfirmation(for: session.sessionID))
+        try Data("{}\n".utf8).write(to: URL(filePath: binding.sessionFilePath))
+        // A real agent's native session ID is a UUID: the launch keeps the
+        // phone's conversation ID only for a resume of one.
+        let record = ManagedAgentResumeRecord(
+            agent: session.agent, nativeSessionID: UUID().uuidString.lowercased(), sessionFilePath: binding.sessionFilePath,
+            cwd: fixture.directory.path, capturedAt: Date()
+        )
+        #expect(fixture.store.send(.updateTerminalPanelResumeRecord(panelID: panelID, resumeRecord: record)))
+        // A paired phone knows the conversation by this ID.
+        let phoneID = RemoteConversationID(rawValue: UUID())
+        #expect(fixture.store.send(.updateTerminalPanelRemoteConversationID(panelID: panelID, remoteConversationID: phoneID)))
+        // A narrower workspace scope, saved after the session store's change.
+        var narrowed = record
+        narrowed.scopedWorkspaceIDs = [first.location.workspaceID]
+        #expect(fixture.store.send(.updateTerminalPanelResumeRecord(panelID: panelID, resumeRecord: narrowed)))
+        // The setting names another agent now; Resume goes on with Claude's.
+        fixture.tasks.config.coordinator = TasksConfig.Coordinator(agent: "codex")
+
+        #expect(fixture.sessions.handleCommandFinished(panelID: panelID, exitCode: 0, at: Date()))
+        #expect(try fixture.status().agentState == .notRunning)
+        #expect(fixture.controller.endedAgentName == session.agent.displayName)
+        #expect(fixture.controller.canResumeEndedAgent)
+        #expect(try fixture.status().startFailure == "\(session.agent.displayName) ended.")
+
+        let resumed = try await fixture.controller.open()
+        #expect(resumed.startedAgent)
+        #expect(resumed.location == first.location)
+        let typed = try #require(fixture.tasks.router.sentTextByPanelID[panelID])
+        let resumeArguments = session.agent == .codex ? "resume \(record.nativeSessionID)" : "--resume \(record.nativeSessionID)"
+        #expect(typed.contains(resumeArguments), "\(typed)")
+        #expect(typed.contains("/bin/claude"), "\(typed)")
+        #expect(fixture.controller.endedAgentName == nil)
+        #expect(fixture.sessions.sessionRegistry.activeSession(for: panelID)?.scopedWorkspaceIDs == [first.location.workspaceID])
+        let terminal = fixture.store.state.workspacesByID[first.location.workspaceID]?.panelState(for: panelID)
+        guard case .terminal(let resumedTerminal)? = terminal else {
+            Issue.record("The coordinator's terminal is gone")
+            return
+        }
+        #expect(resumedTerminal.remoteConversationID == phoneID)
+        // The resumed conversation is not a new one: no introduction.
+        #expect(fixture.controller.hasNewConversation == false)
+
+        // The resumed agent ends by itself too; Restart starts afresh.
+        #expect(fixture.sessions.handleCommandFinished(panelID: panelID, exitCode: 0, at: Date()))
+        let restarted = try await fixture.controller.restart()
+        #expect(restarted.startedAgent)
+        #expect(fixture.controller.hasNewConversation)
+        #expect(fixture.controller.endedAgentName == nil)
+    }
+
+    /// An agent that ends before it reported a conversation leaves nothing
+    /// to go on with: the chat says it ended, and Open starts a new one.
+    @Test func anAgentThatEndsBeforeItsReportHasNothingToResume() async throws {
+        let fixture = try Fixture()
+        let first = try await fixture.controller.open()
+        let panelID = try #require(first.location.panelID)
+        #expect(fixture.sessions.handleCommandFinished(panelID: panelID, exitCode: 1, at: Date()))
+        #expect(fixture.controller.endedAgentName != nil)
+        #expect(fixture.controller.canResumeEndedAgent == false)
+
+        let second = try await fixture.controller.open()
+        #expect(second.startedAgent)
+        let typed = try #require(fixture.tasks.router.sentTextByPanelID[panelID])
+        #expect(typed.contains("--resume") == false && typed.contains(" resume ") == false, "\(typed)")
+        #expect(fixture.controller.hasNewConversation)
     }
 
     @Test func openLeavesATerminalThatIsBusyWithSomethingElse() async throws {

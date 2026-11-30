@@ -673,6 +673,13 @@ in Home, except one for the coordinator, which opens its tab.
   counts the rows the segment lists: **Needs you 4 · 3** shows the Needs you
   rows in yellow and the Ready to review rows in blue, counting each row by
   its own state, as the Mac's switcher does.
+- **A critical task comes first.** While a task has the production-down mark
+  (see [Production outage](tasks.md#production-outage-the-critical-level)),
+  Home shows it in red under the switcher, above the cards, in both
+  segments: **Critical · asks you** (or **recovery running**, or the
+  stage's own word), the service that is down, the task, and since when. A
+  tap shows the task. The task keeps its own row in its card, in the bucket
+  its stage puts it in. The row stays until the mark clears.
 - In **All**, a row's title keeps its room, as on the Mac: a parent's child
   progress sits on the row's second line, and a row's pull request chip gives
   way when the title would be cut short. A chip or tag takes the width of its
@@ -845,6 +852,10 @@ while you work in the other tabs. Until the coordinator's workspace exists,
 the end of Home's **All** says that the coordinator starts on the Mac, with
 **Open Coordinator** in the **Agent** menu.
 
+- **A red bar at the top while a task is critical.** It names each
+  critical task, the service that is down and since when, and what the task
+  does now, with **Open task**, which opens the task as its chip does. It
+  stays until the production-down mark clears, as on the Mac.
 - **The tab's own screen is the coordinator's chat**, the same conversation
   screen as any session, with its composer. Its title shows the golden Toasty,
   with steam while the coordinator works, and the name **Coordinator**; the
@@ -1540,6 +1551,7 @@ tasks; an older Mac means Toastty 0.9.x.
 | Sessions, replies, approvals | As before | As before |
 | Task board (All \| Needs you, the Tasks tab) | The phone ignores the board and keeps its list | **All \| Active** with no tab bar, and a card that asks you to update Toastty on the Mac ([Tasks](#tasks)) |
 | Coordinator tab | The phone lists the coordinator's workspace as an ordinary one | No Coordinator tab |
+| Critical tasks (a production outage) | The task shows in its stage's place, without the red row and bar | No critical rows or bar |
 | **+** on Home and Share to Toastty | Start a session | Start a session; shared content opens the new-session sheet ([Creating a task](#creating-a-task)) |
 | Task actions: Merge, Archive…, Mark Done, Delete | Not offered | The task's detail stays read-only ([Acting on tasks](#acting-on-tasks)) |
 | Done checkbox on a task's space while its pull request is open | The Mac refuses the mark, and the phone says it could not update it. A task space without a task record keeps its checkbox | As before |

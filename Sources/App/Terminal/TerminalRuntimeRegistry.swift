@@ -122,6 +122,8 @@ final class TerminalRuntimeRegistry: ObservableObject {
     private var exitedTerminalPanelIDs: Set<UUID> = []
     private var loggedLaunchEnvironmentPanelIDs: Set<UUID> = []
     private var baseLaunchEnvironmentProvider: (@Sendable (UUID) -> [String: String])?
+    /// The coordinator's folder (`setCoordinatorDirectory`).
+    private var coordinatorDirectoryURL: URL?
     /// Added to the resume command of the coordinator's agent only.
     private var coordinatorLaunchEnvironment: [String: String] = [:]
     @Published private(set) var searchStateByPanelID: [UUID: TerminalSearchState] = [:]
@@ -328,12 +330,14 @@ final class TerminalRuntimeRegistry: ObservableObject {
         baseLaunchEnvironmentProvider = provider
     }
 
-    /// The coordinator's agent resumes after a relaunch in its restored
-    /// terminal, through no start of the coordinator's own. The command
-    /// that resumes it sets this environment, as a start's command does; a
-    /// value the shell's startup files set cannot replace it.
-    func setCoordinatorLaunchEnvironment(_ environment: [String: String]) {
-        coordinatorLaunchEnvironment = environment
+    /// The coordinator's folder. The coordinator's agent resumes after a
+    /// relaunch in its restored terminal, through no start of the
+    /// coordinator's own. The command that resumes it sets the folder's git
+    /// environment, as a start's command does; a value the shell's startup
+    /// files set cannot replace it.
+    func setCoordinatorDirectory(_ directoryURL: URL) {
+        coordinatorDirectoryURL = directoryURL
+        coordinatorLaunchEnvironment = CoordinatorFolder.gitEnvironment(for: directoryURL)
     }
 
     private func logSurfaceLaunchEnvironmentIfNeeded(
@@ -779,7 +783,14 @@ final class TerminalRuntimeRegistry: ObservableObject {
         _ requested: TerminalInputFocusPolicy,
         panelID: UUID
     ) -> TerminalInputFocusPolicy {
-        coveringInputFocus?(panelID) == nil ? requested : .preserveFirstResponder
+        guard coveringInputFocus?(panelID) == nil else { return .preserveFirstResponder }
+        // Input that takes the keyboard shows its split first: a maximized
+        // right panel would otherwise hide the terminal that gets the keys.
+        if requested == .focusTarget,
+           let workspaceID = workspaceIDCoveredByMaximizedRightPanel(panelID: panelID) {
+            _ = store?.send(.focusPanel(workspaceID: workspaceID, panelID: panelID))
+        }
+        return requested
     }
 
     private func deliverTextWithoutLocalDraftTracking(
@@ -1310,11 +1321,26 @@ private extension TerminalRuntimeRegistry {
         ) { [weak self] in
             guard let self,
                   let panelID = resolvePanelID(),
-                  self.isCoveredByTasksView(panelID: panelID) == false else {
+                  self.isCoveredByTasksView(panelID: panelID) == false,
+                  self.workspaceIDCoveredByMaximizedRightPanel(panelID: panelID) == nil else {
                 return false
             }
             return self.focusPanelIfPossible(panelID: panelID)
         }
+    }
+
+    /// The workspace whose maximized right panel covers the panel's split,
+    /// which stays mounted at no width: its terminal must not take the
+    /// keyboard while hidden.
+    private func workspaceIDCoveredByMaximizedRightPanel(panelID: UUID) -> UUID? {
+        guard let state = store?.state,
+              let workspaceID = state.workspaceSelection(containingPanelID: panelID)?.workspaceID,
+              let workspace = state.workspacesByID[workspaceID],
+              let tabID = workspace.tabID(containingPanelID: panelID),
+              workspace.tab(id: tabID)?.rightAuxPanelMaximized == true else {
+            return nil
+        }
+        return workspaceID
     }
 
     /// Whether the Tasks view covers the panel's window, so typing must not
@@ -2074,6 +2100,12 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
         restoredManagedLaunchPlanner?.discardManagedLaunch(sessionID: launch.sessionID)
     }
 
+    /// Whether `path` names `directoryURL`, after symbolic links resolve.
+    private static func isSameDirectory(_ path: String, _ directoryURL: URL) -> Bool {
+        URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath().path
+            == directoryURL.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
     private func restoredManagedLaunchConfiguration(
         panelID: UUID,
         terminalState: TerminalPanelState,
@@ -2092,11 +2124,28 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
             return nil
         }
         let isCoordinator = store?.state.coordinator?.panelID == panelID
+        // Only a conversation that runs in the coordinator's folder gets the
+        // user's policy and the coordinator's outage approval. Another agent
+        // that someone started in the coordinator's terminal, in another
+        // folder, does not.
+        let coordinatorFolder = isCoordinator
+            ? coordinatorDirectoryURL.flatMap { directoryURL in
+                Self.isSameDirectory(record.cwd, directoryURL) ? CoordinatorFolder(directoryURL: directoryURL) : nil
+            }
+            : nil
         if isCoordinator {
             // A resumed Codex coordinator reads all of its instructions, as
             // at its first start.
             argv = AgentLaunchArgumentOverrideAdapter.applying(
                 codexProjectDocMaxBytes: CoordinatorFolder.codexProjectDocMaxBytes,
+                to: argv,
+                agent: record.agent,
+                profileID: record.agent.rawValue
+            )
+        }
+        if let coordinatorFolder, record.agent == .codex {
+            argv = AgentLaunchArgumentOverrideAdapter.applying(
+                codexDeveloperInstructions: coordinatorFolder.codexDeveloperInstructions(),
                 to: argv,
                 agent: record.agent,
                 profileID: record.agent.rawValue
@@ -2110,7 +2159,8 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
                     agent: record.agent,
                     panelID: panelID,
                     argv: argv,
-                    cwd: record.cwd
+                    cwd: record.cwd,
+                    isCoordinator: coordinatorFolder != nil
                 ),
                 inheritedScopedWorkspaceIDs: restoredScopedWorkspaceIDs
             )

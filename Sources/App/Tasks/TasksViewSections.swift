@@ -1,7 +1,8 @@
 import CoreState
 import Foundation
 
-/// The groups the Tasks view lists, in sidebar order. Needs you is split as
+/// The groups the Tasks view lists, in sidebar order. Critical tasks come
+/// first, above Needs you, whatever their stage. Needs you is split as
 /// the sidebar splits it: what blocks an agent, then Ready to review. To
 /// ship lists its tasks under one header per project.
 struct TasksViewSections: Equatable {
@@ -13,6 +14,9 @@ struct TasksViewSections: Equatable {
         let entries: [SidebarStatusSections.Entry]
     }
 
+    /// Tasks with a critical level (`TaskCritical`), the oldest outage
+    /// first. They list here only.
+    var critical: [SidebarStatusSections.Entry] = []
     var needsYou: [SidebarStatusSections.Entry] = []
     /// Tasks in Needs you whose open pull request or ready mark waits for
     /// the user's review.
@@ -24,6 +28,10 @@ struct TasksViewSections: Equatable {
     var archived: [SidebarStatusSections.Entry] = []
 
     static func make(_ items: [TaskBoardItem]) -> Self {
+        var sections = Self()
+        sections.critical = TaskBoardPresentation.criticalTasks(items).map { SidebarStatusSections.Entry(item: $0.item) }
+        let criticalIDs = Set(sections.critical.map(\.id))
+        let items = items.filter { criticalIDs.contains($0.id) == false }
         // Needs you, Running and Idle list a task by the bucket the sidebar
         // lists its task space's row in: the more urgent of its stage and its
         // sessions. To ship, Done and Archived list by stage.
@@ -37,7 +45,6 @@ struct TasksViewSections: Equatable {
         func entries(_ group: TaskStage.Group) -> [SidebarStatusSections.Entry] {
             SidebarStatusSections.grouped(items.filter { $0.stage.group == group })
         }
-        var sections = Self()
         // A family lists in Needs you when any member blocks an agent, else
         // in Ready to review; a member whose own state is calmer is dimmed.
         var family: [SidebarStatusSections.Entry] = []
@@ -79,13 +86,13 @@ struct TasksViewSections: Equatable {
 
     /// Every entry in display order, for picking a selection.
     var all: [SidebarStatusSections.Entry] {
-        needsYou + readyToReview + running + idle + toShip.flatMap(\.entries) + done + archived
+        critical + needsYou + readyToReview + running + idle + toShip.flatMap(\.entries) + done + archived
     }
 
     /// The entries the list shows, in order: Done and Archived only while
     /// they are expanded.
     func visible(isDoneExpanded: Bool, isArchivedExpanded: Bool) -> [SidebarStatusSections.Entry] {
-        needsYou + readyToReview + running + idle + toShip.flatMap(\.entries)
+        critical + needsYou + readyToReview + running + idle + toShip.flatMap(\.entries)
             + (isDoneExpanded ? done : []) + (isArchivedExpanded ? archived : [])
     }
 

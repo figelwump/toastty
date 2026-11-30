@@ -576,8 +576,20 @@ struct CoordinatorChatSendPathTests {
         #expect(fixture.chat.pendingRequestsWithoutForm.isEmpty)
         #expect(fixture.chat.notice == nil)
 
-        // Allow once, as the card's button sends it: Claude gets it, and the
-        // card keeps the decision this Mac sent after the request ends.
+        // The card of each request, as the chat draws it.
+        func card(_ id: RemotePendingInteraction.ID) -> ToasttyInteractionPresentation? {
+            fixture.chat.presentation.rows.compactMap { row -> ToasttyInteractionPresentation? in
+                guard case .interaction(let card) = row.content, card.interaction.id == id else { return nil }
+                return card
+            }.last
+        }
+        func decisionAnswer(_ choice: ClaudePermissionDecision) -> [RemoteInteractionAnswer] {
+            [RemoteInteractionAnswer(questionID: decision, selectedOptionIDs: [choice.optionID])]
+        }
+
+        // Allow once, as the card's button sends it: Claude gets it. The
+        // request's resolution names the decision and this Mac, so the
+        // answered card shows them, and the chat keeps no state for it.
         fixture.chat.editQuestionAnswer(allowed.key, .selectOnly(
             questionID: decision, optionID: ClaudePermissionDecision.allowOnce.optionID
         ))
@@ -585,10 +597,10 @@ struct CoordinatorChatSendPathTests {
         #expect(session.written.last?.contains(#""request_id":"req-1""#) == true)
         #expect(session.written.last?.contains(#""behavior":"allow""#) == true)
         try await fixture.waitUntil("the allowed request's end") {
-            fixture.chat.interactionAnswerStates[allowed.key]?.status == .resolved([])
+            card(allowed.key)?.interaction.state == .resolved && fixture.chat.interactionAnswerStates[allowed.key] == nil
         }
-        #expect(fixture.chat.interactionAnswerStates[allowed.key]?.sentOptionID
-            == ClaudePermissionDecision.allowOnce.optionID)
+        #expect(card(allowed.key)?.interaction.answers == decisionAnswer(.allowOnce))
+        #expect(card(allowed.key)?.answeredBy == .mac)
         #expect(fixture.chat.notice == nil)
 
         // Deny on the next request. A second answer to it is refused.
@@ -607,11 +619,11 @@ struct CoordinatorChatSendPathTests {
         fixture.chat.submitQuestionAnswer(denied.key)
         #expect(session.written.filter { $0.contains(#""type":"control_response""#) }.count == responses)
         try await fixture.waitUntil("the denied request's end") {
-            fixture.chat.interactionAnswerStates[denied.key]?.status == .resolved([])
+            card(denied.key)?.interaction.state == .resolved && fixture.chat.interactionAnswerStates[denied.key] == nil
         }
-        #expect(fixture.chat.interactionAnswerStates[denied.key]?.sentOptionID == ClaudePermissionDecision.deny.optionID)
-        #expect(fixture.chat.interactionAnswerStates[allowed.key]?.sentOptionID
-            == ClaudePermissionDecision.allowOnce.optionID)
+        #expect(card(denied.key)?.interaction.answers == decisionAnswer(.deny))
+        #expect(card(denied.key)?.answeredBy == .mac)
+        #expect(card(allowed.key)?.interaction.answers == decisionAnswer(.allowOnce))
 
         // Claude asks again for one tool call. The newer request replaces
         // the older, whose card no longer takes an answer; the answer goes
@@ -639,6 +651,47 @@ struct CoordinatorChatSendPathTests {
         fixture.chat.submitQuestionAnswer(again)
         #expect(session.written.last?.contains(#""request_id":"req-4""#) == true)
         #expect(session.written.contains { $0.contains(#""request_id":"req-3""#) } == false)
+        // Only the newer card names the decision. The replaced card stays
+        // superseded and names no answer and nobody.
+        func againCards() -> [ToasttyInteractionPresentation] {
+            fixture.chat.presentation.rows.compactMap { row in
+                guard case .interaction(let card) = row.content, card.interaction.id == again else { return nil }
+                return card
+            }
+        }
+        try await fixture.waitUntil("the newer card's decision") {
+            againCards().map(\.interaction.state) == [.superseded, .resolved]
+        }
+        #expect(againCards().map(\.interaction.answers) == [nil, decisionAnswer(.allowOnce)])
+        #expect(againCards().map(\.answeredBy) == [nil, .mac])
+
+        // Claude asks once more for the call that it has an answer for.
+        // That is a new request: its card waits, with a form, and shows no
+        // decision of the request before it.
+        session.agentWrites(request("req-5", command: "make", call: "again"))
+        try await fixture.waitUntil("the request after the answered one") {
+            againCards().map(\.interaction.state) == [.superseded, .superseded, .pending]
+                && fixture.chat.interactionAnswerStates[again]?.key.responseID == "req-5"
+        }
+        #expect(againCards().allSatisfy { $0.interaction.answers == nil && $0.answeredBy == nil })
+        // Claude withdraws that request and asks again. The withdrawal is
+        // not the newer request's resolution: its card takes the answer.
+        session.agentWrites(#"{"type":"control_cancel_request","request_id":"req-5"}"#)
+        session.agentWrites(request("req-6", command: "make", call: "again"))
+        try await fixture.waitUntil("the request after the withdrawn one") {
+            againCards().map(\.interaction.state) == [.superseded, .superseded, .superseded, .pending]
+                && fixture.chat.interactionAnswerStates[again]?.key.responseID == "req-6"
+        }
+        fixture.chat.editQuestionAnswer(again, .selectOnly(
+            questionID: decision, optionID: ClaudePermissionDecision.deny.optionID
+        ))
+        fixture.chat.submitQuestionAnswer(again)
+        #expect(session.written.last?.contains(#""request_id":"req-6""#) == true)
+        try await fixture.waitUntil("the last request's decision") {
+            againCards().last?.interaction.state == .resolved
+        }
+        #expect(againCards().map(\.interaction.answers) == [nil, nil, nil, decisionAnswer(.deny)])
+        #expect(againCards().map(\.answeredBy) == [nil, nil, nil, .mac])
         session.agentWrites(end)
     }
 
@@ -2022,6 +2075,9 @@ final class CoordinatorChatFixture {
     /// Where the controller saves the user's waiting messages, as the app
     /// does. `nil` saves none.
     let queueFileURL: URL?
+    /// Where the controller saves where the coordinator lives and its
+    /// direct session (`CoordinatorWorkspaceRecord`). `nil` saves none.
+    let workspaceFileURL: URL?
     /// The coordinator's folder, which holds the attached files.
     var coordinatorDirectory: URL { Self.coordinatorDirectory(conversations) }
 
@@ -2049,6 +2105,7 @@ final class CoordinatorChatFixture {
     init(
         pairsNativeDevice: Bool = false,
         savesQueue: Bool = false,
+        savesWorkspaceRecord: Bool = false,
         agentReportsStart: Bool = true,
         agent: AgentKind = .codex,
         initialUserMessages: [String] = [],
@@ -2070,9 +2127,13 @@ final class CoordinatorChatFixture {
         queueFileURL = savesQueue
             ? URL(filePath: conversations.runtimeHome).appendingPathComponent("saved/coordinator-queue.json")
             : nil
+        workspaceFileURL = savesWorkspaceRecord
+            ? URL(filePath: conversations.runtimeHome).appendingPathComponent("saved/coordinator-workspace.json")
+            : nil
         self.chatDefaults = chatDefaults
         (controller, chat) = Self.makeController(
-            conversations, gate: gate, queueFileURL: queueFileURL, clock: clock, defaults: chatDefaults
+            conversations, gate: gate, queueFileURL: queueFileURL, workspaceFileURL: workspaceFileURL,
+            clock: clock, defaults: chatDefaults
         )
         typedObserver = controller.typedEntries.sink { [weak self] entry in self?.typed.append(entry) }
         second = initialUserMessages.count + 5
@@ -2093,6 +2154,7 @@ final class CoordinatorChatFixture {
         _ conversations: LocalConversationFixture,
         gate: StatusGateTyping,
         queueFileURL: URL?,
+        workspaceFileURL: URL?,
         clock: Clock,
         defaults: UserDefaults?
     ) -> (CoordinatorController, CoordinatorChatModel) {
@@ -2102,6 +2164,7 @@ final class CoordinatorChatFixture {
             launcher: nil,
             directoryURL: coordinatorDirectory(conversations),
             queueFileURL: queueFileURL,
+            workspaceFileURL: workspaceFileURL,
             configLoader: { TasksConfig() },
             deliverText: { text, _ in
                 gate.texts.append(text)
@@ -2133,7 +2196,8 @@ final class CoordinatorChatFixture {
         chat.hide()
         typedObserver = nil
         (controller, chat) = Self.makeController(
-            conversations, gate: gate, queueFileURL: queueFileURL, clock: clock, defaults: chatDefaults
+            conversations, gate: gate, queueFileURL: queueFileURL, workspaceFileURL: workspaceFileURL,
+            clock: clock, defaults: chatDefaults
         )
         typedObserver = controller.typedEntries.sink { [weak self] entry in self?.typed.append(entry) }
     }

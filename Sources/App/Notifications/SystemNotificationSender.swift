@@ -206,6 +206,10 @@ final class NotificationAccessGuidancePresenter {
     typealias ObserverRegistrar = (@escaping @MainActor () -> Void) -> NSObjectProtocol
     typealias ObserverRemover = (NSObjectProtocol) -> Void
     typealias AlertPresenter = @MainActor (SystemNotificationSender.NotificationAccessIssue) -> Bool
+    /// Runs code that shows the alert. `toastty notify` and the app's
+    /// activation reach the guidance in main-actor jobs, so the default runs
+    /// it in `ModalDialogQueue`, which keeps main-actor work running.
+    typealias DialogRunner = @MainActor (@escaping @MainActor () -> Void) -> Void
 
     static let shared = NotificationAccessGuidancePresenter()
 
@@ -227,6 +231,7 @@ final class NotificationAccessGuidancePresenter {
     private let removeObserver: ObserverRemover
     private let presentAlert: AlertPresenter
     private let openSystemSettings: @MainActor () -> Void
+    private let runDialog: DialogRunner
 
     private var hasPresentedGuidance = false
     private var pendingIssue: SystemNotificationSender.NotificationAccessIssue?
@@ -277,13 +282,15 @@ final class NotificationAccessGuidancePresenter {
         openSystemSettings: @escaping @MainActor () -> Void = {
             let systemSettingsURL = URL(fileURLWithPath: "/System/Applications/System Settings.app")
             _ = NSWorkspace.shared.open(systemSettingsURL)
-        }
+        },
+        runDialog: @escaping DialogRunner = { ModalDialogQueue.perform($0) }
     ) {
         self.isAppActive = isAppActive
         self.registerDidBecomeActiveObserver = registerDidBecomeActiveObserver
         self.removeObserver = removeObserver
         self.presentAlert = presentAlert
         self.openSystemSettings = openSystemSettings
+        self.runDialog = runDialog
     }
 
     func schedule(issue: SystemNotificationSender.NotificationAccessIssue) {
@@ -318,8 +325,10 @@ final class NotificationAccessGuidancePresenter {
         pendingIssue = nil
         tearDownObserver()
 
-        if presentAlert(issue) {
-            openSystemSettings()
+        runDialog { [presentAlert, openSystemSettings] in
+            if presentAlert(issue) {
+                openSystemSettings()
+            }
         }
     }
 

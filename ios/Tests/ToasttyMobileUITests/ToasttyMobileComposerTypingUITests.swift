@@ -186,7 +186,11 @@ final class ToasttyMobileComposerTypingUITests: XCTestCase {
     func testTheKeyboardStaysWhileAResponseArrivesInTheCoordinatorsChat() {
         let app = launchIncomingFixture(taskSession: false)
         app.tabBars.buttons["Coordinator"].tap()
-        assertTheKeyboardStaysWhileTheMacAnswers(in: app, name: "coordinator")
+        assertTheKeyboardStaysWhileTheMacAnswers(in: app, name: "coordinator", expectsStableLayout: true)
+
+        app.buttons["toastty-mobile-attachment-add"].tap()
+        XCTAssertTrue(app.staticTexts["Update Toastty on your Mac to attach files."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Mention a Task"].exists)
     }
 
     /// The same in a task's session, under its task bar.
@@ -204,7 +208,11 @@ final class ToasttyMobileComposerTypingUITests: XCTestCase {
     /// last one with the turn's end, and the prompt stays closed until the
     /// Mac opens it, as the Mac holds a Claude prompt closed for a moment
     /// after a turn. Send waits for the prompt; typing does not.
-    private func assertTheKeyboardStaysWhileTheMacAnswers(in app: XCUIApplication, name: String) {
+    private func assertTheKeyboardStaysWhileTheMacAnswers(
+        in app: XCUIApplication,
+        name: String,
+        expectsStableLayout: Bool = false
+    ) {
         let input = app.descendants(matching: .any)["toastty-mobile-composer-input"]
         let keyboard = app.keyboards.firstMatch
         let send = app.buttons["toastty-mobile-composer-send"]
@@ -220,12 +228,18 @@ final class ToasttyMobileComposerTypingUITests: XCTestCase {
         XCTAssertTrue(keyboard.exists, "A response took the keyboard")
         input.typeText("two ")
         XCTAssertEqual(input.value as? String, "One two ")
+        let fieldBeforeLock = input.frame
+        let transcriptHeightBeforeLock = expectsStableLayout ? visibleTranscriptHeight(in: app) : nil
 
         deliver("turn-end", in: app)
         XCTAssertTrue(waitForTranscriptText("Incoming response 2", in: app))
         let status = app.descendants(matching: .any)["toastty-mobile-composer-status"]
         XCTAssertTrue(status.waitForExistence(timeout: 5))
         XCTAssertTrue(status.label.contains("Input is not available"), status.label)
+        if let transcriptHeightBeforeLock {
+            XCTAssertEqual(input.frame.minY, fieldBeforeLock.minY, accuracy: 1)
+            XCTAssertEqual(visibleTranscriptHeight(in: app), transcriptHeightBeforeLock, accuracy: 1)
+        }
         XCTAssertFalse(send.isEnabled)
         XCTAssertTrue(keyboard.exists, "The turn's end took the keyboard")
         input.typeText("three ")
@@ -234,6 +248,10 @@ final class ToasttyMobileComposerTypingUITests: XCTestCase {
 
         deliver("prompt-opens", in: app)
         XCTAssertTrue(status.waitForNonExistence(timeout: 5))
+        if let transcriptHeightBeforeLock {
+            XCTAssertEqual(input.frame.minY, fieldBeforeLock.minY, accuracy: 1)
+            XCTAssertEqual(visibleTranscriptHeight(in: app), transcriptHeightBeforeLock, accuracy: 1)
+        }
         XCTAssertTrue(send.isEnabled)
         XCTAssertTrue(keyboard.exists, "The prompt's opening took the keyboard")
         input.typeText("four ")
@@ -242,13 +260,28 @@ final class ToasttyMobileComposerTypingUITests: XCTestCase {
         attachScreenshot(named: "\(name)-after-the-prompt-opens", of: app)
     }
 
+    private func visibleTranscriptHeight(in app: XCUIApplication) -> Double {
+        let element = app.descendants(matching: .any)["toastty-mobile-transcript-scroll-metrics"]
+        guard let value = element.value as? String,
+              let metrics = try? JSONSerialization.jsonObject(with: Data(value.utf8)) as? [String: Any],
+              let height = metrics["visibleHeight"] as? Double else {
+            XCTFail("The transcript did not report its visible height")
+            return 0
+        }
+        return height
+    }
+
     private func launchIncomingFixture(taskSession: Bool) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["TOASTTY_MOBILE_USE_FIXTURE"] = "1"
         app.launchEnvironment["TOASTTY_MOBILE_FIXTURE_TASKS"] = "1"
         app.launchEnvironment["TOASTTY_MOBILE_FIXTURE_COORDINATOR"] = "working"
         app.launchEnvironment["TOASTTY_MOBILE_FIXTURE_INCOMING"] = "1"
-        if taskSession { app.launchEnvironment["TOASTTY_MOBILE_FIXTURE_TASK_SESSION_SEND"] = "1" }
+        if taskSession {
+            app.launchEnvironment["TOASTTY_MOBILE_FIXTURE_TASK_SESSION_SEND"] = "1"
+        } else {
+            app.launchEnvironment["TOASTTY_MOBILE_FIXTURE_SCROLL_TRACE"] = "1"
+        }
         app.launchArguments += ["-toastty-mobile-collapsed-project-cards", ""]
         app.launch()
         XCTAssertTrue(app.buttons["toastty-mobile-home-segment-all"].waitForExistence(timeout: 10))

@@ -399,6 +399,23 @@ private extension RemoteProtocolGoldenTests {
                 RemoteGatewayStreamMessage.resnapshotRequired(conversationID: conversationID)
             ),
             try fixture(
+                "stream-conversation-live-text.json",
+                RemoteGatewayStreamMessage.conversationLiveText(RemoteConversationLiveText(
+                    conversationID: conversationID,
+                    text: .init(
+                        id: .init(session: "6F3A0C52-2F4B-4E0B-9B55-0D2B8C8E4A11", serial: 3),
+                        text: "The build is **green**.\n\nTwo tasks wait for your review.",
+                        rowEventIDs: ["claude:assistant-text-7"]
+                    )
+                ))
+            ),
+            try fixture(
+                "stream-conversation-live-text-ended.json",
+                RemoteGatewayStreamMessage.conversationLiveText(
+                    RemoteConversationLiveText(conversationID: conversationID, text: nil)
+                )
+            ),
+            try fixture(
                 "send-request.json",
                 RemoteMessageSendRequest(
                     conversationID: conversationID,
@@ -618,7 +635,12 @@ private extension RemoteProtocolGoldenTests {
                         RemoteTaskActionItem(action: .markDone, title: "Mark Done"),
                         RemoteTaskActionItem(action: .archive, title: "Archive…"),
                     ],
-                    childProgress: RemoteTaskChildProgress(merged: 1, total: 2)
+                    childProgress: RemoteTaskChildProgress(merged: 1, total: 2),
+                    // A production service it uses is down. Every other
+                    // task has no level, as an older Mac sends none.
+                    critical: TaskCritical(
+                        reason: .productionDown, service: "api.example.com", since: timestamp.addingTimeInterval(-600)
+                    )
                 ),
                 RemoteTaskSummary(
                     id: child, title: "Split the parser", group: .running, mark: .starting,

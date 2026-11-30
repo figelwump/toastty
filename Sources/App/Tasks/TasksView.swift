@@ -1,5 +1,6 @@
 import AppKit
 import CoreState
+import RemoteProtocol
 import SwiftUI
 
 /// The full task board: a window-level mode that covers the workspace
@@ -198,6 +199,13 @@ struct TasksView: View {
     @ViewBuilder
     private func list(_ sections: TasksViewSections, selectedID: TaskBoardItem.Subject?) -> some View {
         LazyVStack(alignment: .leading, spacing: 0) {
+            if sections.critical.isEmpty == false {
+                groupHeader(
+                    title: "Critical", identifier: "critical",
+                    count: sections.critical.count, color: ToastyTheme.sessionErrorText
+                )
+                rows(sections.critical, selectedID: selectedID)
+            }
             groupHeader(.needsYou, count: sections.needsYou.count, isHot: sections.needsYou.isEmpty == false)
             rows(sections.needsYou, selectedID: selectedID)
             if sections.readyToReview.isEmpty == false {
@@ -359,7 +367,8 @@ struct TasksView: View {
             bucket: SidebarBucket.task(entry.item),
             statusLine: TaskBoardPresentation.tasksViewStatusLine(entry.item),
             hasUnreadTurn: entry.item.hasUnreadTurn,
-            releasesAfterMerge: TaskBoardPresentation.releaseAfterMergeRequestedAt(entry.item) != nil
+            releasesAfterMerge: TaskBoardPresentation.releaseAfterMergeRequestedAt(entry.item) != nil,
+            criticalLine: TasksViewRow.criticalLine(entry.item)
         )
     }
 
@@ -370,6 +379,7 @@ struct TasksView: View {
         let statusLine: String
         let hasUnreadTurn: Bool
         let releasesAfterMerge: Bool
+        let criticalLine: String?
     }
 
 }
@@ -389,6 +399,12 @@ private struct TasksViewRow: View {
         HStack(alignment: .top, spacing: 10) {
             TaskStageMark(item: item)
             VStack(alignment: .leading, spacing: 3) {
+                if let criticalLine = Self.criticalLine(item) {
+                    Text(criticalLine)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(ToastyTheme.sessionErrorText)
+                        .lineLimit(1)
+                }
                 HStack(spacing: 6) {
                     // Bolder while a finished turn is unread, as in the sidebar.
                     Text(item.title)
@@ -446,6 +462,7 @@ private struct TasksViewRow: View {
             }
         }
         .background(isSelected ? Color(hex: 0x1C1C1C) : (isHovered ? Color(hex: 0x161616) : Color.clear))
+        .background(item.critical != nil ? ToastyTheme.sessionErrorBackground : Color.clear)
         .overlay(alignment: .leading) {
             if isSelected {
                 Rectangle().fill(ToastyTheme.accent).frame(width: 2)
@@ -477,10 +494,19 @@ private struct TasksViewRow: View {
         .accessibilityIdentifier("tasks.view.row")
     }
 
+    /// "Critical · vishal.emptyos.app down · asks you · since 19:51" over a
+    /// critical task's title; `nil` for any other task.
+    static func criticalLine(_ item: TaskBoardItem) -> String? {
+        item.critical.map { critical in
+            "\(critical.headline) · \(TaskBoardPresentation.criticalStateText(item)) · since \(critical.sinceText())"
+        }
+    }
+
     private var accessibilityLabel: String {
         let item = entry.item
+        let critical = Self.criticalLine(item).map { "\($0), " } ?? ""
         return TaskBoardPresentation.addingReleaseAfterMerge(
-            to: "\(item.title), \(item.hasUnreadTurn ? "unread, " : "")\(TaskBoardPresentation.tasksViewStatusLine(item))",
+            to: "\(critical)\(item.title), \(item.hasUnreadTurn ? "unread, " : "")\(TaskBoardPresentation.tasksViewStatusLine(item))",
             item
         )
     }

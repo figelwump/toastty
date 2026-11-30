@@ -50,6 +50,11 @@ final class CoordinatorChatModel: ObservableObject {
     enum Notice: Equatable {
         /// No agent runs in the coordinator's terminal.
         case agentNotRunning(reason: String?)
+        /// The coordinator's agent ended by itself (`reason`): a direct
+        /// session's process, or the agent in the coordinator's terminal.
+        /// Toastty can go on with its conversation. Resume does; Restart
+        /// Coordinator starts a new one.
+        case agentEnded(reason: String)
         case agentStarting
         /// The agent's process has run for `startGrace` and the agent has
         /// not reported its session. It most likely waits for an answer
@@ -76,6 +81,17 @@ final class CoordinatorChatModel: ObservableObject {
         /// Toastty quit while it typed a message. The message waits,
         /// paused, until the user sends it again or removes it.
         case typingInterrupted
+        /// The same for a direct session: Toastty quit while it gave the
+        /// process a message, and Claude's transcript could not be read to
+        /// tell whether Claude took it.
+        case directMessageInterrupted
+        /// A direct session's process did not confirm that it took a
+        /// message. Its terminal shows nothing of the agent.
+        case directDeliveryNotConfirmed
+        /// Toastty quit, or the direct session's process ended, during the
+        /// turn of this message (its display text, shortened). Claude took
+        /// the message, so the reply may be missing or incomplete.
+        case turnCutOff(message: String)
         /// The Codex coordinator may read only part of its instructions:
         /// its profile's arguments cannot take the raised limit.
         case instructionsMayBeCut
@@ -129,7 +145,7 @@ final class CoordinatorChatModel: ObservableObject {
     /// The coordinator's answer while its agent writes it, for a direct
     /// session. The transcript's last row draws its text. See "The answer
     /// as the agent writes it".
-    let liveMessage = ToasttyLiveMessage()
+    var liveMessage: ToasttyLiveMessage { livePresenter.message }
     /// Whether the transcript draws `liveMessage`. It changes when an
     /// answer's text starts and when the transcript's row takes its place,
     /// not with the text.
@@ -185,20 +201,40 @@ final class CoordinatorChatModel: ObservableObject {
     private var startGraceWake: (sessionID: String, task: Task<Void, Never>)?
     /// The newest text that the direct session in `panelID` reported.
     private var livePartial: (panelID: UUID, text: ClaudeStreamSession.PartialText)?
-    /// This text has its row in the transcript, or its row did not come in
-    /// time: it shows no more.
-    private var replacedLiveText: (id: ClaudeStreamSession.PartialText.ID, reason: String)?
-    /// The live text that the chat shows now, for the log: since when, in
-    /// how many draws, and its size at the last draw.
-    private var shownLiveMessage: (
-        id: ClaudeStreamSession.PartialText.ID, since: ContinuousClock.Instant, draws: Int, bytes: Int
-    )?
-    /// When the chat drew the live text last.
-    private var liveMessageDrawnAt: ContinuousClock.Instant?
-    /// Draws the newest live text once the time between two draws is over.
-    private var liveMessageDraw: Task<Void, Never>?
-    /// Stops showing a text whose transcript row does not come.
-    private var liveMessageRowWait: (id: ClaudeStreamSession.PartialText.ID, task: Task<Void, Never>)?
+    /// Shows that text at the chat's pace, until its row is in the
+    /// transcript. The iPhone's chat uses the same rules.
+    private lazy var livePresenter = ToasttyLiveMessagePresenter(
+        canShow: { [weak self] in
+            guard let self, let live = self.livePartial else { return false }
+            return self.viewers.isEmpty == false && self.subscription?.panelID == live.panelID
+        },
+        hasRow: { [weak self] eventIDs in
+            guard let self, self.loaded != nil else { return false }
+            return self.events.reversed().contains { eventIDs.contains($0.eventID) }
+        },
+        onShowsMessageChange: { [weak self] shows in self?.showsLiveMessage = shows },
+        onStart: { id in
+            ToasttyLog.info("The chat shows the coordinator's answer while its agent writes it", category: .tasks, metadata: [
+                "session": id.session,
+                "serial": String(id.serial),
+            ])
+        },
+        onEnd: { shown in
+            let metadata = [
+                "session": shown.id.session,
+                "serial": String(shown.id.serial),
+                "reason": shown.reason,
+                "draws": String(shown.draws),
+                "text_bytes": String(shown.textBytes),
+                "shown_ms": String(Int(shown.duration / .milliseconds(1))),
+            ]
+            if shown.reason == "row_did_not_come" {
+                ToasttyLog.warning("The chat stopped showing the coordinator's live answer", category: .tasks, metadata: metadata)
+            } else {
+                ToasttyLog.info("The chat stopped showing the coordinator's live answer", category: .tasks, metadata: metadata)
+            }
+        }
+    )
 
     /// The sequence space the loaded events belong to.
     fileprivate struct LoadedPage: Equatable {
@@ -271,8 +307,6 @@ final class CoordinatorChatModel: ObservableObject {
     deinit {
         observer?.cancel()
         startGraceWake?.task.cancel()
-        liveMessageDraw?.cancel()
-        liveMessageRowWait?.task.cancel()
     }
 
     // MARK: - Lifetime
@@ -370,6 +404,15 @@ final class CoordinatorChatModel: ObservableObject {
             return
         }
         guard let summary = snapshot?.summary else {
+            // The coordinator's agent ended by itself: the chat keeps that
+            // conversation's rows until the next start, so the user sees
+            // where it stopped, and while Resume goes on with it. A message
+            // that waited for its echo does not get one.
+            if controller?.keepsEndedConversation == true, loaded != nil {
+                pendingSends.removeAll()
+                publishMetadata()
+                return
+            }
             // No agent conversation in the terminal: none started yet, or
             // Toastty cannot read this agent's.
             if events.isEmpty == false || loaded != nil || presentation.rows.isEmpty == false
@@ -423,20 +466,9 @@ final class CoordinatorChatModel: ObservableObject {
                 updated[interaction.id] = ToasttyInteractionAnswerState(key: key, questions: questions)
             }
         }
-        // A permission request's resolution names no decision, so the card
-        // of one that this Mac answered keeps the decision it sent, while
-        // the card shows.
-        let answered = interactionAnswerStates.filter { updated[$0.key] == nil && $0.value.sentOptionID != nil }
-        if answered.isEmpty == false {
-            let shownPermissions = Set(presentation.rows.compactMap { row -> RemotePendingInteraction.ID? in
-                guard case .interaction(let card) = row.content, card.interaction.kind == .permission else { return nil }
-                return card.interaction.id
-            })
-            for (id, var state) in answered where shownPermissions.contains(id) {
-                state.status = .resolved([])
-                updated[id] = state
-            }
-        }
+        // An answered request keeps no state here: a direct session's
+        // resolution names the decision and who gave it, and the card
+        // shows that.
         if updated != interactionAnswerStates { interactionAnswerStates = updated }
     }
 
@@ -461,7 +493,8 @@ final class CoordinatorChatModel: ObservableObject {
         switch subscription.answerQuestion(request) {
         case .submitted, .duplicate:
             state.status = .awaitingClaude
-            // The card names the decision that this Mac sent.
+            // Until the request's resolution comes, the card names the
+            // decision that this Mac sent.
             state.retryRequest = request
         case .rejected(reason: .invalidAnswers):
             state.status = .failed("Review every answer and try again.")
@@ -661,7 +694,8 @@ final class CoordinatorChatModel: ObservableObject {
                     position: index + 1,
                     attachmentCount: Self.attachmentCount(of: entry.text),
                     isPaused: true,
-                    canSteer: turnTakesSteer && entry.canBeSteered
+                    canSteer: turnTakesSteer && entry.canBeSteered,
+                    warning: entry.quitBeforeTaken ? Self.quitBeforeTakenWarning : nil
                 )),
                 quote: CoordinatorChatTranscript.quote(of: entry.text),
                 hostMessage: CoordinatorChatTranscript.hostMessage(entry.text, timeText: waitingTime)
@@ -707,6 +741,11 @@ final class CoordinatorChatModel: ObservableObject {
         }
         return items
     }
+
+    /// On a paused message that a direct session's process got before
+    /// Toastty quit, and that Claude's transcript does not have.
+    static let quitBeforeTakenWarning = "Not sent: Toastty or Claude Code quit before the coordinator took this message, "
+        + "so the conversation does not have it. Send it, edit it, or remove it."
 
     /// The files that a waiting message names, as Toastty wrote them.
     static func attachmentCount(of text: String) -> Int {
@@ -761,6 +800,9 @@ final class CoordinatorChatModel: ObservableObject {
         guard let controller, let status = controller.status else { return nil }
         switch status.agentState {
         case .notRunning:
+            if controller.canResumeEndedAgent, let reason = status.startFailure {
+                return .agentEnded(reason: reason)
+            }
             return .agentNotRunning(reason: status.startFailure)
         case .starting:
             return status.agentIsDirectSession ? .directAgentStarting : .agentStarting
@@ -811,8 +853,27 @@ final class CoordinatorChatModel: ObservableObject {
         if case .pendingInteraction(let ids) = summary.inputAvailability {
             return ids.contains(where: pendingRequestsWithoutForm.contains) ? .awaitingAnswerOutsideChat : nil
         }
-        if controller.hasInterruptedEntry { return .typingInterrupted }
+        if let cutOff = controller.cutOffMessage {
+            return .turnCutOff(message: Self.excerpt(of: cutOff.text))
+        }
+        if controller.hasInterruptedEntry { return .directMessageInterrupted }
         return nil
+    }
+
+    /// The first line of a message's display text, shortened for a notice.
+    static func excerpt(of text: String, limit: Int = 80) -> String {
+        var display = CoordinatorMessageHeader.displayText(of: text)
+        switch CoordinatorMessageHeader.kind(of: text) {
+        case .fromSender, .digest:
+            // Toastty's first line names the sender: the text is after it.
+            display = display.firstIndex(where: \.isNewline).map { String(display[display.index(after: $0)...]) } ?? display
+        default:
+            break
+        }
+        display = display.trimmingCharacters(in: .whitespacesAndNewlines)
+        let line = display.split(whereSeparator: \.isNewline).first.map(String.init) ?? display
+        guard line.count > limit || line.count < display.count else { return line }
+        return String(line.prefix(limit)).trimmingCharacters(in: .whitespaces) + "…"
     }
 
     private var needsTerminalForPendingAnswer: Bool {
@@ -867,7 +928,9 @@ final class CoordinatorChatModel: ObservableObject {
             } else if case .sendDeliveryUnconfirmed(let payload) = event.payload,
                       pendingSends.contains(where: { $0.id == payload.clientRequestID }) {
                 pendingSends.removeAll { $0.id == payload.clientRequestID }
-                transientNotice = .deliveryNotConfirmed
+                transientNotice = controller?.status?.agentIsDirectSession == true
+                    ? .directDeliveryNotConfirmed
+                    : .deliveryNotConfirmed
             }
         }
     }
@@ -1058,6 +1121,16 @@ final class CoordinatorChatModel: ObservableObject {
 
     func dismissNotice() {
         transientNotice = nil
+    }
+
+    /// Send Again on the notice of a turn that a quit cut off.
+    func sendCutOffMessageAgain() {
+        do {
+            try controller?.sendCutOffMessageAgain()
+            transientNotice = nil
+        } catch {
+            transientNotice = .failure(error.localizedDescription)
+        }
     }
 
     func perform(_ action: ToasttyQueuedMessageAction) {
@@ -1305,35 +1378,9 @@ final class CoordinatorChatModel: ObservableObject {
     // A direct session reports the text of the coordinator's answer while
     // Claude writes it. The text is no part of the conversation: the chat
     // draws it after the last row, as it will draw the answer's row, until
-    // that row is in the transcript. The session names the row by its
-    // event, so no text is compared. Both changes happen in one pass, so
-    // the text is never there twice and never missing.
-    //
-    // What happens to the text when no finished answer follows:
-    // - Claude calls a tool after the text: Claude Code wrote the text as
-    //   a message, and its row is a note of the turn's work.
-    // - The user stops the turn: Claude Code writes the text so far as a
-    //   message, and its row is a note of the stopped turn's work.
-    // - The process ends, or the turn ends with no message for the text:
-    //   the session reports no text, and the chat stops showing it.
-
-    /// The most time that a text waits for its transcript row after the
-    /// session gave the row to the conversation. The row comes in the
-    /// same pass of the main thread or the next. A row that does not come,
-    /// such as one of a session that the conversation left, must not keep
-    /// its text in the chat.
-    static let liveMessageRowWaitTime: Duration = .seconds(2)
-
-    /// The least time between two draws of the live text: 100 ms, and more
-    /// for a long text. Claude's text comes in pieces of a few words, often
-    /// 30 in a few milliseconds. Each draw reads the text as Markdown and
-    /// lays it out again, and a draw that adds a line makes the transcript
-    /// place every row again. In a debug build, a draw cost the main thread
-    /// 9 to 18 ms in a short chat and 25 ms in a chat of 60 turns
-    /// (`ConversationUIRenderTests`).
-    static func liveMessageDrawInterval(textBytes: Int) -> Duration {
-        .milliseconds(100 + 50 * min(textBytes / 4_000, 4))
-    }
+    // that row is in the transcript. `ToasttyLiveMessagePresenter` holds
+    // the rules, which the iPhone's chat shares: the pace of the draws,
+    // and the switch to the row in one pass with no text compared.
 
     /// Takes the text that the direct session in `panelID` writes now, or
     /// `nil` when it has none. Called for each piece of the text.
@@ -1352,121 +1399,19 @@ final class CoordinatorChatModel: ObservableObject {
         updateLiveMessage()
     }
 
-    /// The text to show now, or why none shows. It shows while the chat
-    /// shows the panel's conversation, and until the text's row is in the
-    /// transcript.
-    private enum LiveText {
-        case show(id: ClaudeStreamSession.PartialText.ID, text: String)
-        case none(reason: String)
-    }
-
-    private func liveTextToShow() -> LiveText {
-        guard let live = livePartial else { return .none(reason: "no_text") }
-        guard viewers.isEmpty == false, subscription?.panelID == live.panelID else {
-            return .none(reason: "chat_not_shown")
-        }
-        let partial = live.text
-        if partial.id == replacedLiveText?.id {
-            return .none(reason: replacedLiveText?.reason ?? "row")
-        }
-        guard partial.isInTranscript else { return .show(id: partial.id, text: partial.text) }
-        let eventIDs = Set(partial.transcriptFingerprints.map {
-            ConversationProjector.eventID(provider: .claude, fingerprint: $0)
-        })
-        if loaded != nil, events.reversed().contains(where: { eventIDs.contains($0.eventID) }) {
-            replacedLiveText = (partial.id, "row")
-            return .none(reason: "row")
-        }
-        waitForLiveMessageRow(of: partial.id)
-        return .show(id: partial.id, text: partial.text)
-    }
-
-    private func waitForLiveMessageRow(of id: ClaudeStreamSession.PartialText.ID) {
-        guard liveMessageRowWait?.id != id else { return }
-        liveMessageRowWait?.task.cancel()
-        liveMessageRowWait = (id, Task { @MainActor [weak self] in
-            try? await Task.sleep(for: Self.liveMessageRowWaitTime)
-            guard Task.isCancelled == false, let self, self.liveMessageRowWait?.id == id else { return }
-            self.liveMessageRowWait = nil
-            guard self.livePartial?.text.id == id, self.replacedLiveText?.id != id else { return }
-            self.replacedLiveText = (id, "row_did_not_come")
-            self.updateLiveMessage()
-        })
-    }
-
-    /// Shows, changes or hides the live text. The first text and the end
-    /// of the text apply at once. More of the same text waits for
-    /// `liveMessageDrawInterval`, so a fast stream draws the chat's last
-    /// row a few times each second and not once for each piece.
+    /// Shows, changes or hides the live text; see
+    /// `ToasttyLiveMessagePresenter.update`.
     private func updateLiveMessage() {
-        let id: ClaudeStreamSession.PartialText.ID
-        let text: String
-        switch liveTextToShow() {
-        case .show(let shownID, let shownText):
-            id = shownID
-            text = shownText
-        case .none(let reason):
-            liveMessageDraw?.cancel()
-            liveMessageDraw = nil
-            if showsLiveMessage { showsLiveMessage = false }
-            liveMessage.show(partialText: "")
-            noteLiveMessageEnd(reason: reason)
-            return
-        }
-        let now = ContinuousClock.now
-        if showsLiveMessage, shownLiveMessage?.id == id, let drawnAt = liveMessageDrawnAt {
-            let due = drawnAt + Self.liveMessageDrawInterval(textBytes: text.utf8.count)
-            if now < due {
-                guard liveMessageDraw == nil else { return }
-                liveMessageDraw = Task { @MainActor [weak self] in
-                    try? await Task.sleep(until: due, clock: .continuous)
-                    guard Task.isCancelled == false, let self else { return }
-                    self.liveMessageDraw = nil
-                    self.updateLiveMessage()
+        livePresenter.text = livePartial.map { live in
+            ToasttyLiveMessagePresenter.Text(
+                id: .init(session: live.text.id.session, serial: live.text.id.serial),
+                text: live.text.text,
+                rowEventIDs: live.text.transcriptFingerprints.map {
+                    ConversationProjector.eventID(provider: .claude, fingerprint: $0)
                 }
-                return
-            }
+            )
         }
-        liveMessageDraw?.cancel()
-        liveMessageDraw = nil
-        liveMessage.show(partialText: text)
-        liveMessageDrawnAt = now
-        // Text that is only white space, or only the start of an offers
-        // block, draws nothing yet.
-        let shows = liveMessage.text.isEmpty == false
-        if shows != showsLiveMessage { showsLiveMessage = shows }
-        guard shows else { return }
-        if shownLiveMessage?.id != id {
-            noteLiveMessageEnd(reason: "next_text")
-            shownLiveMessage = (id, now, 0, 0)
-            ToasttyLog.info("The chat shows the coordinator's answer while its agent writes it", category: .tasks, metadata: [
-                "session": id.session,
-                "serial": String(id.serial),
-            ])
-        }
-        shownLiveMessage?.draws += 1
-        shownLiveMessage?.bytes = text.utf8.count
-    }
-
-    /// Writes how the chat showed a live text, once, when it stops showing
-    /// it: how long, in how many draws, and what ended it. `row` is the
-    /// transcript row that took the text's place.
-    private func noteLiveMessageEnd(reason: String) {
-        guard let shown = shownLiveMessage else { return }
-        shownLiveMessage = nil
-        let metadata = [
-            "session": shown.id.session,
-            "serial": String(shown.id.serial),
-            "reason": reason,
-            "draws": String(shown.draws),
-            "text_bytes": String(shown.bytes),
-            "shown_ms": String(Int((ContinuousClock.now - shown.since) / .milliseconds(1))),
-        ]
-        if reason == "row_did_not_come" {
-            ToasttyLog.warning("The chat stopped showing the coordinator's live answer", category: .tasks, metadata: metadata)
-        } else {
-            ToasttyLog.info("The chat stopped showing the coordinator's live answer", category: .tasks, metadata: metadata)
-        }
+        livePresenter.update()
     }
 
     // MARK: - What the transcript needs about the session

@@ -72,6 +72,8 @@ struct ToasttyAttachmentPicker: View {
         } message: {
             if canPick {
                 Text("Images, PDFs, and text files. Up to 4 files, 4 MB each, 8 MB total.")
+            } else if !supportsAttachments, mentionTask != nil {
+                Text(ToasttyAttachmentTray.unsupportedMessage)
             }
         }
         .photosPicker(isPresented: $showsPhotos, selection: $selectedPhotos,
@@ -188,20 +190,24 @@ struct ToasttyAttachmentPicker: View {
 /// Attachment previews and import status, shown above the composer field while
 /// there is something to report.
 struct ToasttyAttachmentTray: View {
+    static let unsupportedMessage = "Update Toastty on your Mac to attach files."
+
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let attachments: [RemoteMessageAttachment]
     let supportsAttachments: Bool
     let allowsInput: Bool
     let isLoading: Bool
     let removeAttachment: (UUID) -> Void
+    var showsUnsupportedNotice = true
 
     static func isVisible(
         attachments: [RemoteMessageAttachment],
         supportsAttachments: Bool,
         allowsInput: Bool,
-        isLoading: Bool
+        isLoading: Bool,
+        showsUnsupportedNotice: Bool = true
     ) -> Bool {
-        isLoading || !attachments.isEmpty || (!supportsAttachments && allowsInput)
+        isLoading || !attachments.isEmpty || (showsUnsupportedNotice && !supportsAttachments && allowsInput)
     }
 
     private var attachmentRowHeight: CGFloat { dynamicTypeSize.isAccessibilitySize ? 56 : 44 }
@@ -236,8 +242,8 @@ struct ToasttyAttachmentTray: View {
                     ProgressView().controlSize(.small)
                     Text("Preparing attachment…").font(.caption)
                 }
-            } else if !supportsAttachments && allowsInput {
-                Text("Update Toastty on your Mac to attach files.")
+            } else if showsUnsupportedNotice && !supportsAttachments && allowsInput {
+                Text(Self.unsupportedMessage)
                     .font(.caption)
             } else if !attachments.isEmpty {
                 Text(dynamicTypeSize.isAccessibilitySize

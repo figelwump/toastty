@@ -233,7 +233,8 @@ struct WorkspaceView: View {
     nonisolated static func seenUnreadPanelIDs(in workspace: WorkspaceState) -> Set<UUID> {
         workspace.unreadPanelIDs.filter { panelID in
             if panelID == workspace.focusedPanelID {
-                return true
+                // A maximized right panel hides the focused split.
+                return workspace.rightAuxPanelMaximized == false
             }
             guard case .web(let webState)? = workspace.panelState(for: panelID),
                   webState.definition == .scratchpad else {
@@ -1315,22 +1316,30 @@ struct WorkspaceView: View {
         GeometryReader { geometry in
             let rightColumn = ResizingColumn.rightPanel(workspaceID: workspace.id, tabID: tab.id)
             let previewWidth = isWorkspaceSelected && isTabSelected ? columnResize.width(for: rightColumn) : nil
-            let rightPanelTargetWidth = previewWidth ?? Self.effectiveRightAuxPanelWidth(
+            let rightPanelMaximized = tab.rightAuxPanelMaximized
+            let rightPanelDockedWidth = previewWidth ?? Self.effectiveRightAuxPanelWidth(
                 for: tab.rightAuxPanel,
                 availableWidth: geometry.size.width
             )
+            let rightPanelTargetWidth = rightPanelMaximized ? geometry.size.width : rightPanelDockedWidth
             let rightPanelRenderedWidth = Self.renderedRightAuxPanelWidth(
                 for: tab.rightAuxPanel, targetWidth: rightPanelTargetWidth, focusedPanelModeActive: tab.focusedPanelModeActive
             )
+            // The main area keeps its docked layout while the right panel is
+            // maximized, so terminals do not resize or reflow; it is clipped
+            // to no width instead.
             let primaryContentWidth = Self.primaryContentWidth(
                 availableWidth: geometry.size.width,
-                rightAuxPanelRenderedWidth: rightPanelRenderedWidth
+                rightAuxPanelRenderedWidth: Self.renderedRightAuxPanelWidth(
+                    for: tab.rightAuxPanel, targetWidth: rightPanelDockedWidth, focusedPanelModeActive: tab.focusedPanelModeActive
+                )
             )
+            let primaryRenderedWidth = rightPanelMaximized ? 0 : primaryContentWidth
             let animatesRightPanelVisibility = Self.rightAuxPanelAnimatesVisibilityChanges(
                 isWorkspaceSelected: isWorkspaceSelected,
                 isWorkspaceTabSelected: isTabSelected
             )
-            let primaryFocusedPanelID = Self.effectivePrimaryFocusedPanelID(
+            let primaryFocusedPanelID = rightPanelMaximized ? nil : Self.effectivePrimaryFocusedPanelID(
                 focusedPanelID: tab.focusedPanelID,
                 rightAuxPanelFocusedPanelID: tab.rightAuxPanel.focusedPanelID,
                 rightAuxPanelVisible: tab.rightAuxPanel.isVisible
@@ -1350,6 +1359,10 @@ struct WorkspaceView: View {
                         terminalShortcutNumbersByPanelID: terminalShortcutNumbersByPanelID,
                         panelSessionStatusesByPanelID: panelSessionStatusesByPanelID
                     )
+                    .frame(width: primaryRenderedWidth, alignment: .leading)
+                    .clipped()
+                    .allowsHitTesting(rightPanelMaximized == false)
+                    .accessibilityHidden(rightPanelMaximized)
 
                     rightAuxPanelSurface(
                         workspace: workspace,
@@ -1366,7 +1379,7 @@ struct WorkspaceView: View {
                 if Self.rightAuxPanelResizeHandleVisible(
                     isWorkspaceSelected: isWorkspaceSelected,
                     isWorkspaceTabSelected: isTabSelected,
-                    rightAuxPanelVisible: tab.rightAuxPanel.isVisible,
+                    rightAuxPanelVisible: tab.rightAuxPanel.isVisible && rightPanelMaximized == false,
                     focusedPanelModeActive: tab.focusedPanelModeActive,
                     renderedWidth: rightPanelRenderedWidth
                 ) {
@@ -1396,6 +1409,10 @@ struct WorkspaceView: View {
             .animation(
                 animatesRightPanelVisibility ? .easeInOut(duration: 0.15) : nil,
                 value: tab.rightAuxPanel.isVisible
+            )
+            .animation(
+                animatesRightPanelVisibility ? .easeInOut(duration: 0.15) : nil,
+                value: rightPanelMaximized
             )
         }
     }
@@ -1438,7 +1455,9 @@ struct WorkspaceView: View {
         } else {
             hiddenTerminalSlots = []
         }
-        let splitResizeDescriptors = splitDividerResizeDescriptors(
+        // A maximized right panel covers the main area, and the dividers'
+        // AppKit mouse monitor ignores SwiftUI clipping: install none.
+        let splitResizeDescriptors = tab.rightAuxPanelMaximized ? [] : splitDividerResizeDescriptors(
             workspaceID: workspace.id,
             tab: tab,
             isWorkspaceSelected: isWorkspaceSelected,
@@ -1717,7 +1736,9 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private func focusedPanelToggle(identifier: String) -> some View {
-        let isOn = isFocusedPanelModeActive
+        // A maximized right panel is the same single-panel view; this button
+        // restores it too.
+        let isOn = selectedWorkspace?.singlePanelViewActive ?? false
         styledTopBarButton(active: isOn) {
             guard let workspaceID = selectedWorkspace?.id else { return }
             _ = terminalRuntimeRegistry.toggleFocusedPanelMode(workspaceID: workspaceID)

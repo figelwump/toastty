@@ -973,9 +973,7 @@ struct ToasttyApp: App {
             restoredTerminalPanelIDs: bootstrap.restoredTerminalPanelIDs
         )
         terminalRuntimeRegistry.setAgentCatalogProvider(agentCatalogStore)
-        terminalRuntimeRegistry.setCoordinatorLaunchEnvironment(
-            CoordinatorFolder.gitEnvironment(for: runtimePaths.coordinatorDirectoryURL)
-        )
+        terminalRuntimeRegistry.setCoordinatorDirectory(runtimePaths.coordinatorDirectoryURL)
         terminalRuntimeRegistry.bind(store: store)
         webPanelRuntimeRegistry.bind(store: store)
         terminalRuntimeRegistry.bind(webPanelRuntimeRegistry: webPanelRuntimeRegistry)
@@ -2239,11 +2237,13 @@ struct ToasttyApp: App {
 
         guard failureMessages.isEmpty == false || warningMessages.isEmpty == false else { return }
 
-        makeConfigurationAlert(
+        // The socket's config.reload reaches here in a main-actor job, so
+        // the alert opens in its turn instead of holding the main queue.
+        ModalDialogQueue.show(makeConfigurationAlert(
             title: failureMessages.isEmpty ? "Configuration Reload Warnings" : "Unable to Reload Configuration",
             messages: failureMessages + warningMessages,
             style: failureMessages.isEmpty ? .informational : .warning
-        ).runModal()
+        ))
     }
 
     /// The alert that lists what reading the configuration found, after

@@ -11,10 +11,10 @@ final class RightAuxPanelViewTests: XCTestCase {
         XCTAssertTrue(RightAuxPanelTabStrip.showsTabStrip(tabCount: 2))
     }
 
-    func testTabListReservesSpaceForAddMenu() {
+    func testTabListReservesSpaceForMaximizeButtonAndAddMenu() {
         XCTAssertEqual(
             RightAuxPanelTabStrip.tabListAvailableWidth(totalWidth: 360),
-            322
+            296
         )
         XCTAssertEqual(
             RightAuxPanelTabStrip.tabListAvailableWidth(totalWidth: 24),

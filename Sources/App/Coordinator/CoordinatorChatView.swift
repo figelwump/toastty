@@ -45,6 +45,14 @@ struct CoordinatorChatView: View {
         foldsRunningWork: true,
         answeringDevice: .mac
     )
+    /// While the chat keeps the rows of an agent that ended by itself
+    /// (`agentName`, such as "Claude Code"): a request that waited has no
+    /// one to answer it now.
+    static func endedAgentTranscriptOptions(agentName: String) -> ToasttyTranscriptOptions {
+        var options = transcriptOptions
+        options.readOnlyInteractionMessage = "\(agentName) ended before this was answered"
+        return options
+    }
 
     var body: some View {
         let items = board.items()
@@ -54,7 +62,14 @@ struct CoordinatorChatView: View {
         linkOpener.open = { [board, store, controller, windowID] url in
             Self.open(url, chips: chips, board: board, store: store, controller: controller, windowID: windowID)
         }
+        let criticalTasks = TaskBoardPresentation.criticalTasks(items).map { $0.task }
         return VStack(spacing: 0) {
+            // While a task is critical, the chat opens on it.
+            if criticalTasks.isEmpty == false {
+                CoordinatorCriticalBar(tasks: criticalTasks) { [board, store, controller, windowID] taskID in
+                    Self.openCriticalTask(taskID, board: board, store: store, controller: controller, windowID: windowID)
+                }
+            }
             CoordinatorChatTranscriptPane(
                 model: model,
                 presentation: model.presentation,
@@ -64,6 +79,7 @@ struct CoordinatorChatView: View {
                 newMessages: model.newMessages,
                 answerStates: model.interactionAnswerStates,
                 offerAnswers: model.offerAnswers,
+                endedAgentName: controller.endedAgentName,
                 liveMessage: model.showsLiveMessage ? model.liveMessage : nil
             )
             .equatable()
@@ -218,6 +234,13 @@ struct CoordinatorChatView: View {
                 noticeButton("Restart Coordinator", identifier: "coordinator.chat.notice.restart") {
                     controller.perform(.restart)
                 }
+            case .agentEnded:
+                noticeButton("Resume", identifier: "coordinator.chat.notice.resume") {
+                    controller.perform(.resume)
+                }
+                noticeButton("Restart Coordinator", identifier: "coordinator.chat.notice.restart") {
+                    controller.perform(.restart)
+                }
             case .agentStarting, .startWaitsInTerminal, .awaitingAnswerInTerminal:
                 showTerminalButton
             case .directAgentStarting, .awaitingAnswerOutsideChat:
@@ -233,6 +256,18 @@ struct CoordinatorChatView: View {
                 dismissButton
             case .typingInterrupted:
                 showTerminalButton
+            case .directMessageInterrupted:
+                // The paused message's own row offers Send next and Remove.
+                EmptyView()
+            case .directDeliveryNotConfirmed:
+                dismissButton
+            case .turnCutOff:
+                noticeButton("Send Again", identifier: "coordinator.chat.notice.send-again") {
+                    model.sendCutOffMessageAgain()
+                }
+                noticeButton("Dismiss", identifier: "coordinator.chat.notice.dismiss") {
+                    controller.dismissCutOffMessage()
+                }
             case .instructionsMayBeCut:
                 noticeButton("Restart Coordinator", identifier: "coordinator.chat.notice.restart") {
                     controller.perform(.restart)
@@ -290,6 +325,24 @@ struct CoordinatorChatView: View {
 
     static func text(for notice: CoordinatorChatModel.Notice) -> String {
         CoordinatorChatPresentation.text(for: notice)
+    }
+
+    /// A click on Open task in the critical bar: the task's space opens
+    /// beside the chat, or the Tasks view shows a task whose space is
+    /// closed, as for a task's link.
+    private static func openCriticalTask(
+        _ taskID: UUID,
+        board: TaskBoardStore,
+        store: AppStore,
+        controller: CoordinatorController,
+        windowID: UUID
+    ) {
+        if let workspaceID = board.coordinator?.records.record(id: taskID)?.taskSpaceWorkspaceID,
+           store.state.workspacesByID[workspaceID] != nil {
+            controller.openTaskSpaceFromChat(workspaceID: workspaceID, fallbackWindowID: windowID)
+        } else {
+            board.showTasksView(windowID: windowID, selecting: .task(taskID), store: store, source: .ui("coordinator_critical_bar"))
+        }
     }
 
     /// A click on a link in the coordinator's text. The text is an agent's,
@@ -370,6 +423,8 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
     let newMessages: ToasttyNewMessagesMarker?
     let answerStates: [RemotePendingInteraction.ID: ToasttyInteractionAnswerState]
     let offerAnswers: ToasttyOfferAnswers
+    /// The agent that ended by itself, while the chat keeps its rows.
+    let endedAgentName: String?
     /// The answer that the agent writes. The pane compares the object and
     /// not its text: the row that draws the text observes it.
     let liveMessage: ToasttyLiveMessage?
@@ -383,6 +438,7 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
             && lhs.newMessages == rhs.newMessages
             && lhs.answerStates == rhs.answerStates
             && lhs.offerAnswers == rhs.offerAnswers
+            && lhs.endedAgentName == rhs.endedAgentName
             && lhs.liveMessage === rhs.liveMessage
     }
 
@@ -402,7 +458,8 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
                 set: { model.jumpToLiveEdgeRequest = $0 }
             ),
             canAcknowledgeRead: false,
-            options: CoordinatorChatView.transcriptOptions,
+            options: endedAgentName.map { CoordinatorChatView.endedAgentTranscriptOptions(agentName: $0) }
+                ?? CoordinatorChatView.transcriptOptions,
             replyToMessage: { model.reply(to: $0) },
             offers: ToasttyOfferCards(answers: offerAnswers, actions: ToasttyOfferActions(
                 send: { model.sendOfferAnswers($0, offeredAt: $1) },

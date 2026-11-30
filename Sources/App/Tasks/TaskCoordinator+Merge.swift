@@ -283,6 +283,67 @@ extension TaskCoordinator {
         return records.record(id: taskID)!
     }
 
+    /// `task.production-down`: a production service that the task changed
+    /// or uses is down, so the task is critical until the mark clears. The
+    /// caller checks who may set it. Setting it again for the same service
+    /// keeps its time; another service replaces the mark. The coordinator
+    /// learns of it from the next pass of the task webhook service, which
+    /// counts the change at once.
+    @discardableResult
+    func setProductionDown(taskID: UUID, service: String, setBy: TaskProductionDown.Setter) throws -> TaskRecord {
+        guard let record = records.record(id: taskID) else {
+            throw TaskError("No task has ID \(taskID.uuidString).")
+        }
+        guard record.archivedAt == nil else {
+            throw TaskError("Task \(record.title) is archived.")
+        }
+        // The board knows a task that is Done without a mark of its own,
+        // such as one that shipped or finished through its child tasks.
+        let stage = board?.items().first { $0.taskID == taskID }?.stage
+        guard record.doneAt == nil, record.shippedAt == nil, stage?.isFinished != true else {
+            throw TaskError("Task \(record.title) is Done.")
+        }
+        // One line: rows, the digest and webhook events show it.
+        let service = service.split(whereSeparator: \.isNewline).joined(separator: " ")
+        guard let service = taskNonEmpty(service) else {
+            throw TaskError("Name the service that is down, such as its address.")
+        }
+        guard service.count <= TaskProductionDown.maximumServiceLength else {
+            throw TaskError("The service name is at most \(TaskProductionDown.maximumServiceLength) characters.")
+        }
+        // The coordinator's digest types it into a terminal.
+        guard service.unicodeScalars.allSatisfy({ CharacterSet.controlCharacters.contains($0) == false }) else {
+            throw TaskError("The service name must be plain text, without control characters.")
+        }
+        let since = record.productionDown.flatMap { $0.service == service ? $0.since : nil } ?? now()
+        let mark = TaskProductionDown(service: service, since: since, setBy: setBy)
+        if record.productionDown != mark {
+            try saveMergeState(taskID: taskID) { $0.productionDown = mark }
+        }
+        ToasttyLog.info("Marked a task's production service down", category: .tasks, metadata: [
+            "task_id": taskID.uuidString,
+            "set_by": setBy.rawValue,
+            "new_outage": String(record.productionDown?.service != service),
+        ])
+        return records.record(id: taskID)!
+    }
+
+    /// `task.production-down --clear`: the service is up again, and the
+    /// task is no longer critical.
+    @discardableResult
+    func clearProductionDown(taskID: UUID) throws -> TaskRecord {
+        guard let record = records.record(id: taskID) else {
+            throw TaskError("No task has ID \(taskID.uuidString).")
+        }
+        if record.productionDown != nil {
+            try saveMergeState(taskID: taskID) { $0.productionDown = nil }
+            ToasttyLog.info("Cleared a task's production-down mark", category: .tasks, metadata: [
+                "task_id": taskID.uuidString,
+            ])
+        }
+        return records.record(id: taskID)!
+    }
+
     /// `task.needs-reply`: the agent ends its turn with a question for the
     /// user. The task waits in Needs you, even after the user reads the
     /// turn, until the task's agent starts new work.
@@ -353,10 +414,12 @@ extension TaskCoordinator {
             throw TaskError("Task \(record.title) is archived.")
         }
         let doneAt = now()
-        // A finished task waits on nothing, and gets no wake.
+        // A finished task waits on nothing, gets no wake, and is not
+        // critical.
         try saveMergeState(taskID: taskID) {
             $0.doneAt = doneAt
             $0.waiting = nil
+            $0.productionDown = nil
         }
         if let taskSpaceID = record.taskSpaceWorkspaceID, store.state.workspacesByID[taskSpaceID] != nil {
             _ = store.send(.setWorkspaceDone(workspaceID: taskSpaceID, doneAt: doneAt))

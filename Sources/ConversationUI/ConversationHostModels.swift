@@ -27,6 +27,9 @@ public struct ToasttyTranscriptOptions: Equatable, Sendable {
     /// above the messages would move them each time the app reconnects.
     /// The working row then also stays while the transcript recovers.
     public var showsConnectionStatus: Bool
+    /// Put the retention notice at the start of the scrollable transcript,
+    /// once the reader has loaded all available history.
+    public var showsHistoryNoticeAtOldestActivity: Bool
     /// The device that answers a card in this transcript. It decides what
     /// an answer card says about other places to answer and about the
     /// decision that this device sent.
@@ -39,6 +42,7 @@ public struct ToasttyTranscriptOptions: Equatable, Sendable {
         showsMessageCopyButton: Bool = false,
         foldsRunningWork: Bool = false,
         showsConnectionStatus: Bool = true,
+        showsHistoryNoticeAtOldestActivity: Bool = false,
         answeringDevice: ToasttyAnsweringDevice = .phone
     ) {
         self.maximumContentWidth = maximumContentWidth
@@ -47,6 +51,7 @@ public struct ToasttyTranscriptOptions: Equatable, Sendable {
         self.showsMessageCopyButton = showsMessageCopyButton
         self.foldsRunningWork = foldsRunningWork
         self.showsConnectionStatus = showsConnectionStatus
+        self.showsHistoryNoticeAtOldestActivity = showsHistoryNoticeAtOldestActivity
         self.answeringDevice = answeringDevice
     }
 }

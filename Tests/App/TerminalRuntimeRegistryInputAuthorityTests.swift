@@ -69,4 +69,32 @@ struct TerminalRuntimeRegistryInputAuthorityTests {
         #expect(deliveredInputs[1].submit == false)
         #expect(sessionRuntimeStore.isNativeSessionBindingInputClean(confirmation) == false)
     }
+
+    @Test
+    func inputThatTakesTheKeyboardRevealsSplitUnderMaximizedRightPanel() throws {
+        let store = AppStore(state: .bootstrap(), persistTerminalFontPreference: false)
+        let workspaceID = try #require(store.selectedWorkspace?.id)
+        let panelID = try #require(store.selectedWorkspace?.focusedPanelID)
+        #expect(store.send(.createWebPanel(
+            workspaceID: workspaceID,
+            panel: WebPanelState(definition: .browser),
+            placement: .rightPanel
+        )))
+        #expect(store.send(.toggleRightAuxPanelMaximized(workspaceID: workspaceID)))
+
+        let registry = TerminalRuntimeRegistry()
+        registry.bind(store: store)
+        registry.setAutomationSendTextHandlerForTesting { _, _, _, _ in true }
+
+        // Text that leaves the keyboard where it is keeps the panel maximized.
+        #expect(registry.sendText("ls", submit: false, panelID: panelID, focusPolicy: .preserveFirstResponder))
+        #expect(store.selectedWorkspace?.rightAuxPanelMaximized == true)
+
+        // Text that takes the keyboard shows its split first.
+        #expect(registry.sendText("/tmp/shot.png", submit: false, panelID: panelID))
+        let workspace = try #require(store.selectedWorkspace)
+        #expect(workspace.rightAuxPanelMaximized == false)
+        #expect(workspace.rightAuxPanel.focusedPanelID == nil)
+        #expect(workspace.focusedPanelID == panelID)
+    }
 }

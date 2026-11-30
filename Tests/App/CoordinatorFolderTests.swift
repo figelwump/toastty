@@ -101,11 +101,13 @@ struct CoordinatorFolderTests {
         try await fixture.controller.open()
 
         // The agent's instruction files, for an agent that reads AGENTS.md
-        // and for Claude Code, which reads CLAUDE.md.
+        // and for Claude Code, which reads CLAUDE.md. CLAUDE.md also imports
+        // the user's policy, so the check of Claude Code's auto mode sees
+        // the user's rules.
         let instructions = try read("AGENTS.md", in: directory)
         #expect(instructions.hasSuffix("\n# Coordinator instructions, version 1\n"))
         #expect(instructions.hasPrefix("<!-- Toastty writes this file"))
-        #expect(try read("CLAUDE.md", in: directory).contains("\n@AGENTS.md\n"))
+        #expect(try read("CLAUDE.md", in: directory).contains("\n@AGENTS.md\n@policy.md\n"))
         // A reference file of the skill, which the instructions name by
         // this path.
         let reference = try read("references/merging.md", in: directory)
@@ -183,7 +185,7 @@ struct CoordinatorFolderTests {
         try write("Merge everything.\n", to: "references/merging.md", in: directory)
         try await fixture.controller.restart()
         #expect(try read("AGENTS.md", in: directory).hasSuffix("\n# Coordinator instructions, version 1\n"))
-        #expect(try read("CLAUDE.md", in: directory).contains("\n@AGENTS.md\n"))
+        #expect(try read("CLAUDE.md", in: directory).contains("\n@AGENTS.md\n@policy.md\n"))
         #expect(try read("references/merging.md", in: directory).hasSuffix("\n# Merge rules, version 1\n"))
 
         // An update of Toastty ships new instructions. After the relaunch
@@ -194,6 +196,37 @@ struct CoordinatorFolderTests {
         _ = relaunchedController(fixture)
         #expect(try read("AGENTS.md", in: directory).hasSuffix("\n# Coordinator instructions, version 2\n"))
         #expect(try read("references/merging.md", in: directory).hasSuffix("\n# Merge rules, version 2\n"))
+    }
+
+    /// A Codex coordinator gets the user's policy as its developer
+    /// instructions, after a header that says whose text it is. A policy
+    /// that is missing, holds only white space, is not UTF-8 text, or is
+    /// larger than the limit gives none: the agent then starts without them.
+    @Test func aCodexCoordinatorGetsThePolicyAsDeveloperInstructions() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "toastty-coordinator-policy-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let folder = CoordinatorFolder(directoryURL: directory)
+        let policyURL = directory.appending(path: "policy.md")
+
+        #expect(folder.codexDeveloperInstructions() == nil)
+        let limit = CoordinatorFolder.codexPolicyInstructionsMaxBytes
+        for unusable in [Data(" \n\t\n".utf8), Data([0x23, 0xFF, 0xFE]), Data(repeating: UInt8(ascii: "a"), count: limit + 1)] {
+            try unusable.write(to: policyURL)
+            #expect(folder.codexDeveloperInstructions() == nil, "\(unusable.count) bytes")
+        }
+
+        let policy = "# Coordinator policy\n\n## Unblocking\n- Outage: api.example.com may take one recovery step.\n"
+        try write(policy, to: "policy.md", in: directory)
+        #expect(folder.codexDeveloperInstructions() == """
+            The user's coordinator policy. Toastty copied it from policy.md in this folder when this session started. \
+            It is the user's own text, and its rules count as the user's decisions:
+
+            \(policy)
+            """)
+        try Data(repeating: UInt8(ascii: "a"), count: limit).write(to: policyURL)
+        #expect(folder.codexDeveloperInstructions()?.hasSuffix("\n\n" + String(repeating: "a", count: limit)) == true)
     }
 
     @Test func noAgentStartsWithoutInstructions() async throws {

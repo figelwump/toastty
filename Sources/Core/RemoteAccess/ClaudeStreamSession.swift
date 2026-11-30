@@ -256,13 +256,15 @@ public struct ClaudeStreamSession: Sendable {
     /// takes none. `clientRequestID` comes back on the transcript's user
     /// message when Claude takes this message. A `steer` goes into the
     /// running turn; Claude reads it after the tool call that runs.
+    /// `messageID` is the line's `uuid`: the record of the message in
+    /// Claude's transcript file has it once Claude took the message.
     public mutating func userMessageLine(
         text: String,
         clientRequestID: String,
-        deliveryMode: RemoteMessageDeliveryMode = .prompt
+        deliveryMode: RemoteMessageDeliveryMode = .prompt,
+        messageID: String = UUID().uuidString.lowercased()
     ) -> String? {
         guard phase == .ready else { return nil }
-        let messageID = UUID().uuidString.lowercased()
         sentMessages[messageID] = SentMessage(clientRequestID: clientRequestID, deliveryMode: deliveryMode)
         sentMessageOrder.append(messageID)
         if sentMessageOrder.count > Self.rememberedSentMessages {
@@ -317,7 +319,8 @@ public struct ClaudeStreamSession: Sendable {
             response = ["behavior": "allow", "updatedInput": updatedInput]
             acceptedAnswers = canonical
         case .permission(let permission):
-            guard let decision = permission.decision(answers: answers, denyMessage: ClaudePermissionHook.directDenyMessage),
+            guard let choice = ClaudePermissionDecision.decision(from: answers, for: permission.presentation.decision),
+                  let decision = permission.decision(answers: answers, denyMessage: ClaudePermissionHook.directDenyMessage),
                   let decisionData = try? JSONEncoder().encode(decision),
                   let decisionObject = (try? JSONSerialization.jsonObject(with: decisionData)) as? [String: Any] else {
                 return .invalid
@@ -328,7 +331,12 @@ public struct ClaudeStreamSession: Sendable {
             } else {
                 deniedRequestInTurn = true
             }
-            acceptedAnswers = nil
+            // The resolution names the decision that Claude got, so that
+            // every chat can show it on the answered card.
+            acceptedAnswers = [RemoteInteractionAnswer(
+                questionID: permission.presentation.decision.id,
+                selectedOptionIDs: [choice.optionID]
+            )]
         }
         pendingRequests.remove(at: index)
         let line = Self.line([

@@ -865,7 +865,7 @@ final class AppControlExecutor {
 
         case .taskCreate, .taskRetry, .taskRecoverFable, .taskDelete, .taskSetWorkspace, .taskSetRelease, .taskStartWork, .taskSend, .taskWatch,
              .taskUnwatch, .taskMerge, .taskRequestMerge, .taskCancelMerge, .taskCleanUp, .taskReadyForReview, .taskNeedsReply,
-             .taskAnswer, .taskWaiting, .taskMarkDone, .taskArchive, .taskReleaseComplete:
+             .taskAnswer, .taskWaiting, .taskProductionDown, .taskMarkDone, .taskArchive, .taskReleaseComplete:
             return try runTaskAction(action, args: args)
 
         case .webhookAdd, .webhookSet, .webhookRemove, .webhookTest:
@@ -3122,6 +3122,7 @@ private extension AppControlExecutor {
             "isVisible": .bool(workspace.rightAuxPanel.isVisible),
             "width": .double(workspace.rightAuxPanel.width),
             "hasCustomWidth": .bool(workspace.rightAuxPanel.hasCustomWidth),
+            "isMaximized": .bool(workspace.rightAuxPanelMaximized),
             "tabCount": .int(workspace.rightAuxPanel.tabIDs.count),
             "activeTabID": workspace.rightAuxPanel.activeTabID.map { .string($0.uuidString) } ?? .null,
             "activePanelID": workspace.rightAuxPanel.activePanelID.map { .string($0.uuidString) } ?? .null,

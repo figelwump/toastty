@@ -894,6 +894,7 @@ toastty task needs-reply [<task-id>] [--question <text>] [--approval]
 toastty task needs-reply --fleet-version <version> --fleet-targets <id,id>
 toastty task answer <task-id> <question-id> <approve|decline> --webhook <id> < signature.txt
 toastty task waiting [<task-id>] (--on <text> [--wake <ISO time>] | --clear)
+toastty task production-down [<task-id>] (--service <name> | --clear)
 toastty task mark-done <task-id>
 toastty task archive <task-id> [--close-pr] [--delete-unpushed] [--discard-changes] [--dry-run]
 toastty task release [--workspace <id>] [--agent <id>] [--model <id>] [--effort <level>]
@@ -1030,6 +1031,15 @@ time in the future such as `2026-12-01T17:00:00Z`, Toastty sends the task's
 agent one `[Toastty wake]` line at its open prompt, and the mark clears when
 that turn starts. `--clear`, a new `--on`, `task ready-for-review`, Done and
 Archive end it. See [Wait outside Toastty](tasks.md#wait-outside-toastty).
+`task production-down --service <name>` marks that a production service that
+the task changed or uses is down: the task is critical until `--clear`, Done
+or Archive. Its stage does not change. `task get` and `task list` report
+`critical` (`{reason, service, since}`) next to `stage`, and the mark as
+`productionDown` with `setBy`. The task's own agent marks its own task
+without a task ID; the coordinator names any task; a caller outside every
+agent session, such as you at a terminal, can only clear it. Setting it
+wakes the coordinator. See
+[Production outage](tasks.md#production-outage-the-critical-level).
 `task ready-for-review` marks work without a pull request ready, and
 `task mark-done` finishes it. On Linux, the agent must be back at its
 prompt. A running turn, a pending approval, an agent error, or no running
@@ -1055,7 +1065,7 @@ archived task and on a release task. See
 `task list --parent` lists the tasks one task started.
 
 These commands are short forms of
-`action run task.create|task.start-work|task.retry|task.delete|task.set-workspace|task.set-release|task.adopt|task.send|task.watch|task.unwatch|task.merge|task.request-merge|task.cancel-merge|task.clean-up|task.ready-for-review|task.needs-reply|task.waiting|task.mark-done|task.archive|task.release|task.release-complete`
+`action run task.create|task.start-work|task.retry|task.delete|task.set-workspace|task.set-release|task.adopt|task.send|task.watch|task.unwatch|task.merge|task.request-merge|task.cancel-merge|task.clean-up|task.ready-for-review|task.needs-reply|task.waiting|task.production-down|task.mark-done|task.archive|task.release|task.release-complete`
 and `query run task.get|task.list|task.workspace-choices|task.watches`. The
 Tasks view and the sidebar segment have actions too: `window.tasks.show`,
 `window.tasks.hide`, and `window.sidebar.set-segment segment=all|needsYou`
@@ -1189,7 +1199,9 @@ the Tasks view; no command approves it. `add --wait` exits 0 when it is
 approved, 3 when it is denied, and 4 when `--timeout` (default 600) runs out.
 `test` sends a `task.test` event to an approved webhook and prints the HTTP
 status. Events are `needs_you`, `merged`, `done`, `archived`, `deleted`
-(the default), `running` and `idle`, and `coordinator_reply`, which adds the
+(the default), `running`, `idle`, `critical`, which fires when a task's
+[critical level](tasks.md#production-outage-the-critical-level) turns on or
+clears, and `coordinator_reply`, which adds the
 coordinator's [replies](tasks.md#coordinator-replies) to at least one task
 event; an empty `--external-ref-prefix` clears that filter. The secret only comes from stdin. Without one, the user pastes
 it in the approval sheet; `--secret-hint` (one line, up to 300 characters)

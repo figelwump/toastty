@@ -93,7 +93,14 @@ let package = Package(
         ),
         .testTarget(
             name: "ConversationUITests",
-            dependencies: ["ToasttyFoundationShim", "ConversationUI", "RemoteProtocol"],
+            dependencies: [
+                "ToasttyFoundationShim",
+                "ConversationUI",
+                "RemoteProtocol",
+                .product(name: "OpenCombine", package: "OpenCombine"),
+                .product(name: "OpenCombineFoundation", package: "OpenCombine"),
+                .product(name: "OpenCombineDispatch", package: "OpenCombine"),
+            ],
             path: "\(generated)/ConversationUITests"
         ),
         .testTarget(

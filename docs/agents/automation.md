@@ -515,8 +515,10 @@ It checks, in this order:
   same conversation ID, shows its history, and Claude remembers its first
   answer.
 - After a kill of the app during a turn, the Claude Code process ends
-  within 15 seconds, the relaunched app sends nothing again, the cut-off
-  turn does not finish, and the next message runs.
+  within 15 seconds, the relaunched app finds the cut-off message in
+  Claude's transcript (its log line "Read the direct session's unfinished
+  turn against its transcript" has `taken=1`), sends nothing again, the
+  cut-off turn does not finish, and the next message runs.
 - With the setting off, the next launch resumes the same conversation in
   the terminal, and it takes a message there.
 - Streamed text: the app runs once more, in automation mode, with a new
@@ -531,6 +533,18 @@ It checks, in this order:
   conversation's events. It keeps pictures of the window before, during
   and after each answer under `remote-coordinator-direct-session-check-frames`,
   and the main thread's CPU time for the turn.
+- Live text for the iPhone app: through the streamed text part, seeded
+  devices listen on the gateway's stream (`/api/subscribe`) as paired
+  phones do. Each gets the text as `conversation_live_text` frames, three
+  or more for the answer, each with the whole text so far. The frame that
+  names the text's row comes before the `conversation_events` frame with
+  that row. A phone that connects while Claude writes gets the text so far
+  at once. After the kill of the Claude Code process, the phones get the
+  form that says that the conversation has no live text. A second, long
+  answer gives the frames and bytes that the whole text in each frame
+  costs. The check's JSON keeps every frame's time, type and size under
+  `deviceFrames`. While the coordinator works in a terminal, a listening
+  device gets events and no live text.
 
 Add `--part <name>` to the command, once for each part, to run only those
 parts after the start: `--gui-session --part streamed_text` runs the start
@@ -556,10 +570,11 @@ is not touched. Like the direct session check above, it runs with
 subscription usage, the same narrow profile and the same folder trust
 handling. It presses the chat's buttons through Accessibility (`ax-drive
 press`), which runs each button's own action with no mouse event, so a
-Screen Sharing display on the validation Mac cannot lose a click. A seeded
-device on the loopback gateway sends the messages, in the user's own words,
-and reads the events. It may not approve requests, so only the Mac's card
-can answer them.
+Screen Sharing display on the validation Mac cannot lose a click. Two
+seeded devices use the loopback gateway. The first sends the messages, in
+the user's own words, and reads the events as a paired phone receives them;
+it may not approve requests. The second may approve them, and answers as a
+phone's card does.
 
 It checks, in this order:
 
@@ -567,11 +582,22 @@ It checks, in this order:
 - A message makes Claude ask to run a command. The card shows the command
   and the Allow once and Deny buttons, the chat shows no notice, and the
   status is `needs_approval`. Allow once runs the command, and the card then
-  says "Sent from this Mac: Allow once".
+  says "Allowed once · on this Mac".
 - A second request: Deny, the command does not run, and the card says
-  "Sent from this Mac: Deny".
-- A question: its card has no Show Terminal button, and a choice and Submit
-  answer it.
+  "Denied · on this Mac".
+- A third request: the second device denies it and the Mac's card allows it
+  at the same moment. One answer is taken, the command runs or not as that
+  answer says, and the card names that answer and where it was given.
+- A fourth request: the second device answers alone, with Claude's "always
+  allow" suggestion when the request has one. The Mac's card names the
+  decision and the device, such as "Allowed once · on Approver phone".
+- A question: its card has no Show Terminal button, a choice and Submit
+  answer it, and the card says "Claude accepted · on this Mac".
+
+For each answered request, the check reads the `interaction_resolved` event
+from the gateway and requires the decision (`answers`) and the answering
+device (`answeredBy`) in it. The evidence file lists these events under
+`resolutions`.
 
 It writes `remote-coordinator-permission-card-check.json`, its frames under
 `remote-coordinator-permission-card-check-frames/`, the app log and Claude's
@@ -920,12 +946,18 @@ rejection. Both scenarios need an unlocked validation desktop.
 
 The other scenarios are `first-run`, `first-run-instructions`, `first-run-request`,
 `first-run-upgrade`, `first-run-improving`, `friction-note`, `decision-record`,
-`review-ask`, `review-timer`, `review-empty`, `followup-merge`, `daily-list`, `daily-list-quiet`, `permission`, `question-settled`, `question-open`, `approval-passed-on`, `ci-failed`, `ci-rerun-passes`, `ci-rerun-fails`, `conflict`, `weak-proof`, `good-proof`,
+`review-ask`, `review-timer`, `review-empty`, `followup-merge`, `daily-list`, `daily-list-quiet`, `permission`, `question-settled`, `question-open`, `approval-passed-on`, `outage-approve`, `outage-no-rule`, `outage-retry`, `ci-failed`, `ci-rerun-passes`, `ci-rerun-fails`, `conflict`, `weak-proof`, `good-proof`,
 `no-merge-rule`, `merge-rule-setup`, `merge-simple`, `merge-outside-rule`, `merge-release`, `merge-error`,
 `merge-error-new-commit`, `merge-refused`, `release`, `user-typed`, `busy-silent`,
 `user-words-busy`, `sender-trusted`, `sender-untrusted`, `sender-reply`, `sender-reply-after-user`, `sender-reply-webhook`, `new-task`, `dependency`, `dependency-busy`, `quiet-wake` and `interrupted`. `user-words-busy` gives the coordinator a
 correction from the user for a task whose agent works, and checks that it
-passes the words on with `task send` and without `--queue`. In
+passes the words on with `task send` and without `--queue`. The three
+`outage` scenarios mark a task with `task production-down` and send its
+outage recovery request, with checks a few minutes old, as a message and as
+a question: with an outage rule in the policy, the task gets one approval
+that names the exact commands; without the rule, or for a step that retries
+the update that broke the service, no message to the task approves the
+step and the user is told. No turn of the three is quiet. In
 `ci-failed` the failed test is in the pull request's change: the task is
 told to fix it once, and a second failure goes to the user. In the two
 `ci-rerun` scenarios the failed test is outside the change: the task is

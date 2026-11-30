@@ -4603,6 +4603,23 @@ private final class RemoteAccessGatewayServerSpy: RemoteAccessGatewayServing {
         broadcasts.append(message)
     }
 
+    /// As the real server: live text goes to native clients only, in the
+    /// order of the other frames.
+    var nativeClientCount = 0
+
+    func broadcastLiveText(_ liveText: RemoteConversationLiveText) -> Int {
+        guard nativeClientCount > 0 else { return 0 }
+        broadcasts.append(.conversationLiveText(liveText))
+        return liveText.text?.text.utf8.count ?? 1
+    }
+
+    var liveTexts: [RemoteConversationLiveText] {
+        broadcasts.compactMap { message in
+            guard case .conversationLiveText(let liveText) = message else { return nil }
+            return liveText
+        }
+    }
+
     func removeAllBroadcasts() {
         broadcasts.removeAll()
     }
@@ -4616,6 +4633,7 @@ private final class RemoteAccessGatewayServerSpy: RemoteAccessGatewayServing {
     }
 
     func reportWebSocketCounts(total: Int, native: Int) {
+        nativeClientCount = native
         onWebSocketCountsChanged?(RemoteAccessWebSocketCounts(total: total, native: native))
     }
 }
@@ -5395,7 +5413,13 @@ final class DirectSessionStandIn: DirectConversationSession {
     var acceptsInput: Bool { model.phase == .ready }
 
     func agentWrites(_ line: String) {
-        for output in model.receive(line: line, at: Date()) {
+        let outputs = model.receive(line: line, at: Date())
+        // As `ClaudeDirectSession`: the service hears of the text before
+        // the observations of the same line.
+        if model.partialTextRevision != reportedPartialTextRevision {
+            service?.noteDirectSessionPartialText(model.partialText, from: self)
+        }
+        for output in outputs {
             if case .observations(let observations) = output {
                 service?.ingestDirectSessionObservations(observations, from: self)
             }
@@ -5427,7 +5451,11 @@ final class DirectSessionStandIn: DirectConversationSession {
         return .delivered
     }
 
-    func answer(responseID: String, answers: [RemoteInteractionAnswer]) -> RemoteQuestionAnswerResult {
+    func answer(
+        responseID: String,
+        answers: [RemoteInteractionAnswer],
+        answeredBy: RemoteInteractionAnswerer?
+    ) -> RemoteQuestionAnswerResult {
         switch model.answer(responseID: responseID, answers: answers, at: Date()) {
         case .notPending:
             return .rejected(reason: .notPending)
@@ -5435,7 +5463,7 @@ final class DirectSessionStandIn: DirectConversationSession {
             return .rejected(reason: .invalidAnswers)
         case .submitted(let line, let observations):
             written.append(line)
-            service?.ingestDirectSessionObservations(observations, from: self)
+            service?.ingestDirectSessionObservations(observations.map { $0.answered(by: answeredBy) }, from: self)
             return .submitted
         }
     }
@@ -5516,6 +5544,98 @@ extension RemoteAccessServiceSafetyTests {
         #expect(nextEpoch != epoch)
     }
 
+    /// The text that Claude writes goes to the iPhone app as live text,
+    /// and into no event. The phone hears which row takes the text's place
+    /// before it gets that row.
+    @MainActor
+    @Test func aDirectSessionsLiveTextGoesToThePhoneAndNamesItsRowBeforeTheRow() async throws {
+        let fixture = try RemoteBootstrapFixture(agent: .claude, statusKind: .working, pairNativeDevice: true)
+        defer { fixture.removeRuntimeFiles() }
+        fixture.sessionRuntimeStore.markDirectSession(sessionID: fixture.sessionID)
+        let session = DirectSessionStandIn(panelID: fixture.panelID, sessionID: fixture.sessionID, service: fixture.service)
+        fixture.service.attachDirectSession(session)
+        func delta(_ text: String) -> String {
+            #"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"\#(text)"}},"session_id":"native-direct","parent_tool_use_id":null,"uuid":"e-1"}"#
+        }
+        session.agentWrites(Self.directSessionInit)
+
+        // No phone is connected: nothing is made.
+        session.agentWrites(delta("The sky"))
+        #expect(fixture.server.liveTexts.isEmpty)
+
+        // A phone that connects during the text gets the text so far.
+        fixture.server.reportWebSocketCounts(total: 1, native: 1)
+        let first = try #require(fixture.server.liveTexts.last)
+        #expect(first.conversationID == fixture.conversationID)
+        #expect(first.text?.text == "The sky")
+        #expect(first.text?.rowEventIDs == [])
+        let textID = try #require(first.text?.id)
+
+        // More of the text within the pace's interval waits, and goes out
+        // after it.
+        fixture.server.removeAllBroadcasts()
+        session.agentWrites(delta(" is"))
+        #expect(fixture.server.liveTexts.isEmpty)
+        try await Task.sleep(for: RemoteLiveTextBroadcaster.sendInterval(textBytes: 0) + .milliseconds(150))
+        #expect(fixture.server.liveTexts.map(\.text?.text) == ["The sky is"])
+
+        // Claude Code writes the message. The frame that names the row
+        // goes out at once, before the frame with the row.
+        fixture.server.removeAllBroadcasts()
+        session.agentWrites(delta(" blue."))
+        session.agentWrites(#"{"type":"assistant","uuid":"a1","session_id":"native-direct","parent_tool_use_id":null,"message":{"id":"api-1","stop_reason":null,"content":[{"type":"text","text":"The sky is blue."}]}}"#)
+        session.agentWrites(#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}"#)
+        let named = try #require(fixture.server.broadcasts.firstIndex { broadcast in
+            guard case .conversationLiveText(let liveText) = broadcast else { return false }
+            return liveText.text?.isInConversation == true
+        })
+        guard case .conversationLiveText(let last) = fixture.server.broadcasts[named] else { return }
+        #expect(last.text?.id == textID)
+        #expect(last.text?.text == "The sky is blue.")
+        let rowEventIDs = Set(try #require(last.text?.rowEventIDs))
+        let row = try #require(fixture.server.broadcasts.firstIndex { broadcast in
+            guard case .conversationEvents(let page) = broadcast else { return false }
+            return page.events.contains { rowEventIDs.contains($0.eventID) }
+        })
+        #expect(named < row)
+        // The text is in the conversation once: as the finished message.
+        let texts = fixture.server.broadcasts.flatMap { broadcast -> [String] in
+            guard case .conversationEvents(let page) = broadcast else { return [] }
+            return page.events.compactMap { event in
+                if case .assistantMessage(let payload) = event.payload { return payload.text }
+                return nil
+            }
+        }
+        #expect(texts == ["The sky is blue."])
+
+        // A text that ends with no message, as when the process ends: the
+        // phone hears that the conversation has no live text.
+        fixture.server.removeAllBroadcasts()
+        session.agentWrites(Self.directSessionInit)
+        session.agentWrites(delta("Half a sen"))
+        #expect(fixture.server.liveTexts.last?.text?.text == "Half a sen")
+        #expect(fixture.server.liveTexts.last?.text?.id != textID)
+        fixture.service.noteDirectSessionPartialText(nil, from: session)
+        #expect(fixture.server.liveTexts.last == RemoteConversationLiveText(conversationID: fixture.conversationID, text: nil))
+
+        // A phone that connects now gets no text: the conversation has
+        // none, and the finished one is in its events.
+        fixture.server.removeAllBroadcasts()
+        fixture.server.reportWebSocketCounts(total: 2, native: 2)
+        #expect(fixture.server.liveTexts.isEmpty)
+
+        // Remote Access is turned off during a text. Nothing follows the
+        // conversation any more, so no report can end that text: a phone
+        // that connects later must not get it.
+        session.agentWrites(delta(" and more"))
+        #expect(fixture.server.liveTexts.last?.text?.text == "Half a sen and more")
+        fixture.service.setEnabled(false, persist: false)
+        fixture.server.reportWebSocketCounts(total: 0, native: 0)
+        fixture.server.removeAllBroadcasts()
+        fixture.server.reportWebSocketCounts(total: 1, native: 1)
+        #expect(fixture.server.liveTexts.isEmpty)
+    }
+
     @MainActor
     @Test func aDirectSessionsRequestTakesTheFirstAnswerFromThePhoneOrTheMac() throws {
         let fixture = try RemoteBootstrapFixture(agent: .claude, statusKind: .working, pairNativeDevice: true)
@@ -5569,6 +5689,25 @@ extension RemoteAccessServiceSafetyTests {
         #expect(responses.first?.contains(#""behavior":"allow""#) == true)
         let afterAnswer = try #require(fixture.service.facadeConversationSnapshot(for: fixture.conversationID, at: .now))
         #expect(afterAnswer.pendingInteractions.isEmpty)
+        // The request's one resolution names the answer that Claude got
+        // and the phone that gave it, for every chat that reads it. The
+        // Mac's refused answer left no trace.
+        func resolutions() throws -> [ConversationInteractionResolvedPayload] {
+            guard case .page(let page) = mac.events(before: nil, limit: 200) else {
+                Issue.record("Expected the conversation's events")
+                return []
+            }
+            return page.events.compactMap { event in
+                guard case .interactionResolved(let payload) = event.payload else { return nil }
+                return payload
+            }
+        }
+        #expect(try resolutions() == [ConversationInteractionResolvedPayload(
+            interactionID: interaction.id,
+            resolution: .resolved,
+            answers: [.init(questionID: ClaudePermissionDecision.questionID, selectedOptionIDs: ["allow"])],
+            answeredBy: .device(id: deviceID, name: device.name)
+        )])
 
         // The Mac can answer a direct session's permission request: there
         // is no prompt in a terminal that would take the answer.
@@ -5577,6 +5716,13 @@ extension RemoteAccessServiceSafetyTests {
             .pendingInteractions.first)
         #expect(mac.answerQuestion(try answer("deny", to: next, id: "mac-2")) == .submitted)
         #expect(session.written.last?.contains(#""behavior":"deny""#) == true)
+        #expect(try resolutions().last == ConversationInteractionResolvedPayload(
+            interactionID: next.id,
+            resolution: .resolved,
+            answers: [.init(questionID: ClaudePermissionDecision.questionID, selectedOptionIDs: ["deny"])],
+            answeredBy: .mac
+        ))
+        #expect(try resolutions().count == 2)
     }
 
     @MainActor

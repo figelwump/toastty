@@ -72,6 +72,14 @@ public struct GatewayCompatibilityDecoder: Sendable {
             return .resnapshotRequired(
                 conversationID: try decodeConversationID(object.requiredString("conversationID"))
             )
+        case "conversation_live_text":
+            // Live text is presentation: a body that this client cannot
+            // read shows no live text and must not end the connection.
+            guard let body = object.lossyObject("liveText"),
+                  let liveText = try? decode(RemoteConversationLiveText.self, from: body) else {
+                return .ignoredUnknown(type: "conversation_live_text")
+            }
+            return .conversationLiveText(liveText)
         case let type:
             return .ignoredUnknown(type: type)
         }
@@ -201,8 +209,17 @@ public struct GatewayCompatibilityDecoder: Sendable {
             parentTaskTitle: parentTaskID == nil ? nil : object.lossyString("parentTaskTitle"),
             childProgress: object.lossyObject("childProgress").flatMap(decodeTaskChildProgress),
             // Absent from older Macs.
-            macStep: object.lossyString("macStep")
+            macStep: object.lossyString("macStep"),
+            // Absent from older Macs and while the task is not critical. A
+            // malformed value reads as not critical and keeps the task.
+            critical: object.lossyObject("critical").flatMap(decodeTaskCritical)
         )
+    }
+
+    private func decodeTaskCritical(_ object: JSONObject) -> TaskCritical? {
+        guard let reason = object.lossyString("reason"), let service = object.lossyString("service"),
+              let since = try? object.requiredDate("since") else { return nil }
+        return TaskCritical(reason: TaskCritical.Reason(rawValue: reason), service: service, since: since)
     }
 
     private func decodeTaskChildProgress(_ object: JSONObject) -> RemoteTaskChildProgress? {
