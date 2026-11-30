@@ -64,7 +64,7 @@ struct AgentLaunchServiceTests {
                 let result = if isCoordinator {
                     try await fixture.service.launchCoordinator(
                         profileID: agent.rawValue, workspaceID: fixture.workspaceID, panelID: fixture.panelID,
-                        cwd: root.path, environment: [:], model: nil, reasoningEffort: nil
+                        cwd: root.path, environment: [:], model: nil, reasoningEffort: nil, resume: nil
                     )
                 } else {
                     try await fixture.service.launchAsync(
@@ -75,6 +75,41 @@ struct AgentLaunchServiceTests {
                 #expect(
                     result.commandLine.contains(docLimit) == (agent == .codex && isCoordinator),
                     "agent: \(agent.rawValue), isCoordinator: \(isCoordinator): \(result.commandLine)"
+                )
+            }
+        }
+    }
+
+    /// The coordinator's Resume, after its terminal agent ended by itself:
+    /// the profile's command goes on with the ended conversation, with the
+    /// agent's own resume arguments, and a Codex coordinator still reads
+    /// all of its instructions. A profile of another agent cannot.
+    @Test
+    func aCoordinatorResumeTypesTheAgentsResumeCommand() async throws {
+        let docLimit = "--config project_doc_max_bytes=\(CoordinatorFolder.codexProjectDocMaxBytes)"
+        for agent in [AgentKind.codex, .claude] {
+            let fixture = try makeLaunchUITestFixture()
+            let root = try makeProjectRoot()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let nativeID = UUID().uuidString
+            let record = ManagedAgentResumeRecord(
+                agent: agent, nativeSessionID: nativeID, sessionFilePath: root.appendingPathComponent("t.jsonl").path,
+                cwd: root.path, capturedAt: Date()
+            )
+            let result = try await fixture.service.launchCoordinator(
+                profileID: agent.rawValue, workspaceID: fixture.workspaceID, panelID: fixture.panelID,
+                cwd: root.path, environment: [:], model: nil, reasoningEffort: nil, resume: record
+            )
+            let resumeArguments = agent == .codex ? "resume \(nativeID)" : "--resume \(nativeID)"
+            #expect(result.commandLine.contains(resumeArguments), "\(result.commandLine)")
+            #expect(result.commandLine.contains(docLimit) == (agent == .codex), "\(result.commandLine)")
+
+            let other = try makeLaunchUITestFixture()
+            await #expect(throws: AgentLaunchError.self) {
+                try await other.service.launchCoordinator(
+                    profileID: (agent == .codex ? AgentKind.claude : .codex).rawValue,
+                    workspaceID: other.workspaceID, panelID: other.panelID,
+                    cwd: root.path, environment: [:], model: nil, reasoningEffort: nil, resume: record
                 )
             }
         }

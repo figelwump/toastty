@@ -996,6 +996,18 @@ it are in [the policy file](#the-policy-file).
   agent that still runs is ended: the new session starts in a new terminal,
   and then the old terminal closes. A start that fails leaves the running
   agent alone. A terminal at its shell prompt is used again.
+- **When the agent ends by itself** (it exits, crashes or is killed, or you
+  type `/exit`), the chat keeps the conversation's rows and says so above
+  the field: "Claude Code ended. Resume goes on with this conversation.
+  Restart Coordinator starts a new one." **Resume** runs the agent's resume
+  command (such as `claude --resume <ID>` or `codex resume <ID>`) in the same
+  terminal, and Open Coordinator does the same. A request that waited for an
+  answer keeps its card, which says that the agent ended before it was
+  answered. When Toastty has no conversation to go on with (the agent ended
+  before it reported one, its transcript is gone, or Toastty cannot resume
+  that agent), the notice offers only **Restart Coordinator**, and Open
+  starts a new conversation. Toastty keeps what it needs for Resume only
+  while it runs: after a relaunch, Open starts a new conversation.
 - After a relaunch, Toastty restores the workspace and resumes the agent's
   conversation, as it does for any agent pane. When there is nothing to
   resume, the row shows **Not running** until you open or restart it.
