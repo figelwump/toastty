@@ -1127,14 +1127,18 @@ final class TaskBoardStore: ObservableObject {
         default: return
         }
         guard previousState.workspacesByID.count > nextState.workspacesByID.count else { return }
-        let closed = previousState.workspacesByID.values
+        let closedSpaces = previousState.workspacesByID.values
             .filter { $0.taskID != nil && nextState.workspacesByID[$0.id] == nil }
-            .map(\.id)
-        guard closed.isEmpty == false else { return }
+        guard closedSpaces.isEmpty == false else { return }
+        let closed = closedSpaces.map(\.id)
+        let tasks = Set(closedSpaces.compactMap(\.taskID))
         Task { @MainActor [weak self] in
             for workspaceID in closed {
                 self?.coordinator?.mergedTaskSpaceClosed(workspaceID: workspaceID)
             }
+            // A finished task ends when its task space closes: its
+            // temporary folders go once its sessions have exited.
+            self?.coordinator?.scheduleTemporaryFilesPass(for: tasks)
         }
     }
 

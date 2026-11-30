@@ -63,6 +63,14 @@ struct LinuxTaskStack {
             triageRunner: TaskLiveTriageRunner(),
             recentWorkspaces: recentWorkspaces
         )
+        // A task's temporary folders go when it ends. A folder that the
+        // workspace page's saved context or last reply for a task names
+        // stays: Continue as New Task hands that text to the next task.
+        var temporaryFileLocations = TaskTemporaryFileLocations.live(runtimePaths: runtimePaths)
+        temporaryFileLocations.savedContextFiles = [
+            runtimePaths.configDirectoryURL.appendingPathComponent(WorkspaceOverviewStore.fileName).path,
+        ]
+        coordinator.temporaryFileLocations = temporaryFileLocations
         coordinator.reconcileAfterLaunch()
 
         let pullRequests = PullRequestStateCache(

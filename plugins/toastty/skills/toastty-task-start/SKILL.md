@@ -255,6 +255,16 @@ commits. Then verify the work before you report it ready:
 
 Commit only the changes for this task.
 
+Put the task's temporary files, such as scripts, downloads and test output,
+in the folder that `toastty task get --json` names as `temporaryDirectory`,
+not in fixed paths under `/tmp`; make it with `mkdir -p` when you first need
+it. Toastty removes that folder, and Claude Code's temporary folders for the
+task's conversations, once the task is Done or Archived with its task space
+closed. Toastty cannot tell which task made anything else in `/tmp`, so it
+leaves that alone. The verification report keeps its own copy of any
+screenshot or video that it shows, so its proof does not depend on these
+folders.
+
 ## 5. Publish the pull request
 
 In a repository that uses pull requests, push the task's branch and open or

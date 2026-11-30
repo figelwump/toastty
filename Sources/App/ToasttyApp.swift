@@ -1107,6 +1107,7 @@ struct ToasttyApp: App {
             recentWorkspaces: recentWorkspaces
         )
         taskCoordinator.merges = sessionRuntimeStore.workspaceMergeCoordinator
+        taskCoordinator.temporaryFileLocations = .live(runtimePaths: runtimePaths)
         taskCoordinator.reconcileAfterLaunch()
         self.taskCoordinator = taskCoordinator
         // A quit must leave the marks of turns it cuts off; see

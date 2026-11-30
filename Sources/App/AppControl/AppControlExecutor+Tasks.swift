@@ -652,6 +652,9 @@ extension AppControlExecutor {
             cleanup["taskSpaceClosesAt"] = .string(ISO8601DateFormatter().string(from: until))
             snapshot["cleanup"] = .object(cleanup)
         }
+        // The folder for the task's temporary files, which Toastty removes
+        // once the task is finished and its task space closed.
+        snapshot["temporaryDirectory"] = coordinator.temporaryDirectoryPath(taskID: record.id).map(AutomationJSONValue.string) ?? .null
         let status = coordinator.agentStatus(of: record)
         func optional(_ value: String?) -> AutomationJSONValue { value.map(AutomationJSONValue.string) ?? .null }
         let modelRecovery: AutomationJSONValue
@@ -1195,6 +1198,19 @@ extension AppControlExecutor {
                 "stepsDone": .array(cleanup.stepsDone.map(AutomationJSONValue.string)),
                 "problem": optional(cleanup.problem),
                 "finishedAt": date(cleanup.finishedAt),
+            ])
+        }
+        if let temporaryFiles = record.temporaryFiles {
+            snapshot["temporaryFiles"] = .object([
+                "removed": .array(temporaryFiles.removed.map(AutomationJSONValue.string)),
+                "kept": .array(temporaryFiles.kept.map { kept in
+                    .object([
+                        "path": .string(kept.path),
+                        "reason": .string(kept.reason.rawValue),
+                        "detail": optional(kept.detail),
+                    ])
+                }),
+                "lastPassAt": date(temporaryFiles.lastPassAt),
             ])
         }
         if let release = record.release {

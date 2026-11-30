@@ -342,6 +342,7 @@ extension TaskCoordinator {
 
         cleanup.finishedAt = now()
         save()
+        scheduleTemporaryFilesPass(for: [taskID])
         ToasttyLog.info("Finished a task's cleanup", category: .tasks, metadata: [
             "task_id": taskID.uuidString,
             "kind": kind.rawValue,

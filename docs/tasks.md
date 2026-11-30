@@ -3202,6 +3202,37 @@ quits. Toastty also does not ask for a task
 with a worktree or a pull request, or for a task that is already done or
 archived.
 
+## Temporary files
+
+`toastty task get` gives each task a folder for its temporary files,
+`temporaryDirectory`: `toastty-task-<task ID>` in the system temporary
+directory, such as `/tmp` on Linux. The task's agent makes it when it needs
+it. When the task ends, Toastty removes the temporary folders it can tell
+belong to that task. A task ends when it is Done or Archived and its task
+space is closed: when the task space closes after a merge, Complete Task or
+Mark Done, when the task is archived, or when it is marked Done with its task
+space already closed. Toastty removes them only then, never at launch or on a
+schedule:
+
+- the task's `toastty-task-<task ID>` folder;
+- Claude Code's folder for each of the task's conversations,
+  `claude-<uid>/<project>/<conversation ID>`, in `/tmp` or the system
+  temporary directory. These are the conversations the task record names, and
+  the others whose transcript shows that they ran in the task's worktree.
+
+Toastty leaves everything else in the temporary directory alone, because it
+cannot tell which task made it. That includes a file an agent wrote to a
+fixed path such as `/tmp/report.png` and the temporary files of the tools an
+agent ran. It also keeps a folder while a running process has a file in it
+open or uses it as its working directory, or when removing it fails. Such a
+folder is checked again only when the same task ends again, such as when a
+Done task is archived. A folder that a kept Scratchpad document names stays,
+because the report links to it. On Linux, so does a folder that the workspace
+page's saved context or last reply for the task names, because **Continue as
+New Task** hands that text to the next task. A task whose task space stays open keeps its
+folders until the task space closes. `toastty task get` reports what was removed
+and kept as `temporaryFiles`.
+
 ## Release
 
 With `release_tags` set or `release_tracking = "reported"`, a task merged into
