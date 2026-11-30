@@ -1111,6 +1111,11 @@ see [The coordinator](tasks.md#the-coordinator). It is not a task.
   task that only started running; `nextWakeAt`, the time that `wake`
   set (`null` when no time is set: then no timer runs); `lastWakeAt`; and
   `watchedTaskIDs` and `watchedProjectRoots`, what `watch` watches.
+  `policyPath` is the path of `policy.md` in the coordinator's folder of the
+  Toastty instance that answers, under its runtime home, also when `exists`
+  is false; it is `null` when that file does not exist. A task reads its
+  Agents section to choose models for its own child tasks and subagents; see
+  [Split work into new tasks](tasks.md#split-work-into-new-tasks).
 - `send` puts a first line before the message that names the sender, which
   Toastty takes from the caller and not from the text: the task whose space
   the calling session is in, else that session, else the name that
