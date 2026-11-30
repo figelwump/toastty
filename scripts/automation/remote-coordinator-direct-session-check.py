@@ -792,8 +792,14 @@ def run(check, only=()):
                    if isinstance(block, dict) and block.get('type') == 'tool_use'
                    and 'sleep 4' in json.dumps(block.get('input')))
 
-    # 14. The way back: with the setting off, the same conversation goes on in the terminal.
+    # 14. The way back: with the setting off, the same conversation goes on in the terminal. The part
+    #     makes its own record of the conversation's files, so it also runs alone or in another order.
     def terminal_again():
+        if not any(r.get('type') == 'assistant' for r in transcript_records()):
+            # Run alone: the conversation has no answer yet, so there is nothing for the terminal to go on with.
+            ask(word('BEFORE-TERMINAL'), 'BEFORE-TERMINAL', 'before-terminal')
+        files = sorted(p.name for p in project.glob('*.jsonl'))
+        require(files, 'The conversation has no transcript file before the terminal start')
         kill_app(child_deadline=30)
         mark_log()
         launch(terminal)
@@ -813,8 +819,9 @@ def run(check, only=()):
         wait_for('the reply in the terminal', lambda: any(
             r.get('type') == 'assistant' and 'TERMINAL-OK' in json.dumps((r.get('message') or {}).get('content'))
             for r in transcript_records()), timeout=240, interval=2)
-        require(sorted(p.name for p in project.glob('*.jsonl')) == state.get('files'),
-                f'The terminal started another conversation: {sorted(p.name for p in project.glob("*.jsonl"))}')
+        require(sorted(p.name for p in project.glob('*.jsonl')) == files,
+                f'The terminal started another conversation: {files} before, '
+                f'{sorted(p.name for p in project.glob("*.jsonl"))} after')
         wait_for('the events of the terminal turn on the device',
                  lambda: any(f['type'] == 'conversation_events' for f in device.taken()), timeout=30, interval=0.5)
         frames = device.taken()
@@ -822,7 +829,7 @@ def run(check, only=()):
         require(not [f for f in frames if f['type'] == 'conversation_live_text'],
                 'A coordinator in a terminal sent live text to a device')
         step('with the setting off the same conversation went on in the terminal', sent=sent, screen=screen()[-600:],
-             deviceFrames=sorted({f['type'] for f in frames}))
+             transcriptFiles=files, deviceFrames=sorted({f['type'] for f in frames}))
 
     # 15. Streamed text. The app runs once more, in automation mode, which can draw its window into a
     #     file, with a new coordinator whose chat is on screen. The chat shows Claude's answer while

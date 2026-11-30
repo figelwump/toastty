@@ -518,7 +518,10 @@ It checks, in this order:
   turn against its transcript" has `taken=1`), sends nothing again, the
   cut-off turn does not finish, and the next message runs.
 - With the setting off, the next launch resumes the same conversation in
-  the terminal, and it takes a message there.
+  the terminal, and it takes a message there. The part records the
+  conversation's transcript files before it stops the app, and asks for one
+  answer first when the conversation has none, so `--part terminal_again`
+  also runs alone.
 - Streamed text: the app runs once more, in automation mode, with a new
   coordinator whose chat is on screen. The chat shows a long answer while
   Claude writes it, in three draws or more, and the answer's row takes the
