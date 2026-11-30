@@ -11,8 +11,10 @@ No root is required. `source linux/env.sh` puts Swift 6.4.1
 `PKG_CONFIG_PATH` at `linux/.sysroot`. The scripts below source it themselves.
 
 GitHub's desktop CI builds and runs Toastty on stock x64 Ubuntu 24.04 and
-26.04, using the Swift 6.4.1 toolchain for each distribution and its native
-GTK, libadwaita, and WebKitGTK packages. Ubuntu 24.04 uses compatibility
+26.04 when a PR affects Linux, using the Swift 6.4.1 toolchain and native
+GTK, libadwaita, and WebKitGTK packages on each distribution. The PR gate
+builds Debug and runs private Broadway smoke checks. The full Release and
+package checks run on main pushes and manual dispatches. Ubuntu 24.04 uses compatibility
 widgets and CSS for its GTK 4.14/libadwaita 1.5 stack.
 
 ## Build

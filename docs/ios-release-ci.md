@@ -207,8 +207,8 @@ Before archiving, the workflow checks GitHub Actions for a successful full manua
 `Toastty CI` run on the exact checked-out release SHA, unless the run uses the
 [emergency override](#emergency-override). It accepts only
 `workflow_dispatch` runs from `main` in `figelwump/toastty`, with workflow ID
-`340799440` and path `.github/workflows/mobile-ios.yml`. PR gates and legacy
-push runs do not qualify.
+`340799440` and path `.github/workflows/mobile-ios.yml`. PR gates and
+main-push runs do not qualify.
 
 The newest trusted manual run must have a successful current attempt. The helper
 also requires one successful result for the CI gate, the Mac desktop job, both
@@ -221,7 +221,8 @@ and upload.
 
 Full manual CI retains app/domain correctness tests in both iOS configurations,
 the complete Debug UI suite, and the provisional performance budget. Release
-excludes the Debug-only UI bundle. PRs run no hosted iOS tests. The release task checks for existing green full
+excludes the Debug-only UI bundle. The path-selected Debug PR build and
+focused tests do not substitute for release validation. The release task checks for existing green full
 evidence on the exact main SHA before dispatching another run. TestFlight
 does not repeat simulator tests or download CI build artifacts.
 

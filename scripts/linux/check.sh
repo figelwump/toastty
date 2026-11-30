@@ -2,14 +2,23 @@
 # Full local gate for the Linux port; scripts/automation/check.sh runs this
 # on Linux. Same shape as the macOS gate: platform-neutral self-tests and web
 # panel tests, Ghostty-backed build, smoke runs, the packaged .deb and
-# AppImage, then the test suites. GUI
-# steps run on private Broadway displays; nothing appears on the desktop.
+# AppImage, then the test suites. GUI steps run on private Broadway displays.
 #
-# Usage: scripts/linux/check.sh
+# Usage: scripts/linux/check.sh [--quick [--swift-tests]]
+# --quick keeps the Debug build and smoke checks, with optional Swift tests.
 #
 # Exit codes match the macOS gate: 10 for a failed check, 11 for failing
 # test suites.
 set -euo pipefail
+
+full=true
+swift_tests=true
+case "$#:${1-}:${2-}" in
+  0::) ;;
+  1:--quick:) full=false; swift_tests=false ;;
+  2:--quick:--swift-tests) full=false ;;
+  *) echo 'Usage: scripts/linux/check.sh [--quick [--swift-tests]]' >&2; exit 64 ;;
+esac
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
@@ -52,7 +61,9 @@ step "Web panel tests" run_web_panel_tests
 step "Ghostty widget test" linux/ghostty/test/run-tests.sh --no-build
 
 step "Debug build" scripts/linux/build.sh --product toastty-linux --product toastty --product toastty-agent-shim
-step "Release build" scripts/linux/build.sh --release --product toastty-linux --product toastty --product toastty-agent-shim
+if "$full"; then
+  step "Release build" scripts/linux/build.sh --release --product toastty-linux --product toastty --product toastty-agent-shim
+fi
 
 # Smoke runs use the shared smoke scripts on Broadway.
 step "Workspace tabs smoke" scripts/automation/workspace-tabs-smoke.sh
@@ -60,9 +71,6 @@ step "UI smoke" scripts/automation/smoke-ui.sh
 # Tasks and the coordinator: CLI, Tasks view, sidebar, chat and dock, quick
 # entry, What's new (debug build, Broadway).
 step "Tasks end-to-end" scripts/linux/e2e-tasks.sh
-# The release install layout (bundled CLI, shim, skills, web panels) and the
-# app-logic end-to-end run against it.
-step "Release install end-to-end" scripts/linux/e2e-install.sh --release
 # The packages a release ships (.deb and AppImage), launched and checked
 # without agents (scripts/linux/test-package.sh runs Claude and Codex in the
 # release flow). Version 0.0.0-0 keeps them apart from real release builds.
@@ -72,8 +80,14 @@ run_package_test() {
   scripts/linux/test-package.sh --release-dir "$ROOT_DIR/artifacts/release/linux/0.0.0-0" --agents none \
     --out "$ROOT_DIR/artifacts/package-tests/check-$(date +%Y%m%d-%H%M%S)"
 }
-step "Package test (.deb and AppImage)" run_package_test
+if "$full"; then
+  # Check the installed layout (bundled CLI, shim, skills, web panels) before packaging.
+  step "Release install end-to-end" scripts/linux/e2e-install.sh --release
+  step "Package test (.deb and AppImage)" run_package_test
+fi
 
-log "Test suites"
-scripts/linux/test.sh || exit 11
-log "Linux gate passed"
+if "$swift_tests"; then
+  log "Test suites"
+  scripts/linux/test.sh || exit 11
+fi
+log "Linux gate passed (full=$full, Swift tests=$swift_tests)"
