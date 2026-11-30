@@ -10,6 +10,10 @@
       "source": "Sources/Core",
       "implicitImports": [
         "ToasttyFoundationShim"
+      ],
+      "textRewrites": [
+        [".st_mtimespec", ".st_mtim"],
+        [".st_ctimespec", ".st_ctim"]
       ]
     },
     "CodexReconciliation": {

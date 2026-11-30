@@ -169,11 +169,16 @@ spelling shared code already uses:
   the same `link` runs Apple's parser produces (code spans/blocks and images
   carry no link). Used by `RemotePreviewLinkReference`.
 - `stat.st_mtimespec` / `st_ctimespec` / `st_atimespec`, `MAXPATHLEN`.
+  For `CoreState`, the mirror uses Glibc's native modification and change
+  time field names directly.
 - `F_FULLFSYNC`: an invalid fcntl command, so shared code falls back to
   `fsync(2)`, which already flushes the device cache on Linux.
 - `F_SETNOSIGPIPE`: enables process-wide SIGPIPE suppression before returning
   an invalid fcntl command. Pipe writes then report EPIPE on Linux, including
   those in the shared Claude stream process.
+- `CFGetTypeID(NSNumber)` and `CFBooleanGetTypeID()`: forward to CoreFoundation
+  for the Codex request decoder, without re-exporting its C declarations into
+  the mirrored Swift sources.
 - `socket(_:_:_:)` overload accepting Glibc's `__socket_type`
   (`SOCK_STREAM`), `__darwin_suseconds_t`.
 - `posix_spawn` overload with Darwin's optional `argv`/`envp` pointers.
