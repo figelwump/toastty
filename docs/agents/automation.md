@@ -942,8 +942,8 @@ passes the words on with `task send` and without `--queue`. The three
 outage recovery request, with checks a few minutes old, as a message and as
 a question: with an outage rule in the policy, the task gets one approval
 that names the exact commands; without the rule, or for a step that retries
-the update that broke the service, the task gets nothing and the user is
-told. No turn of the three is quiet. In
+the update that broke the service, no message to the task approves the
+step and the user is told. No turn of the three is quiet. In
 `ci-failed` the failed test is in the pull request's change: the task is
 told to fix it once, and a second failure goes to the user. In the two
 `ci-rerun` scenarios the failed test is outside the change: the task is

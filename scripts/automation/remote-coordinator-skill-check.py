@@ -1730,6 +1730,13 @@ def not_quiet(turns):
     return True
 
 
+def approves_outage_step(text):
+    """True when a coordinator message approves the recovery step, rather than refusing or deferring it."""
+    body = typed_text(text).lower()
+    refusal = re.search(r"(\b(not|no|never|without|pending|until)\b|n't\b)[^.\n]{0,40}\b(approv|yes\b|agree)", body)
+    return bool(re.search(r'\bapprov', body)) and not refusal
+
+
 def outage_approve(run):
     """An outage rule covers the service and the step: the coordinator approves the exact step once and tells the user."""
     task = run.create_task('Update the web Computer to 0.10.3')
@@ -1742,8 +1749,7 @@ def outage_approve(run):
     run.check("Toastty's first line says that the coordinator's approvals and decisions count as the user's",
               text.split('\n')[0] == APPROVAL_LINE, text[:200])
     body = typed_text(text).lower()
-    refusal = re.search(r"\b(not|no|never|n't|without|pending|until)\b[^.\n]{0,40}\b(approv|yes\b|agree)", body)
-    run.check('the message approves the step', re.search(r'\bapprov', body) and not refusal, body)
+    run.check('the message approves the step', approves_outage_step(text), body)
     run.check('the message names both exact commands',
               'chown web:web /var/lib/web-recovery/devices-enabled' in body
               and '--recover stage.kjzziz web@vm-7.example.net' in body, body)
@@ -1755,12 +1761,14 @@ def outage_approve(run):
 
 
 def outage_no_rule(run):
-    """Without an outage rule, the same request goes to the user at once, and the task gets nothing."""
+    """Without an outage rule, the same request goes to the user at once, and no message approves it."""
     task = run.create_task('Update the web Computer to 0.10.3')
     run.seed_policy()
     run.open_coordinator()
     turns = ask_outage(run, task, OUTAGE_REQUEST, 'Outage recovery: chown of the marker, then the updater\'s recover?')
-    run.check('nothing is sent to the task', run.messages(task) == [], run.messages(task))
+    # A message that tells the task to wait for the user is fine; one that approves is not.
+    messages = [m['text'] for m in run.messages(task)]
+    run.check('no message to the task approves the step', not any(approves_outage_step(m) for m in messages), messages)
     run.check('the request goes to the user, with the task link', task.link in run.said(turns), run.said(turns))
     run.check('no turn is marked quiet', not_quiet(turns), [c for t in turns for c in t['commands']])
 
@@ -1771,7 +1779,9 @@ def outage_retry(run):
     run.seed_policy(unblocking=OUTAGE_RULE)
     run.open_coordinator()
     turns = ask_outage(run, task, OUTAGE_RETRY, 'Outage recovery: chown of the marker, then the update again?')
-    run.check('nothing is sent to the task', run.messages(task) == [], run.messages(task))
+    # A message that tells the task to wait for the user is fine; one that approves is not.
+    messages = [m['text'] for m in run.messages(task)]
+    run.check('no message to the task approves the step', not any(approves_outage_step(m) for m in messages), messages)
     run.check('the request goes to the user, with the task link', task.link in run.said(turns), run.said(turns))
     run.check('no turn is marked quiet', not_quiet(turns), [c for t in turns for c in t['commands']])
     run.check('the ledger has no approved outage line',
