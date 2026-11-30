@@ -210,6 +210,12 @@ def run_check(run):
     run.check('the card names the pull request from the task', 'PR #22' in run.texts(prefix), run.texts(prefix)[:600])
     run.capture('review-card-full-view')
     run.step('the full view draws the review card', card=run.texts(prefix)[:800])
+    # Under the pointer the chip lights up, and the message's Copy shows in
+    # the card's corner. A frame shows both; Accessibility does not.
+    x, y, width, height = map(float, ui.ax('frame', f'{prefix}-task')[1].split())
+    ui.ax('move-at', x + width / 2, y + height / 2)
+    time.sleep(0.6)
+    run.capture('chip-under-the-pointer')
 
     # 3. Reply makes the next message a reply to that message.
     run.click(f'{prefix}-reply')
