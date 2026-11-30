@@ -178,7 +178,8 @@ The open part is the first part on the `asked first-run` line. Write to
   names left open in the suggestion or added in the answer. If a choice
   is still unclear, ask once for the ID or permission to use the default.
   Keep the row and question on the `asked first-run` line until the user
-  settles it.
+  settles it. An accepted pointer to the user's file needs no IDs: save it,
+  and resolve the file's model names when you create a task.
 - **Write the answer at once.** Write each part that the answer settles in
   its section. Where that is the default of your instructions, write the line
   `- The coordinator's defaults.`, so that you do not ask again. Improving

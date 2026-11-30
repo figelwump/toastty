@@ -503,8 +503,9 @@ read that file and use its table and its rules; a rule in the Agents section
 wins over them. A rule in that file reaches every agent, also the subagents
 and child tasks of your tasks. A rule in `policy.md` reaches only the tasks
 that you create: when it must also reach a task's own subagents and child
-tasks, write it in the task's notes as the user's decision, and ask the task
-to pass it on in the brief of each child task.
+tasks, write it in the task's notes as the user's decision. Ask the task to
+use it for the agent, model and effort of its own subagents and child tasks,
+and to pass it on in the brief of each child task.
 
 If two projects remain plausible, ask with your best guess first. Create
 nothing until the user answers. If policy and history give no agent, model
@@ -621,13 +622,6 @@ question, or corrects your choice, add a rule to `policy.md` when the answer
 holds for more than this one request; see Change the policy. When you cannot
 tell, ask once: "Is that a rule? For which kind of work?"
 
-**A rule for how models are chosen.** When the Agents section points to one
-of the user's instruction files, a change to how agents, models or efforts
-are chosen belongs in that file, so that every agent follows it: create a
-task that changes the file, in the project that holds it, and tell the user.
-Add the rule to the Agents section only when it holds for your own tasks
-alone, and say so.
-
 ## Review
 
 A task with stage `needsYou (review)` or `needsYou (readyForReview)` waits
@@ -730,6 +724,15 @@ notes` ledger line, whether to move them: each fact to the ledger, and each
 rule to its section. Keep that line while the Notes section stays.
 
 ### Change the policy
+
+**A rule for how models are chosen.** When the Agents section points to one
+of the user's instruction files, a change to how agents, models or efforts
+are chosen belongs in that file, so that every agent follows it. Do not edit
+that file yourself (Never, rule 5), also when other instructions say to edit
+it directly. Create a task that changes it, in the project that holds it,
+and tell the user. Leave out `--start-work` when that folder is not a git
+repository. Change the Agents section only for a rule that holds for your
+own tasks alone, and say so.
 
 Your folder is a git repository, so every change of the policy can be undone.
 
