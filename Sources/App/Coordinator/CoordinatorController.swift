@@ -2349,19 +2349,23 @@ final class CoordinatorController: ObservableObject {
     /// the sign-in command, or the launch that moves the conversation
     /// there. The terminal of a direct session is a plain shell, and the
     /// user can run anything in it: a command typed while a program runs
-    /// there would go to that program.
+    /// there would go to that program. A busy terminal shows, so that the
+    /// user can end its command: the header of a direct session's chat has
+    /// no Terminal button.
     private func terminalForHandoff() throws -> (location: CoordinatorLocation, panelID: UUID) {
         guard let location, let panelID = location.panelID else {
             throw CoordinatorError("The coordinator has no terminal. Restart Coordinator opens one.")
         }
         guard managedAgentRestoreState(panelID) == .inactive, promptState(panelID) == .idleAtPrompt else {
+            // As after a handoff that works, also from the dock.
+            openFullView(showingTerminal: true)
             throw CoordinatorError(Self.busyTerminalReason)
         }
         return (location, panelID)
     }
 
     static let busyTerminalReason = "The coordinator's terminal is busy or not ready. "
-        + "Show the terminal, end the command that runs there, and try again."
+        + "End the command that runs there, and try again."
 
     private static func handoffFailureReason(for error: any Error) -> String {
         if let error = error as? CoordinatorError {
@@ -2458,6 +2462,16 @@ final class CoordinatorController: ObservableObject {
                 self.showsTerminal = false
             }
         }
+    }
+
+    /// Whether the header of the coordinator's panel has the switch between
+    /// the chat and the terminal. While the terminal shows, it always has
+    /// it, as Chat: it is the way back. While the chat shows, it has no
+    /// Terminal for a direct session that runs or starts: its terminal is a
+    /// plain shell, and Sign In and Continue in Terminal show the terminal
+    /// themselves.
+    var panelHeaderOffersModeToggle: Bool {
+        showsTerminal || status?.agentIsDirectSession != true
     }
 
     /// The coordinator's agent is a direct session that runs: Continue in
