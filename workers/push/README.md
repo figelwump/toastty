@@ -197,7 +197,10 @@ production; it asks the owner and waits.
 If you skip this step, the Mac still works with the older relay. The older relay
 refuses each task alert with HTTP 400, and the Mac sends only the session alerts
 that the task alert replaced. A task alert that replaced no session alert, such
-as a stopped merge, then sends nothing.
+as a stopped merge, then sends nothing. A relay without production alerts
+refuses `production_down` and `production_up` the same way; the Mac then sends
+the task's normal alert for its stage, and a mark set while the task works
+sends nothing.
 
 ## Deployed development probe
 

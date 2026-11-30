@@ -171,12 +171,23 @@ struct TaskAlertDetectorTests {
         // The mark clears while the task goes on: the service is back up.
         #expect(run((.running, down), held(.running, nil)) == [.productionUp])
         #expect(run((asks, down), held(asks, nil)) == [.productionUp])
-        #expect(run((asks, down), held(.needsYou(.review), nil)) == [.productionUp, .review])
+        #expect(run((asks, down), held(.needsYou(.review), nil)) == [.review, .productionUp])
         // Done or archived clears the level without the service coming back.
         #expect(run((asks, down), held(.done, nil)).isEmpty)
         #expect(run((.running, down), held(.archived, nil)).isEmpty)
         // A mark that flips back quickly sends nothing.
         #expect(run((.running, nil), [(.running, down), (.running, down)] + held(.running, nil)).isEmpty)
+        // The mark settles on its own: a stage that keeps changing, such as
+        // short approval waits, does not hold it back.
+        let waitBriefly = TaskStage.needsYou(.agentNeedsInput)
+        let flapping: [(TaskStage, TaskCritical?)] = [
+            (.running, down), (.running, down), (waitBriefly, down), (waitBriefly, down),
+            (.running, down), (.running, down), (waitBriefly, down), (waitBriefly, down),
+        ]
+        #expect(run((.running, nil), flapping) == [.productionDown])
+        // A mark cleared and set again for the same service is a new outage.
+        let again = TaskCritical(reason: .productionDown, service: "api.example.com", since: t0.addingTimeInterval(60))
+        #expect(run((.running, down), held(.running, again)) == [.productionDown])
         // After a relaunch, a critical task that waits alerts at once; one
         // that works does not.
         var relaunched = TaskAlertDetector()
@@ -184,6 +195,29 @@ struct TaskAlertDetectorTests {
             == [.productionDown])
         var working = TaskAlertDetector()
         #expect(working.observe([task: .init(stage: .running, isMerging: false, critical: down)], now: t0).isEmpty)
+
+        // An archive clears the mark, and a stopped cleanup can keep the
+        // task in Needs you: that is no "Back up".
+        var archived = TaskAlertDetector()
+        _ = archived.observe([task: .init(stage: .running, isMerging: false, critical: down)], now: t0)
+        var archiveTriggers: [RemotePushTaskAlertReason] = []
+        for second in 1...4 {
+            let sample = [task: TaskAlertDetector.Observation(
+                stage: .needsYou(.cleanupStopped(reason: "busy")), isMerging: false, isClosed: true)]
+            archiveTriggers += archived.observe(sample, now: t0.addingTimeInterval(TimeInterval(second))).map(\.reason)
+        }
+        #expect(archiveTriggers == [.cleanupStopped])
+
+        // A relay without production alerts gets the alert the task would
+        // have sent: here a merge that stopped, not a plain review.
+        var merging = TaskAlertDetector()
+        _ = merging.observe([task: .init(stage: .running, isMerging: true, critical: down)], now: t0)
+        var mergeTriggers: [TaskAlertDetector.Trigger] = []
+        for second in 1...4 {
+            let sample = [task: TaskAlertDetector.Observation(stage: .needsYou(.review), isMerging: false, critical: down)]
+            mergeTriggers += merging.observe(sample, now: t0.addingTimeInterval(TimeInterval(second)))
+        }
+        #expect(mergeTriggers == [.init(taskID: task, reason: .productionDown, normal: .mergeStopped)])
     }
 
     @Test func aNewTaskThatFailedFiresAtOnceAndADeletedTaskIsForgotten() {
@@ -413,8 +447,10 @@ struct RemoteTaskAlertsPlannerTests {
             clock.advance(300)
             repeats += taskAlerts(alerts.pass(items: [item(task, .needsYou(.awaitingReply))]) { _ in nil }).map(\.notification)
         }
-        #expect(repeats.map(\.reason) == [.productionDown, .productionDown, .productionDown])
-        #expect(repeats.map(\.downMinutes) == [20, 30, 40])
+        let expectedRepeats = [RemotePushTaskAlertReason](repeating: .productionDown, count: 3)
+        let expectedRepeatMinutes: [Int?] = [20, 30, 40]
+        #expect(repeats.map(\.reason) == expectedRepeats)
+        #expect(repeats.map(\.downMinutes) == expectedRepeatMinutes)
         #expect(repeats.allSatisfy { $0.taskState == .waiting && $0.detail == "Run the prepared recovery?" })
         #expect(Set(repeats.map(\.eventID)).count == 3)
     }
@@ -443,10 +479,12 @@ struct RemoteTaskAlertsPlannerTests {
             clock.advance(600)
             note(alerts.pass(items: waiting) { _ in nil })
         }
-        #expect(reasons.map { $0.0 } == [.productionDown, .productionDown, .productionDown, .productionDown, .productionDown])
+        let expectedReasons = [RemotePushTaskAlertReason](repeating: .productionDown, count: 5)
+        #expect(reasons.map { $0.0 } == expectedReasons)
         // The first alert and the alert of the new wait carry no duration;
         // the repeats do, and stop after three.
-        #expect(reasons.map { $0.1 } == [nil, 10, nil, 40, 50])
+        let expectedMinutes: [Int?] = [nil, 10, nil, 40, 50]
+        #expect(reasons.map { $0.1 } == expectedMinutes)
     }
 
     /// Failure modes: "Back up" for an outage the phone never heard of, for
@@ -465,8 +503,9 @@ struct RemoteTaskAlertsPlannerTests {
             item(fixed, .needsYou(.agentFinished)), item(quiet, .running), item(finished, .needsYou(.agentFinished)),
             item(asking, .needsYou(.awaitingReply)),
         ], seconds: 5))
-        #expect(alerted.map(\.notification.taskID).sorted { $0.uuidString < $1.uuidString }
-            == [fixed.id, finished.id, asking.id].sorted { $0.uuidString < $1.uuidString })
+        let alertedIDs = Set(alerted.map(\.notification.taskID))
+        #expect(alerted.count == 3)
+        #expect(alertedIDs == [fixed.id, finished.id, asking.id])
         clock.advance(28 * 60)
         let cleared = [fixed, quiet, asking].map { record -> TaskRecord in
             var record = record
@@ -486,6 +525,19 @@ struct RemoteTaskAlertsPlannerTests {
         #expect(backUp.notification.service == "vishal.emptyos.app")
         #expect(backUp.notification.downMinutes == 28)
         #expect(backUp.replaced.isEmpty && backUp.fallback == nil)
+    }
+
+    /// The first sample after the startup delay takes the marks it finds as
+    /// known, except one set during the delay.
+    @Test func aMarkSetDuringTheStartupDelayStillAlerts() {
+        let alerts = planner(startupDelay: 10)
+        let restored = marked(record("Marked before the relaunch"))
+        var fresh = record("Marked during the delay")
+        #expect(alerts.pass(items: [item(restored, .running), item(fresh, .running)]) { _ in nil }.isEmpty)
+        fresh = marked(fresh)
+        let sent = taskAlerts(passes(alerts, [item(restored, .running), item(fresh, .running)], seconds: 15))
+        #expect(sent.map(\.notification.taskID) == [fresh.id])
+        #expect(sent.map(\.notification.reason) == [.productionDown])
     }
 
     @Test func resetDropsHeldAlertsAndStartsFromTheCurrentStages() {
@@ -587,6 +639,26 @@ struct RemoteTaskAlertServiceTests {
         // the relay refuses; the question alert goes out in its place.
         #expect(reasons == [.productionDown, .question])
         #expect(harness.relay.calls.count == 2)
+    }
+
+    /// A relay without task alerts refuses the production alert and the
+    /// question alert; the turn's held Ready alert then goes out once.
+    @Test func aRelayWithoutTaskAlertsGetsTheHeldReadyAlertOnce() async throws {
+        let harness = try await Harness()
+        defer { harness.removeRuntimeFiles() }
+        harness.relay.refusedReasons = [.productionDown, .question]
+        try harness.fixture.coordinator.setProductionDown(
+            taskID: harness.taskID, service: "vishal.emptyos.app", setBy: .taskAgent)
+        harness.finishTurn(asking: "Ship it?")
+        await harness.passUntil { harness.relay.calls.count == 3 }
+        await harness.pass(seconds: 10)
+        let kinds = harness.relay.calls.map { call -> String in
+            switch call.alert {
+            case .task(let alert): alert.reason.rawValue
+            case .session(let alert): "session:\(alert.status.rawValue)"
+            }
+        }
+        #expect(kinds == ["production_down", "question", "session:ready"])
     }
 
     @Test func aTurnThatNeedsNothingMoreSendsTheReadyAlertAfterTheHold() async throws {

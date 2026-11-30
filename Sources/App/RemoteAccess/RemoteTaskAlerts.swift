@@ -6,11 +6,12 @@ import RemoteProtocol
 /// Needs you for a reason that has an alert.
 ///
 /// A task with the production-down mark (`TaskCritical`) gets a production
-/// alert in place of its normal one: when the mark is set or names another
-/// service, and each time the task starts to wait for the user. When the
-/// mark clears while the task goes on, the service is back up. A task that
-/// is Done or archived loses its mark too; that says nothing about the
-/// service, so it sends nothing.
+/// alert in place of its normal one: when a new mark settles, and each time
+/// the task starts to wait for the user. The mark settles on its own,
+/// apart from the stage, so a stage that keeps changing cannot hold it
+/// back. When the mark clears while the task goes on, the service is back
+/// up. A task that is Done or archived loses its mark too; that says
+/// nothing about the service, so it sends nothing.
 ///
 /// It samples the stages the task board works out, about once a second. A
 /// new stage counts only after it holds for `settleInterval`, so a stage
@@ -34,6 +35,11 @@ struct TaskAlertDetector {
         var isMergeCancelled = false
         /// The task's critical level, while it has the production-down mark.
         var critical: TaskCritical? = nil
+        /// The task is marked Done or archived. Its stage can still be Needs
+        /// you, such as when the cleanup after an archive stopped.
+        var isClosed = false
+
+        var mark: Mark? { critical.map { Mark(service: $0.service, since: $0.since) } }
 
         /// What a change is measured on. A reason's text, such as a setup
         /// error, is not part of it. A recorded merge failure is, so a merge
@@ -41,10 +47,7 @@ struct TaskAlertDetector {
         fileprivate var key: Key {
             var attention: String?
             if case .needsYou(let reason) = stage { attention = reason.name }
-            return Key(
-                group: stage.group, attention: attention, isMerging: isMerging, mergeFailedAt: mergeFailedAt,
-                criticalService: critical?.service
-            )
+            return Key(group: stage.group, attention: attention, isMerging: isMerging, mergeFailedAt: mergeFailedAt)
         }
     }
 
@@ -53,12 +56,22 @@ struct TaskAlertDetector {
         var attention: String?
         var isMerging: Bool
         var mergeFailedAt: Date?
-        var criticalService: String?
+    }
+
+    /// One outage: the service in the mark and when the mark was set.
+    /// Setting the mark again for the same service keeps its time, so a
+    /// mark that was cleared and set again is a new outage.
+    struct Mark: Equatable {
+        var service: String
+        var since: Date
     }
 
     struct Trigger: Equatable {
         var taskID: UUID
         var reason: RemotePushTaskAlertReason
+        /// For `productionDown`: the task's normal alert at this point, which
+        /// a relay without production alerts gets instead.
+        var normal: RemotePushTaskAlertReason? = nil
     }
 
     private var settled: [UUID: Observation]?
@@ -70,6 +83,10 @@ struct TaskAlertDetector {
     /// with. A failure recorded while the agent still worked is reported
     /// when the task then needs the user, and only once.
     private var reportedMergeFailures: [UUID: Date] = [:]
+    /// The mark each task last settled into, and a new one that has not
+    /// held for the settle window yet.
+    private var settledMarks: [UUID: Mark] = [:]
+    private var markCandidates: [UUID: (mark: Mark?, since: Date)] = [:]
 
     var isPrimed: Bool { settled != nil }
 
@@ -83,6 +100,8 @@ struct TaskAlertDetector {
         candidates = [:]
         mergeAttempts = []
         reportedMergeFailures = [:]
+        settledMarks = [:]
+        markCandidates = [:]
     }
 
     mutating func observe(
@@ -94,72 +113,110 @@ struct TaskAlertDetector {
             self.settled = current
             candidates = [:]
             reportedMergeFailures = current.compactMapValues(\.mergeFailedAt)
+            settledMarks = current.compactMapValues(\.mark)
+            markCandidates = [:]
             // A critical task that waits for the user when sampling starts,
             // such as after a relaunch, still alerts: an outage must not go
             // quiet because the Mac restarted.
             return current
                 .filter { $0.value.critical != nil && $0.value.stage.needsUser }
-                .map(\.key)
-                .sorted { $0.uuidString < $1.uuidString }
-                .map { Trigger(taskID: $0, reason: .productionDown) }
+                .sorted { $0.key.uuidString < $1.key.uuidString }
+                .map { Trigger(taskID: $0.key, reason: .productionDown, normal: Self.reason($0.value.stage, merge: .none)) }
         }
         var triggers: [Trigger] = []
         for (id, observation) in current.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
-            guard let previous = settled[id] else {
-                // A new task: what it is now counts as a change from nothing.
-                settled[id] = observation
-                triggers += settle(id, observation, previous: nil, mergeEnded: false).map { Trigger(taskID: id, reason: $0) }
-                continue
-            }
-            let key = observation.key
-            if observation.isMerging { mergeAttempts.insert(id) }
-            // A merge that started and ended between settled samples comes
-            // back to the same stage: its outcome is still a change.
-            let unsettledMergeEnded = mergeAttempts.contains(id) && observation.isMerging == false
-                && previous.isMerging == false
-            if previous.key == key, unsettledMergeEnded == false {
-                candidates[id] = nil
-                settled[id] = observation
-                continue
-            }
-            if let candidate = candidates[id], candidate.key == key {
-                guard now.timeIntervalSince(candidate.since) >= settleInterval else { continue }
-            } else if settleInterval > 0 {
-                candidates[id] = (key, now)
-                continue
-            }
-            candidates[id] = nil
-            settled[id] = observation
-            let mergeEnded = (previous.isMerging || mergeAttempts.contains(id)) && observation.isMerging == false
-            if observation.isMerging == false { mergeAttempts.remove(id) }
-            triggers += settle(id, observation, previous: previous, mergeEnded: mergeEnded).map { Trigger(taskID: id, reason: $0) }
+            triggers += observeStage(id, observation, settled: &settled, now: now, settleInterval: settleInterval)
+            triggers += observeMark(id, observation, settledStage: settled[id]?.stage, now: now, settleInterval: settleInterval)
         }
         for id in settled.keys where current[id] == nil {
             settled[id] = nil
             candidates[id] = nil
             mergeAttempts.remove(id)
             reportedMergeFailures[id] = nil
+            settledMarks[id] = nil
+            markCandidates[id] = nil
         }
         self.settled = settled
         return triggers
     }
 
+    /// The alerts of a task whose stage settles in this sample.
+    private mutating func observeStage(
+        _ id: UUID, _ observation: Observation, settled: inout [UUID: Observation], now: Date, settleInterval: TimeInterval
+    ) -> [Trigger] {
+        guard let previous = settled[id] else {
+            // A new task: what it is now counts as a change from nothing.
+            settled[id] = observation
+            return settle(id, observation, previous: nil, mergeEnded: false)
+        }
+        let key = observation.key
+        if observation.isMerging { mergeAttempts.insert(id) }
+        // A merge that started and ended between settled samples comes
+        // back to the same stage: its outcome is still a change.
+        let unsettledMergeEnded = mergeAttempts.contains(id) && observation.isMerging == false
+            && previous.isMerging == false
+        if previous.key == key, unsettledMergeEnded == false {
+            candidates[id] = nil
+            settled[id] = observation
+            return []
+        }
+        if let candidate = candidates[id], candidate.key == key {
+            guard now.timeIntervalSince(candidate.since) >= settleInterval else { return [] }
+        } else if settleInterval > 0 {
+            candidates[id] = (key, now)
+            return []
+        }
+        candidates[id] = nil
+        settled[id] = observation
+        let mergeEnded = (previous.isMerging || mergeAttempts.contains(id)) && observation.isMerging == false
+        if observation.isMerging == false { mergeAttempts.remove(id) }
+        return settle(id, observation, previous: previous, mergeEnded: mergeEnded)
+    }
+
     /// The alerts a task that settled into `observation` from `previous`
     /// sends. `mergeEnded` says an accepted merge was under way just before.
+    /// A critical task that starts to wait sends its production alert in
+    /// place of the normal one, and that alert also announces its mark.
     private mutating func settle(
         _ id: UUID, _ observation: Observation, previous: Observation?, mergeEnded: Bool
-    ) -> [RemotePushTaskAlertReason] {
+    ) -> [Trigger] {
         let normal = normalReason(id, observation, mergeEnded: mergeEnded)
-        guard let critical = observation.critical else {
-            guard let previous, previous.critical != nil else { return normal.map { [$0] } ?? [] }
-            guard observation.stage.isFinished == false else { return [] }
-            // The production alerts already told the user about this stage.
-            let sameStage = previous.stage == observation.stage
-            return [.productionUp] + (sameStage ? [] : normal.map { [$0] } ?? [])
+        guard let mark = observation.mark else {
+            return normal.map { [Trigger(taskID: id, reason: $0)] } ?? []
         }
-        let newOutage = previous?.critical?.service != critical.service
-        let startsWaiting = observation.stage.needsUser && previous?.stage.needsUser != true
-        return newOutage || startsWaiting ? [.productionDown] : []
+        guard observation.stage.needsUser, previous?.stage.needsUser != true else { return [] }
+        settledMarks[id] = mark
+        markCandidates[id] = nil
+        return [Trigger(taskID: id, reason: .productionDown, normal: normal)]
+    }
+
+    /// The alert of a task whose production-down mark settles in this
+    /// sample: a new outage, or the service back up.
+    private mutating func observeMark(
+        _ id: UUID, _ observation: Observation, settledStage: TaskStage?, now: Date, settleInterval: TimeInterval
+    ) -> [Trigger] {
+        let mark = observation.mark
+        let previous = settledMarks[id]
+        guard mark != previous else {
+            markCandidates[id] = nil
+            return []
+        }
+        if let candidate = markCandidates[id], candidate.mark == mark {
+            guard now.timeIntervalSince(candidate.since) >= settleInterval else { return [] }
+        } else if settleInterval > 0 {
+            markCandidates[id] = (mark, now)
+            return []
+        }
+        markCandidates[id] = nil
+        settledMarks[id] = mark
+        if mark != nil {
+            return [Trigger(
+                taskID: id, reason: .productionDown, normal: settledStage.flatMap { Self.reason($0, merge: .none) }
+            )]
+        }
+        // Done or archived clears the mark without the service coming back.
+        guard observation.isClosed == false, observation.stage.isFinished == false else { return [] }
+        return [Trigger(taskID: id, reason: .productionUp)]
     }
 
     /// The normal alert a task that settled into `observation` sends, if any.
@@ -264,8 +321,7 @@ final class RemoteTaskAlerts {
 
     /// An outage this Mac sent a production-down alert for.
     private struct Outage {
-        var service: String
-        var since: Date
+        var mark: TaskAlertDetector.Mark
         var lastAlertAt: Date
         var repeats: Int
     }
@@ -279,6 +335,9 @@ final class RemoteTaskAlerts {
     /// When each task with a held alert last waited for a pull request answer.
     private var pullRequestPendingAt: [UUID: Date] = [:]
     private var outages: [UUID: Outage] = [:]
+    /// The marks tasks had when sampling started, before the startup delay.
+    /// A mark set during the delay is new and alerts; these do not.
+    private var restoredMarks: [UUID: TaskAlertDetector.Mark]?
 
     init(timing: Timing = Timing(), now: @escaping () -> Date = Date.init) {
         self.timing = timing
@@ -301,6 +360,7 @@ final class RemoteTaskAlerts {
         held = [:]
         pullRequestPendingAt = [:]
         outages = [:]
+        restoredMarks = nil
     }
 
     /// One sample of the task board. `conversationID` finds the task's own
@@ -314,6 +374,12 @@ final class RemoteTaskAlerts {
         conversationID: (TaskBoardItem) -> RemoteConversationID?
     ) -> [Delivery] {
         let at = now()
+        if self.startedAt == nil {
+            restoredMarks = Dictionary(
+                items.compactMap { item in item.record.flatMap { record in item.critical.map { (record.id, $0) } } },
+                uniquingKeysWith: { first, _ in first }
+            ).mapValues { TaskAlertDetector.Mark(service: $0.service, since: $0.since) }
+        }
         let startedAt = self.startedAt ?? at
         self.startedAt = startedAt
         var deliveries: [Delivery] = []
@@ -328,11 +394,26 @@ final class RemoteTaskAlerts {
                     isMerging: item.merge != nil,
                     mergeFailedAt: record.mergeFailure?.at,
                     isMergeCancelled: record.mergeCancelledAt != nil,
-                    critical: item.critical
+                    critical: item.critical,
+                    isClosed: record.doneAt != nil || record.archivedAt != nil
                 )
                 itemsByID[id] = item
             }
-            for trigger in detector.observe(observations, now: at, settleInterval: timing.settleInterval) {
+            let wasPrimed = detector.isPrimed
+            var triggers = detector.observe(observations, now: at, settleInterval: timing.settleInterval)
+            if wasPrimed == false {
+                // The first sample takes the marks it finds as known. One set
+                // during the startup delay is new: announce it, as a mark
+                // that settles later would be.
+                let announced = Set(triggers.map(\.taskID))
+                for (id, observation) in observations.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
+                    guard let mark = observation.mark, announced.contains(id) == false,
+                          restoredMarks?[id] != mark else { continue }
+                    triggers.append(.init(taskID: id, reason: .productionDown))
+                }
+                restoredMarks = nil
+            }
+            for trigger in triggers {
                 guard let item = itemsByID[trigger.taskID], let record = item.record else { continue }
                 if trigger.reason == .productionUp {
                     // Only an outage this Mac alerted about gets "Back up".
@@ -340,8 +421,8 @@ final class RemoteTaskAlerts {
                     deliveries.append(.task(TaskAlert(
                         notification: RemotePushTaskNotification(
                             eventID: UUID(), taskID: record.id, conversationID: conversationID(item),
-                            reason: .productionUp, taskTitle: item.title, service: outage.service,
-                            downMinutes: Self.minutes(from: outage.since, to: at)
+                            reason: .productionUp, taskTitle: item.title, service: outage.mark.service,
+                            downMinutes: Self.minutes(from: outage.mark.since, to: at)
                         ),
                         replaced: []
                     )))
@@ -352,12 +433,11 @@ final class RemoteTaskAlerts {
                 let conversation = conversationID(item) ?? replaced.last?.conversationID
                 if trigger.reason == .productionDown {
                     guard let critical = item.critical else { continue }
-                    let earlier = outages[record.id].flatMap { $0.service == critical.service ? $0.repeats : nil }
-                    outages[record.id] = Outage(
-                        service: critical.service, since: critical.since, lastAlertAt: at, repeats: earlier ?? 0
-                    )
+                    let mark = TaskAlertDetector.Mark(service: critical.service, since: critical.since)
+                    let earlier = outages[record.id].flatMap { $0.mark == mark ? $0.repeats : nil }
+                    outages[record.id] = Outage(mark: mark, lastAlertAt: at, repeats: earlier ?? 0)
                     deliveries.append(.task(productionDown(
-                        item, record, critical, stage: item.stage, downMinutes: nil,
+                        item, record, critical, stage: item.stage, downMinutes: nil, normal: trigger.normal,
                         conversationID: conversation, replaced: replaced
                     )))
                     continue
@@ -409,7 +489,8 @@ final class RemoteTaskAlerts {
             }
             // The mark may have cleared and not settled yet: "Back up" then
             // comes from the detector.
-            guard let critical = item.critical, critical.service == outage.service,
+            guard let critical = item.critical,
+                  TaskAlertDetector.Mark(service: critical.service, since: critical.since) == outage.mark,
                   let stage = detector.settledStage(of: taskID), stage.needsUser,
                   outage.repeats < timing.maximumRepeats,
                   at.timeIntervalSince(outage.lastAlertAt) >= timing.repeatInterval else { continue }
@@ -417,20 +498,22 @@ final class RemoteTaskAlerts {
             outages[taskID]?.lastAlertAt = at
             deliveries.append(.task(productionDown(
                 item, record, critical, stage: stage, downMinutes: Self.minutes(from: critical.since, to: at),
-                conversationID: conversationID(item), replaced: []
+                normal: TaskAlertDetector.reason(stage, merge: .none), conversationID: conversationID(item), replaced: []
             )))
         }
         return deliveries
     }
 
     /// "Production down: <service>", with what the task does now, and the
-    /// task's normal alert for a relay that predates production alerts.
+    /// task's normal alert (`normal`) for a relay that predates production
+    /// alerts.
     private func productionDown(
         _ item: TaskBoardItem,
         _ record: TaskRecord,
         _ critical: TaskCritical,
         stage: TaskStage,
         downMinutes: Int?,
+        normal: RemotePushTaskAlertReason?,
         conversationID: RemoteConversationID?,
         replaced: [RemotePushSessionNotification]
     ) -> TaskAlert {
@@ -447,9 +530,7 @@ final class RemoteTaskAlerts {
                 downMinutes: downMinutes
             ),
             replaced: replaced,
-            fallback: TaskAlertDetector.reason(stage, merge: .none).map {
-                Self.normalAlert(item, record, reason: $0, conversationID: conversationID)
-            }
+            fallback: normal.map { Self.normalAlert(item, record, reason: $0, conversationID: conversationID) }
         )
     }
 
