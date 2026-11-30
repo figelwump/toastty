@@ -1178,6 +1178,8 @@ Limits:
 A task can ask a yes-or-no question using
 `toastty task needs-reply --approval --question "<exact action and scope>"`.
 Use **Approve** or **Decline** on its card in the Mac Coordinator chat.
+The card names the task that asks and shows the question as Markdown, so a
+question can put commands in backticks and its details in a second paragraph.
 Toastty records the answer for that question and delivers it at the task's
 next safe prompt in the conversation that asked the question. The question
 expires after 24 hours. A task that replaces the question or starts a new

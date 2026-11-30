@@ -1,5 +1,6 @@
 import ConversationUI
 import CoreState
+import RemoteProtocol
 import SwiftUI
 
 /// Approval questions belong to the task store and can be answered even
@@ -22,41 +23,86 @@ struct CoordinatorTaskApprovalCards: View {
                     && now.timeIntervalSince($0.answeredAt) < TaskApprovalAnswer.questionLifetime
             } ?? false
         }
-        if let record = records.first(where: { $0.id == selectedTaskID }) ?? records.first {
-            VStack(alignment: .leading, spacing: 8) {
-                if records.count > 1 {
-                    Picker("Task question", selection: Binding(get: { record.id }, set: { selectedTaskID = $0 })) {
-                        ForEach(records) { Text($0.title).tag($0.id) }
-                    }
-                }
-                Card(record: record, coordinator: coordinator, webhooks: webhooks, textScale: textScale)
-                    .id(record.id)
-            }
+        if let index = records.firstIndex(where: { $0.id == selectedTaskID }) ?? records.indices.first {
+            Card(
+                record: records[index],
+                position: records.count > 1 ? (index + 1, records.count) : nil,
+                step: { offset in
+                    selectedTaskID = records[(index + offset + records.count) % records.count].id
+                },
+                coordinator: coordinator,
+                webhooks: webhooks,
+                textScale: textScale
+            )
+            .id(records[index].id)
         }
     }
 
+    /// The card has the shape of the agent permission card in the
+    /// transcript, so the two kinds of approval look alike: a labelled
+    /// header, the task that asks as its chip, the question as Markdown,
+    /// and one prominent action.
     private struct Card: View {
         let record: TaskRecord
+        /// The card's place among the tasks that wait, when more than one does.
+        let position: (index: Int, count: Int)?
+        let step: (Int) -> Void
         let coordinator: TaskCoordinator
         let webhooks: TaskWebhookService
         let textScale: Double
         @State private var candidate: GrantCandidate?
         @State private var error: String?
+        @State private var questionHeight: CGFloat = 0
+        @State private var showsWholeQuestion = false
 
         private struct GrantCandidate {
             let questionID: UUID
             let grant: TaskFleetAnswerGrant
         }
 
+        /// A longer question shows this much and a Show All button, so the
+        /// buttons stay in view.
+        private var collapsedQuestionHeight: CGFloat { 120 * textScale }
+        private var expandedQuestionHeight: CGFloat { 360 * textScale }
+
+        private var taskLink: String {
+            CoordinatorTaskLink.markdown(taskID: record.id, title: record.title)
+        }
+
+        /// The answer that the card shows in place of its buttons: one to the
+        /// open question, or one whose delivery is still in doubt.
+        private var shownAnswer: TaskApprovalAnswer? {
+            guard let answer = record.lastApprovalAnswer, answer.delivery != .cancelled else { return nil }
+            if let request = record.pendingApprovalRequest {
+                return answer.questionID == request.approvalID ? answer : nil
+            }
+            return answer.delivery == .sentUnconfirmed ? answer : nil
+        }
+
+        private var openQuestion: (request: TaskReplyRequest, questionID: UUID)? {
+            guard shownAnswer == nil, let request = record.pendingApprovalRequest,
+                  let questionID = request.approvalID else { return nil }
+            return (request, questionID)
+        }
+
         var body: some View {
-            VStack(alignment: .leading, spacing: 7) {
-                Text(record.title)
-                    .font(.system(size: 12 * textScale, weight: .medium))
-                    .foregroundStyle(ConversationDesignTokens.secondaryText)
-                if let request = record.pendingApprovalRequest, let questionID = request.approvalID {
-                    questionCard(request, questionID: questionID)
-                } else if let answer = record.lastApprovalAnswer, answer.delivery == .sentUnconfirmed {
-                    answerLabel(answer)
+            let open = openQuestion
+            VStack(alignment: .leading, spacing: 10) {
+                if let open {
+                    header
+                    ConversationMarkdownText("from \(taskLink)", textColor: ConversationDesignTokens.secondaryText)
+                    question(open.request)
+                    actions(open.request, questionID: open.questionID)
+                } else {
+                    HStack(alignment: .top, spacing: 8) {
+                        if let answer = shownAnswer {
+                            answerSummary(answer)
+                        } else {
+                            ConversationMarkdownText(taskLink)
+                        }
+                        Spacer(minLength: 0)
+                        pager
+                    }
                 }
                 if let grant = record.fleetAnswerGrant {
                     HStack {
@@ -69,14 +115,21 @@ struct CoordinatorTaskApprovalCards: View {
                     }
                 }
                 if let error {
-                    Text(error)
+                    Label(error, systemImage: "exclamationmark.circle")
                         .font(.system(size: 12 * textScale))
-                        .foregroundStyle(ConversationDesignTokens.secondaryText)
+                        .foregroundStyle(ConversationDesignTokens.amberText)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(ConversationDesignTokens.raisedSurface, in: RoundedRectangle(cornerRadius: 10))
+            .padding(.horizontal, 14)
+            .padding(.vertical, open == nil ? 10 : 13)
+            .background(open == nil ? ConversationDesignTokens.raisedSurface : ConversationDesignTokens.interactionSurface)
+            .overlay {
+                RoundedRectangle(cornerRadius: ConversationDesignTokens.cardCornerRadius, style: .continuous)
+                    .stroke(open == nil ? ConversationDesignTokens.border : ConversationDesignTokens.amber.opacity(0.35))
+            }
+            .clipShape(RoundedRectangle(cornerRadius: ConversationDesignTokens.cardCornerRadius, style: .continuous))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("coordinator.task-approval")
             .confirmationDialog(
@@ -94,34 +147,102 @@ struct CoordinatorTaskApprovalCards: View {
             }
         }
 
-        @ViewBuilder
-        private func questionCard(_ request: TaskReplyRequest, questionID: UUID) -> some View {
-            ViewThatFits(in: .vertical) {
-                scopeText(request).fixedSize(horizontal: false, vertical: true)
-                ScrollView { scopeText(request).frame(maxWidth: .infinity, alignment: .leading) }
-                    .frame(height: 140 * textScale)
-            }
-            .frame(maxHeight: 140 * textScale, alignment: .topLeading)
-            .fixedSize(horizontal: false, vertical: true)
-            .textSelection(.enabled)
-            if let answer = record.lastApprovalAnswer, answer.questionID == questionID, answer.delivery != .cancelled {
-                answerLabel(answer)
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack { buttons(request, questionID: questionID) }
-                    VStack(alignment: .leading) { buttons(request, questionID: questionID) }
-                }
+        private var header: some View {
+            HStack(spacing: 8) {
+                Label("Approval request", systemImage: "checkmark.shield")
+                    .font(.system(size: 11 * textScale, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(ConversationDesignTokens.amber)
+                pager
+                Spacer(minLength: 6)
+                Text("waiting")
+                    .font(.system(size: 10 * textScale, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(ConversationDesignTokens.amberText)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(ConversationDesignTokens.amber.opacity(0.12), in: Capsule())
             }
         }
 
-        private func scopeText(_ request: TaskReplyRequest) -> some View {
-            VStack(alignment: .leading, spacing: 7) {
-                Text(request.question ?? "")
-                    .font(.system(size: 14 * textScale, weight: .semibold))
+        /// Steps between the tasks that wait, when more than one does.
+        @ViewBuilder
+        private var pager: some View {
+            if let position {
+                HStack(spacing: 2) {
+                    Button { step(-1) } label: { Image(systemName: "chevron.left") }
+                        .accessibilityLabel("Previous task question")
+                    Text("\(position.index) of \(position.count)")
+                        .monospacedDigit()
+                    Button { step(1) } label: { Image(systemName: "chevron.right") }
+                        .accessibilityLabel("Next task question")
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11 * textScale, weight: .semibold))
+                .foregroundStyle(ConversationDesignTokens.secondaryText)
+                .accessibilityIdentifier("coordinator.task-approval.pager")
+            }
+        }
+
+        /// The question as Markdown, so code spans and paragraphs read as
+        /// such. A long one is cut to its first lines until Show All.
+        @ViewBuilder
+        private func question(_ request: TaskReplyRequest) -> some View {
+            let content = VStack(alignment: .leading, spacing: 8) {
+                ConversationMarkdownText(request.question ?? "", showsLinkAddresses: true)
                 if let scope = request.fleetChecks {
                     Text(scope.detail)
-                        .font(.system(size: 13 * textScale))
+                        .font(.system(size: 12 * textScale))
                         .foregroundStyle(ConversationDesignTokens.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { questionHeight = $0 }
+            // A question only a little longer than the cut shows whole.
+            let isLong = questionHeight > collapsedQuestionHeight + 30 * textScale
+            if isLong == false || (showsWholeQuestion && questionHeight <= expandedQuestionHeight) {
+                content
+            } else {
+                ScrollView { content }
+                    .frame(height: showsWholeQuestion ? expandedQuestionHeight : collapsedQuestionHeight)
+                    .overlay(alignment: .bottom) {
+                        if showsWholeQuestion == false {
+                            LinearGradient(
+                                colors: [ConversationDesignTokens.interactionSurface.opacity(0),
+                                         ConversationDesignTokens.interactionSurface],
+                                startPoint: .top, endPoint: .bottom
+                            )
+                            .frame(height: 28 * textScale)
+                            .allowsHitTesting(false)
+                        }
+                    }
+            }
+            if isLong {
+                Button(showsWholeQuestion ? "Show less" : "Show all") { showsWholeQuestion.toggle() }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12 * textScale, weight: .medium))
+                    .foregroundStyle(ConversationDesignTokens.amberText)
+                    .accessibilityIdentifier("coordinator.task-approval.show-all")
+            }
+        }
+
+        private func actions(_ request: TaskReplyRequest, questionID: UUID) -> some View {
+            let note = Text("Your answer goes to this task’s agent.")
+                .font(.system(size: 12 * textScale))
+                .foregroundStyle(ConversationDesignTokens.mutedText)
+            return ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    buttons(request, questionID: questionID)
+                    note.padding(.leading, 4)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) { buttons(request, questionID: questionID) }
+                    note
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    buttons(request, questionID: questionID)
+                    note
                 }
             }
         }
@@ -131,10 +252,12 @@ struct CoordinatorTaskApprovalCards: View {
             Button(request.fleetChecks == nil ? "Approve" : "Approve these checks") {
                 perform { try coordinator.answerApproval(taskID: record.id, questionID: questionID, decision: .approve) }
             }
+            .buttonStyle(CardButtonStyle(isPrimary: true, textScale: textScale))
             .accessibilityIdentifier("coordinator.task-approval.approve")
             Button("Decline") {
                 perform { try coordinator.answerApproval(taskID: record.id, questionID: questionID, decision: .decline) }
             }
+            .buttonStyle(CardButtonStyle(isPrimary: false, textScale: textScale))
             .accessibilityIdentifier("coordinator.task-approval.decline")
             if let scope = request.fleetChecks {
                 let eligible = webhooks.webhooks.compactMap { webhooks.fleetAnswerGrant(for: $0, task: record, scope: scope) }
@@ -150,16 +273,47 @@ struct CoordinatorTaskApprovalCards: View {
             }
         }
 
-        private func answerLabel(_ answer: TaskApprovalAnswer) -> some View {
-            let decision = answer.decision == .approve ? "Approved" : "Declined"
-            let status = switch answer.delivery {
-            case .queued: " · Waiting for the task’s prompt"
-            case .sentUnconfirmed: " · Check the task’s terminal"
-            case .sent, .cancelled: ""
+        /// What was answered, for which task, and where the answer is. The
+        /// first line of the question says what the answer was to.
+        private func answerSummary(_ answer: TaskApprovalAnswer) -> some View {
+            let approved = answer.decision == .approve
+            let status: String? = switch answer.delivery {
+            case .queued: "Waiting for the task’s prompt."
+            case .sentUnconfirmed: "Toastty could not confirm that the task received it. Check the task’s terminal."
+            case .sent, .cancelled: nil
             }
-            return Text("\(decision) \(answer.displaySource)\(status)")
-                .font(.system(size: 13 * textScale))
-                .foregroundStyle(ConversationDesignTokens.secondaryText)
+            let firstLine = answer.question.split(whereSeparator: \.isNewline).first.map(String.init) ?? answer.question
+            return VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .center, spacing: 7) {
+                    Image(systemName: approved ? "checkmark" : "xmark")
+                        .font(.system(size: 12 * textScale, weight: .bold))
+                        .foregroundStyle(approved ? ConversationDesignTokens.green : ConversationDesignTokens.mutedText)
+                        .accessibilityHidden(true)
+                    ConversationMarkdownText(
+                        "\(approved ? "Approved" : "Declined") \(answer.displaySource) for \(taskLink)",
+                        textColor: ConversationDesignTokens.secondaryText
+                    )
+                }
+                Text(Self.inlineMarkdown(firstLine))
+                    .font(.system(size: 12 * textScale))
+                    .foregroundStyle(ConversationDesignTokens.mutedText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if let status {
+                    Text(status)
+                        .font(.system(size: 12 * textScale))
+                        .foregroundStyle(ConversationDesignTokens.amberText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+
+        /// One line of Markdown as styled text, such as a code span in
+        /// monospace without its backticks.
+        private static func inlineMarkdown(_ line: String) -> AttributedString {
+            (try? AttributedString(
+                markdown: line, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+            )) ?? AttributedString(line)
         }
 
         private func perform(_ action: () throws -> Void) {
@@ -170,6 +324,28 @@ struct CoordinatorTaskApprovalCards: View {
                 self.error = error.localizedDescription
             }
         }
+    }
+}
+
+/// Approve filled in amber and Decline outlined. A system bordered button
+/// turns gray in a window that is not key, and Approve must stay the one
+/// prominent action wherever the chat is.
+private struct CardButtonStyle: ButtonStyle {
+    let isPrimary: Bool
+    let textScale: Double
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        configuration.label
+            .font(.system(size: 13 * textScale, weight: .semibold))
+            .foregroundStyle(isPrimary ? ConversationDesignTokens.inkOnAmber : ConversationDesignTokens.primaryText)
+            .padding(.horizontal, 13 * textScale)
+            .frame(minHeight: 26 * textScale)
+            .background(isPrimary ? ConversationDesignTokens.amber : Color.white.opacity(0.07), in: shape)
+            .overlay { shape.stroke(isPrimary ? Color.clear : Color.white.opacity(0.12)) }
+            .opacity(configuration.isPressed ? 0.75 : 1)
+            .contentShape(shape)
+            .fixedSize()
     }
 }
 
