@@ -62,7 +62,14 @@ struct CoordinatorChatView: View {
         linkOpener.open = { [board, store, controller, windowID] url in
             Self.open(url, chips: chips, board: board, store: store, controller: controller, windowID: windowID)
         }
+        let criticalTasks = TaskBoardPresentation.criticalTasks(items).map { $0.task }
         return VStack(spacing: 0) {
+            // While a task is critical, the chat opens on it.
+            if criticalTasks.isEmpty == false {
+                CoordinatorCriticalBar(tasks: criticalTasks) { [board, store, controller, windowID] taskID in
+                    Self.openCriticalTask(taskID, board: board, store: store, controller: controller, windowID: windowID)
+                }
+            }
             CoordinatorChatTranscriptPane(
                 model: model,
                 presentation: model.presentation,
@@ -351,6 +358,24 @@ struct CoordinatorChatView: View {
                 + "Use a codex profile in ~/.toastty/agents.toml that runs codex itself, or set project_doc_max_bytes = \(CoordinatorFolder.codexProjectDocMaxBytes) in Codex's config.toml, then restart the coordinator."
         case .failure(let message):
             message
+        }
+    }
+
+    /// A click on Open task in the critical bar: the task's space opens
+    /// beside the chat, or the Tasks view shows a task whose space is
+    /// closed, as for a task's link.
+    private static func openCriticalTask(
+        _ taskID: UUID,
+        board: TaskBoardStore,
+        store: AppStore,
+        controller: CoordinatorController,
+        windowID: UUID
+    ) {
+        if let workspaceID = board.coordinator?.records.record(id: taskID)?.taskSpaceWorkspaceID,
+           store.state.workspacesByID[workspaceID] != nil {
+            controller.openTaskSpaceFromChat(workspaceID: workspaceID, fallbackWindowID: windowID)
+        } else {
+            board.showTasksView(windowID: windowID, selecting: .task(taskID), store: store, source: .ui("coordinator_critical_bar"))
         }
     }
 
