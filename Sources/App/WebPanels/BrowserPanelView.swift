@@ -329,7 +329,9 @@ struct BrowserPanelHeaderAccessory: View {
             savePanel.allowedContentTypes = [.png]
             savePanel.canCreateDirectories = true
 
-            guard savePanel.runModal() == .OK,
+            // The capture ran in a main-actor task, so the panel opens in
+            // its turn instead of holding the main queue.
+            guard await ModalDialogQueue.run({ savePanel.runModal() }) == .OK,
                   let targetURL = savePanel.url else {
                 return
             }
@@ -356,7 +358,7 @@ struct BrowserPanelHeaderAccessory: View {
     }
 
     private func performScreenshotAction(
-        _ operation: @escaping @MainActor (BrowserPanelScreenshot) throws -> Void
+        _ operation: @escaping @MainActor (BrowserPanelScreenshot) async throws -> Void
     ) {
         guard screenshotInFlight == false else { return }
         activatePanel()
@@ -368,7 +370,7 @@ struct BrowserPanelHeaderAccessory: View {
             }
             do {
                 let screenshot = try await captureVisibleScreenshot()
-                try operation(screenshot)
+                try await operation(screenshot)
             } catch {
                 NSLog("Browser screenshot action failed: %@", error.localizedDescription)
             }

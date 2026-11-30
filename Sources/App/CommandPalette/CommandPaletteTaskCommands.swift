@@ -161,7 +161,9 @@ final class CommandPaletteTaskActions {
     private let offerCoordinatorAgent: CoordinatorController.AgentChoicePresenter
     private let confirmComplete: TaskActions.CompleteConfirmation
     /// Runs a task command once the palette has closed, so its alerts open
-    /// over the window instead of the palette.
+    /// over the window instead of the palette. It runs in
+    /// `ModalDialogQueue`, so an alert that it opens keeps main-actor work
+    /// running.
     private let afterPaletteCloses: @MainActor (@escaping @MainActor () -> Void) -> Void
 
     init(
@@ -174,7 +176,7 @@ final class CommandPaletteTaskActions {
         offerCoordinatorAgent: @escaping CoordinatorController.AgentChoicePresenter = CoordinatorController.presentAgentChoice,
         confirmComplete: @escaping TaskActions.CompleteConfirmation = TaskActions.confirmComplete,
         afterPaletteCloses: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void = { work in
-            Task { @MainActor in work() }
+            ModalDialogQueue.perform(work)
         }
     ) {
         self.store = store
