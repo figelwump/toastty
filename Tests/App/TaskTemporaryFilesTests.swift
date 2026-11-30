@@ -67,7 +67,16 @@ struct TaskTemporaryFilesTests {
             return url
         }
 
-        func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
+        nonisolated static func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
+
+        /// JSON as Toastty's stores write it, with each `/` escaped.
+        func savedJSON<Value: Encodable>(_ value: Value) throws -> Data {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(value)
+            #expect(String(decoding: data, as: UTF8.self).contains("\\/"))
+            return data
+        }
 
         /// The pass that runs when `task` ends.
         func pass(_ task: TaskRecord) async {
@@ -111,16 +120,16 @@ struct TaskTemporaryFilesTests {
         // An open task space keeps everything, also once the task is done.
         try fixture.coordinator.markDone(taskID: task.id)
         await folders.pass(task)
-        #expect(folders.exists(script))
-        #expect(folders.exists(conversationFolder))
+        #expect(Folders.exists(script))
+        #expect(Folders.exists(conversationFolder))
         #expect(fixture.record(task.id)?.temporaryFiles == nil)
 
         // Closed, but a process has the script open: that folder waits.
         _ = fixture.store.send(.closeWorkspace(workspaceID: try #require(task.taskSpaceWorkspaceID)))
         folders.open.set([script.path])
         await folders.pass(task)
-        #expect(folders.exists(script))
-        #expect(folders.exists(conversationFolder) == false)
+        #expect(Folders.exists(script))
+        #expect(Folders.exists(conversationFolder) == false)
         var cleanup = try #require(fixture.record(task.id)?.temporaryFiles)
         #expect(cleanup.removed == [conversationFolder.path])
         #expect(cleanup.kept == [.init(path: taskFolder.path, reason: .inUse, detail: script.path)])
@@ -129,19 +138,19 @@ struct TaskTemporaryFilesTests {
         // is checked again. Without a list of open files, nothing goes.
         folders.open.set(nil)
         await folders.pass(task)
-        #expect(folders.exists(script))
+        #expect(Folders.exists(script))
         #expect(fixture.record(task.id)?.temporaryFiles?.kept.first?.reason == .inUse)
 
         folders.open.set([])
         await folders.pass(task)
-        #expect(folders.exists(taskFolder) == false)
+        #expect(Folders.exists(taskFolder) == false)
         cleanup = try #require(fixture.record(task.id)?.temporaryFiles)
         #expect(cleanup.removed == [conversationFolder.path, taskFolder.path])
         #expect(cleanup.kept.isEmpty)
 
-        #expect(folders.exists(otherTaskFolder))
-        #expect(folders.exists(otherConversation))
-        #expect(folders.exists(fixedPath))
+        #expect(Folders.exists(otherTaskFolder))
+        #expect(Folders.exists(otherConversation))
+        #expect(Folders.exists(fixedPath))
         fixture.coordinator.records.flushForTesting()
         #expect(fixture.savedRecord(task.id)?.temporaryFiles?.removed.count == 2)
     }
@@ -178,7 +187,8 @@ struct TaskTemporaryFilesTests {
         // A report links to a file in this one.
         let linked = try conversation("linked", ranIn: worktree)
         let evidence = linked.appendingPathComponent("out.txt").path
-        try Data(#"{"html":"<a href=\"file://\#(evidence)\">proof</a>"}"#.utf8)
+        // Written as the Scratchpad store writes it: JSON escapes each `/`.
+        try folders.savedJSON(["html": "<a href=\"file://\(evidence)\">proof</a>"])
             .write(to: folders.scratchpads.appendingPathComponent("report.json"))
         // A link in the task folder's place leads elsewhere: it stays, and
         // so does what it points to.
@@ -193,15 +203,41 @@ struct TaskTemporaryFilesTests {
         _ = fixture.store.send(.closeWorkspace(workspaceID: try #require(task.taskSpaceWorkspaceID)))
         await folders.pass(task)
 
-        #expect(folders.exists(ranHere) == false)
-        #expect(folders.exists(ranElsewhere))
-        #expect(folders.exists(noTranscript))
-        #expect(folders.exists(older))
-        #expect(folders.exists(linked))
-        #expect(folders.exists(outsideFile))
+        #expect(Folders.exists(ranHere) == false)
+        #expect(Folders.exists(ranElsewhere))
+        #expect(Folders.exists(noTranscript))
+        #expect(Folders.exists(older))
+        #expect(Folders.exists(linked))
+        #expect(Folders.exists(outsideFile))
         let cleanup = try #require(fixture.record(task.id)?.temporaryFiles)
         #expect(cleanup.removed == [ranHere.path])
         #expect(cleanup.kept == [.init(path: linked.path, reason: .linkedFromScratchpad, detail: linked.path)])
+    }
+
+    /// Continue as New Task hands the saved context or last reply to the
+    /// next task: a folder it names stays, as one a Scratchpad links to.
+    @Test func aFolderTheSavedContextNamesStaysForContinueAsNew() async throws {
+        let folders = try Folders()
+        let fixture = folders.fixture
+        let named = try await folders.startedTask()
+        let plain = try await folders.startedTask()
+        let log = try folders.makeFolder(folders.taskFolder(named), file: "build.log")
+        try folders.makeFolder(folders.taskFolder(plain))
+        let saved = fixture.root.appendingPathComponent("workspace-overview.json")
+        try folders.savedJSON(["contexts": ["x": ["text": "The failing build log is at \(log.path)."]]]).write(to: saved)
+        fixture.coordinator.temporaryFileLocations?.savedContextFiles = [saved.path]
+
+        for task in [named, plain] {
+            try fixture.coordinator.markDone(taskID: task.id)
+            _ = fixture.store.send(.closeWorkspace(workspaceID: try #require(task.taskSpaceWorkspaceID)))
+            await folders.pass(task)
+        }
+        let namedFolderStays = Folders.exists(log)
+        let plainFolderStays = Folders.exists(folders.taskFolder(plain))
+        let kept = fixture.record(named.id)?.temporaryFiles?.kept
+        #expect(namedFolderStays)
+        #expect(plainFolderStays == false)
+        #expect(kept == [.init(path: folders.taskFolder(named).path, reason: .namedInSavedContext, detail: folders.taskFolder(named).path)])
     }
 
     /// Cleanup runs when a task ends, for that task only: never at launch
@@ -235,7 +271,7 @@ struct TaskTemporaryFilesTests {
         // Plain values: a failure then reports them, not the fixture.
         let passedAtLaunch = fixture.coordinator.temporaryFilesPass != nil
             || fixture.record(earlier.id)?.temporaryFiles != nil
-        let earlierFolderAfterLaunch = folders.exists(folders.taskFolder(earlier))
+        let earlierFolderAfterLaunch = Folders.exists(folders.taskFolder(earlier))
         #expect(passedAtLaunch == false)
         #expect(earlierFolderAfterLaunch)
 
@@ -247,9 +283,9 @@ struct TaskTemporaryFilesTests {
         await fixture.waitUntil("the ending task's folders are checked") {
             fixture.record(ending.id)?.temporaryFiles != nil && fixture.coordinator.temporaryFilesPass == nil
         }
-        let endingFolder = folders.exists(folders.taskFolder(ending))
-        let earlierFolder = folders.exists(folders.taskFolder(earlier))
-        let notDoneFolder = folders.exists(folders.taskFolder(notDone))
+        let endingFolder = Folders.exists(folders.taskFolder(ending))
+        let earlierFolder = Folders.exists(folders.taskFolder(earlier))
+        let notDoneFolder = Folders.exists(folders.taskFolder(notDone))
         let othersChecked = fixture.record(earlier.id)?.temporaryFiles != nil
             || fixture.record(notDone.id)?.temporaryFiles != nil
         #expect(endingFolder == false)

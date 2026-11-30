@@ -135,6 +135,10 @@ public struct TaskTemporaryFilesCleanup: Codable, Equatable, Sendable {
             /// A kept Scratchpad document names a path in it: evidence a
             /// report links to.
             case linkedFromScratchpad
+            /// The context or last reply that Toastty saved for the task,
+            /// which Continue as New Task hands to the next task, names a
+            /// path in it.
+            case namedInSavedContext
             /// Removing it failed.
             case removeFailed
         }

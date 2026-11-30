@@ -3227,7 +3227,9 @@ agent ran. It also keeps a folder while a running process has a file in it
 open or uses it as its working directory, or when removing it fails. Such a
 folder is checked again only when the same task ends again, such as when a
 Done task is archived. A folder that a kept Scratchpad document names stays,
-because the report links to it. A task whose task space stays open keeps its
+because the report links to it. On Linux, so does a folder that the workspace
+page's saved context or last reply for the task names, because **Continue as
+New Task** hands that text to the next task. A task whose task space stays open keeps its
 folders until the task space closes. `toastty task get` reports what was removed
 and kept as `temporaryFiles`.
 

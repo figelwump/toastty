@@ -17,6 +17,10 @@ struct TaskTemporaryFileLocations: Sendable {
     /// Folders of kept documents, such as Scratchpads, whose text can link
     /// to a file in a temporary folder.
     var evidenceDirectories: [String]
+    /// Files of saved task context, such as the Linux workspace page's,
+    /// which Continue as New Task hands to the next task. A folder they
+    /// name stays too.
+    var savedContextFiles: [String] = []
     /// The paths running processes have open, including their working
     /// directories, or `nil` when they cannot be read. Without them every
     /// folder counts as in use.
@@ -184,11 +188,19 @@ struct TaskTemporaryFilesRemover {
         }
         let openPaths = locations.openPaths()
         let evidence = evidenceTexts(fileManager: fileManager)
+        let savedContext = locations.savedContextFiles.compactMap { path -> String? in
+            guard isRegularFile(path), let data = fileManager.contents(atPath: path) else { return nil }
+            return Self.unescapedSlashes(data)
+        }
         return candidatesByTask.map { taskID, candidates in
             var outcome = Outcome()
             for candidate in candidates {
                 if let linked = aliases(of: candidate).first(where: { alias in evidence.contains { $0.contains(alias) } }) {
                     outcome.kept.append(.init(path: candidate, reason: .linkedFromScratchpad, detail: linked))
+                    continue
+                }
+                if let named = aliases(of: candidate).first(where: { alias in savedContext.contains { $0.contains(alias) } }) {
+                    outcome.kept.append(.init(path: candidate, reason: .namedInSavedContext, detail: named))
                     continue
                 }
                 guard let openPaths else {
@@ -275,13 +287,22 @@ struct TaskTemporaryFilesRemover {
             guard let enumerator = fileManager.enumerator(atPath: directory) else { continue }
             while let name = enumerator.nextObject() as? String {
                 let path = TaskTemporaryFiles.join(directory, name)
-                var info = stat()
-                guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
-                      let data = fileManager.contents(atPath: path) else { continue }
-                texts.append(String(decoding: data, as: UTF8.self))
+                guard isRegularFile(path), let data = fileManager.contents(atPath: path) else { continue }
+                texts.append(Self.unescapedSlashes(data))
             }
         }
         return texts
+    }
+
+    /// A saved file's text with JSON's `\/` read as `/`: the Scratchpad
+    /// and workspace page stores write paths that way.
+    static func unescapedSlashes(_ data: Data) -> String {
+        String(decoding: data, as: UTF8.self).replacingOccurrences(of: "\\/", with: "/")
+    }
+
+    private func isRegularFile(_ path: String) -> Bool {
+        var info = stat()
+        return lstat(path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFREG
     }
 
     static func readPrefix(_ path: String) -> String? {

@@ -936,7 +936,7 @@ text), `slug`,
 removes when the task ends: Done or Archived with its task space closed),
 `temporaryFiles` when Toastty has looked at the ended task's temporary
 folders (`removed`, the folders it removed; `kept`, each with `path`, `reason`
-`inUse`, `linkedFromScratchpad` or `removeFailed`, and `detail`, checked again
+`inUse`, `linkedFromScratchpad`, `namedInSavedContext` or `removeFailed`, and `detail`, checked again
 only when the task ends again; and `lastPassAt`), and `setup` with
 `state` (`routing`, `needsWorkspace` with `reason`, `settingUp`, `setupFailed`
 with `reason`, or `started`), `taskSpaceWorkspaceID` and `sessionID`. It also
