@@ -223,10 +223,42 @@ struct TaskTemporaryFilesTests {
         #expect(fixture.record(task.id)?.temporaryFiles?.finishedAt != nil)
     }
 
-    @Test func theOpenPathsListHasAFileThisProcessHoldsOpenAndItsWorkingDirectory() throws {
+    @Test func temporaryRootsAreNamedAsOpenFilesAreReportedWithEveryLinkResolved() throws {
         let folder = FileManager.default.temporaryDirectory
-            .appendingPathComponent("toastty-open-paths-\(UUID().uuidString)", isDirectory: true)
-            .resolvingSymlinksInPath()
+            .appendingPathComponent("toastty-real-path-\(UUID().uuidString)", isDirectory: true)
+        let target = folder.appendingPathComponent("target", isDirectory: true)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let link = folder.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+
+        let resolvedTarget = TaskOpenPaths.realPath(target.path)
+        #expect(TaskOpenPaths.realPath(link.path) == resolvedTarget)
+        #expect(TaskOpenPaths.realPath(folder.appendingPathComponent("missing").path)
+            == folder.appendingPathComponent("missing").path)
+        #if os(macOS)
+        // lsof reports files in /tmp under /private/tmp.
+        #expect(TaskOpenPaths.realPath("/tmp") == "/private/tmp")
+        #expect(resolvedTarget.hasPrefix("/private/"))
+        #endif
+
+        let locations = TaskTemporaryFileLocations.live(
+            runtimePaths: ToasttyRuntimePaths.resolve(homeDirectoryPath: folder.path, environment: [:]),
+            environment: [:]
+        )
+        for root in locations.roots {
+            #expect(root.resolvedPath == TaskOpenPaths.realPath(root.path))
+        }
+    }
+
+    // A reader that stops returning fails here instead of holding up the
+    // whole test run.
+    @Test(.timeLimit(.minutes(1)))
+    func theOpenPathsListHasAFileThisProcessHoldsOpenAndItsWorkingDirectory() async throws {
+        // The system temporary directory, as the cleanup names it: on macOS
+        // under /private/var, where lsof reports its files.
+        let root = TaskOpenPaths.realPath(FileManager.default.temporaryDirectory.path)
+        let folder = URL(filePath: root).appendingPathComponent("toastty-open-paths-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = folder.appendingPathComponent("held.log")
@@ -234,7 +266,8 @@ struct TaskTemporaryFilesTests {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
 
-        let paths = try #require(TaskOpenPaths.read())
+        // Off the main thread, as the cleanup pass reads them.
+        let paths = try #require(await Task.detached { TaskOpenPaths.read() }.value)
         #expect(paths.contains(file.path))
         #expect(paths.contains(FileManager.default.currentDirectoryPath))
 
@@ -242,7 +275,7 @@ struct TaskTemporaryFilesTests {
         // within its timeout either way.
         if ["/usr/sbin/lsof", "/usr/bin/lsof"].contains(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
             let started = Date()
-            let listed = TaskOpenPaths.fromLsof(timeout: 20)
+            let listed = await Task.detached { TaskOpenPaths.fromLsof(timeout: 20) }.value
             #expect(Date().timeIntervalSince(started) < 25)
             let lsofPaths = try #require(listed)
             #expect(lsofPaths.contains(file.path))

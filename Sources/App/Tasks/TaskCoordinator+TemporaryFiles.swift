@@ -29,7 +29,7 @@ struct TaskTemporaryFileLocations: Sendable {
         var roots: [Root] = []
         for path in [FileManager.default.temporaryDirectory.path, "/tmp"] {
             let trimmed = path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
-            let resolved = URL(filePath: trimmed).resolvingSymlinksInPath().path
+            let resolved = TaskOpenPaths.realPath(trimmed)
             guard roots.contains(where: { $0.resolvedPath == resolved }) == false else { continue }
             roots.append(Root(path: trimmed, resolvedPath: resolved))
         }
@@ -332,6 +332,17 @@ enum TaskOpenPaths {
         return paths
     }
 
+    /// `path` with every link resolved, as `lsof` and `/proc` report open
+    /// files; `path` itself when it does not exist. On macOS
+    /// `URL.resolvingSymlinksInPath()` drops the `/private` that both
+    /// `/tmp` and the per-user temporary directory resolve to, so no open
+    /// path would fall inside a folder named that way.
+    static func realPath(_ path: String) -> String {
+        guard let resolved = realpath(path, nil) else { return path }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
     /// How long `lsof` may take. It can stop on an unresponsive process
     /// or mount; a pass that waited for it would hold up every later pass.
     static let lsofTimeout: TimeInterval = 30
@@ -349,6 +360,11 @@ enum TaskOpenPaths {
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice
+        // Learn of the exit from the termination handler, not from
+        // `waitUntilExit()`, which spins the calling thread's run loop with
+        // no time limit: the whole read stays within `timeout`.
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         do { try process.run() } catch { return nil }
         let reader = OutputReader()
         let finished = DispatchSemaphore(value: 0)
@@ -357,13 +373,13 @@ enum TaskOpenPaths {
             reader.set(handle.readDataToEndOfFile())
             finished.signal()
         }
-        guard finished.wait(timeout: .now() + timeout) == .success else {
+        let deadline = DispatchTime.now() + timeout
+        guard finished.wait(timeout: deadline) == .success,
+              exited.wait(timeout: deadline) == .success else {
             // Without a full list, every folder counts as in use.
             process.terminate()
-            _ = finished.wait(timeout: .now() + 2)
             return nil
         }
-        process.waitUntilExit()
         // lsof exits 1 when some processes could not be read; the rest is
         // still a full list of what it could read.
         guard process.terminationStatus == 0 || process.terminationStatus == 1 else { return nil }
