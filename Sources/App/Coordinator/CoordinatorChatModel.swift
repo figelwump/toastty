@@ -52,10 +52,11 @@ final class CoordinatorChatModel: ObservableObject {
         /// The sign-in command runs in the coordinator's terminal. The
         /// agent starts again when it ends.
         case awaitingSignIn
-        /// The direct session's process ended by itself (`reason`), and
+        /// The coordinator's agent ended by itself (`reason`): a direct
+        /// session's process, or the agent in the coordinator's terminal.
         /// Toastty can go on with its conversation. Resume does; Restart
         /// Coordinator starts a new one.
-        case directSessionEnded(reason: String)
+        case agentEnded(reason: String)
         case agentStarting
         /// The agent's process has run for `startGrace` and the agent has
         /// not reported its session. It most likely waits for an answer
@@ -413,11 +414,11 @@ final class CoordinatorChatModel: ObservableObject {
             return
         }
         guard let summary = snapshot?.summary else {
-            // A direct session's process ended by itself: the chat keeps
-            // that conversation's rows until the next start, so the user
-            // sees where it stopped. A message that waited for its echo
-            // does not get one.
-            if controller?.directSessionEndedByItself == true, loaded != nil {
+            // The coordinator's agent ended by itself: the chat keeps that
+            // conversation's rows until the next start, so the user sees
+            // where it stopped, and while Resume goes on with it. A message
+            // that waited for its echo does not get one.
+            if controller?.keepsEndedConversation == true, loaded != nil {
                 pendingSends.removeAll()
                 publishMetadata()
                 return
@@ -825,8 +826,8 @@ final class CoordinatorChatModel: ObservableObject {
             if status.startFailureNeedsSignIn, let reason = status.startFailure {
                 return .agentNeedsSignIn(reason: reason)
             }
-            if controller.canResumeEndedDirectSession, let reason = status.startFailure {
-                return .directSessionEnded(reason: reason)
+            if controller.canResumeEndedAgent, let reason = status.startFailure {
+                return .agentEnded(reason: reason)
             }
             return .agentNotRunning(reason: status.startFailure)
         case .starting:

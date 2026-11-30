@@ -295,7 +295,7 @@ struct CoordinatorTerminalHandoffTests {
         // Toastty could go on with the conversation, so the notice of an
         // ended session would offer Resume. The sign-in comes first; see
         // `theNoticeOfASessionThatEndedForALostSignInOffersSignInNotResume`.
-        #expect(fixture.controller.canResumeEndedDirectSession)
+        #expect(fixture.controller.canResumeEndedAgent)
 
         // Sign In, and the start after it, go on with the conversation that
         // the session had: this start is Open, not Restart.
@@ -352,7 +352,7 @@ struct CoordinatorTerminalHandoffTests {
         try await fixture.waitUntil("the agent's end") { fixture.controller.status?.agentState == .notRunning }
         try await fixture.waitUntil("the chat without the conversation") { fixture.chat.summary == nil }
 
-        #expect(fixture.controller.canResumeEndedDirectSession)
+        #expect(fixture.controller.canResumeEndedAgent)
         #expect(fixture.chat.notice == .agentNeedsSignIn(reason: reason))
         #expect(fixture.chat.presentation.rows == rows)
     }
@@ -408,6 +408,27 @@ struct CoordinatorTerminalHandoffTests {
         // The way back: with the setting still on, the next launch goes
         // on with this conversation as a direct session.
         #expect(fixture.controller.resumesAsDirectSession(panelID: panelID))
+
+        // Or the user ends the Claude Code in the terminal. Its end is the
+        // end of a terminal agent: the notice offers Resume, which goes on
+        // with the same conversation as a direct session.
+        let hooks = fixture.reportStartsFromTheHooks()
+        defer { hooks.cancel() }
+        try await Task.sleep(for: .milliseconds(100))
+        fixture.base.sessions.stopSession(sessionID: session.sessionID, at: Date())
+        await fixture.base.waitUntil("the end of the terminal's agent", timeout: .seconds(5)) {
+            fixture.controller.canResumeEndedAgent
+        }
+        #expect(fixture.controller.endedAgentName == "Claude Code")
+        let startsBefore = try fixture.starts().count
+        _ = try await fixture.controller.open()
+        await fixture.base.waitUntil("the direct session's start", timeout: .seconds(10)) {
+            (try? fixture.base.status())?.agentIsDirectSession == true && fixture.controller.isStarting == false
+        }
+        #expect(try fixture.base.status().agentState == .running)
+        let resumed = try #require(fixture.starts().dropFirst(startsBefore).last)
+        #expect(resumed.contains("--resume \(fixture.nativeSessionID)"))
+        #expect(resumed.contains("stream-json"))
     }
 
     @Test func continueInTerminalIsRefusedWhileATurnRuns() async throws {

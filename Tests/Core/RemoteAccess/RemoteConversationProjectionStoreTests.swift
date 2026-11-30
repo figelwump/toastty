@@ -469,8 +469,16 @@ struct RemoteConversationProjectionStoreTests {
             at: resumedAt.addingTimeInterval(2)
         )
         #expect(rebuilt?.pendingInteractions.isEmpty == true)
+        // The rebuild starts where the resumed binding started: read-only,
+        // and the host can open the first prompt once it confirmed the
+        // runtime, as it could before the rebuild.
         #expect(rebuilt?.summary.state == .starting)
-        #expect(rebuilt?.summary.inputAvailability == .unavailable(reason: .starting))
+        #expect(rebuilt?.summary.inputAvailability == .unavailable(reason: .unknownProviderState))
+        store.bootstrapConfirmedOpenPrompt(for: Self.conversationID, at: resumedAt.addingTimeInterval(3))
+        #expect(store.conversationSnapshot(
+            for: Self.conversationID,
+            at: resumedAt.addingTimeInterval(3)
+        )?.summary.inputAvailability.allowsRemoteSend == true)
     }
 
     @Test func removingConversationDeletesItsCache() {

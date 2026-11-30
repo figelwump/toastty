@@ -149,18 +149,19 @@ struct CoordinatorCutOffTurnTests {
     // MARK: - While Toastty runs
 
     /// Claude Code ends by itself during a turn, and Toastty keeps running.
-    /// The chat of a direct session keeps the conversation's rows until the
-    /// next start, and a request that waited keeps its card with no form.
-    /// Its notice offers Resume when Toastty saved the conversation to go on
-    /// with. A terminal coordinator's chat clears the rows, as before.
+    /// The chat keeps the conversation's rows until the next start, and a
+    /// request that waited keeps its card with no form. Its notice offers
+    /// Resume when Toastty has the conversation to go on with: a direct
+    /// session's saved record, or the conversation that the coordinator's
+    /// terminal saved while its agent ran.
     @MainActor
-    @Test(arguments: [(true, true), (true, false), (false, false)])
-    func theChatKeepsItsRowsWhenADirectSessionEndsByItself(direct: Bool, savedConversation: Bool) async throws {
+    @Test(arguments: [(true, true), (true, false), (false, true)])
+    func theChatKeepsItsRowsWhenTheAgentEndsByItself(direct: Bool, savedConversation: Bool) async throws {
         let fixture = try CoordinatorChatFixture(
             savesWorkspaceRecord: true, agent: .claude, initialUserMessages: ["Check the open pull requests"]
         )
         defer { fixture.tearDown() }
-        if savedConversation {
+        if direct, savedConversation {
             // What the direct session saved when it started.
             try CoordinatorWorkspaceRecord(
                 workspaceID: try #require(fixture.store.state.coordinatorWorkspaceID),
@@ -176,6 +177,15 @@ struct CoordinatorCutOffTurnTests {
         fixture.chat.show(panelID: fixture.panelID)
         try await fixture.waitUntil("the conversation's rows") { fixture.chat.presentation.rows.isEmpty == false }
         let conversations = fixture.conversations
+        if direct == false {
+            // A message in Claude's transcript, so the conversation is not
+            // an empty one that shows the introduction.
+            try conversations.appendToTranscript(Data((#"{"type":"user","uuid":"u-1","timestamp":"2026-08-07T10:00:30.000Z","message":{"role":"user","content":"Summarize the open pull requests"}}"# + "\n").utf8))
+            try await fixture.waitUntil("the message's row") { fixture.chat.presentation.rows.contains { row in
+                if case .sessionBindingChanged = row.content { return false }
+                return true
+            } }
+        }
         let session = DirectSessionStandIn(
             panelID: fixture.panelID, sessionID: conversations.sessionID, service: conversations.service
         )
@@ -190,7 +200,9 @@ struct CoordinatorCutOffTurnTests {
         let rows = fixture.chat.presentation.rows
         // A direct session's terminal is a plain shell, which saved no
         // conversation to resume, so the conversation leaves the list when
-        // its agent ends. The terminal case compares the same state.
+        // its agent ends. A terminal drops its saved conversation when the
+        // agent's command finishes, which can come before the session's
+        // stop: the controller read it while the agent ran.
         #expect(conversations.store.send(.updateTerminalPanelResumeRecord(panelID: fixture.panelID, resumeRecord: nil)))
 
         // What the end of the process does.
@@ -203,20 +215,14 @@ struct CoordinatorCutOffTurnTests {
         try await fixture.waitUntil("the agent's end") { fixture.controller.status?.agentState == .notRunning }
         // The chat read that the conversation is gone.
         try await fixture.waitUntil("the chat without the conversation") { fixture.chat.summary == nil }
-        if direct {
-            let reason = "Claude Code ended (status 9)."
-            #expect(fixture.chat.notice == (savedConversation ? .directSessionEnded(reason: reason) : .agentNotRunning(reason: reason)))
-            #expect(fixture.controller.canResumeEndedDirectSession == savedConversation)
-            #expect(fixture.chat.presentation.rows == rows)
-            #expect(fixture.chat.showsIntroduction == false)
-            // Nothing can answer the request now: its card has no form.
-            #expect(fixture.chat.interactionAnswerStates.isEmpty)
-            #expect(fixture.controller.directSessionEndedByItself)
-        } else {
-            try await fixture.waitUntil("the cleared rows") { fixture.chat.presentation.rows.isEmpty }
-            #expect(fixture.controller.directSessionEndedByItself == false)
-            #expect(fixture.chat.notice == .agentNotRunning(reason: nil))
-        }
+        let reason = direct ? "Claude Code ended (status 9)." : "Claude Code ended."
+        #expect(fixture.chat.notice == (savedConversation ? .agentEnded(reason: reason) : .agentNotRunning(reason: reason)))
+        #expect(fixture.controller.canResumeEndedAgent == savedConversation)
+        #expect(fixture.chat.presentation.rows == rows)
+        #expect(fixture.chat.showsIntroduction == false)
+        // Nothing can answer the request now: its card has no form.
+        #expect(fixture.chat.interactionAnswerStates.isEmpty)
+        #expect(fixture.controller.endedAgentName == "Claude Code")
     }
 
     @MainActor

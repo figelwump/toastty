@@ -45,13 +45,14 @@ struct CoordinatorChatView: View {
         foldsRunningWork: true,
         answeringDevice: .mac
     )
-    /// While the chat keeps the rows of a direct session whose process
-    /// ended by itself: a request that waited has no one to answer it now.
-    static let endedSessionTranscriptOptions: ToasttyTranscriptOptions = {
+    /// While the chat keeps the rows of an agent that ended by itself
+    /// (`agentName`, such as "Claude Code"): a request that waited has no
+    /// one to answer it now.
+    static func endedAgentTranscriptOptions(agentName: String) -> ToasttyTranscriptOptions {
         var options = transcriptOptions
-        options.readOnlyInteractionMessage = "Claude Code ended before this was answered"
+        options.readOnlyInteractionMessage = "\(agentName) ended before this was answered"
         return options
-    }()
+    }
 
     var body: some View {
         let items = board.items()
@@ -71,7 +72,7 @@ struct CoordinatorChatView: View {
                 newMessages: model.newMessages,
                 answerStates: model.interactionAnswerStates,
                 offerAnswers: model.offerAnswers,
-                directSessionEnded: controller.directSessionEndedByItself,
+                endedAgentName: controller.endedAgentName,
                 liveMessage: model.showsLiveMessage ? model.liveMessage : nil
             )
             .equatable()
@@ -229,7 +230,7 @@ struct CoordinatorChatView: View {
                     controller.perform(.signIn)
                 }
                 restartButton
-            case .directSessionEnded:
+            case .agentEnded:
                 noticeButton("Resume", identifier: "coordinator.chat.notice.resume") {
                     controller.perform(.resume)
                 }
@@ -332,7 +333,7 @@ struct CoordinatorChatView: View {
             reason
         case .awaitingSignIn:
             "The sign-in runs in the coordinator's terminal. The coordinator starts when it ends."
-        case .directSessionEnded(let reason):
+        case .agentEnded(let reason):
             "\(reason) Resume goes on with this conversation. Restart Coordinator starts a new one."
         case .agentStarting:
             "The agent is starting. If this takes long, it may wait for you in the terminal."
@@ -442,7 +443,8 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
     let newMessages: ToasttyNewMessagesMarker?
     let answerStates: [RemotePendingInteraction.ID: ToasttyInteractionAnswerState]
     let offerAnswers: ToasttyOfferAnswers
-    let directSessionEnded: Bool
+    /// The agent that ended by itself, while the chat keeps its rows.
+    let endedAgentName: String?
     /// The answer that the agent writes. The pane compares the object and
     /// not its text: the row that draws the text observes it.
     let liveMessage: ToasttyLiveMessage?
@@ -456,7 +458,7 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
             && lhs.newMessages == rhs.newMessages
             && lhs.answerStates == rhs.answerStates
             && lhs.offerAnswers == rhs.offerAnswers
-            && lhs.directSessionEnded == rhs.directSessionEnded
+            && lhs.endedAgentName == rhs.endedAgentName
             && lhs.liveMessage === rhs.liveMessage
     }
 
@@ -476,9 +478,8 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
                 set: { model.jumpToLiveEdgeRequest = $0 }
             ),
             canAcknowledgeRead: false,
-            options: directSessionEnded
-                ? CoordinatorChatView.endedSessionTranscriptOptions
-                : CoordinatorChatView.transcriptOptions,
+            options: endedAgentName.map { CoordinatorChatView.endedAgentTranscriptOptions(agentName: $0) }
+                ?? CoordinatorChatView.transcriptOptions,
             replyToMessage: { model.reply(to: $0) },
             offers: ToasttyOfferCards(answers: offerAnswers, actions: ToasttyOfferActions(
                 send: { model.sendOfferAnswers($0, offeredAt: $1) },

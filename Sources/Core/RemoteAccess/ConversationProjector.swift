@@ -357,7 +357,14 @@ public struct ConversationProjector: Sendable {
             supersedePendingInteractions(at: date, emitting: &emitted)
             transition(to: .offline, availability: .unavailable(reason: .offline), at: date, emitting: &emitted)
         case .projectionRebuilt:
-            break
+            // The rebuilt projection replays its live binding from where that
+            // binding started: read-only until the runtime's own evidence, and
+            // the host may open the first prompt once, as after the binding.
+            // A new session that goes on with the same conversation in the
+            // same panel rebuilds the projection right after its binding.
+            if isRuntimeBound {
+                transition(to: .starting, availability: .unavailable(reason: .unknownProviderState), at: date, emitting: &emitted)
+            }
         }
 
         updatedAt = max(updatedAt, date)
