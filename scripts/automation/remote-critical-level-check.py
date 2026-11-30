@@ -91,8 +91,12 @@ def main():
     environment = check.environment('main', runtime_home, user_home, TOASTTY_EVIDENCE_DIR=str(evidence_dir),
                                     TOASTTY_EVIDENCE_IN_MEMORY_WEBHOOK_SECRETS='1')
     run_cli, cli = check.cli_runner(environment)
+    # A new runtime home shows a notice about skills over the top of the
+    # window, which would cover the captures: start with it seen.
     instance = Instance(check.binary, environment, environment['TOASTTY_SOCKET_PATH'], runtime_home,
-                        check.artifacts / f'{check.prefix}-app.log')
+                        check.artifacts / f'{check.prefix}-app.log',
+                        arguments=(*wake_check.coordinator_check.base.START_OFFER_ANSWERED,
+                                   '-toastty.claudeSkillsProvisionedNoticeDidShow', 'YES'))
     step = check.step
     pager, plain = skill_check.WebhookReceiver(), skill_check.WebhookReceiver()
 
