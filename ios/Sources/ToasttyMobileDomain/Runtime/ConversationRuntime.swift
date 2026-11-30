@@ -71,6 +71,12 @@ public actor ConversationRuntime {
         public var isLoadingOlder: Bool
         public var phase: ConversationRuntimePhase
         public var composerAuthority: ConversationComposerAuthority
+        /// The text of the agent's answer while the agent writes it, from
+        /// the Mac's live text messages. It is no part of `events`. It is
+        /// in this state so that a reader gets it in order with the
+        /// events: the message that names the text's rows comes before
+        /// the rows.
+        public var liveText: RemoteConversationLiveText.Text?
         public let sendReconciliation: SendReconciliation
 
         public init(
@@ -87,6 +93,7 @@ public actor ConversationRuntime {
             isLoadingOlder: Bool = false,
             phase: ConversationRuntimePhase = .idle,
             composerAuthority: ConversationComposerAuthority = ConversationComposerAuthority(),
+            liveText: RemoteConversationLiveText.Text? = nil,
             sendReconciliation: SendReconciliation
         ) {
             self.conversationID = conversationID
@@ -102,6 +109,7 @@ public actor ConversationRuntime {
             self.isLoadingOlder = isLoadingOlder
             self.phase = phase
             self.composerAuthority = composerAuthority
+            self.liveText = liveText
             self.sendReconciliation = sendReconciliation
         }
 
@@ -128,6 +136,10 @@ public actor ConversationRuntime {
     private var catchUpBoundaryWaiter: (@Sendable () async -> Void)?
     private var projectionRunBeforeResnapshot: RemoteProjectionRunID?
     private var coordinatorComposerSnapshot: CoordinatorComposerSnapshot?
+    /// The connection that gave `state.liveText`. A text does not outlive
+    /// its connection: the next one gives the text that the agent writes
+    /// then.
+    private var liveTextGeneration: UInt64 = 0
 
     public init(
         conversationID: RemoteConversationID,
@@ -194,6 +206,7 @@ public actor ConversationRuntime {
             // Buffered frames belong to the connection that received them.
             // Never carry them across a generation boundary.
             bufferedLivePages.removeAll(keepingCapacity: true)
+            if liveTextGeneration < connectionGeneration { state.liveText = nil }
         }
         state.connectionGeneration = connectionGeneration
         state.isLoadingOlder = false
@@ -247,6 +260,7 @@ public actor ConversationRuntime {
         }
 
         let applied = applyContiguousEvents(page.events)
+        dropUnnamedLiveText(afterREST: applied.acceptedEvents)
         if applied.hasGap {
             await observeAndPublish(applied.acceptedEvents)
             guard isCurrentCatchUp(revision: revision, connectionGeneration: connectionGeneration, catchUpID: catchUpID) else { return .none }
@@ -327,6 +341,7 @@ public actor ConversationRuntime {
         }
 
         let applied = applyContiguousEvents(page.events)
+        dropUnnamedLiveText(afterREST: applied.acceptedEvents)
         if applied.hasGap {
             let directive = await bufferLivePage(page, connectionGeneration: connectionGeneration)
             if case .resnapshot = directive { return directive }
@@ -407,6 +422,40 @@ public actor ConversationRuntime {
         }
         await publish()
         return .none
+    }
+
+    /// Takes the text that the agent writes now, or `nil` when it has
+    /// none. Latest wins. The text is independent of the events' catch-up:
+    /// it is state of the connection, not of a sequence.
+    public func applyLiveText(
+        _ text: RemoteConversationLiveText.Text?,
+        connectionGeneration: UInt64
+    ) async {
+        guard connectionGeneration >= state.connectionGeneration,
+              connectionGeneration >= liveTextGeneration else { return }
+        liveTextGeneration = connectionGeneration
+        guard state.liveText != text else { return }
+        state.liveText = text
+        await publish()
+    }
+
+    /// Events that came by REST can hold the row of the live text, and
+    /// only a live text message says which row that is. The stream gives
+    /// that message before the row, but a REST answer can come before
+    /// both. So a text that names no row leaves when REST brings events.
+    /// The text's next message has the whole text again, with its rows if
+    /// it went to the conversation, so nothing is lost and nothing shows
+    /// twice.
+    private func dropUnnamedLiveText(afterREST events: [CompatibleConversationEvent]) {
+        guard events.isEmpty == false, state.liveText?.isInConversation == false else { return }
+        state.liveText = nil
+    }
+
+    /// The connection ended: its live text ends with it.
+    public func dropLiveText() async {
+        guard state.liveText != nil else { return }
+        state.liveText = nil
+        await publish()
     }
 
     /// Completes a catch-up only when every retained sequence through the
@@ -573,6 +622,7 @@ public actor ConversationRuntime {
         state.connectionGeneration = connectionGeneration
         state.phase = .suspended
         state.isLoadingOlder = false
+        state.liveText = nil
         bufferedLivePages.removeAll(keepingCapacity: true)
         await publish()
         return true

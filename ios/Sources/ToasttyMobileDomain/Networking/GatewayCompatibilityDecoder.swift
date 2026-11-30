@@ -72,6 +72,14 @@ public struct GatewayCompatibilityDecoder: Sendable {
             return .resnapshotRequired(
                 conversationID: try decodeConversationID(object.requiredString("conversationID"))
             )
+        case "conversation_live_text":
+            // Live text is presentation: a body that this client cannot
+            // read shows no live text and must not end the connection.
+            guard let body = object.lossyObject("liveText"),
+                  let liveText = try? decode(RemoteConversationLiveText.self, from: body) else {
+                return .ignoredUnknown(type: "conversation_live_text")
+            }
+            return .conversationLiveText(liveText)
         case let type:
             return .ignoredUnknown(type: type)
         }

@@ -531,6 +531,18 @@ It checks, in this order:
   conversation's events. It keeps pictures of the window before, during
   and after each answer under `remote-coordinator-direct-session-check-frames`,
   and the main thread's CPU time for the turn.
+- Live text for the iPhone app: through the streamed text part, seeded
+  devices listen on the gateway's stream (`/api/subscribe`) as paired
+  phones do. Each gets the text as `conversation_live_text` frames, three
+  or more for the answer, each with the whole text so far. The frame that
+  names the text's row comes before the `conversation_events` frame with
+  that row. A phone that connects while Claude writes gets the text so far
+  at once. After the kill of the Claude Code process, the phones get the
+  form that says that the conversation has no live text. A second, long
+  answer gives the frames and bytes that the whole text in each frame
+  costs. The check's JSON keeps every frame's time, type and size under
+  `deviceFrames`. While the coordinator works in a terminal, a listening
+  device gets events and no live text.
 
 Add `--part <name>` to the command, once for each part, to run only those
 parts after the start: `--gui-session --part streamed_text` runs the start

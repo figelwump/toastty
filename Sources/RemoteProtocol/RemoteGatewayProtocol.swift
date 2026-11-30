@@ -772,11 +772,15 @@ extension RemoteGatewayEventsResponse: Codable {
 /// same sequence space as `conversation.events.get`); a client that sees a
 /// sequence gap re-pages from its last confirmed cursor.
 /// `resnapshot_required` tells subscribers one conversation's sequence space
-/// was discarded mid-run. Clients must ignore unknown message types.
+/// was discarded mid-run. `conversation_live_text` carries state that is in
+/// no event: the text of an answer while the agent writes it, to native
+/// clients only (`RemoteConversationLiveText`). Clients must ignore unknown
+/// message types.
 public enum RemoteGatewayStreamMessage: Equatable, Sendable {
     case sessionList(RemoteSessionListSnapshot)
     case conversationEvents(ConversationEventPage)
     case resnapshotRequired(conversationID: RemoteConversationID)
+    case conversationLiveText(RemoteConversationLiveText)
 
     private enum CodingKeys: String, CodingKey {
         case protocolVersion
@@ -784,12 +788,14 @@ public enum RemoteGatewayStreamMessage: Equatable, Sendable {
         case snapshot
         case page
         case conversationID
+        case liveText
     }
 
     private enum MessageType: String, Codable {
         case sessionList = "session_list"
         case conversationEvents = "conversation_events"
         case resnapshotRequired = "resnapshot_required"
+        case conversationLiveText = "conversation_live_text"
     }
 }
 
@@ -803,6 +809,8 @@ extension RemoteGatewayStreamMessage: Codable {
             self = .conversationEvents(try container.decode(ConversationEventPage.self, forKey: .page))
         case .resnapshotRequired:
             self = .resnapshotRequired(conversationID: try container.decode(RemoteConversationID.self, forKey: .conversationID))
+        case .conversationLiveText:
+            self = .conversationLiveText(try container.decode(RemoteConversationLiveText.self, forKey: .liveText))
         }
     }
 
@@ -819,6 +827,9 @@ extension RemoteGatewayStreamMessage: Codable {
         case .resnapshotRequired(let conversationID):
             try container.encode(MessageType.resnapshotRequired, forKey: .type)
             try container.encode(conversationID, forKey: .conversationID)
+        case .conversationLiveText(let liveText):
+            try container.encode(MessageType.conversationLiveText, forKey: .type)
+            try container.encode(liveText, forKey: .liveText)
         }
     }
 }

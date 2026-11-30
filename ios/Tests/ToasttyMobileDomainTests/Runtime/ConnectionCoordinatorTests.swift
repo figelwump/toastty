@@ -923,6 +923,59 @@ final class ConnectionCoordinatorTests: XCTestCase {
         await coordinator.suspend()
     }
 
+    func testLiveTextFollowsTheStreamInOrderAndEndsWithItsConnection() async throws {
+        let fixture = try await makeBackgroundFixture()
+        let runtime = fixture.conversation
+        let conversationID = conversationID
+        func liveText(
+            _ text: String, serial: Int = 1, rows: [String] = [], in conversation: RemoteConversationID? = nil
+        ) -> CompatibleGatewayStreamMessage {
+            .conversationLiveText(RemoteConversationLiveText(
+                conversationID: conversation ?? conversationID,
+                text: .init(id: .init(session: "process-1", serial: serial), text: text, rowEventIDs: rows)
+            ))
+        }
+        var state = try await conversationState(matching: { $0.phase == .live }, runtime)
+        let firstGeneration = state.connectionGeneration
+
+        // A text of another conversation is not this one's.
+        await fixture.subscription.send(liveText("Not ours", in: RemoteConversationID(rawValue: UUID())))
+        await fixture.subscription.send(liveText("The sky"))
+        state = try await conversationState(matching: { $0.liveText != nil }, runtime)
+        XCTAssertEqual(state.liveText?.text, "The sky")
+        XCTAssertEqual(state.events.map(\.sequence), [1])
+
+        // The ended form.
+        await fixture.subscription.send(.conversationLiveText(.init(conversationID: conversationID, text: nil)))
+        _ = try await conversationState(matching: { $0.liveText == nil }, runtime)
+
+        // The connection ends during a text: the text ends with it.
+        await fixture.subscription.send(liveText("Half a sen", serial: 2))
+        _ = try await conversationState(matching: { $0.liveText?.id.serial == 2 }, runtime)
+        await fixture.subscription.close()
+        try await withTimeout { try await fixture.replacement.waitForReceiveCount(1) }
+        state = await runtime.currentState()
+        XCTAssertNil(state.liveText)
+
+        // The Mac gives the new connection the text of now. The frame
+        // that names its row comes before the row.
+        _ = try await conversationState(
+            matching: { $0.phase == .live && $0.connectionGeneration > firstGeneration }, runtime
+        )
+        await fixture.replacement.send(liveText("Half a sentence", serial: 2))
+        _ = try await conversationState(matching: { $0.liveText?.text == "Half a sentence" }, runtime)
+        await fixture.replacement.send(liveText("Half a sentence.", serial: 2, rows: ["event-2"]))
+        await fixture.replacement.send(.conversationEvents(
+            page(runID: runID(1), events: [event(2)], latestSequence: 2)
+        ))
+        state = try await conversationState(matching: { $0.events.count == 2 }, runtime)
+        XCTAssertEqual(state.liveText?.rowEventIDs, ["event-2"])
+
+        await fixture.coordinator.suspend()
+        state = await runtime.currentState()
+        XCTAssertNil(state.liveText)
+    }
+
     func testShortBackgroundReturnKeepsSocketGenerationAndTranscriptAfterPong() async throws {
         let pingGate = CancellationAwareGate()
         let subscription = ScriptedSubscription(pingGate: pingGate)
