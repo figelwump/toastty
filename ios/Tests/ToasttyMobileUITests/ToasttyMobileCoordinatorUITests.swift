@@ -218,7 +218,7 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         (app, detail, resume) = open([ended: "restart-only"])
         XCTAssertEqual(
             detail.label,
-            "Claude Code ended (status 9). The coordinator starts on your Mac: choose Restart Coordinator in its chat."
+            "Claude Code ended (status 9). The coordinator starts on your Mac."
         )
         XCTAssertFalse(resume.exists)
         attachScreenshot(named: "coordinator-ended-restart-only", of: app)

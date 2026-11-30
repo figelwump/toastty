@@ -23,7 +23,9 @@ struct ToasttyCoordinatorEndedAgent: Equatable {
         if resumableConversationID != nil {
             return "\(reason) Choose Resume or Restart Coordinator in the Mac's chat."
         }
-        return "\(reason) The coordinator starts on your Mac: choose Restart Coordinator in its chat."
+        // Only the Mac can go on: Restart Coordinator, or a sign-in that
+        // the reason names.
+        return "\(reason) The coordinator starts on your Mac."
     }
 
     static let restartHint = "To start a new conversation, choose Restart Coordinator on your Mac."

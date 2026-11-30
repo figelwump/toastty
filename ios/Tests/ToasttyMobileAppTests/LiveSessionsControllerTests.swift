@@ -1272,7 +1272,7 @@ final class LiveSessionsControllerTests: XCTestCase {
         XCTAssertEqual(home.coordinatorEndedAgent?.offersResume, false)
         XCTAssertEqual(
             home.coordinatorEndedAgent?.message,
-            "Claude Code ended (status 9). The coordinator starts on your Mac: choose Restart Coordinator in its chat."
+            "Claude Code ended (status 9). The coordinator starts on your Mac."
         )
 
         // A Mac that runs the agent again, or shares no queue, says nothing.
