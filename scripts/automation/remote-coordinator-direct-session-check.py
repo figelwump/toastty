@@ -1291,7 +1291,6 @@ def run(check, agent_type, frames, only=()):
     def phone_after_a_quit():
         settle()
         conversation_id = conversation()['conversationID']
-        files = agent.conversations()
         require('cutOffTurn' not in queue() and 'endedAgent' not in queue(),
                 f'The queue has a notice before any quit: {queue()}')
 
@@ -1356,7 +1355,9 @@ def run(check, agent_type, frames, only=()):
             require(copies('PHONE-STEER-OK') == 1,
                     f"The phone's steer is in the transcript {copies('PHONE-STEER-OK')} times")
 
-        # b. The agent ends by itself during a turn. The app keeps running.
+        # b. The agent ends by itself during a turn. The app keeps running. Take the agent's
+        #    conversations here: when this part runs first, the agent wrote none before part a.
+        files = agent.conversations()
         end_id = phone_send(sleeps(2, 'RAN-AFTER-SEND-AGAIN'), 'end')
         end_receipt = receipt(end_id)
         find(lambda e: e['kind'] == 'tool_started' and e['payload'].get('toolName') == agent.shell_tool,
