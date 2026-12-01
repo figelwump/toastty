@@ -68,6 +68,9 @@ struct ToasttyConversationScreen: View {
     let newMessages: ToasttyNewMessagesMarker?
     /// Retry on the notice that shows while the chat is offline.
     let retryConnection: () async -> Void
+    /// The coordinator's answer while its agent writes it, or `nil` when
+    /// the chat shows none. The transcript's last row observes its text.
+    let liveMessage: ToasttyLiveMessage?
 
     init(
         conversationID: UUID,
@@ -102,7 +105,8 @@ struct ToasttyConversationScreen: View {
         offerAnswers: ToasttyOfferAnswers = ToasttyOfferAnswers(),
         sendOfferAnswers: @escaping ([CoordinatorOfferAnswer], _ offeredAt: Date) -> Bool = { _, _ in false },
         newMessages: ToasttyNewMessagesMarker? = nil,
-        retryConnection: @escaping () async -> Void = {}
+        retryConnection: @escaping () async -> Void = {},
+        liveMessage: ToasttyLiveMessage? = nil
     ) {
         self.conversationID = conversationID
         self.controller = controller
@@ -134,6 +138,7 @@ struct ToasttyConversationScreen: View {
         self.sendOfferAnswers = sendOfferAnswers
         self.newMessages = newMessages
         self.retryConnection = retryConnection
+        self.liveMessage = liveMessage
     }
 
     /// The coordinator's offers as cards, as in the Mac's coordinator chat.
@@ -204,7 +209,8 @@ struct ToasttyConversationScreen: View {
                         if replyToMessage(CoordinatorReplyTarget(request)) { isComposerFocused = true }
                     } : nil,
                     offers: isCoordinatorRoot ? offerCards : nil,
-                    newMessages: newMessages
+                    newMessages: newMessages,
+                    liveMessage: isCoordinatorRoot ? liveMessage : nil
                 )
                 // The phone has a transcript only while the conversation is
                 // open, and each opening loads it again; another tab, or a
@@ -263,9 +269,13 @@ struct ToasttyConversationScreen: View {
                     )
                 }
                 // The task bar, like the Mac's top bar, for a session in a
-                // task space.
+                // task space. The coordinator's chat opens on its critical
+                // tasks instead, as on the Mac, while any task is critical.
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    if let task = task(for: conversation) {
+                    if isCoordinatorRoot, let criticalTasks = controller.snapshot.taskBoard?.criticalTasks,
+                       criticalTasks.isEmpty == false {
+                        CoordinatorCriticalBar(tasks: criticalTasks, open: showTask)
+                    } else if let task = task(for: conversation) {
                         VStack(spacing: 0) {
                             ToasttyTaskBar(task: task, controller: controller)
                             // The last reported state: the chat keeps its
@@ -293,19 +303,9 @@ struct ToasttyConversationScreen: View {
         .environment(\.conversationLinkPresenter, taskChips.presenter)
         .environment(\.openURL, OpenURLAction { url in
             if CoordinatorTaskLink.isToasttyURL(url) {
-                // The text is an agent's: only a task chip opens anything. It
-                // opens the task's space as its row does (its one session, or
-                // its screen), or the task's detail when the phone has no
-                // task space to open, as for a Done or archived task.
+                // The text is an agent's: only a task chip opens anything.
                 guard let taskID = taskChips.taskID(for: url) else { return .discarded }
-                let task = controller.snapshot.taskBoard?.task(id: taskID)
-                if let task, let taskSpaceID = controller.snapshot.openableTaskSpaceID(of: task) {
-                    openTaskSpace(taskSpaceID)
-                } else {
-                    taskDetail = ToasttyTaskDetailSelection(
-                        id: taskID, fallback: task ?? controller.finishedTasks.summary(id: taskID)
-                    )
-                }
+                showTask(taskID)
                 return .handled
             }
             guard let reference = ToasttyPreviewURLPolicy.localFileReference(url) else { return .systemAction }
@@ -389,6 +389,20 @@ struct ToasttyConversationScreen: View {
     }
 
     /// The task whose task space holds this session.
+    /// Opens a task from a chip or the critical bar: its space, as its row
+    /// does (its one session, or its screen), or the task's detail when the
+    /// phone has no task space to open, as for a Done or archived task.
+    private func showTask(_ taskID: UUID) {
+        let task = controller.snapshot.taskBoard?.task(id: taskID)
+        if let task, let taskSpaceID = controller.snapshot.openableTaskSpaceID(of: task) {
+            openTaskSpace(taskSpaceID)
+        } else {
+            taskDetail = ToasttyTaskDetailSelection(
+                id: taskID, fallback: task ?? controller.finishedTasks.summary(id: taskID)
+            )
+        }
+    }
+
     private func task(for conversation: MobileConversation) -> RemoteTaskSummary? {
         controller.snapshot.taskBoard?.task(taskSpaceID: conversation.workspaceID)
     }

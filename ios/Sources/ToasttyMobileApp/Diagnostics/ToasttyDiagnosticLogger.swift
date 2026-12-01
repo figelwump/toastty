@@ -1,3 +1,4 @@
+import ConversationUI
 import Foundation
 import OSLog
 
@@ -8,6 +9,14 @@ enum ToasttyDiagnosticLogger {
     private static let stream = Logger(subsystem: subsystem, category: "stream")
     private static let send = Logger(subsystem: subsystem, category: "send")
     private static let auth = Logger(subsystem: subsystem, category: "auth")
+    private static let liveText = Logger(subsystem: subsystem, category: "live-text")
+
+    /// Writes how the coordinator's chat showed one live text: numbers
+    /// only, and no part of the text. `row` is the transcript row that
+    /// took the text's place.
+    static func liveMessageEnded(_ shown: ToasttyLiveMessagePresenter.Shown) {
+        liveText.info("live_text_ended serial=\(shown.id.serial, privacy: .public) reason=\(shown.reason, privacy: .public) draws=\(shown.draws, privacy: .public) text_bytes=\(shown.textBytes, privacy: .public) shown_ms=\(Int(shown.duration / .milliseconds(1)), privacy: .public)")
+    }
 
     /// Records the categorical event in memory and, when the user has enabled its
     /// category, mirrors that same fixed value to the system log.

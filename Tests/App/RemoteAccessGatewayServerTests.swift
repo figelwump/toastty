@@ -1033,3 +1033,275 @@ struct RemoteAccessGatewayServerTests {
         return URLSession.shared.webSocketTask(with: request)
     }
 }
+
+// MARK: - Live text
+
+extension RemoteAccessGatewayServerTests {
+    private static let liveConversationID = RemoteConversationID(
+        rawValue: UUID(uuidString: "5C1D5C1D-0000-4000-8000-00000000A11E")!
+    )
+
+    private static func liveText(_ text: String, serial: Int = 1, rowEventIDs: [String] = []) -> RemoteConversationLiveText {
+        RemoteConversationLiveText(
+            conversationID: liveConversationID,
+            text: .init(id: .init(session: "process-1", serial: serial), text: text, rowEventIDs: rowEventIDs)
+        )
+    }
+
+    private static let liveProjectionRunID = RemoteProjectionRunID(
+        rawValue: UUID(uuidString: "5C1D5C1D-0000-4000-8000-00000000B22F")!
+    )
+
+    private static func eventsPage(eventID: String) -> ConversationEventPage {
+        ConversationEventPage(
+            conversationID: liveConversationID,
+            projectionRunID: liveProjectionRunID,
+            projectionGeneration: 1,
+            events: [ConversationEvent(
+                conversationID: liveConversationID,
+                sequence: 1,
+                eventID: eventID,
+                timestamp: Date(timeIntervalSince1970: 1_786_000_000),
+                provider: .claude,
+                payload: .assistantMessage(.init(text: "The sky is blue.", phase: .final))
+            )],
+            latestSequence: 1,
+            firstAvailableSequence: 1,
+            historyTruncated: false
+        )
+    }
+
+    private static func streamMessage(_ message: URLSessionWebSocketTask.Message) throws -> RemoteGatewayStreamMessage {
+        guard case .string(let text) = message else {
+            throw HarnessError.transportUnreachable(0)
+        }
+        return try ConversationEventCoding.makeDecoder().decode(RemoteGatewayStreamMessage.self, from: Data(text.utf8))
+    }
+
+    private static func awaitWebSockets(_ harness: Harness, total: Int) async throws {
+        for _ in 0..<80 where harness.server.webSocketClientCount < total {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(harness.server.webSocketClientCount == total)
+    }
+
+    /// The live text of a conversation goes to the iPhone app's sockets
+    /// only. The web client has no use for it.
+    @Test func liveTextGoesToNativeClientsAndNotToTheWebClient() async throws {
+        let harness = try await Self.startHarness()
+        defer { harness.server.stop() }
+        try await Self.awaitListening(harness)
+        #expect(harness.server.broadcastLiveText(Self.liveText("Nobody listens")) == 0)
+
+        let cookie = try await Self.pairDevice(harness)
+        let browser = Self.makeWebSocket(harness, cookie: cookie)
+        browser.resume()
+        defer { browser.cancel(with: .goingAway, reason: nil) }
+        try await Self.awaitWebSockets(harness, total: 1)
+        // A browser alone gets nothing, and nothing is made for it.
+        #expect(harness.server.broadcastLiveText(Self.liveText("Only a browser")) == 0)
+
+        let native = try await Self.pairNativeDevice(harness)
+        let phone = Self.makeNativeWebSocket(harness, credential: native.credential, tailscaleLogin: native.tailscaleLogin)
+        phone.resume()
+        defer { phone.cancel(with: .goingAway, reason: nil) }
+        try await Self.awaitWebSockets(harness, total: 2)
+
+        let bytes = harness.server.broadcastLiveText(Self.liveText("The sky"))
+        #expect(bytes > 0)
+        harness.server.broadcast(.sessionList(Self.makeSnapshot()))
+
+        guard case .conversationLiveText(let received) = try Self.streamMessage(try await phone.receive()) else {
+            Issue.record("Expected the live text on the phone's socket")
+            return
+        }
+        #expect(received == Self.liveText("The sky"))
+        // The browser's next message is the session list.
+        guard case .sessionList = try Self.streamMessage(try await browser.receive()) else {
+            Issue.record("Expected the session list as the browser's first message")
+            return
+        }
+    }
+
+    /// Latest wins: while one live frame is on its way, only the newest of
+    /// the frames after it waits. The frame that names a text's row goes
+    /// out before the events frame that has the row.
+    @Test func aNewerLiveTextTakesTheWaitingOnesPlaceAndGoesBeforeItsRow() async throws {
+        let harness = try await Self.startHarness()
+        defer { harness.server.stop() }
+        try await Self.awaitListening(harness)
+        let native = try await Self.pairNativeDevice(harness)
+        let phone = Self.makeNativeWebSocket(harness, credential: native.credential, tailscaleLogin: native.tailscaleLogin)
+        phone.resume()
+        defer { phone.cancel(with: .goingAway, reason: nil) }
+        try await Self.awaitWebSockets(harness, total: 1)
+
+        // One pass of the main thread: no send can complete in between.
+        for piece in 1...50 {
+            harness.server.broadcastLiveText(Self.liveText(String(repeating: "word ", count: piece)))
+        }
+        let rowEventID = "claude:answer-1"
+        harness.server.broadcastLiveText(Self.liveText("The sky is blue.", rowEventIDs: [rowEventID]))
+        harness.server.broadcast(.conversationEvents(Self.eventsPage(eventID: rowEventID)))
+
+        var received: [RemoteGatewayStreamMessage] = []
+        while received.count < 3 {
+            let message = try Self.streamMessage(try await phone.receive())
+            received.append(message)
+            if case .conversationEvents = message { break }
+        }
+        // The first frame, the newest frame, the row. The 49 between them
+        // were never written.
+        #expect(received == [
+            .conversationLiveText(Self.liveText("word ")),
+            .conversationLiveText(Self.liveText("The sky is blue.", rowEventIDs: [rowEventID])),
+            .conversationEvents(Self.eventsPage(eventID: rowEventID)),
+        ])
+    }
+
+    /// A waiting live frame that names no row of an events page stays
+    /// behind that page: the page waits for one live frame at most.
+    @Test func aWaitingLiveTextThatNamesNoRowOfThePageStaysBehindThePage() async throws {
+        let harness = try await Self.startHarness()
+        defer { harness.server.stop() }
+        try await Self.awaitListening(harness)
+        let native = try await Self.pairNativeDevice(harness)
+        let phone = Self.makeNativeWebSocket(harness, credential: native.credential, tailscaleLogin: native.tailscaleLogin)
+        phone.resume()
+        defer { phone.cancel(with: .goingAway, reason: nil) }
+        try await Self.awaitWebSockets(harness, total: 1)
+
+        // One pass of the main thread: the first frame is on its way, the
+        // second waits.
+        harness.server.broadcastLiveText(Self.liveText("I will"))
+        harness.server.broadcastLiveText(Self.liveText("I will list the files."))
+        harness.server.broadcast(.conversationEvents(Self.eventsPage(eventID: "claude:tool-started-1")))
+        // The same with a waiting frame that names a row of another page.
+        harness.server.broadcastLiveText(Self.liveText("I will list the files.", rowEventIDs: ["claude:note-1"]))
+        harness.server.broadcast(.conversationEvents(Self.eventsPage(eventID: "claude:tool-started-2")))
+
+        var received: [RemoteGatewayStreamMessage] = []
+        while received.count < 4 {
+            received.append(try Self.streamMessage(try await phone.receive()))
+        }
+        #expect(received == [
+            .conversationLiveText(Self.liveText("I will")),
+            .conversationEvents(Self.eventsPage(eventID: "claude:tool-started-1")),
+            .conversationEvents(Self.eventsPage(eventID: "claude:tool-started-2")),
+            .conversationLiveText(Self.liveText("I will list the files.", rowEventIDs: ["claude:note-1"])),
+        ])
+    }
+
+    /// A phone that reads nothing for a time keeps its connection however
+    /// much live text the Mac makes: live frames are no part of the count
+    /// that drops a slow client. It then gets the newest text and its
+    /// events.
+    @Test func aPhoneThatDoesNotReadIsNotDroppedForLiveText() async throws {
+        let harness = try await Self.startHarness()
+        defer { harness.server.stop() }
+        try await Self.awaitListening(harness)
+        let native = try await Self.pairNativeDevice(harness)
+
+        // A socket of the test's own, so that nothing reads the frames
+        // until the test does.
+        let connection = NWConnection(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: harness.port)!, using: .tcp)
+        connection.start(queue: DispatchQueue(label: "live-text-slow-phone"))
+        defer { connection.cancel() }
+        let upgrade = "GET /api/subscribe HTTP/1.1\r\nHost: 127.0.0.1:\(harness.port)\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+            + "Authorization: Bearer \(native.credential)\r\nTailscale-User-Login: \(native.tailscaleLogin)\r\n\r\n"
+        connection.send(content: Data(upgrade.utf8), completion: .contentProcessed { _ in })
+        try await Self.awaitWebSockets(harness, total: 1)
+        #expect(harness.server.nativeWebSocketClientCount == 1)
+
+        // 300 frames of about 40 KB: more than the socket's buffers hold,
+        // and more than the 32 unfinished sends that drop a client.
+        let body = String(repeating: "A long answer has many words. ", count: 1_300)
+        var frames = 0
+        for piece in 1...300 {
+            harness.server.broadcastLiveText(Self.liveText(body + "\(piece)"))
+            frames += 1
+            if piece % 10 == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        let rowEventID = "claude:long-answer"
+        harness.server.broadcastLiveText(Self.liveText(body + "end", rowEventIDs: [rowEventID]))
+        harness.server.broadcast(.conversationEvents(Self.eventsPage(eventID: rowEventID)))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(harness.server.nativeWebSocketClientCount == 1)
+
+        // The phone reads again.
+        let reader = RawWebSocketReader(connection: connection)
+        var liveTexts: [RemoteConversationLiveText] = []
+        var sawRow = false
+        while sawRow == false {
+            let text = try await reader.nextTextFrame()
+            switch try ConversationEventCoding.makeDecoder().decode(RemoteGatewayStreamMessage.self, from: Data(text.utf8)) {
+            case .conversationLiveText(let liveText): liveTexts.append(liveText)
+            case .conversationEvents: sawRow = true
+            default: break
+            }
+        }
+        // It did not get every frame, the newest came last, and the frame
+        // that names the row came before the row.
+        #expect(liveTexts.count < frames, "\(liveTexts.count) of \(frames) frames were written")
+        #expect(liveTexts.last == Self.liveText(body + "end", rowEventIDs: [rowEventID]))
+        #expect(harness.server.nativeWebSocketClientCount == 1)
+    }
+}
+
+/// Reads a server's WebSocket text frames from a plain TCP connection, after
+/// the upgrade's answer. A server's frames are not masked.
+private actor RawWebSocketReader {
+    private let connection: NWConnection
+    private var buffer = Data()
+    private var sawUpgrade = false
+
+    init(connection: NWConnection) {
+        self.connection = connection
+    }
+
+    func nextTextFrame() async throws -> String {
+        if sawUpgrade == false {
+            let end = Data("\r\n\r\n".utf8)
+            while buffer.range(of: end) == nil { try await fill() }
+            buffer.removeSubrange(buffer.startIndex ..< buffer.range(of: end)!.upperBound)
+            sawUpgrade = true
+        }
+        while true {
+            try await need(2)
+            let opcode = buffer[buffer.startIndex] & 0x0F
+            var length = Int(buffer[buffer.startIndex + 1] & 0x7F)
+            var header = 2
+            if length == 126 {
+                try await need(4)
+                length = Int(buffer[buffer.startIndex + 2]) << 8 | Int(buffer[buffer.startIndex + 3])
+                header = 4
+            } else if length == 127 {
+                try await need(10)
+                length = buffer[(buffer.startIndex + 2) ..< (buffer.startIndex + 10)].reduce(0) { $0 << 8 | Int($1) }
+                header = 10
+            }
+            try await need(header + length)
+            let payload = buffer[(buffer.startIndex + header) ..< (buffer.startIndex + header + length)]
+            buffer.removeSubrange(buffer.startIndex ..< (buffer.startIndex + header + length))
+            if opcode == 0x1 { return String(decoding: payload, as: UTF8.self) }
+        }
+    }
+
+    private func need(_ count: Int) async throws {
+        while buffer.count < count { try await fill() }
+    }
+
+    private func fill() async throws {
+        let data: Data = try await withCheckedThrowingContinuation { continuation in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { data, _, isComplete, error in
+                if let data, data.isEmpty == false {
+                    continuation.resume(returning: data)
+                } else {
+                    continuation.resume(throwing: error ?? NWError.posix(isComplete ? .ECONNRESET : .EIO))
+                }
+            }
+        }
+        buffer.append(data)
+    }
+}

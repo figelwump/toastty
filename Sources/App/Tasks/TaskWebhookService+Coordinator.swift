@@ -56,6 +56,7 @@ extension TaskWebhookService {
         var recoveringModel = false
         var attemptedFailure: (sessionID: String, turnEndedAt: Date?)?
         var recoveredFailureAt: Date?
+        var recoveryHold: String?
 
         /// Toastty types no digest until a turn of the coordinator ends
         /// without an error. The changes keep waiting.
@@ -187,13 +188,37 @@ extension TaskWebhookService {
     /// from the app, since the failed agent cannot run a recovery command.
     private func recoverCoordinatorModelIfNeeded(at: Date) -> Bool {
         if coordinatorWakeTurns.recoveringModel { return true }
+        if let pending = coordinatorWake?.fableRecoveryTarget, let coordinator {
+            // Keep the wake even if the resume check timed out. The old
+            // terminal has been replaced, so only confirm the new process.
+            if coordinator.location?.panelID == pending.panelID {
+                guard let source = coordinator.session else { return true }
+                guard coordinator.confirmedClaudeRecovery(
+                    sessionID: source.sessionID, nativeID: pending.nativeSessionID, model: pending.model
+                ) else {
+                    noteCoordinatorRecoveryHold("Waiting for Claude to confirm the resumed conversation, model and open prompt.",
+                                                sessionID: source.sessionID)
+                    return true
+                }
+                finishCoordinatorModelRecovery(sessionID: source.sessionID, model: pending.model)
+                return false
+            }
+            // A different pane means the user started the Coordinator again.
+            coordinatorWake?.fableRecoveryTarget = nil
+            saveOutbox()
+        }
         guard let coordinator, let source = coordinator.session, var wake = coordinatorWake,
               source.workspaceID == wake.workspaceID else { return false }
         let selection: (nativeID: UUID, model: String, effort: String?, fallback: CoordinatorWakeState.FableFallback?)
         if let quota = source.status?.claudeFableQuota {
             let attempted = coordinatorWakeTurns.attemptedFailure
-            guard attempted?.sessionID != source.sessionID || attempted?.turnEndedAt != source.lastTurnEndedAt,
-                  coordinator.canRecoverClaude(source) else { return true }
+            guard attempted?.sessionID != source.sessionID || attempted?.turnEndedAt != source.lastTurnEndedAt else {
+                return true
+            }
+            if let hold = coordinator.claudeRecoveryHold(source) {
+                noteCoordinatorRecoveryHold(hold.localizedDescription, sessionID: source.sessionID)
+                return true
+            }
             let fallback = CoordinatorWakeState.FableFallback(
                 nativeSessionID: quota.nativeSessionID,
                 returnAt: quota.resetsAt,
@@ -202,10 +227,11 @@ extension TaskWebhookService {
             selection = (quota.nativeSessionID, ClaudeFableQuota.fallbackModel, ClaudeFableQuota.fallbackEffort, fallback)
             coordinatorWakeTurns.attemptedFailure = (source.sessionID, source.lastTurnEndedAt)
         } else {
+            coordinatorWakeTurns.recoveryHold = nil
             guard var fallback = wake.fableFallback, let returnAt = fallback.returnAt, at >= returnAt,
                   [.idle, .ready].contains(source.status?.kind),
                   coordinator.isRunningFallbackClaude(source, nativeID: fallback.nativeSessionID),
-                  coordinator.canRecoverClaude(source) else { return false }
+                  coordinator.claudeRecoveryHold(source) == nil else { return false }
             selection = (fallback.nativeSessionID, ClaudeFableQuota.preferredModel, fallback.preferredEffort, nil)
             // Persist a bounded retry even if Toastty quits during the attempt.
             fallback.returnAt = at.addingTimeInterval(60 * 60)
@@ -213,6 +239,7 @@ extension TaskWebhookService {
             coordinatorWake = wake
             saveOutbox()
         }
+        coordinatorWakeTurns.recoveryHold = nil
         coordinatorWakeTurns.recoveringModel = true
         Task { @MainActor [weak self, weak coordinator] in
             guard let self, let coordinator, self.coordinatorWake?.workspaceID == source.workspaceID else { return }
@@ -222,22 +249,31 @@ extension TaskWebhookService {
                 }
             }
             do {
-                try await coordinator.resumeClaudeAfterQuota(
+                let confirmed = try await coordinator.resumeClaudeAfterQuota(
                     source: source, nativeID: selection.nativeID, model: selection.model,
                     effort: selection.effort,
-                    beforeRetiring: {
-                        if let fallback = selection.fallback {
-                            self.coordinatorWake?.fableFallback = fallback
-                            self.saveOutbox()
-                        }
+                    beforeRetiring: { panelID in
+                        self.coordinatorWake?.fableRecoveryTarget = .init(
+                            panelID: panelID, nativeSessionID: selection.nativeID, model: selection.model
+                        )
+                        if let fallback = selection.fallback { self.coordinatorWake?.fableFallback = fallback }
+                        self.saveOutbox()
                     }
                 )
-                guard self.coordinatorWake?.workspaceID == source.workspaceID else { return }
-                self.coordinatorWakeTurns.failures = 0
-                self.coordinatorWakeTurns.recoveredFailureAt = self.coordinatorWake?.failedTurnAt
-                self.coordinatorWake?.fableFallback = selection.fallback
-                self.saveOutbox()
+                guard self.coordinatorWake?.workspaceID == source.workspaceID,
+                      coordinator.session?.sessionID == confirmed.sessionID,
+                      self.coordinatorWake?.fableRecoveryTarget?.panelID == confirmed.panelID else { return }
+                self.finishCoordinatorModelRecovery(sessionID: confirmed.sessionID, model: selection.model)
             } catch {
+                guard self.coordinatorWake?.workspaceID == source.workspaceID else { return }
+                if let hold = error as? ClaudeRecoveryHold, self.coordinatorWake?.fableRecoveryTarget == nil {
+                    // Nothing was retired. A later polling pass can resume
+                    // this failure after the prompt or session state settles.
+                    self.coordinatorWakeTurns.attemptedFailure = nil
+                    self.noteCoordinatorRecoveryHold(hold.localizedDescription, sessionID: source.sessionID)
+                    return
+                }
+                self.coordinatorWakeTurns.recoveryHold = error.localizedDescription
                 ToasttyLog.warning("Coordinator model recovery stopped", category: .tasks, metadata: [
                     "session_id": source.sessionID, "reason": error.localizedDescription,
                 ])
@@ -245,6 +281,26 @@ extension TaskWebhookService {
             }
         }
         return true
+    }
+
+    private func noteCoordinatorRecoveryHold(_ reason: String, sessionID: String) {
+        guard coordinatorWakeTurns.recoveryHold != reason else { return }
+        coordinatorWakeTurns.recoveryHold = reason
+        ToasttyLog.info("Coordinator model recovery held", category: .tasks, metadata: [
+            "session_id": sessionID, "reason": reason,
+        ])
+    }
+
+    private func finishCoordinatorModelRecovery(sessionID: String, model: String) {
+        coordinatorWake?.fableRecoveryTarget = nil
+        coordinatorWakeTurns.recoveryHold = nil
+        coordinatorWakeTurns.failures = 0
+        coordinatorWakeTurns.recoveredFailureAt = coordinatorWake?.failedTurnAt
+        if model == ClaudeFableQuota.preferredModel { coordinatorWake?.fableFallback = nil }
+        saveOutbox()
+        ToasttyLog.info("Coordinator model recovery confirmed", category: .tasks, metadata: [
+            "session_id": sessionID, "model": model,
+        ])
     }
 
     /// A turn of the coordinator's agent ended. A turn that ends without an

@@ -254,11 +254,13 @@ def run_fake(check):
     try:
         workspaces = instance.wait_until_ready()
         project_id, window_id = workspaces[0]['workspaceID'], workspaces[0]['windowID']
-        require(status() == dict(exists=False, queuedCount=0), f'A new instance has a coordinator: {status()}')
+        # A new runtime home has no coordinator folder, so no policy.
+        initial = status()
+        require(initial == dict(exists=False, queuedCount=0, policyPath=None), f'A new instance has a coordinator: {initial}')
         actions = subprocess.run([str(check.cli), 'action', 'list'], env=environment, capture_output=True, text=True, timeout=60).stdout
         require(all(name in actions for name in ('coordinator.open', 'coordinator.restart', 'coordinator.send')),
                 'The coordinator actions are not listed')
-        step('booted', projectWorkspace=project_id)
+        step('booted', projectWorkspace=project_id, status=initial)
 
         # 1. Open creates the workspace and starts the agent.
         opened = cli('coordinator', 'open')
@@ -274,6 +276,14 @@ def run_fake(check):
         require(os.path.realpath(record['cwd']) == str(directory), f'The agent did not start in {directory}: {record}')
         argv = (records / f'{session_id}.argv').read_text().split('\n')
         require(MODEL in argv and EFFORT in argv, f'The [coordinator] model and effort are not in the command: {argv}')
+        # The policy of this instance, under its runtime home, for tasks.
+        # The app may name /tmp where the check's folder is /private/tmp.
+        policy_path = str(directory / 'policy.md')
+
+        def policy_of(result):
+            return result.get('policyPath') and os.path.realpath(result['policyPath'])
+
+        require(policy_of(opened) == policy_path, f'Open did not give the policy under the runtime home: {opened}')
         step('open created the coordinator', opened=opened, cwd=record['cwd'], argv=argv)
 
         again = cli('coordinator', 'open', '--no-select')
@@ -381,14 +391,16 @@ def run_fake(check):
 
         # 7. Closing the workspace removes the coordinator; its folder stays.
         instance.request('app_control.run_action', dict(id='workspace.close', args=dict(workspaceID=workspace_id)))
-        wait_for('the coordinator to be gone', lambda: status() == dict(exists=False, queuedCount=0))
+        # The folder stays, so tasks still find the policy.
+        closed = wait_for('the coordinator to be gone', lambda: (s := status()) == dict(
+            exists=False, queuedCount=0, policyPath=s.get('policyPath')) and policy_of(s) == policy_path and s)
         refused = run_cli('coordinator', 'send', 'anyone?')
         require(refused.returncode != 0 and 'no coordinator' in refused.stdout + refused.stderr,
                 f'Send worked with no coordinator: {refused.stdout} {refused.stderr}')
         require((directory / 'policy.md').is_file(), 'Closing the workspace removed a file in its folder')
         fresh = cli('coordinator', 'open', '--no-select')
         require(fresh['createdWorkspace'] and fresh['workspaceID'] != workspace_id, f'Open did not make a new coordinator: {fresh}')
-        step('closing removes the coordinator', fresh=fresh)
+        step('closing removes the coordinator', closed=closed, fresh=fresh)
     finally:
         try:
             instance.kill()

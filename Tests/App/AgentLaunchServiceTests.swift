@@ -51,16 +51,20 @@ struct AgentLaunchServiceTests {
     }
 
     /// A Codex coordinator starts with a larger `project_doc_max_bytes`, so
-    /// it reads all of its instructions. The setting is on the command
-    /// only. A Claude coordinator and a task agent's launch do not get it.
+    /// it reads all of its instructions, and with its folder's policy as
+    /// its developer instructions. A Claude coordinator's settings allow
+    /// its outage approval. These are on the command only. A task agent's
+    /// launch gets none of them.
     @Test
-    func onlyACodexCoordinatorStartsWithTheLargerProjectDocLimit() async throws {
+    func onlyACoordinatorStartsWithItsInstructionLimitPolicyAndApproval() async throws {
         let docLimit = "--config project_doc_max_bytes=\(CoordinatorFolder.codexProjectDocMaxBytes)"
+        let allowEntry = AgentLaunchInstrumentation.claudeCoordinatorAutoModeAllowEntry
         for agent in [AgentKind.codex, .claude] {
             for isCoordinator in [true, false] {
                 let fixture = try makeLaunchUITestFixture()
                 let root = try makeProjectRoot()
                 defer { try? FileManager.default.removeItem(at: root) }
+                try Data(Self.outagePolicy.utf8).write(to: root.appendingPathComponent("policy.md"))
                 let result = if isCoordinator {
                     try await fixture.service.launchCoordinator(
                         profileID: agent.rawValue, workspaceID: fixture.workspaceID, panelID: fixture.panelID,
@@ -72,25 +76,38 @@ struct AgentLaunchServiceTests {
                         cwd: root.path
                     )
                 }
-                #expect(
-                    result.commandLine.contains(docLimit) == (agent == .codex && isCoordinator),
-                    "agent: \(agent.rawValue), isCoordinator: \(isCoordinator): \(result.commandLine)"
-                )
+                let label = "agent: \(agent.rawValue), isCoordinator: \(isCoordinator): \(result.commandLine)"
+                let isCodexCoordinator = agent == .codex && isCoordinator
+                #expect(result.commandLine.contains(docLimit) == isCodexCoordinator, "\(label)")
+                #expect(result.commandLine.contains("--config 'developer_instructions=\"") == isCodexCoordinator, "\(label)")
+                #expect(result.commandLine.contains(Self.outagePolicyRule) == isCodexCoordinator, "\(label)")
+                if agent == .claude {
+                    #expect(try claudeAutoModeAllowList(inCommand: result.commandLine).contains(allowEntry) == isCoordinator, "\(label)")
+                }
             }
         }
     }
 
+    static let outagePolicyRule = "- Outage: api.example.com may take one recovery step."
+    static let outagePolicy = "# Coordinator policy\n\n## Unblocking\n\(outagePolicyRule)\n"
+
     /// The coordinator's Resume, after its terminal agent ended by itself:
     /// the profile's command goes on with the ended conversation, with the
     /// agent's own resume arguments, and a Codex coordinator still reads
-    /// all of its instructions. A profile of another agent cannot.
+    /// all of its instructions and gets the policy, when the folder has
+    /// one. A Claude coordinator keeps its outage approval. A profile of
+    /// another agent cannot resume.
     @Test
     func aCoordinatorResumeTypesTheAgentsResumeCommand() async throws {
         let docLimit = "--config project_doc_max_bytes=\(CoordinatorFolder.codexProjectDocMaxBytes)"
-        for agent in [AgentKind.codex, .claude] {
+        let cases: [(agent: AgentKind, hasPolicy: Bool)] = [(.codex, true), (.codex, false), (.claude, true)]
+        for (agent, hasPolicy) in cases {
             let fixture = try makeLaunchUITestFixture()
             let root = try makeProjectRoot()
             defer { try? FileManager.default.removeItem(at: root) }
+            if hasPolicy {
+                try Data(Self.outagePolicy.utf8).write(to: root.appendingPathComponent("policy.md"))
+            }
             let nativeID = UUID().uuidString
             let record = ManagedAgentResumeRecord(
                 agent: agent, nativeSessionID: nativeID, sessionFilePath: root.appendingPathComponent("t.jsonl").path,
@@ -103,6 +120,12 @@ struct AgentLaunchServiceTests {
             let resumeArguments = agent == .codex ? "resume \(nativeID)" : "--resume \(nativeID)"
             #expect(result.commandLine.contains(resumeArguments), "\(result.commandLine)")
             #expect(result.commandLine.contains(docLimit) == (agent == .codex), "\(result.commandLine)")
+            #expect(result.commandLine.contains(Self.outagePolicyRule) == (agent == .codex && hasPolicy), "\(result.commandLine)")
+            #expect(result.commandLine.contains("developer_instructions=") == (agent == .codex && hasPolicy), "\(result.commandLine)")
+            if agent == .claude {
+                #expect(try claudeAutoModeAllowList(inCommand: result.commandLine)
+                    .contains(AgentLaunchInstrumentation.claudeCoordinatorAutoModeAllowEntry))
+            }
 
             let other = try makeLaunchUITestFixture()
             await #expect(throws: AgentLaunchError.self) {
@@ -112,6 +135,27 @@ struct AgentLaunchServiceTests {
                     cwd: root.path, environment: [:], model: nil, reasoningEffort: nil, resume: record
                 )
             }
+        }
+    }
+
+    /// The coordinator's direct session runs Claude Code as Toastty's own
+    /// process. Its settings allow the outage approval, at a start and at a
+    /// resume, as the settings of a coordinator in a terminal do.
+    @Test
+    func aCoordinatorDirectSessionPlanAllowsTheOutageApproval() async throws {
+        for resumeNativeSessionID in [nil, UUID().uuidString.lowercased()] {
+            let fixture = try makeLaunchUITestFixture()
+            let root = try makeProjectRoot()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let plan = try await fixture.service.planCoordinatorLaunch(
+                profileID: AgentKind.claude.rawValue, workspaceID: fixture.workspaceID, panelID: fixture.panelID,
+                cwd: root.path, environment: [:], model: nil, reasoningEffort: nil,
+                resumeNativeSessionID: resumeNativeSessionID, scopedWorkspaceIDs: nil
+            )
+            defer { fixture.service.discardManagedLaunch(sessionID: plan.sessionID) }
+            #expect(plan.argv.contains("--resume") == (resumeNativeSessionID != nil), "\(plan.argv)")
+            #expect(try claudeAutoModeAllowList(inCommand: plan.argv.joined(separator: " "))
+                .contains(AgentLaunchInstrumentation.claudeCoordinatorAutoModeAllowEntry))
         }
     }
 
@@ -1896,4 +1940,16 @@ private func makeFile(at url: URL, executable: Bool) throws {
         let escaped = value.replacingOccurrences(of: "'", with: "'\"'\"'")
         return "'\(escaped)'"
     }
+}
+
+/// The `autoMode.allow` list of the Claude settings file that a launch's
+/// command passes with `--settings`, or an empty list when the file has
+/// none.
+func claudeAutoModeAllowList(inCommand command: String) throws -> [String] {
+    guard let path = command.firstMatch(of: #/--settings '?([^' ]+)'?/#)?.output.1 else {
+        throw TaskError("The command passes no --settings file: \(command)")
+    }
+    let data = try Data(contentsOf: URL(fileURLWithPath: String(path)))
+    let settings = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+    return (settings?["autoMode"] as? [String: Any])?["allow"] as? [String] ?? []
 }

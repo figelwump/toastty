@@ -847,7 +847,7 @@ final class AppControlExecutor {
 
         case .taskCreate, .taskRetry, .taskRecoverFable, .taskDelete, .taskSetWorkspace, .taskSetRelease, .taskStartWork, .taskSend, .taskWatch,
              .taskUnwatch, .taskMerge, .taskRequestMerge, .taskCancelMerge, .taskCleanUp, .taskReadyForReview, .taskNeedsReply,
-             .taskAnswer, .taskWaiting, .taskMarkDone, .taskArchive, .taskReleaseComplete:
+             .taskAnswer, .taskWaiting, .taskProductionDown, .taskMarkDone, .taskArchive, .taskReleaseComplete:
             return try runTaskAction(action, args: args)
 
         case .webhookAdd, .webhookSet, .webhookRemove, .webhookTest:

@@ -20,6 +20,10 @@ public struct TaskWebhook: Codable, Equatable, Identifiable, Sendable {
     /// (`--events coordinator_reply`). Kept apart from `events`, so a build
     /// that does not know the event still reads the webhook.
     public var coordinatorReplies: Bool
+    /// The webhook also gets a `task.critical` event each time a task's
+    /// critical level turns on or clears (`--events critical`). Kept apart
+    /// from `events` for the same reason as `coordinatorReplies`.
+    public var criticalEvents: Bool
     /// Project roots, normalized. Empty means every root. This filter and
     /// the next apply to task events only.
     public var roots: [String]
@@ -44,6 +48,7 @@ public struct TaskWebhook: Codable, Equatable, Identifiable, Sendable {
         url: String,
         events: [TaskWebhookEventType] = TaskWebhookEventType.defaults,
         coordinatorReplies: Bool = false,
+        criticalEvents: Bool = false,
         roots: [String] = [],
         externalRefPrefix: String? = nil,
         auth: TaskWebhookAuth,
@@ -60,6 +65,7 @@ public struct TaskWebhook: Codable, Equatable, Identifiable, Sendable {
         self.url = url
         self.events = events
         self.coordinatorReplies = coordinatorReplies
+        self.criticalEvents = criticalEvents
         self.roots = roots
         self.externalRefPrefix = externalRefPrefix
         self.auth = auth
@@ -84,6 +90,8 @@ public struct TaskWebhook: Codable, Equatable, Identifiable, Sendable {
             /// Only when true, so the digest of a webhook without it stays
             /// the one the user approved before it existed.
             var coordinatorReplies: Bool?
+            /// Only when true, for the same reason.
+            var criticalEvents: Bool?
             var roots: [String]
             var externalRefPrefix: String?
             var auth: String
@@ -92,6 +100,7 @@ public struct TaskWebhook: Codable, Equatable, Identifiable, Sendable {
             url: url,
             events: events.map(\.rawValue).sorted(),
             coordinatorReplies: coordinatorReplies ? true : nil,
+            criticalEvents: criticalEvents ? true : nil,
             roots: roots.sorted(),
             externalRefPrefix: externalRefPrefix,
             auth: auth.description
@@ -103,14 +112,22 @@ public struct TaskWebhook: Codable, Equatable, Identifiable, Sendable {
     }
 
     /// The events as `--events` and `webhook list` name them: the task
-    /// events, then `coordinator_reply` when the webhook opted in.
+    /// events, then `critical` and `coordinator_reply` when the webhook
+    /// opted in.
     public var eventNames: [String] {
-        events.map(\.rawValue) + (coordinatorReplies ? [Self.coordinatorReplyEventName] : [])
+        events.map(\.rawValue) + (criticalEvents ? [TaskWebhookEventType.critical.rawValue] : [])
+            + (coordinatorReplies ? [Self.coordinatorReplyEventName] : [])
     }
 
     /// The events as the approval sheet names them.
     public var eventTitles: [String] {
-        events.map(\.title) + (coordinatorReplies ? ["Coordinator replies"] : [])
+        events.map(\.title) + (criticalEvents ? [TaskWebhookEventType.critical.title] : [])
+            + (coordinatorReplies ? ["Coordinator replies"] : [])
+    }
+
+    /// Whether the webhook gets task events of this type.
+    public func receives(_ type: TaskWebhookEventType) -> Bool {
+        type == .critical ? criticalEvents : events.contains(type)
     }
 
     /// `--events` name of the coordinator's replies.
@@ -144,7 +161,8 @@ public struct TaskWebhook: Codable, Equatable, Identifiable, Sendable {
 }
 
 extension TaskWebhook {
-    /// A webhook saved before coordinator replies has none.
+    /// A webhook saved before coordinator replies or critical events has
+    /// neither.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
@@ -152,6 +170,7 @@ extension TaskWebhook {
         url = try container.decode(String.self, forKey: .url)
         events = try container.decode([TaskWebhookEventType].self, forKey: .events)
         coordinatorReplies = try container.decodeIfPresent(Bool.self, forKey: .coordinatorReplies) ?? false
+        criticalEvents = try container.decodeIfPresent(Bool.self, forKey: .criticalEvents) ?? false
         roots = try container.decode([String].self, forKey: .roots)
         externalRefPrefix = try container.decodeIfPresent(String.self, forKey: .externalRefPrefix)
         auth = try container.decode(TaskWebhookAuth.self, forKey: .auth)
@@ -215,6 +234,10 @@ public enum TaskWebhookEventType: String, Codable, CaseIterable, Equatable, Send
     case deleted
     case running
     case idle
+    /// A task's critical level turned on, cleared, or names another
+    /// outage. A webhook opts in with `criticalEvents`, never in `events`,
+    /// so a build that does not know it still reads the webhook.
+    case critical
 
     public static let defaults: [TaskWebhookEventType] = [.needsYou, .merged, .done, .archived, .deleted]
 
@@ -227,7 +250,9 @@ public enum TaskWebhookEventType: String, Codable, CaseIterable, Equatable, Send
     public var isTransient: Bool {
         switch self {
         case .needsYou, .running, .idle: true
-        case .merged, .done, .archived, .deleted: false
+        // Each turn on and off is kept: a receiver that was down still
+        // learns that the outage started.
+        case .merged, .done, .archived, .deleted, .critical: false
         }
     }
 
@@ -240,6 +265,7 @@ public enum TaskWebhookEventType: String, Codable, CaseIterable, Equatable, Send
         case .deleted: "Deleted"
         case .running: "Running"
         case .idle: "Idle"
+        case .critical: "Critical"
         }
     }
 }

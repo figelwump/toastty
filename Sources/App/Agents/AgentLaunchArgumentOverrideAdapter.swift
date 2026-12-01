@@ -261,11 +261,60 @@ enum AgentLaunchArgumentOverrideAdapter {
         profileID: String
     ) -> [String] {
         guard let codexProjectDocMaxBytes, agent == .codex else { return argv }
+        return codexArgvOrUnchanged(
+            argv,
+            setting: "project_doc_max_bytes",
+            to: "\(codexProjectDocMaxBytes)",
+            parameter: "projectDocMaxBytes",
+            profileID: profileID
+        )
+    }
+
+    /// Sets Codex's `developer_instructions` for this launch only, replacing
+    /// any value the profile sets. The value is one TOML basic string, so
+    /// the command that Toastty types stays on one line, and it holds no
+    /// `\\`, which fish would change inside single quotes. Other agents'
+    /// argv, and an argv that cannot take the value, are returned as
+    /// `applying(codexProjectDocMaxBytes:)` returns them.
+    static func applying(
+        codexDeveloperInstructions: String?,
+        to argv: [String],
+        agent: AgentKind,
+        profileID: String
+    ) -> [String] {
+        guard let codexDeveloperInstructions, agent == .codex else { return argv }
+        return codexArgvOrUnchanged(
+            argv,
+            setting: "developer_instructions",
+            to: CodexConfigTOMLSerializer.tomlBasicStringLiteral(
+                codexDeveloperInstructions,
+                backslashAsUnicodeEscape: true
+            ),
+            parameter: "developerInstructions",
+            profileID: profileID
+        )
+    }
+
+    /// Whether `applying(codexProjectDocMaxBytes:)` sets the limit in this
+    /// Codex argv, rather than leaving the argv unchanged.
+    static func canApplyCodexProjectDocMaxBytes(to argv: [String], profileID: String) -> Bool {
+        (try? codexArgv(
+            argv, setting: "project_doc_max_bytes", to: "1", parameter: "projectDocMaxBytes", profileID: profileID
+        )) != nil
+    }
+
+    private static func codexArgvOrUnchanged(
+        _ argv: [String],
+        setting key: String,
+        to value: String,
+        parameter: String,
+        profileID: String
+    ) -> [String] {
         do {
-            return try codexArgv(argv, settingProjectDocMaxBytes: codexProjectDocMaxBytes, profileID: profileID)
+            return try codexArgv(argv, setting: key, to: value, parameter: parameter, profileID: profileID)
         } catch {
             ToasttyLog.warning(
-                "Launching Codex without project_doc_max_bytes because its argv cannot take it",
+                "Launching Codex without \(key) because its argv cannot take it",
                 category: .terminal,
                 metadata: [
                     "profile_id": profileID,
@@ -276,23 +325,18 @@ enum AgentLaunchArgumentOverrideAdapter {
         }
     }
 
-    /// Whether `applying(codexProjectDocMaxBytes:)` sets the limit in this
-    /// Codex argv, rather than leaving the argv unchanged.
-    static func canApplyCodexProjectDocMaxBytes(to argv: [String], profileID: String) -> Bool {
-        (try? codexArgv(argv, settingProjectDocMaxBytes: 1, profileID: profileID)) != nil
-    }
-
+    /// Replaces the profile's `--config` assignments of `key` with one
+    /// `--config key=value` after the Codex executable.
     private static func codexArgv(
         _ argv: [String],
-        settingProjectDocMaxBytes bytes: Int,
+        setting key: String,
+        to value: String,
+        parameter: String,
         profileID: String
     ) throws -> [String] {
         var editor = try ProviderArgvEditor(argv: argv, agent: .codex, profileID: profileID)
-        try editor.removeCodexConfigAssignments(
-            key: "project_doc_max_bytes",
-            parameter: "projectDocMaxBytes"
-        )
-        return editor.inserting(["--config", "project_doc_max_bytes=\(bytes)"])
+        try editor.removeCodexConfigAssignments(key: key, parameter: parameter)
+        return editor.inserting(["--config", "\(key)=\(value)"])
     }
 
     private static func validatedValue(

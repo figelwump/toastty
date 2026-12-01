@@ -720,6 +720,119 @@ final class ConversationRuntimeTests: XCTestCase {
         XCTAssertEqual(record.deliveryState, .deliveryUnconfirmed)
     }
 
+    func testLiveTextIsLatestWinsStateOutsideTheEvents() async {
+        let runtime = ConversationRuntime(conversationID: conversationID)
+        await loadInitial(runtime, runID: runID(1), events: [event(1)])
+        let id = RemoteConversationLiveText.ID(session: "process-1", serial: 1)
+
+        await runtime.applyLiveText(.init(id: id, text: "The sky"), connectionGeneration: 1)
+        await runtime.applyLiveText(.init(id: id, text: "The sky is"), connectionGeneration: 1)
+        var state = await runtime.currentState()
+        XCTAssertEqual(state.liveText?.text, "The sky is")
+        // The events, their cursor and the phase are as before.
+        XCTAssertEqual(state.events.map(\.sequence), [1])
+        XCTAssertEqual(state.cursor?.afterSequence, 1)
+        XCTAssertEqual(state.phase, .live)
+
+        // The frame that names the row comes first, then the row: one
+        // state has both.
+        await runtime.applyLiveText(
+            .init(id: id, text: "The sky is blue.", rowEventIDs: ["event-event-2"]), connectionGeneration: 1
+        )
+        let directive = await runtime.applyLive(
+            page(runID: runID(1), events: [event(2)], latestSequence: 2), connectionGeneration: 1
+        )
+        XCTAssertEqual(directive, .none)
+        state = await runtime.currentState()
+        XCTAssertEqual(eventIDs(in: state.events), ["event-event-1", "event-event-2"])
+        XCTAssertEqual(state.liveText?.rowEventIDs, ["event-event-2"])
+
+        // The ended form takes the text away.
+        await runtime.applyLiveText(.init(id: .init(session: "process-1", serial: 2), text: "Half"), connectionGeneration: 1)
+        await runtime.applyLiveText(nil, connectionGeneration: 1)
+        state = await runtime.currentState()
+        XCTAssertNil(state.liveText)
+        XCTAssertEqual(state.events.count, 2)
+    }
+
+    /// A REST answer can bring the row of a live text before the stream's
+    /// message that names the row. The text without its row's name leaves
+    /// with those events, and comes back with its next message.
+    func testEventsFromRESTTakeAwayALiveTextThatNamesNoRow() async {
+        let runtime = ConversationRuntime(conversationID: conversationID)
+        await loadInitial(runtime, runID: runID(1), events: [event(1)])
+        let id = RemoteConversationLiveText.ID(session: "process-1", serial: 1)
+        await runtime.applyLiveText(.init(id: id, text: "The sky is"), connectionGeneration: 1)
+
+        // A catch-up brings the answer's row.
+        _ = await runtime.beginCatchUp(connectionGeneration: 1)
+        var state = await runtime.currentState()
+        XCTAssertEqual(state.liveText?.text, "The sky is")
+        _ = await runtime.applyREST(
+            page(runID: runID(1), events: [event(2)], latestSequence: 2), connectionGeneration: 1
+        )
+        _ = await runtime.finishCatchUp(connectionGeneration: 1)
+        state = await runtime.currentState()
+        XCTAssertEqual(state.events.count, 2)
+        XCTAssertNil(state.liveText)
+
+        // The stream's message that names the row comes after it.
+        let named = RemoteConversationLiveText.Text(id: id, text: "The sky is blue.", rowEventIDs: ["event-event-2"])
+        await runtime.applyLiveText(named, connectionGeneration: 1)
+        // A text that names its row stays through a catch-up: a reader
+        // hides it for its row, or after its wait.
+        _ = await runtime.beginCatchUp(connectionGeneration: 1)
+        _ = await runtime.applyREST(
+            page(runID: runID(1), events: [event(3)], latestSequence: 3), connectionGeneration: 1
+        )
+        _ = await runtime.finishCatchUp(connectionGeneration: 1)
+        state = await runtime.currentState()
+        XCTAssertEqual(state.liveText, named)
+
+        // A catch-up that brings no event keeps a text that is written.
+        let next = RemoteConversationLiveText.Text(id: .init(session: "process-1", serial: 2), text: "Two")
+        await runtime.applyLiveText(next, connectionGeneration: 1)
+        _ = await runtime.beginCatchUp(connectionGeneration: 1)
+        _ = await runtime.applyREST(page(runID: runID(1), events: [], latestSequence: 3), connectionGeneration: 1)
+        _ = await runtime.finishCatchUp(connectionGeneration: 1)
+        state = await runtime.currentState()
+        XCTAssertEqual(state.liveText, next)
+    }
+
+    func testLiveTextDoesNotOutliveItsConnection() async {
+        let runtime = ConversationRuntime(conversationID: conversationID)
+        await loadInitial(runtime, runID: runID(1), events: [event(1)])
+        let text = RemoteConversationLiveText.Text(id: .init(session: "process-1", serial: 1), text: "Half a sen")
+
+        // The connection ended.
+        await runtime.applyLiveText(text, connectionGeneration: 1)
+        await runtime.dropLiveText()
+        var state = await runtime.currentState()
+        XCTAssertNil(state.liveText)
+
+        // The conversation closed, or the app went to the background.
+        await runtime.applyLiveText(text, connectionGeneration: 1)
+        _ = await runtime.suspend(connectionGeneration: 2)
+        state = await runtime.currentState()
+        XCTAssertNil(state.liveText)
+        // A frame of the connection that ended comes late: ignored.
+        await runtime.applyLiveText(text, connectionGeneration: 1)
+        state = await runtime.currentState()
+        XCTAssertNil(state.liveText)
+
+        // The next connection's text can come before its catch-up began,
+        // and the catch-up keeps it.
+        await runtime.applyLiveText(text, connectionGeneration: 3)
+        _ = await runtime.beginCatchUp(connectionGeneration: 3)
+        state = await runtime.currentState()
+        XCTAssertEqual(state.liveText, text)
+        // A catch-up of a later connection drops the text of the one
+        // before.
+        _ = await runtime.beginCatchUp(connectionGeneration: 4)
+        state = await runtime.currentState()
+        XCTAssertNil(state.liveText)
+    }
+
     private func loadInitial(
         _ runtime: ConversationRuntime,
         runID: RemoteProjectionRunID,

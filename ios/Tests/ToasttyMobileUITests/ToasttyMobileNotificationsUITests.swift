@@ -145,6 +145,22 @@ final class ToasttyMobileNotificationsUITests: XCTestCase {
         capture(app, name: "Permission denied in Settings")
     }
 
+    /// A Focus holds a production-down alert when iOS has Time Sensitive
+    /// alerts off for Toastty, so Settings says so while alerts are on.
+    func testTimeSensitiveOffShowsALineAndALinkToIOSSettings() {
+        let app = launch(mode: "time-sensitive-off")
+        XCTAssertTrue(app.buttons["toastty-mobile-settings-button"].waitForExistence(timeout: 8))
+        app.buttons["toastty-mobile-settings-button"].tap()
+        let toggle = app.switches["toastty-mobile-notifications-toggle"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertEqual(toggle.value as? String, "1")
+        let line = app.staticTexts["toastty-mobile-notifications-time-sensitive-off"]
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+        XCTAssertEqual(line.label, "Time Sensitive is off for Toastty in iOS Settings. A Focus can hold a production-down alert.")
+        XCTAssertTrue(app.buttons["toastty-mobile-notifications-time-sensitive-settings"].exists)
+        capture(app, name: "Time Sensitive off in Settings")
+    }
+
     private func launch(mode: String, preferredContentSizeCategory: UIContentSizeCategory? = nil) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()

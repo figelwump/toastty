@@ -29,7 +29,7 @@ import RemoteProtocol
 /// the history and this stream for what happens now, in any order. The
 /// turn's start and end and each request are separate observations that
 /// only this value makes.
-public struct ClaudeStreamSession: Sendable {
+public struct ClaudeStreamSession: DirectSessionDriver {
     /// What must hold before the first message goes to the process.
     public struct Requirements: Equatable, Sendable {
         /// The process must use the user's Claude plan sign-in. Without
@@ -55,89 +55,23 @@ public struct ClaudeStreamSession: Sendable {
         public var apiProvider: String?
         public var claudeCodeVersion: String?
         public var permissionMode: String?
-    }
 
-    public enum Phase: Equatable, Sendable {
-        /// The process runs. Its answer to the start request has not come.
-        case starting
-        /// It takes messages.
-        case ready
-        /// It must get no message. The host stops the process.
-        case failed(String)
-    }
-
-    /// The end of one turn, from Claude's `result`.
-    public struct TurnEnd: Equatable, Sendable {
-        /// The host's IDs of the messages that this turn answered.
-        public var clientRequestIDs: [String]
-        /// The turn ended with an error, and no interrupt caused it.
-        public var failed: Bool
-        /// An interrupt or a denied request ended the turn.
-        public var interrupted: Bool
-        /// Messages that Claude already holds for turns that follow. Each
-        /// starts its turn without a new message from the host.
-        public var queuedTurnCount: Int
-    }
-
-    public enum Output: Equatable, Sendable {
-        case observations([ProviderTranscriptObservation])
-        /// The start request was answered and the requirements hold.
-        case ready(Account)
-        case turnEnded(TurnEnd)
-        /// A line that the host must write to the process now.
-        case write(String)
-        /// The session must stop; see `Phase.failed`.
-        case failed(String)
-    }
-
-    /// Text of Claude's answer while Claude writes it, from the partial
-    /// messages of the stream (`--include-partial-messages`). It is live
-    /// state for a view and no part of the conversation: the conversation
-    /// gets the text as today, in a transcript row, when Claude Code
-    /// writes the finished message.
-    public struct PartialText: Equatable, Sendable {
-        /// Names one text of one session. More of the same text keeps its
-        /// ID. A later process of the same conversation is another session
-        /// and counts its texts from 1 again.
-        public struct ID: Hashable, Sendable {
-            public var session: String
-            public var serial: Int
-
-            public init(session: String, serial: Int) {
-                self.session = session
-                self.serial = serial
-            }
+        /// What the log says about the start.
+        public var details: [String: String] {
+            [
+                "plan": subscriptionType ?? "none",
+                "claude_code_version": claudeCodeVersion ?? "unknown",
+                "permission_mode": permissionMode ?? "unknown",
+            ]
         }
-
-        public var id: ID
-        /// The text so far. Claude Code gives it in order and whole, so it
-        /// is the start of the finished message's text.
-        public var text: String
-        /// The fingerprints of the transcript observations that carry this
-        /// text, from the moment the session gave them to the
-        /// conversation. Empty while Claude still writes, and while the
-        /// session holds the finished text (`flushHeldText`). A view shows
-        /// the text until a row with one of these fingerprints takes its
-        /// place.
-        public var transcriptFingerprints: [String]
-
-        public init(id: ID, text: String, transcriptFingerprints: [String]) {
-            self.id = id
-            self.text = text
-            self.transcriptFingerprints = transcriptFingerprints
-        }
-
-        public var isInTranscript: Bool { transcriptFingerprints.isEmpty == false }
     }
 
-    public enum AnswerOutcome: Equatable, Sendable {
-        /// Write `line`, then ingest `observations`.
-        case submitted(line: String, observations: [ProviderTranscriptObservation])
-        /// No request with this ID waits: it was answered or withdrawn.
-        case notPending
-        /// The answers do not fit the request.
-        case invalid
-    }
+    public typealias Phase = DirectSessionPhase
+    public typealias TurnEnd = DirectSessionTurnEnd
+    public typealias Output = DirectSessionOutput
+    public typealias AnswerOutcome = DirectSessionAnswerOutcome
+    public typealias WaitingRequest = DirectSessionWaitingRequest
+    public typealias PartialText = DirectSessionPartialText
 
     public private(set) var phase: Phase = .starting
     /// The process failed because it has no Claude plan sign-in: at its
@@ -219,14 +153,6 @@ public struct ClaudeStreamSession: Sendable {
         pendingRequests.map(\.requestID)
     }
 
-    /// A request that waits for the user's answer, as the session's status
-    /// names it.
-    public struct WaitingRequest: Equatable, Sendable {
-        public var requestID: String
-        /// What a permission request asks for. `nil` for a question.
-        public var permissionSummary: String?
-    }
-
     /// The oldest request that waits for an answer, or `nil` when none
     /// waits. The session knows the moment a request starts to wait and
     /// the moment it has its answer; no hook reports the second.
@@ -242,6 +168,10 @@ public struct ClaudeStreamSession: Sendable {
     }
 
     // MARK: - Lines the host writes
+
+    public mutating func startLines() -> [String] {
+        [startRequestLine()]
+    }
 
     /// The first line the host writes. The process answers with its account
     /// and its commands before it gets any message, so the requirements are
@@ -262,7 +192,7 @@ public struct ClaudeStreamSession: Sendable {
     /// running turn; Claude reads it after the tool call that runs.
     /// `messageID` is the line's `uuid`: the record of the message in
     /// Claude's transcript file has it once Claude took the message.
-    public mutating func userMessageLine(
+    public mutating func messageLine(
         text: String,
         clientRequestID: String,
         deliveryMode: RemoteMessageDeliveryMode = .prompt,
@@ -323,7 +253,8 @@ public struct ClaudeStreamSession: Sendable {
             response = ["behavior": "allow", "updatedInput": updatedInput]
             acceptedAnswers = canonical
         case .permission(let permission):
-            guard let decision = permission.decision(answers: answers, denyMessage: ClaudePermissionHook.directDenyMessage),
+            guard let choice = ClaudePermissionDecision.decision(from: answers, for: permission.presentation.decision),
+                  let decision = permission.decision(answers: answers, denyMessage: ClaudePermissionHook.directDenyMessage),
                   let decisionData = try? JSONEncoder().encode(decision),
                   let decisionObject = (try? JSONSerialization.jsonObject(with: decisionData)) as? [String: Any] else {
                 return .invalid
@@ -334,7 +265,12 @@ public struct ClaudeStreamSession: Sendable {
             } else {
                 deniedRequestInTurn = true
             }
-            acceptedAnswers = nil
+            // The resolution names the decision that Claude got, so that
+            // every chat can show it on the answered card.
+            acceptedAnswers = [RemoteInteractionAnswer(
+                questionID: permission.presentation.decision.id,
+                selectedOptionIDs: [choice.optionID]
+            )]
         }
         pendingRequests.remove(at: index)
         let line = Self.line([
@@ -437,7 +373,7 @@ public struct ClaudeStreamSession: Sendable {
         }
         phase = .ready
         return [
-            .ready(account),
+            .ready(details: account.details),
             .observations([lifecycleObservation(.turnEnded(turnID: nil, reason: .completed), label: "prompt_open", at: date)]),
         ]
     }

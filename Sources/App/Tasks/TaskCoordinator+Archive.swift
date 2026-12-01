@@ -108,6 +108,7 @@ extension TaskCoordinator {
             $0.archivedAt = $0.archivedAt ?? self.now()
             $0.mergeRequestedAt = nil
             $0.waiting = nil
+            $0.productionDown = nil
         }
         startTeardown(taskID: taskID, kind: .archive, options: options)
         ToasttyLog.info("Archiving a task", category: .tasks, metadata: [

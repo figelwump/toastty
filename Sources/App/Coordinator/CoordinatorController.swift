@@ -10,9 +10,10 @@ import RemoteProtocol
 protocol CoordinatorAgentLaunching: AnyObject {
     /// Launches into the given terminal without moving focus and with no
     /// first message. A Codex agent reads all of the coordinator's
-    /// instructions (`CoordinatorFolder.codexProjectDocMaxBytes`). With
-    /// `resume`, the agent goes on with that conversation, as a relaunch
-    /// resumes it.
+    /// instructions (`CoordinatorFolder.codexProjectDocMaxBytes`) and gets
+    /// the policy in `cwd` as its developer instructions
+    /// (`CoordinatorFolder.codexDeveloperInstructions()`). With `resume`,
+    /// the agent goes on with that conversation, as a relaunch resumes it.
     func launchCoordinator(
         profileID: String,
         workspaceID: UUID,
@@ -35,7 +36,7 @@ protocol CoordinatorAgentLaunching: AnyObject {
 
     /// Plans the launch that `launchCoordinator` types, and types nothing:
     /// the coordinator runs the planned command as a process of Toastty's
-    /// own (`ClaudeDirectSession`). The session exists when this returns.
+    /// own (`AgentDirectSession`). The session exists when this returns.
     func planCoordinatorLaunch(
         profileID: String,
         workspaceID: UUID,
@@ -48,42 +49,12 @@ protocol CoordinatorAgentLaunching: AnyObject {
         scopedWorkspaceIDs: Set<UUID>?
     ) async throws -> ManagedAgentLaunchPlan
 
-    /// Types, into the given terminal, the launch that goes on with the
-    /// conversation `resumeNativeSessionID`: the launch that
-    /// `planCoordinatorLaunch` plans for it. The conversation of a process
-    /// of Toastty's own moves to the terminal this way.
-    func resumeCoordinatorInTerminal(
-        profileID: String,
-        workspaceID: UUID,
-        panelID: UUID,
-        cwd: String,
-        environment: [String: String],
-        model: String?,
-        reasoningEffort: String?,
-        resumeNativeSessionID: String,
-        scopedWorkspaceIDs: Set<UUID>?
-    ) async throws -> AgentLaunchResult
-
     /// Types the sign-in command of the profile's Claude Code into the
     /// given terminal's shell. It starts no agent session.
     func typeSignInCommand(profileID: String, panelID: UUID) throws
 }
 
 extension CoordinatorAgentLaunching {
-    func resumeCoordinatorInTerminal(
-        profileID: String,
-        workspaceID: UUID,
-        panelID: UUID,
-        cwd: String,
-        environment: [String: String],
-        model: String?,
-        reasoningEffort: String?,
-        resumeNativeSessionID: String,
-        scopedWorkspaceIDs: Set<UUID>?
-    ) async throws -> AgentLaunchResult {
-        throw CoordinatorError("This launcher cannot go on with a conversation in a terminal.")
-    }
-
     func typeSignInCommand(profileID: String, panelID: UUID) throws {
         throw CoordinatorError("This launcher cannot type a sign-in command.")
     }
@@ -104,30 +75,6 @@ extension CoordinatorAgentLaunching {
 }
 
 extension AgentLaunchService: CoordinatorAgentLaunching {
-    func resumeCoordinatorInTerminal(
-        profileID: String,
-        workspaceID: UUID,
-        panelID: UUID,
-        cwd: String,
-        environment: [String: String],
-        model: String?,
-        reasoningEffort: String?,
-        resumeNativeSessionID: String,
-        scopedWorkspaceIDs: Set<UUID>?
-    ) async throws -> AgentLaunchResult {
-        try await resumeInTerminal(
-            profileID: profileID,
-            workspaceID: workspaceID,
-            panelID: panelID,
-            cwd: cwd,
-            environment: environment,
-            model: model,
-            reasoningEffort: reasoningEffort,
-            resumeNativeSessionID: resumeNativeSessionID,
-            scopedWorkspaceIDs: scopedWorkspaceIDs
-        )
-    }
-
     func typeSignInCommand(profileID: String, panelID: UUID) throws {
         try typeClaudeSignInCommand(profileID: profileID, panelID: panelID)
     }
@@ -152,7 +99,9 @@ extension AgentLaunchService: CoordinatorAgentLaunching {
             model: model,
             reasoningEffort: reasoningEffort,
             resumeNativeSessionID: resumeNativeSessionID,
-            scopedWorkspaceIDs: scopedWorkspaceIDs
+            scopedWorkspaceIDs: scopedWorkspaceIDs,
+            codexProjectDocMaxBytes: CoordinatorFolder.codexProjectDocMaxBytes,
+            isCoordinator: true
         )
     }
 
@@ -176,6 +125,11 @@ extension AgentLaunchService: CoordinatorAgentLaunching {
             reasoningEffort: reasoningEffort,
             focusPolicy: .preserveFirstResponder,
             codexProjectDocMaxBytes: CoordinatorFolder.codexProjectDocMaxBytes,
+            // Read for Codex only: another agent does not use the text.
+            codexDeveloperInstructions: profileID == AgentKind.codex.rawValue
+                ? CoordinatorFolder(directoryURL: URL(fileURLWithPath: cwd, isDirectory: true)).codexDeveloperInstructions()
+                : nil,
+            isCoordinator: true,
             resume: resume
         )
     }
@@ -241,7 +195,7 @@ final class CoordinatorController: ObservableObject {
         var queuedCount: Int
         /// Why the first queued entry waits.
         var hold: CoordinatorSendHold?
-        /// The agent is a process of Toastty's own (`ClaudeDirectSession`),
+        /// The agent is a process of Toastty's own (`AgentDirectSession`),
         /// or starts as one. Its terminal is a plain shell: nothing of the
         /// agent's waits there.
         var agentIsDirectSession = false
@@ -354,17 +308,18 @@ final class CoordinatorController: ObservableObject {
     private let revealDocumentLine: (UUID, Int) -> Bool
     private let terminalReadinessTimeout: Duration
     private let now: () -> Date
-    /// Whether the next start of a Claude coordinator is a direct session;
-    /// see `CoordinatorDirectSessionSetting`.
-    private let directSessionEnabled: () -> Bool
+    /// Whether the next start of a coordinator with this agent is a direct
+    /// session; see `CoordinatorDirectSessionSetting`.
+    private let directSessionEnabled: (AgentKind) -> Bool
     /// What a terminal of the panel gets on top of the app's environment.
     private let terminalEnvironment: (UUID) -> [String: String]
-    /// How long a direct session may take to answer the start request, and
-    /// then to report its start through Toastty's hooks.
+    /// How long a direct session may take to pass its start checks: to
+    /// answer the start requests, and then, for Claude Code, to report its
+    /// start through Toastty's hooks.
     private let directSessionStartTimeout: Duration
     /// The coordinator's agent as a process of Toastty's own, while one
-    /// runs. See `ClaudeDirectSession`.
-    private var directSession: ClaudeDirectSession?
+    /// runs. See `AgentDirectSession`.
+    private var directSession: AgentDirectSession?
     /// The direct session's messages whose turn has not ended, with who
     /// sent each, as `CoordinatorWorkspaceRecord` saves them. After a quit,
     /// or after the process ended by itself, they wait here for the next
@@ -380,6 +335,11 @@ final class CoordinatorController: ObservableObject {
     /// until the user dismisses it, sends it again or sends another
     /// message. Saved, so a relaunch keeps it.
     @Published private(set) var cutOffMessage: CoordinatorWorkspaceRecord.UnfinishedMessage?
+    /// The agent of the saved direct session's conversation, which the
+    /// notice of `cutOffMessage` names. `nil` without a saved direct session.
+    var directSessionAgent: AgentKind? {
+        savedWorkspaceRecord?.directSession?.agentKind
+    }
 
     /// Takes the direct session's observations and gives it its input. Set
     /// once the app has it. A coordinator whose direct session Toastty
@@ -720,7 +680,7 @@ final class CoordinatorController: ObservableObject {
         terminalReadinessTimeout: Duration = .seconds(10),
         now: @escaping () -> Date = Date.init,
         defaults: UserDefaults? = nil,
-        directSessionEnabled: @escaping () -> Bool = { false },
+        directSessionEnabled: @escaping (AgentKind) -> Bool = { _ in false },
         terminalEnvironment: @escaping (UUID) -> [String: String] = { _ in [:] },
         directSessionStartTimeout: Duration = .seconds(30)
     ) {
@@ -924,14 +884,25 @@ final class CoordinatorController: ObservableObject {
         return config.effort
     }
 
-    func canRecoverClaude(_ source: SessionRecord) -> Bool {
+    func claudeRecoveryHold(_ source: SessionRecord) -> ClaudeRecoveryHold? {
         // The recovery types a resume command into the agent's terminal.
         // A direct session's agent does not run there.
-        guard directSession?.sessionID != source.sessionID else { return false }
-        guard !isStarting, let launcher = launcher as? AgentLaunchService,
-              session?.sessionID == source.sessionID else { return false }
+        guard directSession?.sessionID != source.sessionID,
+              let launcher = launcher as? AgentLaunchService else { return .requiresTerminal }
+        guard !isStarting else { return .coordinatorStarting }
+        guard session?.sessionID == source.sessionID else { return .sessionChanged }
         _ = syncConversationSubscription()
-        return launcher.claudeRecoveryPromptIsFree(source: source)
+        if case .failure(let reason) = launcher.claudeRecoveryPrompt(source: source) { return reason }
+        return nil
+    }
+
+    func confirmedClaudeRecovery(sessionID: String, nativeID: UUID, model: String) -> Bool {
+        guard let launcher = launcher as? AgentLaunchService,
+              let source = session, source.sessionID == sessionID, source.status?.kind != .error,
+              launcher.recoveredClaudeHasModel(sessionID: sessionID, panelID: source.panelID, nativeID: nativeID, model: model),
+              let summary = syncConversationSubscription()?.snapshot(at: now())?.summary,
+              case .openPrompt = summary.inputAvailability else { return false }
+        return true
     }
 
     func isRunningFallbackClaude(_ source: SessionRecord, nativeID: UUID) -> Bool {
@@ -945,11 +916,10 @@ final class CoordinatorController: ObservableObject {
     /// separate user action that starts a fresh conversation.
     func resumeClaudeAfterQuota(
         source: SessionRecord, nativeID: UUID, model: String, effort: String?,
-        beforeRetiring: @MainActor () -> Void
-    ) async throws {
-        guard let launcher = launcher as? AgentLaunchService, canRecoverClaude(source) else {
-            throw CoordinatorError("The coordinator's Claude prompt is occupied or unavailable.")
-        }
+        beforeRetiring: @MainActor (UUID) -> Void
+    ) async throws -> AgentLaunchResult {
+        if let hold = claudeRecoveryHold(source) { throw hold }
+        guard let launcher = launcher as? AgentLaunchService else { throw ClaudeRecoveryHold.requiresTerminal }
         startingWorkspaceID = source.workspaceID
         defer {
             if startingWorkspaceID == source.workspaceID { startingWorkspaceID = nil }
@@ -958,20 +928,21 @@ final class CoordinatorController: ObservableObject {
         let launch = try await launcher.resumeClaudeAfterQuota(
             source: source, nativeID: nativeID, model: model, effort: effort,
             environment: CoordinatorFolder.gitEnvironment(for: folder.directoryURL),
-            isStillEligible: {
-                self.location?.workspaceID == source.workspaceID
-                    && self.session?.sessionID == source.sessionID
-                    && launcher.claudeRecoveryPromptIsFree(source: source)
+            isCoordinator: true,
+            checkStillEligible: {
+                guard self.location?.workspaceID == source.workspaceID,
+                      self.session?.sessionID == source.sessionID else { throw ClaudeRecoveryHold.sessionChanged }
             },
             adoptPanel: { panelID, _ in
                 guard self.store.send(.setCoordinatorPanel(panelID: panelID)) else {
                     throw CoordinatorError("Toastty could not attach the recovered coordinator terminal.")
                 }
-                beforeRetiring()
+                beforeRetiring(panelID)
             }
         )
         let (subscription, _) = try await launcher.waitForRecoveredClaude(launch, nativeID: nativeID, model: model)
         subscription.cancel()
+        return launch
     }
 
     /// Why the last start of the current coordinator's agent did not work.
@@ -1039,6 +1010,16 @@ final class CoordinatorController: ObservableObject {
             ? launcher?.codexArgvLackingProjectDocMaxBytes(profileID: record.agent.rawValue)
             : nil
         instructionsLimitCheck = (record.sessionID, argv)
+    }
+
+    /// `policy.md` in this Toastty instance's coordinator folder, under its
+    /// runtime home, or `nil` when no file is there. The folder outlives
+    /// the coordinator's workspace, so the policy can be there while no
+    /// coordinator is open. Tasks read its Agents section to choose models
+    /// for their own child tasks and subagents.
+    var policyFileURL: URL? {
+        let url = folder.directoryURL.appending(path: CoordinatorFolder.policyFileName, directoryHint: .notDirectory)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
     /// `nil` when there is no coordinator.
@@ -1665,13 +1646,17 @@ final class CoordinatorController: ObservableObject {
         guard let launcher else {
             throw CoordinatorError("The agent launcher is not available.")
         }
-        let direct = directSessionEnabled() && config.agent == AgentKind.claude.rawValue
-        startsDirectSession = direct
+        // Only the agent's own profile: another profile's command can be
+        // anything.
+        let directAgent = AgentKind(rawValue: config.agent).flatMap { agent in
+            CoordinatorDirectSessionSetting.keys(for: agent) != nil && directSessionEnabled(agent) ? agent : nil
+        }
+        startsDirectSession = directAgent != nil
         // `open` goes on with the conversation of a terminal agent that
         // ended by itself, with that agent, also when the setting names
         // another one now. `restart`, or an agent that the user chose,
         // starts a new conversation.
-        var resume = direct || replacingBusyTerminal ? nil : endedTerminalConversationToResume(location)
+        var resume = directAgent != nil || replacingBusyTerminal ? nil : endedTerminalConversationToResume(location)
         if let ended = resume, config.agent != ended.agent.rawValue {
             if agent == nil {
                 config = try startConfiguration(agent: ended.agent.rawValue)
@@ -1685,9 +1670,10 @@ final class CoordinatorController: ObservableObject {
         // Toastty made this folder and wrote every file in it, so the agent
         // need not ask the user whether to trust it.
         await trustFolder(config.agent, directory)
-        if direct {
+        if let directAgent {
             return try await launchDirectSession(
                 location,
+                agent: directAgent,
                 config: config,
                 directory: directory,
                 launcher: launcher,
@@ -1839,29 +1825,35 @@ final class CoordinatorController: ObservableObject {
     /// setting off, saved its own conversation there: that one is newer,
     /// and the terminal resumes it.
     func resumesAsDirectSession(panelID: UUID) -> Bool {
-        guard directSessionEnabled(), let saved = savedWorkspaceRecord, saved.panelID == panelID,
-              let direct = saved.directSession,
+        guard let saved = savedWorkspaceRecord, saved.panelID == panelID,
+              let direct = saved.directSession, directSessionEnabled(direct.agentKind),
               case .terminal(let terminal)? = store.state.workspacesByID[saved.workspaceID]?.panelState(for: panelID),
               let resumeRecord = terminal.resumeRecord else { return false }
-        return resumeRecord.agent == .claude && resumeRecord.nativeSessionID == direct.nativeSessionID
+        return resumeRecord.agent == direct.agentKind && resumeRecord.nativeSessionID == direct.nativeSessionID
     }
 
     /// The conversation that `open` goes on with as a direct session: the
-    /// panel's saved Claude conversation, or else the one that this
-    /// coordinator's direct session had when its process ended. `nil` when
-    /// neither has a transcript to resume.
-    private func directSessionToResume(panelID: UUID?, workspaceID: UUID) -> CoordinatorWorkspaceRecord.DirectSession? {
+    /// panel's saved conversation with this agent, or else the one that
+    /// this coordinator's direct session had when its process ended. `nil`
+    /// when neither has a transcript to resume.
+    private func directSessionToResume(
+        panelID: UUID?,
+        workspaceID: UUID,
+        agent: AgentKind
+    ) -> CoordinatorWorkspaceRecord.DirectSession? {
         var candidates: [CoordinatorWorkspaceRecord.DirectSession] = []
         if let panelID,
            case .terminal(let terminal)? = store.state.workspacesByID[workspaceID]?.panelState(for: panelID),
-           let resumeRecord = terminal.resumeRecord, resumeRecord.agent == .claude {
+           let resumeRecord = terminal.resumeRecord, resumeRecord.agent == agent {
             candidates.append(.init(
+                agent: agent.rawValue,
                 nativeSessionID: resumeRecord.nativeSessionID,
                 transcriptPath: resumeRecord.sessionFilePath,
                 scopedWorkspaceIDs: resumeRecord.scopedWorkspaceIDs
             ))
         }
-        if let saved = savedWorkspaceRecord, saved.panelID == panelID, let direct = saved.directSession {
+        if let saved = savedWorkspaceRecord, saved.panelID == panelID, let direct = saved.directSession,
+           direct.agentKind == agent {
             candidates.append(direct)
         }
         guard let candidate = candidates.first else { return nil }
@@ -1886,18 +1878,20 @@ final class CoordinatorController: ObservableObject {
         endDirectSession(directSession)
     }
 
-    /// Starts the coordinator's Claude agent as a process of Toastty's own.
-    /// The launch plan is the one a terminal launch types, so the agent
-    /// gets the same settings, hooks, skills and model. Nothing is typed.
+    /// Starts the coordinator's agent as a process of Toastty's own. The
+    /// launch plan is the one a terminal launch types, so the agent gets
+    /// the same settings, hooks, skills and model. Nothing is typed.
     ///
-    /// The start counts only after three checks, each before any message
-    /// goes to the agent: Claude Code uses the Claude plan sign-in, it
-    /// offers Toastty's coordinator skill when Toastty delivered it, and
-    /// its start reached Toastty through the hooks. A Claude Code that
-    /// reads no sign-in, hooks or skills by default fails these, with the
-    /// reason, in place of work billed another way.
+    /// The start counts only after its checks, each before any message goes
+    /// to the agent: the agent uses the user's plan sign-in, and it offers
+    /// Toastty's coordinator skill when Toastty delivered it. Claude Code's
+    /// start must also reach Toastty through the hooks, which report its
+    /// conversation. Codex names its conversation itself. An agent that
+    /// reads no sign-in or skills fails these, with the reason, in place of
+    /// work billed another way.
     private func launchDirectSession(
         _ location: CoordinatorLocation,
+        agent: AgentKind,
         config: TasksConfig.Coordinator,
         directory: String,
         launcher: any CoordinatorAgentLaunching,
@@ -1911,13 +1905,19 @@ final class CoordinatorController: ObservableObject {
         // `restart` starts a new conversation.
         let resume = replacingBusyTerminal
             ? nil
-            : directSessionToResume(panelID: location.panelID, workspaceID: location.workspaceID)
+            : directSessionToResume(panelID: location.panelID, workspaceID: location.workspaceID, agent: agent)
         // What the last process of the conversation left unfinished, before
         // a new process can take a message. A process that still runs
         // reports its own messages: a Restart ends it only once the new one
         // started.
         if directSession == nil {
-            recoverDirectTurn(resumes: resume != nil)
+            // Only the saved conversation goes on from its cut-off turn. A
+            // start that resumes another conversation, such as the panel's
+            // terminal conversation with another agent, does not.
+            let saved = savedWorkspaceRecord?.directSession
+            recoverDirectTurn(resumes: resume.map {
+                $0.agentKind == saved?.agentKind && $0.nativeSessionID == saved?.nativeSessionID
+            } ?? false)
         } else if resume == nil {
             cutOffMessage = nil
         }
@@ -1949,55 +1949,97 @@ final class CoordinatorController: ObservableObject {
             endDirectSession(previous)
         }
 
-        let session = ClaudeDirectSession(
-            panelID: terminal.panelID,
-            sessionID: plan.sessionID,
-            requirements: ClaudeStreamSession.Requirements(
-                requiresPlanSignIn: true,
-                anyOfCommands: plan.environment[ToasttyLaunchContextEnvironment.skillsRootKey] == nil
-                    ? []
-                    : Self.coordinatorSkillCommands
-            ),
-            host: directSessionHost,
-            now: now,
-            onTurnEnd: { [weak self] end in self?.noteDirectTurnEnd(end, sessionID: plan.sessionID) },
-            onWaitingRequestChange: { [weak self] waiting in
-                guard let self else { return }
-                self.sessionRuntimeStore.noteDirectSessionWaitingRequest(
-                    sessionID: plan.sessionID,
-                    waiting: waiting.map {
-                        SessionRuntimeStore.directSessionWaitingStatus(permissionSummary: $0.permissionSummary)
-                    },
-                    at: self.now()
-                )
-            },
-            onMessagesInTurnChange: { [weak self] messages in
-                self?.noteDirectMessagesInTurn(messages, sessionID: plan.sessionID)
-            },
-            onPartialTextChange: { [weak self] partial in
-                self?.chat?.noteDirectSessionPartialText(partial, panelID: terminal.panelID)
-            },
-            onEnd: { [weak self] reason in self?.directSessionEnded(sessionID: plan.sessionID, reason: reason) }
-        )
+        var session: AgentDirectSession?
         // The new process's turn starts empty. A process that goes on after
         // a failed start keeps its own list.
         let previousMessages = directMessagesInTurn
         do {
-            let launch = try ClaudeStreamLaunch.make(
-                plannedArguments: plan.argv,
-                resumeNativeSessionID: resume?.nativeSessionID,
-                baseEnvironment: ProcessInfo.processInfo.environment,
-                terminalEnvironment: terminalEnvironment(terminal.panelID),
-                plannedEnvironment: plan.environment,
-                directory: directory
+            let skills = plan.environment[ToasttyLaunchContextEnvironment.skillsRootKey] == nil
+                ? []
+                : Self.coordinatorSkillCommands
+            let driver: any DirectSessionDriver
+            let launch: AgentProcessLaunch
+            switch agent {
+            case .codex:
+                let terminalEnvironment = terminalEnvironment(terminal.panelID)
+                let made = try CodexAppServerLaunch.make(
+                    plannedArguments: plan.argv,
+                    managedProfile: (
+                        CodexSkillsContract.profileName,
+                        CodexManagedProfileConfig.enabledPluginSelectors(
+                            codexHome: plan.environment["CODEX_HOME"] ?? terminalEnvironment["CODEX_HOME"]
+                                ?? ProcessInfo.processInfo.environment["CODEX_HOME"]
+                        )
+                    ),
+                    baseEnvironment: ProcessInfo.processInfo.environment,
+                    terminalEnvironment: terminalEnvironment,
+                    plannedEnvironment: plan.environment,
+                    directory: directory
+                )
+                launch = made.launch
+                driver = CodexAppServerSession(
+                    requirements: .init(requiresPlanSignIn: true, anyOfSkills: skills),
+                    settings: made.settings,
+                    clientVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1"
+                )
+            default:
+                launch = try ClaudeStreamLaunch.make(
+                    plannedArguments: plan.argv,
+                    resumeNativeSessionID: resume?.nativeSessionID,
+                    baseEnvironment: ProcessInfo.processInfo.environment,
+                    terminalEnvironment: terminalEnvironment(terminal.panelID),
+                    plannedEnvironment: plan.environment,
+                    directory: directory
+                )
+                driver = ClaudeStreamSession(
+                    requirements: .init(requiresPlanSignIn: true, anyOfCommands: skills),
+                    at: now()
+                )
+            }
+            let started = AgentDirectSession(
+                panelID: terminal.panelID,
+                sessionID: plan.sessionID,
+                agent: agent,
+                driver: driver,
+                host: directSessionHost,
+                now: now,
+                onConversation: { [weak self] conversation in
+                    self?.noteDirectConversation(conversation, sessionID: plan.sessionID, directory: directory)
+                },
+                onTurnStart: { [weak self] in
+                    guard let self else { return }
+                    self.sessionRuntimeStore.noteDirectSessionTurnStarted(sessionID: plan.sessionID, at: self.now())
+                },
+                onTurnEnd: { [weak self] end in self?.noteDirectTurnEnd(end, sessionID: plan.sessionID) },
+                onWaitingRequestChange: { [weak self] waiting in
+                    guard let self else { return }
+                    self.sessionRuntimeStore.noteDirectSessionWaitingRequest(
+                        sessionID: plan.sessionID,
+                        waiting: waiting.map {
+                            SessionRuntimeStore.directSessionWaitingStatus(
+                                permissionSummary: $0.permissionSummary,
+                                agentName: agent.displayName
+                            )
+                        },
+                        at: self.now()
+                    )
+                },
+                onMessagesInTurnChange: { [weak self] messages in
+                    self?.noteDirectMessagesInTurn(messages, sessionID: plan.sessionID)
+                },
+                onPartialTextChange: { [weak self] partial in
+                    self?.chat?.noteDirectSessionPartialText(partial, panelID: terminal.panelID)
+                },
+                onEnd: { [weak self] reason in self?.directSessionEnded(sessionID: plan.sessionID, reason: reason) }
             )
+            session = started
             directMessagesInTurn = []
-            directSession = session
-            directSessionHost.attachDirectSession(session)
-            try session.start(launch: launch)
-            try await waitForDirectSessionStart(session)
+            directSession = started
+            directSessionHost.attachDirectSession(started)
+            try started.start(launch: launch)
+            try await waitForDirectSessionStart(started)
             // Every check passed: senders may reach the agent now.
-            session.admit()
+            started.admit()
         } catch {
             // The process of another terminal still runs: a Restart that
             // failed leaves the old agent alone, and this controller keeps
@@ -2007,8 +2049,10 @@ final class CoordinatorController: ObservableObject {
                 // The old process goes on with the messages of its turn.
                 if directSession != nil { directMessagesInTurn = previousMessages }
             }
-            session.stop()
-            directSessionHost.detachDirectSession(session)
+            if let session {
+                session.stop()
+                directSessionHost.detachDirectSession(session)
+            }
             sessionRuntimeStore.stopSession(sessionID: plan.sessionID, at: now())
             abandonReplacement(terminal)
             throw error as? CoordinatorError ?? CoordinatorError(
@@ -2026,22 +2070,50 @@ final class CoordinatorController: ObservableObject {
         saveDirectSessionRecord(sessionID: plan.sessionID)
         ToasttyLog.info("Started the coordinator's agent as a direct session", category: .tasks, metadata: [
             "session_id": plan.sessionID,
+            "agent": agent.rawValue,
             "panel_id": terminal.panelID.uuidString,
             "resumed": resume == nil ? "false" : "true",
-            "plan": session.account?.subscriptionType ?? "none",
+            "native_session_id": sessionRuntimeStore.nativeSessionBindingConfirmation(for: plan.sessionID)?.nativeSessionID ?? "none",
+            "plan": session?.startDetails["plan"] ?? "none",
             "requested_action": replacingBusyTerminal ? "restart" : "open",
         ])
         return plan.sessionID
     }
 
-    /// The names under which Claude Code offers Toastty's coordinator
-    /// skill: from the plugin that Toastty delivers, or from the folder.
+    /// The agent's process named its conversation: its own ID of it, and
+    /// the file that holds its history. Claude Code's hooks report the same
+    /// when it starts. Codex's hook reports it with the first turn only, so
+    /// a resumed conversation would show no history until a message.
+    private func noteDirectConversation(_ conversation: DirectSessionConversation, sessionID: String, directory: String) {
+        guard let record = sessionRuntimeStore.sessionRegistry.activeSession(sessionID: sessionID),
+              directSession?.sessionID == sessionID else { return }
+        var resumeRecord = ManagedAgentResumeRecord(
+            agent: record.agent,
+            nativeSessionID: conversation.nativeSessionID,
+            sessionFilePath: conversation.transcriptPath,
+            cwd: directory,
+            capturedAt: now()
+        )
+        resumeRecord.scopedWorkspaceIDs = record.scopedWorkspaceIDs
+        guard sessionRuntimeStore.confirmNativeSessionBinding(
+            managedSessionID: sessionID,
+            panelID: record.panelID,
+            record: resumeRecord
+        ) else { return }
+        // The process named the conversation, so nobody has to look for
+        // its file.
+        (launcher as? AgentLaunchService)?.cancelNativeSessionObservation(sessionID: sessionID)
+        _ = store.send(.updateTerminalPanelResumeRecord(panelID: record.panelID, resumeRecord: resumeRecord))
+    }
+
+    /// The names under which an agent offers Toastty's coordinator skill:
+    /// from the plugin that Toastty delivers, or from the folder.
     static let coordinatorSkillCommands = ["toastty:toastty-coordinator", "toastty-coordinator"]
 
-    /// Waits until the process answered the start request and the checks
-    /// of its account and commands passed, and then until its start
-    /// reached Toastty through the hooks.
-    private func waitForDirectSessionStart(_ session: ClaudeDirectSession) async throws {
+    /// Waits until the process answered the start requests and the checks
+    /// of its account and skills passed, and then until Toastty knows its
+    /// conversation: from Claude Code's hooks, or from Codex's own answer.
+    private func waitForDirectSessionStart(_ session: AgentDirectSession) async throws {
         let deadline = ContinuousClock.now + directSessionStartTimeout
         while true {
             if let reason = session.endReason {
@@ -2050,7 +2122,8 @@ final class CoordinatorController: ObservableObject {
             switch session.phase {
             case .failed(let reason):
                 throw CoordinatorError(reason, needsSignIn: session.failedForMissingSignIn)
-            case .ready where sessionRuntimeStore.hasStartReportFromHook(sessionID: session.sessionID)
+            case .ready where (session.agent != .claude
+                               || sessionRuntimeStore.hasStartReportFromHook(sessionID: session.sessionID))
                 && sessionRuntimeStore.nativeSessionBindingConfirmation(for: session.sessionID) != nil:
                 return
             case .ready, .starting:
@@ -2060,20 +2133,26 @@ final class CoordinatorController: ObservableObject {
                 throw CoordinatorError("The coordinator's agent ended while it started.")
             }
             guard ContinuousClock.now < deadline else {
-                if session.phase == .ready {
+                if session.phase == .ready, session.agent == .claude {
                     throw CoordinatorError(
                         "Claude Code ran without Toastty's hooks: its start did not reach Toastty. "
                             + "Toastty sent it no message. Without the hooks the coordinator has no status and no saved conversation."
                     )
                 }
-                throw CoordinatorError("Claude Code did not answer Toastty's start request in time.")
+                if session.phase == .ready {
+                    throw CoordinatorError(
+                        "Toastty could not take \(session.agent.displayName)'s conversation as the coordinator's. "
+                            + "Toastty sent it no message."
+                    )
+                }
+                throw CoordinatorError("\(session.agent.displayName) did not answer Toastty's start request in time.")
             }
             try await Task.sleep(for: .milliseconds(50))
         }
     }
 
-    /// Saves Claude's ID of the direct session's conversation and its
-    /// transcript file, as the hooks reported them.
+    /// Saves the agent's ID of the direct session's conversation and its
+    /// transcript file, as the session store has them.
     private func saveDirectSessionRecord(sessionID: String) {
         guard let workspaceFileURL, let location,
               let confirmation = sessionRuntimeStore.nativeSessionBindingConfirmation(for: sessionID),
@@ -2082,6 +2161,7 @@ final class CoordinatorController: ObservableObject {
             workspaceID: location.workspaceID,
             panelID: location.panelID,
             directSession: .init(
+                agent: confirmation.agent.rawValue,
                 nativeSessionID: confirmation.nativeSessionID,
                 transcriptPath: confirmation.sessionFilePath,
                 scopedWorkspaceIDs: sessionRuntimeStore.sessionRegistry.activeSession(sessionID: sessionID)?.scopedWorkspaceIDs,
@@ -2118,7 +2198,7 @@ final class CoordinatorController: ObservableObject {
 
     /// Stops a direct session's process and takes it out of the
     /// conversation. Its managed session is ended by whoever replaced it.
-    private func endDirectSession(_ session: ClaudeDirectSession) {
+    private func endDirectSession(_ session: AgentDirectSession) {
         session.stop()
         directSessionHost?.detachDirectSession(session)
         if directSession === session { directSession = nil }
@@ -2133,7 +2213,7 @@ final class CoordinatorController: ObservableObject {
         guard isStarting == false else { return }
         // Before the session leaves the conversation list, so that the
         // chat keeps its rows when it reads the change.
-        noteDirectSessionEnded(reason: reason, needsSignIn: session.failedForMissingSignIn)
+        noteDirectSessionEnded(reason: reason, agent: session.agent, needsSignIn: session.failedForMissingSignIn)
         directSession = nil
         directSessionHost?.detachDirectSession(session)
         sessionRuntimeStore.stopSession(sessionID: sessionID, at: now())
@@ -2145,7 +2225,7 @@ final class CoordinatorController: ObservableObject {
         drain()
     }
 
-    private func noteDirectSessionEnded(reason: String, needsSignIn: Bool = false) {
+    private func noteDirectSessionEnded(reason: String, agent: AgentKind, needsSignIn: Bool = false) {
         // The session's end is the direct session's, not a terminal agent's.
         terminalAgent = nil
         guard let location else { return }
@@ -2153,17 +2233,26 @@ final class CoordinatorController: ObservableObject {
             workspaceID: location.workspaceID,
             reason: reason,
             needsSignIn: needsSignIn,
-            endedAgentName: AgentKind.claude.displayName,
-            canResume: directSessionToResume(panelID: location.panelID, workspaceID: location.workspaceID) != nil
+            endedAgentName: agent.displayName,
+            canResume: directSessionToResume(
+                panelID: location.panelID, workspaceID: location.workspaceID, agent: agent
+            ) != nil
         )
     }
 
     /// The end of one turn of the direct session, as the agent's process
     /// reported it. The turn names the messages that it answered, so the
     /// message that started it is known exactly.
-    private func noteDirectTurnEnd(_ end: ClaudeStreamSession.TurnEnd, sessionID: String) {
+    private func noteDirectTurnEnd(_ end: DirectSessionTurnEnd, sessionID: String) {
         if end.interrupted {
             sessionRuntimeStore.noteDirectSessionTurnInterrupted(sessionID: sessionID, at: now())
+        } else {
+            sessionRuntimeStore.noteDirectSessionTurnEnded(
+                sessionID: sessionID,
+                failed: end.failed,
+                detail: end.failed ? end.errorMessage : end.lastMessage,
+                at: now()
+            )
         }
         saveDirectSessionRecord(sessionID: sessionID)
         var startedByKey: String?
@@ -2181,7 +2270,7 @@ final class CoordinatorController: ObservableObject {
     /// The direct session's messages whose turn has not ended changed:
     /// saved before the line of a new one is written, so that a quit in
     /// any moment after leaves a record of it.
-    private func noteDirectMessagesInTurn(_ messages: [ClaudeDirectSession.MessageInTurn], sessionID: String) {
+    private func noteDirectMessagesInTurn(_ messages: [AgentDirectSession.MessageInTurn], sessionID: String) {
         guard directSession?.sessionID == sessionID else { return }
         let known = Dictionary(directMessagesInTurn.map { ($0.messageID, $0) }, uniquingKeysWith: { first, _ in first })
         directMessagesInTurn = messages.map { message in
@@ -2218,16 +2307,17 @@ final class CoordinatorController: ObservableObject {
 
     /// Before a new process of the direct session's conversation starts:
     /// reads the messages that the last process got and whose turn did not
-    /// end against Claude's transcript (`DirectTurnRecovery`).
+    /// end against the agent's transcript (`DirectTurnRecovery`).
     ///
-    /// - A message that Claude took had its turn cut off. When the start
+    /// - A message that the agent took had its turn cut off. When the start
     ///   goes on with the same conversation, the chat says so
     ///   (`cutOffMessage`), and the user can send it again.
     /// - A message that Claude never took waits with the paused entries,
     ///   marked as such, until the user sends it, edits it or removes it.
     ///   Nothing is sent again without the user.
-    /// - When the transcript cannot be read, such a message waits as one
-    ///   whose typing a quit interrupted: the coordinator may have it.
+    /// - When the transcript cannot be read, or Codex's transcript does not
+    ///   show the message, such a message waits as one whose typing a quit
+    ///   interrupted: the coordinator may have it.
     private func recoverDirectTurn(resumes: Bool) {
         let messages = directMessagesInTurn
         // A new conversation does not go on from the old one's turn.
@@ -2238,7 +2328,7 @@ final class CoordinatorController: ObservableObject {
         }
         directMessagesInTurn = []
         let outcome = savedWorkspaceRecord?.directSession.map {
-            DirectTurnRecovery.resolve(messages, transcriptPath: $0.transcriptPath)
+            DirectTurnRecovery.resolve(messages, transcriptPath: $0.transcriptPath, agent: $0.agentKind)
         } ?? DirectTurnRecovery.Outcome(unknown: messages)
         if resumes, let first = outcome.taken.first {
             cutOffMessage = first
@@ -2323,10 +2413,13 @@ final class CoordinatorController: ObservableObject {
               let location, let panelID = location.panelID,
               resumesAsDirectSession(panelID: panelID),
               session == nil else { return }
+        // The agent of the saved conversation, which can be another one
+        // than the configured agent: a restart can name its agent.
+        let agent = savedWorkspaceRecord?.directSession?.agentKind.rawValue
         Task { @MainActor [weak self] in
             guard let self, let location = self.location, location.panelID == panelID,
                   self.session == nil, self.isStarting == false else { return }
-            _ = try? await self.startAgent(location, replacingBusyTerminal: false, agent: nil)
+            _ = try? await self.startAgent(location, replacingBusyTerminal: false, agent: agent)
         }
     }
 
@@ -2463,11 +2556,11 @@ final class CoordinatorController: ObservableObject {
     /// The coordinator's agent is a direct session that runs: Continue in
     /// Terminal applies.
     var offersContinueInTerminal: Bool {
-        guard let directSession, isStarting == false else { return false }
+        guard let directSession, directSession.agent == .claude, isStarting == false else { return false }
         return session?.sessionID == directSession.sessionID
     }
 
-    /// Continue in Terminal: ends the direct session's process and goes on
+    /// Continue in Terminal: ends the Claude Code direct session's process and goes on
     /// with the same conversation in a Claude Code in the coordinator's
     /// terminal, where the user can use what a direct session refuses,
     /// such as `/login` and `/permissions`. The setting does not change.
@@ -2489,6 +2582,11 @@ final class CoordinatorController: ObservableObject {
         }
         guard let direct = directSession, session?.sessionID == direct.sessionID else {
             throw CoordinatorError("The coordinator's agent runs in its terminal already, or does not run.")
+        }
+        // The move is Claude Code's: its sign-in and its commands that a
+        // direct session refuses are the reason for it.
+        guard direct.agent == .claude else {
+            throw CoordinatorError("Continue in Terminal is for Claude Code only.")
         }
         let moment = now()
         let promptIsOpen: Bool
@@ -2549,7 +2647,7 @@ final class CoordinatorController: ObservableObject {
                 }
                 try await Task.sleep(for: .milliseconds(50))
             }
-            let result = try await launcher.resumeCoordinatorInTerminal(
+            let result = try await launcher.launchCoordinator(
                 profileID: config.agent,
                 workspaceID: workspaceID,
                 panelID: terminal.panelID,
@@ -2557,8 +2655,14 @@ final class CoordinatorController: ObservableObject {
                 environment: CoordinatorFolder.gitEnvironment(for: folder.directoryURL),
                 model: config.model,
                 reasoningEffort: config.effort,
-                resumeNativeSessionID: binding.nativeSessionID,
-                scopedWorkspaceIDs: scopedWorkspaceIDs
+                resume: ManagedAgentResumeRecord(
+                    agent: .claude,
+                    nativeSessionID: binding.nativeSessionID,
+                    sessionFilePath: binding.sessionFilePath,
+                    cwd: directory,
+                    capturedAt: now(),
+                    scopedWorkspaceIDs: scopedWorkspaceIDs
+                )
             )
             ToasttyLog.info("Moved the coordinator's direct session to its terminal", category: .tasks, metadata: [
                 "session_id": result.sessionID,
@@ -2987,8 +3091,8 @@ final class CoordinatorController: ObservableObject {
 
     /// What the end of the direct session's process notes, with no
     /// process: tests call this, then take the session away.
-    func noteDirectSessionEndedForTesting(reason: String, needsSignIn: Bool = false) {
-        noteDirectSessionEnded(reason: reason, needsSignIn: needsSignIn)
+    func noteDirectSessionEndedForTesting(reason: String, agent: AgentKind = .claude, needsSignIn: Bool = false) {
+        noteDirectSessionEnded(reason: reason, agent: agent, needsSignIn: needsSignIn)
     }
 
     /// The agent's conversation shows an open prompt now.

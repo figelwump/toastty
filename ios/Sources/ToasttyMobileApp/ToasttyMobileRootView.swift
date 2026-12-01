@@ -185,6 +185,8 @@ struct ToasttyMobileRootView: View {
             }
         }
         .environment(\.toasttyPreviewService, sessionController.previewService)
+        // An answered card says "on this iPhone" for this phone's answer.
+        .environment(\.toasttyReaderDeviceID, sessionController.currentDeviceSummary?.id)
         .background {
             AppIconBadgeSync(sessionController: sessionController, controller: appIconBadgeController)
         }
@@ -840,7 +842,9 @@ struct ToasttyMobileRootView: View {
             offerAnswers: conversationOfferAnswers(for: conversationID),
             sendOfferAnswers: conversationOfferAnswersSendAction(for: conversationID),
             newMessages: conversationNewMessages(for: conversationID),
-            retryConnection: sessionController.refreshLiveSessions
+            retryConnection: sessionController.refreshLiveSessions,
+            liveMessage: liveConversation?.conversationID == conversationID
+                && liveConversation?.showsLiveMessage == true ? liveConversation?.liveMessage : nil
         )
         .id(conversationID)
 #if DEBUG
@@ -1456,7 +1460,7 @@ struct ToasttyMobileRootView: View {
                     try? await Task.sleep(for: .milliseconds(300))
                     guard var current = fixtureInteractionAnswerState,
                           current.key == state.key else { return }
-                    current.status = .awaitingClaude
+                    current.status = .awaitingAgent
                     fixtureInteractionAnswerState = current
                     try? await Task.sleep(for: .milliseconds(700))
                     guard var waiting = fixtureInteractionAnswerState,

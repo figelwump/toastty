@@ -6,7 +6,7 @@ import Testing
 
 /// Sign In and Continue in Terminal for a coordinator that is a direct
 /// session: both hand work to the coordinator's terminal, which is a plain
-/// shell. The controller runs a real `ClaudeDirectSession` here, against a
+/// shell. The controller runs a real `AgentDirectSession` here, against a
 /// script that stands in for Claude Code in stream-json mode. The test
 /// gives the start report of Claude Code's hooks itself.
 @MainActor
@@ -385,8 +385,12 @@ struct CoordinatorTerminalHandoffTests {
         let fixture = try Fixture()
         try await fixture.openAsDirectSession()
         let panelID = try fixture.panelID()
-        let directSessionID = try fixture.base.session().sessionID
+        let directSession = try fixture.base.session()
+        let directSessionID = directSession.sessionID
         #expect(fixture.router.sendAttemptCount == 0)
+        // The recovery after a quota types into the agent's terminal: a
+        // direct session's agent does not run there.
+        #expect(fixture.controller.claudeRecoveryHold(directSession) == .requiresTerminal)
 
         try await fixture.controller.continueInTerminal()
 
@@ -408,6 +412,8 @@ struct CoordinatorTerminalHandoffTests {
         // The way back: with the setting still on, the next launch goes
         // on with this conversation as a direct session.
         #expect(fixture.controller.resumesAsDirectSession(panelID: panelID))
+        // The agent runs in the terminal now, so that recovery applies.
+        #expect(fixture.controller.claudeRecoveryHold(session) != .requiresTerminal)
 
         // Or the user ends the Claude Code in the terminal. Its end is the
         // end of a terminal agent: the notice offers Resume, which goes on

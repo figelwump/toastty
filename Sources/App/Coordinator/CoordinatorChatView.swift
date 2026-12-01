@@ -62,7 +62,14 @@ struct CoordinatorChatView: View {
         linkOpener.open = { [board, store, controller, windowID] url in
             Self.open(url, chips: chips, board: board, store: store, controller: controller, windowID: windowID)
         }
+        let criticalTasks = TaskBoardPresentation.criticalTasks(items).map { $0.task }
         return VStack(spacing: 0) {
+            // While a task is critical, the chat opens on it.
+            if criticalTasks.isEmpty == false {
+                CoordinatorCriticalBar(tasks: criticalTasks) { [board, store, controller, windowID] taskID in
+                    Self.openCriticalTask(taskID, board: board, store: store, controller: controller, windowID: windowID)
+                }
+            }
             CoordinatorChatTranscriptPane(
                 model: model,
                 presentation: model.presentation,
@@ -353,15 +360,33 @@ struct CoordinatorChatView: View {
             "Toastty quit while it typed a message, so the coordinator may have it already. Check the conversation. If the message is there, choose Remove on the paused message. If it is not, choose Send next to send it."
         case .directMessageInterrupted:
             "Toastty quit while it gave the coordinator a message, and cannot tell whether the coordinator took it. Check the conversation. If the message is there, choose Remove on the paused message. If it is not, choose Send next to send it."
-        case .directDeliveryNotConfirmed:
-            "Claude Code did not confirm that it took your message. Check the conversation before you send it again."
-        case .turnCutOff(let message):
-            "The turn for “\(message)” was cut off: Toastty or Claude Code quit during it. Its reply may be missing or incomplete. Nothing was sent again."
+        case .directDeliveryNotConfirmed(let agent):
+            "\(agent.displayName) did not confirm that it took your message. Check the conversation before you send it again."
+        case .turnCutOff(let message, let agent):
+            "The turn for “\(message)” was cut off: Toastty or \(agent.displayName) quit during it. Its reply may be missing or incomplete. Nothing was sent again."
         case .instructionsMayBeCut:
             "Codex may read only the first 32 KiB of the coordinator's instructions: Toastty cannot add project_doc_max_bytes to the arguments of your codex profile. "
                 + "Use a codex profile in ~/.toastty/agents.toml that runs codex itself, or set project_doc_max_bytes = \(CoordinatorFolder.codexProjectDocMaxBytes) in Codex's config.toml, then restart the coordinator."
         case .failure(let message):
             message
+        }
+    }
+
+    /// A click on Open task in the critical bar: the task's space opens
+    /// beside the chat, or the Tasks view shows a task whose space is
+    /// closed, as for a task's link.
+    private static func openCriticalTask(
+        _ taskID: UUID,
+        board: TaskBoardStore,
+        store: AppStore,
+        controller: CoordinatorController,
+        windowID: UUID
+    ) {
+        if let workspaceID = board.coordinator?.records.record(id: taskID)?.taskSpaceWorkspaceID,
+           store.state.workspacesByID[workspaceID] != nil {
+            controller.openTaskSpaceFromChat(workspaceID: workspaceID, fallbackWindowID: windowID)
+        } else {
+            board.showTasksView(windowID: windowID, selecting: .task(taskID), store: store, source: .ui("coordinator_critical_bar"))
         }
     }
 

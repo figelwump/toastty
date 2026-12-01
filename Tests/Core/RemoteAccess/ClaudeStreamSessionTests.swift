@@ -25,7 +25,7 @@ struct ClaudeStreamSessionTests {
         #expect(reason.contains("without a Claude plan sign-in"))
         // The host can offer the sign-in for this failure.
         #expect(session.failedForMissingSignIn)
-        let refused = session.userMessageLine(text: "hello", clientRequestID: "m1")
+        let refused = session.messageLine(text: "hello", clientRequestID: "m1")
         #expect(refused == nil)
         let ignored = session.receive(line: Self.systemInit(), at: Self.start)
         #expect(ignored.isEmpty)
@@ -55,7 +55,7 @@ struct ClaudeStreamSessionTests {
             line: Self.startAnswer(withSkill, commands: ["deep-research", "toastty:toastty-coordinator"]),
             at: Self.start
         )
-        #expect(started.first == .ready(Self.account))
+        #expect(started.first == .ready(details: Self.account.details))
     }
 
     @Test func aTurnThatWouldBillAnAPIKeyStopsTheSession() {
@@ -94,7 +94,7 @@ struct ClaudeStreamSessionTests {
         #expect(session.phase == .failed(reason))
         #expect(session.failedForMissingSignIn)
         // No further message goes to a process without a sign-in.
-        #expect(session.userMessageLine(text: "again", clientRequestID: "m2") == nil)
+        #expect(session.messageLine(text: "again", clientRequestID: "m2") == nil)
     }
 
     @Test func anAnswerWithAnotherErrorDoesNotStopTheSession() throws {
@@ -341,6 +341,14 @@ struct ClaudeStreamSessionTests {
         #expect((body["updatedInput"] as? [String: Any])?["command"] as? String == "git push origin main")
         #expect((body["updatedInput"] as? [String: Any])?["timeout"] as? Int == 120_000)
 
+        // The resolution names the decision that Claude got, and nobody:
+        // the session does not know who sent it. The host adds that.
+        #expect(Self.resolutions(in: observations) == [ConversationInteractionResolvedPayload(
+            interactionID: interaction.id, resolution: .resolved, answers: allow
+        )])
+        let phone = RemoteInteractionAnswerer.device(id: UUID(), name: "Phone")
+        #expect(Self.resolutions(in: observations.map { $0.answered(by: phone) }).map(\.answeredBy) == [phone])
+
         Self.ingest(observations, into: &projector)
         #expect(projector.pendingInteractions.isEmpty)
         #expect(projector.state == .working)
@@ -351,10 +359,11 @@ struct ClaudeStreamSessionTests {
         _ = session.receive(line: Self.systemInit(), at: Self.start)
         _ = session.receive(line: Self.permissionRequest(requestID: "req-1", callID: "toolu_1"), at: Self.start)
         let deny = [RemoteInteractionAnswer(questionID: ClaudePermissionDecision.questionID, selectedOptionIDs: ["deny"])]
-        guard case .submitted(let denyLine, _) = session.answer(responseID: "req-1", answers: deny, at: Self.start) else {
+        guard case .submitted(let denyLine, let denyObservations) = session.answer(responseID: "req-1", answers: deny, at: Self.start) else {
             Issue.record("Expected the deny to be submitted")
             return
         }
+        #expect(Self.resolutions(in: denyObservations).map(\.answers) == [deny])
         let denied = try #require((try Self.object(denyLine)["response"] as? [String: Any])?["response"] as? [String: Any])
         #expect(denied["behavior"] as? String == "deny")
         #expect(denied["interrupt"] as? Bool == true)
@@ -362,10 +371,11 @@ struct ClaudeStreamSessionTests {
 
         _ = session.receive(line: Self.permissionRequest(requestID: "req-2", callID: "toolu_2"), at: Self.start)
         let always = [RemoteInteractionAnswer(questionID: ClaudePermissionDecision.questionID, selectedOptionIDs: ["always:0"])]
-        guard case .submitted(let alwaysLine, _) = session.answer(responseID: "req-2", answers: always, at: Self.start) else {
+        guard case .submitted(let alwaysLine, let alwaysObservations) = session.answer(responseID: "req-2", answers: always, at: Self.start) else {
             Issue.record("Expected the always-allow to be submitted")
             return
         }
+        #expect(Self.resolutions(in: alwaysObservations).map(\.answers) == [always])
         let allowed = try #require((try Self.object(alwaysLine)["response"] as? [String: Any])?["response"] as? [String: Any])
         let rule = try #require((allowed["updatedPermissions"] as? [[String: Any]])?.first)
         #expect(rule["destination"] as? String == "localSettings")
@@ -428,11 +438,14 @@ struct ClaudeStreamSessionTests {
         let replaced = session.answer(responseID: "req-1", answers: allow, at: Self.start)
         #expect(replaced == .notPending)
 
-        // Claude withdraws the request.
-        Self.ingest(
-            session.receive(line: #"{"type":"control_cancel_request","request_id":"req-2"}"#, at: Self.start),
-            into: &projector
-        )
+        // Claude withdraws the request. Nobody answered it, so its
+        // resolution names no answer, and takes no answerer.
+        let withdrawal = Self.transcript(
+            session.receive(line: #"{"type":"control_cancel_request","request_id":"req-2"}"#, at: Self.start)
+        ).map { $0.answered(by: .mac) }
+        #expect(Self.resolutions(in: withdrawal).map(\.resolution) == [.superseded])
+        #expect(Self.resolutions(in: withdrawal).allSatisfy { $0.answers == nil && $0.answeredBy == nil })
+        Self.ingest(withdrawal, into: &projector)
         #expect(projector.pendingInteractions.isEmpty)
         let withdrawn = session.answer(responseID: "req-2", answers: allow, at: Self.start)
         #expect(withdrawn == .notPending)
@@ -532,7 +545,7 @@ struct ClaudeStreamSessionTests {
         var session = ClaudeStreamSession(identity: "test", at: start)
         _ = session.startRequestLine()
         let outputs = session.receive(line: startAnswer(session), at: start)
-        precondition(outputs.first == .ready(account))
+        precondition(outputs.first == .ready(details: account.details))
         return session
     }
 
@@ -560,6 +573,13 @@ struct ClaudeStreamSessionTests {
         }
     }
 
+    static func resolutions(in observations: [ProviderTranscriptObservation]) -> [ConversationInteractionResolvedPayload] {
+        observations.compactMap { observation in
+            guard case .transcript(.interactionResolved(let payload)) = observation.payload else { return nil }
+            return payload
+        }
+    }
+
     static func transcript(_ outputs: [ClaudeStreamSession.Output]) -> [ProviderTranscriptObservation] {
         outputs.flatMap { output -> [ProviderTranscriptObservation] in
             guard case .observations(let observations) = output else { return [] }
@@ -580,7 +600,7 @@ struct ClaudeStreamSessionTests {
 
     /// The line of one message of the host.
     static func send(_ text: String, id: String, to session: inout ClaudeStreamSession) throws -> String {
-        let line = session.userMessageLine(text: text, clientRequestID: id)
+        let line = session.messageLine(text: text, clientRequestID: id)
         return try #require(line)
     }
 
@@ -750,7 +770,7 @@ struct ClaudeStreamLaunchTests {
     }
 }
 
-struct ClaudeStreamProcessTests {
+struct AgentLineProcessTests {
     /// A stand-in for Claude Code: it answers each line with one line, so
     /// the test sees both directions, a line split over two writes, the
     /// error output and the exit.
@@ -762,8 +782,8 @@ struct ClaudeStreamProcessTests {
         exit 3
         """
         let events = Events()
-        let process = ClaudeStreamProcess(
-            launch: ClaudeStreamLaunch(
+        let process = AgentLineProcess(
+            launch: AgentProcessLaunch(
                 executablePath: "/bin/sh",
                 arguments: ["-c", script],
                 environment: ["PATH": "/usr/bin:/bin"],
@@ -835,15 +855,15 @@ struct ClaudeStreamProcessTests {
 
     final class Events: @unchecked Sendable {
         private let lock = NSLock()
-        private var events: [ClaudeStreamProcess.Event] = []
+        private var events: [AgentLineProcess.Event] = []
 
-        var all: [ClaudeStreamProcess.Event] { lock.withLock { events } }
+        var all: [AgentLineProcess.Event] { lock.withLock { events } }
 
-        func append(_ event: ClaudeStreamProcess.Event) {
+        func append(_ event: AgentLineProcess.Event) {
             lock.withLock { events.append(event) }
         }
 
-        func wait(_ condition: ([ClaudeStreamProcess.Event]) -> Bool) async throws {
+        func wait(_ condition: ([AgentLineProcess.Event]) -> Bool) async throws {
             let deadline = ContinuousClock.now.advanced(by: .seconds(10))
             while condition(all) == false {
                 guard ContinuousClock.now < deadline else {
@@ -856,7 +876,7 @@ struct ClaudeStreamProcessTests {
     }
 }
 
-private extension ClaudeStreamProcess.Event {
+private extension AgentLineProcess.Event {
     var isExit: Bool {
         if case .exited = self { return true }
         return false

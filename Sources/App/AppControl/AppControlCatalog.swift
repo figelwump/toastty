@@ -92,6 +92,7 @@ enum AppControlActionID: String, CaseIterable, Sendable {
     case taskNeedsReply = "task.needs-reply"
     case taskAnswer = "task.answer"
     case taskWaiting = "task.waiting"
+    case taskProductionDown = "task.production-down"
     case taskMarkDone = "task.mark-done"
     case taskArchive = "task.archive"
     case taskRelease = "task.release"
@@ -571,7 +572,7 @@ enum AppControlActionID: String, CaseIterable, Sendable {
             return .init(
                 id: rawValue,
                 kind: .action,
-                summary: "The coordinator requests one recovery of a stopped Fable task on Opus 5.5 at high effort.",
+                summary: "The coordinator requests one recovery of a stopped Fable task on Opus 5.5 at high effort. The response confirms acceptance. Read agentState.modelRecovery in task.get for the resume result.",
                 selectors: [],
                 parameters: [
                     .taskID(required: true),
@@ -791,6 +792,18 @@ enum AppControlActionID: String, CaseIterable, Sendable {
                     .init(name: "on", summary: "What the task waits for, in a few words; the task's row shows it. Required unless clear is true.", valueType: .string, required: false),
                     .init(name: "wakeAt", summary: "When Toastty sends the agent its wake line, as an ISO 8601 time in the future, such as 2026-12-01T17:00:00Z.", valueType: .string, required: false),
                     .init(name: "clear", summary: "Remove the mark: the task no longer waits.", valueType: .boolean, required: false),
+                ]
+            )
+        case .taskProductionDown:
+            return .init(
+                id: rawValue,
+                kind: .action,
+                summary: "Mark that a production service that a task changed or uses is down, or clear that mark. While it is set, the task is critical: task.get, task.list, the coordinator's wake digest, webhook events and the paired iPhone report critical {reason: productionDown, service, since} next to the stage, which does not change, and the Mac and the iPhone show the task first, in red. Setting it wakes the coordinator. The task's own agent may set or clear it on its task, and the coordinator on any task; a caller outside every agent session, such as the user at a terminal, may only clear it. Setting it again for the same service keeps its since time. It clears when the task is Done or archived. Without taskID, a task's agent marks its own task.",
+                selectors: [],
+                parameters: [
+                    .taskID(required: false),
+                    .init(name: "service", summary: "The service that is down, such as its address; one line of at most 120 characters. Required unless clear is true.", valueType: .string, required: false),
+                    .init(name: "clear", summary: "Remove the mark: the service is up again.", valueType: .boolean, required: false),
                 ]
             )
         case .taskMarkDone:
@@ -1055,7 +1068,7 @@ enum AppControlQueryID: String, CaseIterable, Sendable {
             return .init(
                 id: rawValue,
                 kind: .query,
-                summary: "Return the coordinator: exists, and when it does its windowID, workspaceID, the panelID of its terminal, agentState (notRunning, starting or running), the agent session's sessionID, agent and status while one runs, startFailure after a start that did not work, queuedCount for messages from coordinator.send that wait, and hold, the reason the first one waits. wake describes what Toastty will type on its own: pendingTaskCount, the tasks whose stage changes or alerts wait for the next digest, also a change that wakes nothing on its own, such as a task that started running or is Done, or an alert that cleared; nextWakeAt, the time that coordinator.wake set for the next timer wake (null when no time is set, and then no timer runs); lastWakeAt, when Toastty last typed a digest, or when it started to follow tasks for this coordinator; and watchedTaskIDs and watchedProjectRoots, what coordinator.watch watches. openQuestion, while the agent shows a question card that coordinator.answer-question can answer (one card, one question): its card ID, header, question and the labels of its options.",
+                summary: "Return the coordinator: exists, and when it does its windowID, workspaceID, the panelID of its terminal, agentState (notRunning, starting or running), the agent session's sessionID, agent and status while one runs, startFailure after a start that did not work, queuedCount for messages from coordinator.send that wait, and hold, the reason the first one waits. wake describes what Toastty will type on its own: pendingTaskCount, the tasks whose stage changes or alerts wait for the next digest, also a change that wakes nothing on its own, such as a task that started running or is Done, or an alert that cleared; nextWakeAt, the time that coordinator.wake set for the next timer wake (null when no time is set, and then no timer runs); lastWakeAt, when Toastty last typed a digest, or when it started to follow tasks for this coordinator; and watchedTaskIDs and watchedProjectRoots, what coordinator.watch watches. openQuestion, while the agent shows a question card that coordinator.answer-question can answer (one card, one question): its card ID, header, question and the labels of its options. policyPath, also when exists is false: the path of policy.md in this Toastty instance's coordinator folder, which a task reads for the Agents section; null when that file does not exist.",
                 selectors: []
             )
         case .coordinatorReplies:
@@ -1380,7 +1393,7 @@ private extension AppControlParameterDescriptor {
     static func webhookEvents(required: Bool) -> Self {
         .init(
             name: "events",
-            summary: "Events to send. Defaults to needs_you, merged, done, archived, deleted. coordinator_reply adds an event each time the coordinator replies to a message from coordinator.send; it needs at least one task event with it.",
+            summary: "Events to send. Defaults to needs_you, merged, done, archived, deleted. critical adds a task.critical event each time a task's critical level (a production-down mark) turns on or clears. coordinator_reply adds an event each time the coordinator replies to a message from coordinator.send; it needs at least one task event with it.",
             valueType: .string,
             required: required,
             repeatable: true,
