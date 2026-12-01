@@ -388,8 +388,10 @@ struct ToasttyNoteRow: Equatable {
 
     /// The note on one line: the first paragraph of `text`, with its line
     /// breaks as spaces and its links as bold titles that do not open. A
-    /// link to the note's task shows the task's title now. `namesTask` when
-    /// the text links the task, so that the row need not add its title.
+    /// link to the note's task shows the task's title now. A text that does
+    /// not link the task starts with the task's title, so that the line
+    /// always names its task, and stays one text that truncates at its end.
+    /// `namesTask` when the text links the task.
     static func line(of text: String, task: RemoteTaskSummary) -> (text: AttributedString, namesTask: Bool) {
         let paragraph = text.components(separatedBy: "\n\n").first ?? text
         let oneLine = paragraph.split(whereSeparator: \.isNewline).joined(separator: " ")
@@ -417,7 +419,10 @@ struct ToasttyNoteRow: Equatable {
             }
             line.append(piece)
         }
-        return (line, namesTask)
+        guard namesTask == false else { return (line, true) }
+        var title = AttributedString(ConversationLinkChip.taskTitle(task.title))
+        title.inlinePresentationIntent = .stronglyEmphasized
+        return (line.characters.isEmpty ? title : title + AttributedString(" · ") + line, false)
     }
 }
 
@@ -1106,17 +1111,20 @@ struct ToasttyMessageCardRowsView: View {
 
 /// A line's frame: the icon, the line itself, the button that opens the
 /// coordinator's text, and the text while it is open.
-private struct ToasttyCardLine<Line: View>: View {
+private struct ToasttyCardLine<Line: View, Opened: View>: View {
     let card: CoordinatorMessageCard
     let symbol: String
     let symbolColor: Color
     let isOpen: Bool
     let toggle: () -> Void
     let line: Line
+    /// Shown above the text while the line is open.
+    let opened: Opened
 
     init(
         card: CoordinatorMessageCard, symbol: String, symbolColor: Color, isOpen: Bool, toggle: @escaping () -> Void,
-        @ViewBuilder line: () -> Line
+        @ViewBuilder line: () -> Line,
+        @ViewBuilder opened: () -> Opened
     ) {
         self.card = card
         self.symbol = symbol
@@ -1124,6 +1132,7 @@ private struct ToasttyCardLine<Line: View>: View {
         self.isOpen = isOpen
         self.toggle = toggle
         self.line = line()
+        self.opened = opened()
     }
 
     var body: some View {
@@ -1150,13 +1159,27 @@ private struct ToasttyCardLine<Line: View>: View {
                 }
             }
             if isOpen {
-                ToasttyMessageCardText(cardID: card.id, text: card.text, tone: .review)
-                    .padding(.leading, 20)
+                VStack(alignment: .leading, spacing: 8) {
+                    opened
+                    ToasttyMessageCardText(cardID: card.id, text: card.text, tone: .review)
+                }
+                .padding(.leading, 20)
             }
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+extension ToasttyCardLine where Opened == EmptyView {
+    init(
+        card: CoordinatorMessageCard, symbol: String, symbolColor: Color, isOpen: Bool, toggle: @escaping () -> Void,
+        @ViewBuilder line: () -> Line
+    ) {
+        self.init(card: card, symbol: symbol, symbolColor: symbolColor, isOpen: isOpen, toggle: toggle, line: line) {
+            EmptyView()
+        }
     }
 }
 
@@ -1217,17 +1240,10 @@ private struct ToasttyNoteLine: View {
             .buttonStyle(.plain)
             .disabled(card.text.isEmpty)
             .accessibilityIdentifier("toastty-card-\(card.id)-note")
+        } opened: {
+            // The task's own way to it, when the text has no link to it.
             if line.namesTask == false {
-                if card.text.isEmpty == false {
-                    Text("·")
-                        .conversationFont(CardMetrics.detailStyle)
-                        .foregroundStyle(ConversationDesignTokens.mutedText)
-                        .accessibilityHidden(true)
-                }
-                // At most this wide, so that the note keeps room.
-                ToasttyMessageCardTaskTitle(task: note.task, cardID: card.id)
-                    .frame(maxWidth: 160, alignment: .leading)
-                    .layoutPriority(1)
+                ToasttyMessageCardTaskChip(task: note.task, cardID: card.id)
             }
         }
     }

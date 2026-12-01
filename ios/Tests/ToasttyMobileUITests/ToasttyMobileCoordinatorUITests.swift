@@ -1637,12 +1637,12 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         attachScreenshot(named: "coordinator-stopped-cards", of: app)
 
         // The notes share one box. A note that names its task in its text
-        // shows it there; one that does not gets the task's title.
+        // shows it there; one that does not starts with the task's title.
         let box = app.descendants(matching: .any)["toastty-card-rows-note-259"]
         XCTAssertTrue(scrollIntoUncoveredTranscript(box, in: app))
         XCTAssertEqual(app.buttons["toastty-card-note-259-note"].label, "PR 259 merged. Parent task rollup waits for a release.")
-        XCTAssertFalse(app.buttons["toastty-card-note-259-task"].exists)
-        XCTAssertTrue(app.buttons["toastty-card-note-parser-task"].exists)
+        XCTAssertEqual(app.buttons["toastty-card-note-parser-note"].label, "Split the parser · New task: Claude, Opus 5.5, high.")
+        XCTAssertFalse(app.buttons["toastty-card-note-parser-task"].exists, "The task's chip shows when the note opens")
         // A tap opens the note's whole text.
         let yes = app.buttons["toastty-card-note-yes-note"]
         XCTAssertTrue(scrollIntoUncoveredTranscript(yes, in: app))

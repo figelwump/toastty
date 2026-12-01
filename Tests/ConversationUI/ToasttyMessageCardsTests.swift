@@ -472,13 +472,16 @@ final class ToasttyMessageCardsTests: XCTestCase {
         let title = try XCTUnwrap(line.text.range(of: "Fix the dot"))
         XCTAssertEqual(line.text[title].inlinePresentationIntent, .stronglyEmphasized)
 
-        // A link to another task is bold too, and the row then adds the
-        // note's own task.
+        // A link to another task is bold too, and a line that does not link
+        // its own task starts with its title, so that it names it.
         let other = ToasttyNoteRow.line(
             of: "Your yes went\nto [Free disk space](toastty://task/\(UUID().uuidString)).", task: task
         )
         XCTAssertFalse(other.namesTask)
-        XCTAssertEqual(String(other.text.characters), "Your yes went to Free disk space.")
+        XCTAssertEqual(String(other.text.characters), "Fix the dot · Your yes went to Free disk space.")
+        let start = try XCTUnwrap(other.text.range(of: "Fix the dot"))
+        XCTAssertEqual(other.text[start].inlinePresentationIntent, .stronglyEmphasized)
+        XCTAssertEqual(String(ToasttyNoteRow.line(of: "", task: task).text.characters), "Fix the dot")
     }
 
     // MARK: - Lines share a box
