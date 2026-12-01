@@ -545,6 +545,23 @@ It checks, in this order:
   `coordinator_send_cut_off_again` then runs the cut-off message as a new
   message. A request that names another notice or another conversation is
   answered `stale` and changes nothing.
+- A phone's queued messages when the agent ends by itself
+  (`phone_queue_when_the_agent_ends`). The phone queues a message and a
+  message with a PNG file during a turn, and the check kills only the
+  agent's process. The phone reads both in `/api/coordinator.queue` as held
+  entries with `quitBeforeTaken`, under its own IDs, the file is in the
+  coordinator's `attachments` folder under its own name, and its upload
+  is gone. The phone's `coordinator_resume_agent` starts the agent, nothing
+  runs for 15 seconds, and after the phone's `coordinator_resume` each
+  message runs once; the message names the coordinator's copy of the file.
+- The same for a coordinator in a terminal (`phone_queue_in_a_terminal`,
+  Claude Code only). The check relaunches with the setting off. A message
+  that the phone queued is saved in `coordinator-queue.json`, waits through
+  a kill of the app as a held entry, and runs once after the phone lets it
+  go. Then the check kills only Claude Code in the terminal while a phone
+  message waits: the message is held, Open on the Mac goes on with the
+  conversation in the terminal, nothing runs until the phone lets it go,
+  and then it runs once.
 - With the setting off, the next launch resumes the same conversation in
   the terminal, and it takes a message there, in the transcript that was
   written last before the app stopped. The part records the agent's

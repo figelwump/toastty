@@ -1056,7 +1056,11 @@ the end of Home's **All** says that the coordinator starts on the Mac, with
   by default, as the Mac chat's Send does, and **Queue** is the other choice
   (see [Queue, steer, and stop](#queue-steer-and-stop-while-the-agent-works)).
   A message the phone queues waits in the phone's own queue, which the Mac
-  types before the coordinator's waiting messages. **Stop** holds the
+  types before the coordinator's waiting messages. If Toastty on the Mac
+  quits, or the coordinator's agent ends, before the coordinator took it,
+  the Mac holds the message with the "Not sent" warning, under the phone's
+  own ID. The phone shows that held row once the coordinator's conversation
+  runs again: **Resume** sends it, and **Remove** deletes it. **Stop** holds the
   coordinator's waiting messages too.
 - **Not on the phone yet.** Edit and Steer now on the coordinator's own
   waiting messages, and Send next on one paused row, stay on the Mac's chat.
