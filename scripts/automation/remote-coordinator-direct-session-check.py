@@ -1524,6 +1524,11 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(agent.cli)}
         wait_for('the direct session to take messages', lambda: log_records('A direct session takes messages'),
                  timeout=180, interval=1)
         wait_for('the open prompt', prompt_open, timeout=120)
+        conversation_id = conversation()['conversationID']
+        adoption = wait_for('the coordinator to take the session',
+                            lambda: log_records("Started the coordinator's agent as a direct session"),
+                            timeout=120)[-1]
+        agent.note_start(adoption)
         capture('streamed-text-0-before')
         # Two paired phones listen from here on.
         phones.extend([DeviceStream(port, steer.TOKEN, 'first phone'), DeviceStream(port, SECOND_TOKEN, 'second phone')])
@@ -1673,17 +1678,22 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(agent.cli)}
              startFailure=status().get('startFailure'), captures=[c['path'] for c in captures])
 
         if agent.name == 'codex':
-            # A new process resumes the same rollout. The story keeps its event ID, and the cut text stays gone.
-            conversation_id = conversation()['conversationID']
+            # Replay checks the saved row after the old process and projection exit.
             state['instance'].kill()
             mark_log()
             launch(direct)
             cli('coordinator', 'open')
             started_direct(resumes=True)
             require(conversation()['conversationID'] == conversation_id, 'Relaunch changed the conversation ID')
-            story_rows = [e['eventID'] for e in events() if e['kind'] == 'assistant_message'
+            find(lambda e: e['eventID'] == story_event_id, 'the replayed story row', timeout=60)
+            history = events()
+            story_rows = [e['eventID'] for e in history if e['kind'] == 'assistant_message'
                           and 'DIRECT-STORY-END' in e['payload'].get('text', '')]
             require(story_rows == [story_event_id], f'Replay changed or duplicated the story row: {story_rows}')
+            rollout_ids = [f"codex:msg:{item.get('id')}" for record in transcript_records()
+                           if record.get('type') == 'response_item'
+                           and (item := record.get('payload') or {}).get('role') == 'assistant']
+            require(rollout_ids.count(story_event_id) == 1, 'The story row did not match one saved Codex item')
             step('rollout replay showed the same completed item once', rowEventID=story_event_id)
 
     failures = []
