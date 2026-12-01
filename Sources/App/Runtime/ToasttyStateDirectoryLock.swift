@@ -12,8 +12,10 @@ import Foundation
 /// save whole files over each other. The app claims the folder before it
 /// reads or changes anything in it, and a launch that cannot claim it quits.
 ///
-/// The lock is a `flock` on `toastty.lock` in the folder. A path alias of the
-/// folder opens the same file, so it meets the same lock. The kernel drops
+/// The lock is the exclusive `flock` lock on `toastty.lock` in the folder,
+/// which `open` takes with `O_EXLOCK`. Two open files conflict, also in one
+/// process. A path alias of the folder opens the same file, so it meets the
+/// same lock. The kernel drops
 /// the lock when the process exits, also after a crash. The descriptor is
 /// close-on-exec, so terminals and agents never keep it. The file stays in
 /// place: a launch that removed it could lock a new file while the owner
@@ -80,17 +82,14 @@ enum ToasttyStateDirectoryLock {
             return .unavailable(reason: "cannot create \(stateDirectoryURL.path): \(error.localizedDescription)")
         }
         let lockPath = stateDirectoryURL.appending(path: lockFileName, directoryHint: .notDirectory).path
-        let descriptor = Darwin.open(lockPath, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        // Swift's `flock` names the C struct, so the lock comes with `open`.
+        let descriptor = Darwin.open(lockPath, O_RDWR | O_CREAT | O_CLOEXEC | O_EXLOCK | O_NONBLOCK, 0o600)
         guard descriptor >= 0 else {
-            return .unavailable(reason: "cannot open \(lockPath): \(Self.errorText(errno))")
-        }
-        guard Darwin.flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
             let errorNumber = errno
-            defer { Darwin.close(descriptor) }
             guard errorNumber == EWOULDBLOCK else {
                 return .unavailable(reason: "cannot lock \(lockPath): \(Self.errorText(errorNumber))")
             }
-            return .heldByAnotherToastty(owner: readOwner(descriptor: descriptor))
+            return .heldByAnotherToastty(owner: readOwner(lockPath: lockPath))
         }
         if let olderOwner = findOlderOwner() {
             Darwin.close(descriptor)
@@ -205,7 +204,10 @@ enum ToasttyStateDirectoryLock {
         processID > 0 && (Darwin.kill(processID, 0) == 0 || errno == EPERM)
     }
 
-    private static func readOwner(descriptor: Int32) -> Owner? {
+    private static func readOwner(lockPath: String) -> Owner? {
+        let descriptor = Darwin.open(lockPath, O_RDONLY | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        defer { Darwin.close(descriptor) }
         var buffer = [UInt8](repeating: 0, count: 4096)
         let count = buffer.withUnsafeMutableBytes { bytes in
             Darwin.pread(descriptor, bytes.baseAddress, bytes.count, 0)
