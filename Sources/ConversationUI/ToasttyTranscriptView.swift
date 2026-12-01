@@ -477,12 +477,15 @@ public struct ToasttyTranscriptView: View {
                     guard key.isEligible else { return }
                     onVisibleLiveEdge()
                 }
-
                 // The coordinator's cards that still wait, above the
                 // message field. It reads the tasks' records itself, so the
-                // transcript does not draw again when a record changes.
-                ToasttyWaitingCardsBar(messages: state.preparedTranscript.cardMessages) { card in
-                    revealRow(card.rowID, chunkIndex: chunkIndex(of: card), using: proxy)
+                // transcript does not draw again when a record changes. An
+                // inset, so the chat still runs under the field and Jump to
+                // latest sits above the count.
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    ToasttyWaitingCardsBar(messages: state.preparedTranscript.cardMessages) { card in
+                        revealRow(card.rowID, chunkIndex: chunkIndex(of: card), using: proxy)
+                    }
                 }
             }
             .background(ConversationDesignTokens.background)

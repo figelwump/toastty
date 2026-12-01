@@ -54,7 +54,8 @@ struct ToasttyWaitingCards: Equatable {
 
 /// The count of the cards that wait, above the message field. A click moves
 /// the transcript to the oldest of them. It shows nothing while no card
-/// waits, and in a chat that draws no cards.
+/// waits, and in a chat that draws no cards. Only the pill takes clicks:
+/// the chat under the rest of its row scrolls as before.
 struct ToasttyWaitingCardsBar: View {
     let messages: [ToasttyCardMessage]
     let reveal: (ToasttyWaitingCards.Card) -> Void
@@ -72,7 +73,11 @@ struct ToasttyWaitingCardsBar: View {
                         .foregroundStyle(ConversationDesignTokens.amberText)
                         .padding(.horizontal, 11)
                         .padding(.vertical, 3)
-                        .background(ConversationDesignTokens.amber.opacity(0.1), in: Capsule())
+                        // Opaque: the chat scrolls under the count.
+                        .background {
+                            Capsule().fill(ConversationDesignTokens.background)
+                            Capsule().fill(ConversationDesignTokens.amber.opacity(0.1))
+                        }
                         .overlay(Capsule().stroke(ConversationDesignTokens.amber.opacity(0.3), lineWidth: 1))
                         .contentShape(Capsule())
                 }
@@ -82,9 +87,8 @@ struct ToasttyWaitingCardsBar: View {
                 .accessibilityHint("Shows the oldest of them")
                 .accessibilityIdentifier("toastty-waiting-cards")
                 .padding(.top, 6)
-                .padding(.bottom, 2)
+                .padding(.bottom, 4)
                 .frame(maxWidth: .infinity)
-                .background(ConversationDesignTokens.background)
             }
         }
     }
