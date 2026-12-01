@@ -28,6 +28,10 @@ final class AgentCommandShimInstaller {
     private static let defaultManagedCommandNames: Set<String> = ["codex", "cdx", "claude", "pi"]
     private static let managedCommandsManifestFileName = ".toastty-managed-agent-commands.json"
     static let cliCommandName = "toastty"
+    /// Tools, not agents, that also run through the shim: `gh`, so that a
+    /// finished task's agent cannot open another pull request. See
+    /// `TaskFinishedWork`.
+    static let guardedToolCommandNames: Set<String> = ["gh"]
 
     private let fileManager: FileManager
     private let installationDirectoryURL: URL

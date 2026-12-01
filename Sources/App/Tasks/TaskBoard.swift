@@ -1051,7 +1051,9 @@ final class TaskBoardStore: ObservableObject {
             let workspace = record.taskSpaceWorkspaceID.flatMap { state.workspacesByID[$0] }
             if let workspaceID = record.taskSpaceWorkspaceID,
                let workspace = state.workspacesByID[workspaceID] {
-                if record.release == nil,
+                // A finished task keeps the pull request it merged or ended
+                // with; `workspace.set-annotation` refuses another one.
+                if record.release == nil, TaskFinishedWork.reason(for: record) == nil,
                    let link = TaskBoard.pullRequestLink(workspace), next.pullRequestURL != link.url {
                     next.pullRequestURL = link.url
                     next.mergedAt = nil

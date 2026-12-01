@@ -128,6 +128,73 @@ struct TaskAppControlTests {
         #expect(fixture.savedRecord(release.id)?.release?.preparationPullRequestURL == nil)
     }
 
+    @Test func finishedTaskCannotLinkAnotherPullRequest() async throws {
+        let fixture = try TaskCoordinatorTests.Fixture()
+        let board = TaskBoardStore(
+            coordinator: fixture.coordinator, store: fixture.store, sessionRuntimeStore: fixture.sessionRuntimeStore,
+            pullRequests: PullRequestStateCache(runner: TaskBoardTests.FakeGitHub()),
+            refreshInterval: nil, releaseCheckInterval: nil
+        )
+        fixture.coordinator.board = board
+        let executor = makeExecutor(fixture, coordinator: fixture.coordinator)
+
+        // A merged task keeps its pull request, and refuses another one.
+        let merged = try await fixture.coordinator.create(TaskCreateRequest(
+            text: "Merged task", workspaceID: fixture.workspaceID, agent: "codex"
+        ))
+        await fixture.waitForSetup(merged.id)
+        let mergedSpace = try #require(fixture.record(merged.id)?.taskSpaceWorkspaceID)
+        let caller = context(try #require(fixture.record(merged.id)?.currentSessionID))
+        let first = "https://github.com/example/toastty/pull/31"
+        var args: [String: AutomationJSONValue] = [
+            "key": .string("github-pr"), "text": .string("PR #31"), "url": .string(first),
+            "workspaceID": .string(mergedSpace.uuidString),
+        ]
+        _ = try executor.runAction(id: "workspace.set-annotation", args: args, context: caller)
+        #expect(fixture.record(merged.id)?.pullRequestURL == first)
+        let mergedAt = Date()
+        try fixture.coordinator.records.save(id: merged.id) { $0.mergedAt = mergedAt }
+
+        args["text"] = .string("PR #31 (merged)")
+        _ = try executor.runAction(id: "workspace.set-annotation", args: args, context: caller)
+        args["url"] = .string("https://github.com/example/toastty/pull/33")
+        args["text"] = .string("PR #33")
+        await expectInvalidPayload(TaskFinishedWork.linkRefusal(.merged, pullRequestURL: first)) {
+            _ = try executor.runAction(id: "workspace.set-annotation", args: args, context: caller)
+        }
+        // Clearing the link first does not get around the rule.
+        _ = try executor.runAction(id: "workspace.clear-annotation", args: args, context: caller)
+        await expectInvalidPayload(TaskFinishedWork.linkRefusal(.merged, pullRequestURL: first)) {
+            _ = try executor.runAction(id: "workspace.set-annotation", args: args, context: caller)
+        }
+        // A link that reaches the workspace another way stays off the record.
+        _ = fixture.store.send(.setWorkspaceAnnotation(
+            workspaceID: mergedSpace,
+            key: "github-pr",
+            annotation: WorkspaceAnnotation(text: "PR #33", url: "https://github.com/example/toastty/pull/33"),
+            primary: nil
+        ))
+        #expect(fixture.record(merged.id)?.pullRequestURL == first)
+        #expect(fixture.record(merged.id)?.mergedAt == mergedAt)
+
+        // A task marked Done takes no pull request until the mark is cleared.
+        let done = try await fixture.coordinator.create(TaskCreateRequest(
+            text: "Done task", workspaceID: fixture.workspaceID, agent: "codex"
+        ))
+        await fixture.waitForSetup(done.id)
+        let doneSpace = try #require(fixture.record(done.id)?.taskSpaceWorkspaceID)
+        let doneCaller = context(try #require(fixture.record(done.id)?.currentSessionID))
+        args["workspaceID"] = .string(doneSpace.uuidString)
+        _ = fixture.store.send(.setWorkspaceDone(workspaceID: doneSpace, doneAt: Date()))
+        await expectInvalidPayload(TaskFinishedWork.linkRefusal(.done, pullRequestURL: nil)) {
+            _ = try executor.runAction(id: "workspace.set-annotation", args: args, context: doneCaller)
+        }
+        #expect(fixture.record(done.id)?.pullRequestURL == nil)
+        _ = fixture.store.send(.setWorkspaceDone(workspaceID: doneSpace, doneAt: nil))
+        _ = try executor.runAction(id: "workspace.set-annotation", args: args, context: doneCaller)
+        #expect(fixture.record(done.id)?.pullRequestURL == "https://github.com/example/toastty/pull/33")
+    }
+
     @Test func createReturnsAtOnceAndGetReportsTheStartedTask() async throws {
         let fixture = try TaskCoordinatorTests.Fixture()
         let executor = makeExecutor(fixture, coordinator: fixture.coordinator)

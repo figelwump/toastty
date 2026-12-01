@@ -12,6 +12,9 @@ private enum AgentCommandShim {
             fputs("toastty-agent-shim: unsupported invocation\n", stderr)
             return 64
         }
+        if commandName == "gh" {
+            return runGitHubCLI(arguments: arguments, environment: environment)
+        }
 
         guard let resolvedBinaryPath = resolveRealBinaryPath(
             commandName: commandName,
@@ -223,6 +226,45 @@ private enum AgentCommandShim {
             reason: exitStatus == 0 ? "process_exit" : "process_exit"
         )
         return exitStatus
+    }
+
+    /// `gh` runs through this shim so that a finished task's agent cannot
+    /// open another pull request (see `TaskFinishedWork`). Only `gh pr
+    /// create` from a managed agent session asks Toastty about the task;
+    /// every other `gh` command, and any case where Toastty does not answer
+    /// with a finished task, runs the real `gh` in this process's place.
+    private static func runGitHubCLI(arguments: [String], environment: [String: String]) -> Int32 {
+        guard let realBinaryPath = resolveRealBinaryPath(commandName: "gh", environment: environment)?.realBinaryPath else {
+            fputs("gh: command not found\n", stderr)
+            return 127
+        }
+        if TaskFinishedWork.opensPullRequest(ghArguments: Array(arguments.dropFirst())),
+           normalizedNonEmpty(environment[ToasttyLaunchContextEnvironment.sessionIDKey]) != nil,
+           let cliPath = normalizedNonEmpty(environment[ToasttyLaunchContextEnvironment.cliPathKey]),
+           let output = runCLI(cliPath: cliPath, arguments: ["task", "get", "--json"], environment: environment),
+           output.exitCode == 0,
+           let refusal = TaskFinishedWork.createRefusal(taskGetResponse: output.stdout) {
+            ToasttyLog.info(
+                "Refused gh pr create in a finished task's agent session",
+                category: .terminal,
+                metadata: [
+                    "session_id": environment[ToasttyLaunchContextEnvironment.sessionIDKey] ?? "none",
+                    "panel_id": environment[ToasttyLaunchContextEnvironment.panelIDKey] ?? "none",
+                ]
+            )
+            fputs("toastty: \(refusal)\n", stderr)
+            return 1
+        }
+        let argv = [realBinaryPath] + arguments.dropFirst()
+        // execve returns only when it fails.
+        let failure = withCStringArray(argv) { argvPointer in
+            withCStringArray(environmentStrings(from: environment)) { environmentPointer in
+                _ = execve(realBinaryPath, argvPointer, environmentPointer)
+                return errno
+            }
+        }
+        fputs("gh: could not run \(realBinaryPath): \(String(cString: strerror(failure)))\n", stderr)
+        return 126
     }
 
     private static func passThroughReasons(environment: [String: String]) -> [String] {

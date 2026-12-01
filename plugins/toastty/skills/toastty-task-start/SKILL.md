@@ -314,14 +314,15 @@ On GitHub:
   GitHub, Toastty closes this task space, removes the worktree and deletes
   the branch 24 hours after the merge, at the first check when no agent turn
   runs. `toastty task get` reports that time as `cleanup.taskSpaceClosesAt`.
-  A new turn in the task space after the merge, or a `github-pr` link to
-  another pull request, keeps the task space open. When the recorded worktree
-  is on a different branch, cleanup keeps the pull request's local branch and
-  both remote branches. It keeps the local task branch if it cannot verify
-  that its commits are on origin. When the recorded worktree has moved onto
-  the pull request's own branch, such as for a second pull request from
-  another branch, cleanup handles that branch as usual, and deletes the
-  recorded local branch only when its commits are on origin.
+  A new turn in the task space after the merge keeps the task space open.
+  When the recorded worktree is on a different branch, cleanup keeps the pull
+  request's local branch and both remote branches. It keeps the local task
+  branch if it cannot verify that its commits are on origin. When the
+  recorded worktree has moved onto the pull request's own branch, such as
+  for a pull request that replaced the first one before either merged,
+  cleanup handles that branch as usual, and deletes the recorded local
+  branch only when its commits are on origin. A merged task takes no other
+  pull request; see [After the task finishes](#after-the-task-finishes).
 
 In a repository without pull requests, report the verified commit instead.
 
@@ -406,6 +407,31 @@ task's Scratchpad.
 - **Done:** mark a task Done only when the user explicitly accepts the result
   and asks to finish it. Answering the question, finishing a turn, or having
   no file changes is not acceptance. Use `task mark-done <task-id>`.
+
+## After the task finishes
+
+The task is finished once its pull request merged, or it is marked Done or
+archived. A finished task takes no new work in its own worktree: do not make
+a new branch there, commit, push, or open or link another pull request.
+Toastty refuses a `github-pr` link to another pull request on a finished
+task, and `gh pr create` from its agent session fails.
+
+When the user, or the coordinator for the user, asks a finished task for
+more work, put it in a new task:
+
+```bash
+toastty task create "<one-line summary>" --start-work --prompt-file <brief.md>
+```
+
+Write the brief as [Split work into new tasks](#split-work-into-new-tasks)
+describes: the goal, what this task already did, its merged pull request,
+where to start, and the authorization the user gave. Report the new task's
+`markdownLink` to the user and end your turn; the new task's agent does the
+work and opens its pull request. Answering a question about the finished
+work, without changing files, needs no new task. Work that you find
+yourself after the finish, such as another bug, is not authorized yet:
+report it with a suggested brief, and create the task only when the user or
+the coordinator asks for it.
 
 ## Split work into new tasks
 

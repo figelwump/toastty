@@ -3175,7 +3175,8 @@ dependencies before it asks Toastty to merge that commit.
 A pull request merged on GitHub counts as your acceptance too. Toastty cleans up
 its task space after the same 24-hour wait, also when the agent was working
 when GitHub merged it: the cleanup waits for its turn to end, and a new turn
-or a link to another pull request keeps the task space open. The worktree
+keeps the task space open. A merged task cannot link another pull request;
+see [A finished task takes no new pull request](#a-finished-task-takes-no-new-pull-request). The worktree
 must be clean at the merged commit. Otherwise the task shows **Merged · clean up?** in Needs you;
 **Clean Up** tries again and **Keep As Is** leaves everything where it is.
 
@@ -3274,6 +3275,31 @@ merge or an archive, when the session moves into a worktree, or when Toastty
 quits. Toastty also does not ask for a task
 with a worktree or a pull request, or for a task that is already done or
 archived.
+
+## A finished task takes no new pull request
+
+Once a task's pull request merged, or the task is marked Done or archived,
+the task is finished, and new work goes in a new task. Toastty enforces this
+in two places:
+
+- `workspace.set-annotation` refuses a `github-pr` link to another pull
+  request in a finished task's space. Setting the same pull request again
+  still works. A pull request that reaches the annotation another way does
+  not replace the task's merged pull request on its record either.
+- `gh pr create`, and its alias `gh pr new`, from a finished task's agent
+  session fails before it reaches GitHub. Toastty puts a `gh` wrapper next to
+  its agent command shims; only `gh pr create` from an agent session asks
+  Toastty about the task, and every other `gh` command runs the real `gh`
+  unchanged. With `enable-agent-command-shims = false`, or when an agent runs
+  `gh` by its full path, only the annotation check applies.
+
+Both refusals tell the agent to start a new task for the work with
+`toastty task create "<one-line summary>" --start-work --prompt-file <brief.md>`,
+to report the new task, and not to do the work in the finished task. The new
+task gets its own worktree, branch, pull request and Merge button. To give a
+task marked Done more work in its own pull request, clear its done mark
+first. A merged task stays finished. A release task is not covered: its
+preparation pull request merges in the middle of the release.
 
 ## Release
 
