@@ -124,6 +124,9 @@ final class CoordinatorChatModel: ObservableObject {
     /// The answers in the conversation alone, as of the last change of its
     /// events.
     private var conversationOfferAnswers = ToasttyOfferAnswers()
+    /// The tasks that the coordinator's cards in the conversation name. The
+    /// chat reads only these tasks' records for the cards.
+    @Published private(set) var cardTaskIDs: Set<UUID> = []
     /// The files attached to the composer's message, kept here with the
     /// text. Their changes are the model's changes.
     let attachmentDraft: DraftAttachments
@@ -662,6 +665,8 @@ final class CoordinatorChatModel: ObservableObject {
         let rows = loaded.map { self.rows(for: events, runID: $0.projectionRunID, generation: $0.projectionGeneration) } ?? []
         conversationOfferAnswers = ToasttyOfferAnswers(events: loaded == nil ? [] : events)
         updateOfferAnswers()
+        let cardTaskIDs = ToasttyMessageCards.taskIDs(in: loaded == nil ? [] : events)
+        if cardTaskIDs != self.cardTaskIDs { self.cardTaskIDs = cardTaskIDs }
         presentation = ToasttyConversationPresentationState(
             rows: rows,
             sendItems: sendItems(),
@@ -798,8 +803,7 @@ final class CoordinatorChatModel: ObservableObject {
 
     /// On a paused message that a direct session's process got before
     /// Toastty quit, and that Claude's transcript does not have.
-    static let quitBeforeTakenWarning = "Not sent: Toastty or Claude Code quit before the coordinator took this message, "
-        + "so the conversation does not have it. Send it, edit it, or remove it."
+    static let quitBeforeTakenWarning = CoordinatorCutOffText.notSent + " Send it, edit it, or remove it."
 
     /// The files that a waiting message names, as Toastty wrote them.
     static func attachmentCount(of text: String) -> Int {

@@ -831,7 +831,10 @@ public actor ConnectionCoordinator {
             return nil
         }
         let response = try await gateway.updateQueue(request)
-        if request.action == .remove, response.result == .updated, let clientRequestID = request.clientRequestID,
+        // A message of this device can wait in the coordinator's own queue
+        // after a relaunch of the Mac: its removal there is final too.
+        if request.action == .remove || request.action == .coordinatorRemove,
+           response.result == .updated, let clientRequestID = request.clientRequestID,
            let runtime = conversationRuntimes[request.conversationID]
                ?? retainedConversationRuntimes[request.conversationID] {
             if await runtime.sendReconciliation.discardQueued(clientRequestID: clientRequestID) {

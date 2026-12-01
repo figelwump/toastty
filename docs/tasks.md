@@ -1455,6 +1455,31 @@ relaunch resumes does not show it.
   cards of the older list take no answer. You can still answer an offer in
   your own words. The coordinator's chat on a paired iPhone shows the same
   cards (see [The Coordinator tab](remote-access.md#the-coordinator-tab)).
+- <a id="review-cards"></a>**Review cards.** When the coordinator brings you a
+  task that is ready for review, its notes show as a card with a blue band:
+  the task's chip, its pull request and the state of its checks, or "No
+  pull request", then the coordinator's words. The chip opens the task, as
+  a task's chip in the chat does; on the Mac it lights up under the
+  pointer. **Merge PR** does what the task's own Merge button does, and
+  **Reply** replies to the message. For a task with no pull request,
+  **Complete Task** does what the task's own Complete Task button does: it
+  asks first, then marks the task Done. The card reads the task when it
+  draws, so it follows the task: Merge PR shows only while the task's Merge
+  control offers the merge, Complete Task only while the task's control
+  offers it, and each checks the task again when you click. While GitHub
+  holds the merge or a merge runs, the card has only Reply, and its band
+  says why. When the message ends with a card, the message's Copy sits in
+  the last card's lower-right corner, in place of the buttons under the
+  message; on the Mac it shows under the pointer. After the pull request
+  merges, or the task is done or archived, the card closes to one line,
+  such as "PR #506 merged", which opens to the notes, with the message's
+  Copy and Reply under it. A card for a task that Toastty does not know, or of a kind that
+  this version does not know, shows its text in a plain box with no
+  buttons. The coordinator writes the cards as one `toastty-cards` block of
+  JSON in its message (`{"cards": [{"id", "task", "kind", "text"}]}`); a
+  block that is not valid shows as its text. A paired iPhone shows the same
+  cards, and asks before it merges or completes a task, as its task bar
+  does.
 - **Terminal.** The **Terminal** button in the full view's panel header
   shows the terminal in place of the chat, and **Chat** switches back. Use the
   terminal for logins, folder trust, permissions, and unsupported questions.
@@ -1587,7 +1612,10 @@ What is different from the terminal:
   The coordinator's row shows that a request waits, and shows the agent as
   working again from the moment of the answer.
 - **The terminal of the coordinator's panel is a plain shell.** Keys typed
-  there are not a draft and do not reach the agent.
+  there are not a draft and do not reach the agent. While the chat shows,
+  the panel's header has no Terminal button. Sign In and Continue in
+  Terminal show the terminal themselves, and the header's Chat button goes
+  back to the chat.
 - **The chat shows an answer while Claude writes it,** on the Mac and in
   the iPhone app's Coordinator chat. The text stands where the finished
   message will stand, and the message takes its place without a change on
@@ -1600,8 +1628,8 @@ What is different from the terminal:
   conversation's events: a few times each second, the whole text so far.
   An iPhone that loses its connection drops the text and gets the text of
   that moment when it connects again. An older iPhone app and the web
-  client show a message when it is complete. Offer cards show with the
-  complete message.
+  client show a message when it is complete. Offer cards and review cards
+  show with the complete message.
 
 Before the first message, Toastty checks three things and fails the start
 with the reason when one does not hold:
@@ -1640,6 +1668,11 @@ The notice has Sign In where the notice of a process that ended for
 another reason has Resume: a start with no sign-in would fail again, and
 the start after the sign-in goes on with the same conversation.
 
+A Claude access denial, such as HTTP 403, ends the direct session and
+offers Resume when Toastty has saved the conversation. Claude can report
+the same error code for a denial and for a missing sign-in. The Sign In
+button appears when Claude confirms that the sign-in is missing.
+
 #### Continue in Terminal
 
 **Continue in Terminal** is in the "…" menu of the coordinator's panel
@@ -1652,7 +1685,8 @@ not change.
 - It is refused while a turn runs or a request waits. Stop the turn, or
   wait for its end, and choose it again. It is also refused while another
   command runs in the coordinator's terminal, and for a conversation that
-  has no message yet.
+  has no message yet. When a command runs there, the terminal shows, so
+  that you can end the command.
 - Messages that wait in the coordinator's queue stay there. They go to the
   Claude Code in the terminal when its prompt opens, in order.
 - The way back: with the setting still on, the next launch of Toastty goes
@@ -1680,6 +1714,18 @@ of Toastty ends it too, within a few seconds: a small guard process waits
 for the end of the app and then stops Claude Code, so a turn does not go on
 with nobody to read it. The message of a turn that a crash cut off is not
 sent again.
+
+A paired iPhone says what the Mac's chat says after a quit. A notice over
+its Coordinator chat names a turn that was cut off, with Send Again and
+Dismiss; either device's choice ends the notice on both. A held message
+that the coordinator never took has the "Not sent" warning, with Resume and
+Remove. When Claude Code ended by itself, the Coordinator tab gives the
+reason and Resume, which goes on with the conversation as Resume in the
+Mac's chat does; the iPhone cannot restart the coordinator. A message that
+an iPhone queued while a turn ran also waits through a quit of Toastty:
+after the relaunch it is a held "Not sent" message on both devices, and
+Toastty does not send it by itself. The iPhone shows such a message once,
+as that row, also when the Mac brought it back under a new ID.
 
 Limits of the prototype:
 

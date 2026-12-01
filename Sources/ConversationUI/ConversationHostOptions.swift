@@ -133,12 +133,17 @@ public struct ToasttyMessageQuote: Equatable, Sendable {
 
     /// The quote on one line, for the strip in the bubble: the start of the
     /// message as plain text, with its line breaks as spaces. A link shows
-    /// as its title, without Markdown's marks. The strip cuts it to its
-    /// width.
+    /// as its title, without Markdown's marks, and a block of offers or
+    /// cards is left out. The strip cuts it to its width.
     public var excerpt: String { Self.excerpt(of: text) }
 
     public static func excerpt(of text: String) -> String {
-        let start = String(text.prefix(2_000))
+        // The data of the coordinator's offers and cards is not words to
+        // quote: a message with such a block is quoted by its text before
+        // the block, when it has any.
+        let beforeCards = ToasttyLiveMessage.cardFenceMarkers.contains(where: { text.contains($0) })
+            ? ToasttyLiveMessage.shownText(of: text) : ""
+        let start = String((beforeCards.isEmpty ? text : beforeCards).prefix(2_000))
         let plain = (try? AttributedString(
             markdown: start,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)

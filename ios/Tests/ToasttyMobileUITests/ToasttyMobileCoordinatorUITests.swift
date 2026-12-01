@@ -179,6 +179,100 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         attachScreenshot(named: "coordinator-not-running", of: app)
     }
 
+    /// When Claude Code ended by itself on the Mac, the tab says why, and
+    /// Resume asks the Mac to go on with the conversation. When the Mac
+    /// could not, the tab says so and keeps Resume. Without a transcript to
+    /// go on with, or without send access, the tab has no Resume and names
+    /// the Mac's chat.
+    func testTheTabSaysWhenClaudeCodeEndedAndOffersResume() {
+        let ended = "TOASTTY_MOBILE_FIXTURE_COORDINATOR_ENDED"
+        func open(_ environment: [String: String]) -> (XCUIApplication, XCUIElement, XCUIElement) {
+            let app = launch(coordinator: "not-running", environment: environment)
+            app.tabBars.buttons["Coordinator"].tap()
+            XCTAssertTrue(app.staticTexts["toastty-mobile-coordinator-not-running"].waitForExistence(timeout: 5))
+            let detail = app.staticTexts["toastty-mobile-coordinator-not-running-detail"]
+            XCTAssertTrue(detail.waitForExistence(timeout: 5))
+            return (app, detail, app.buttons["toastty-mobile-coordinator-resume"])
+        }
+
+        var (app, detail, resume) = open([ended: "resumable"])
+        XCTAssertEqual(detail.label, "Claude Code ended (status 9). Resume goes on with its conversation.")
+        XCTAssertTrue(waitUntilHittable(resume))
+        XCTAssertGreaterThanOrEqual(resume.frame.minY, detail.frame.maxY - 1)
+        XCTAssertTrue(app.staticTexts["To start a new conversation, choose Restart Coordinator on your Mac."].exists)
+        attachScreenshot(named: "coordinator-ended-resume", of: app)
+        resume.tap()
+        XCTAssertTrue(resume.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(detail.label, "The Mac is starting the coordinator's agent.")
+        attachScreenshot(named: "coordinator-ended-resuming", of: app)
+
+        (app, detail, resume) = open([ended: "resumable", "TOASTTY_MOBILE_FIXTURE_COORDINATOR_ENDED_RESUME": "fails"])
+        XCTAssertTrue(waitUntilHittable(resume))
+        resume.tap()
+        let failure = app.staticTexts["toastty-mobile-coordinator-resume-failure"]
+        XCTAssertTrue(failure.waitForExistence(timeout: 5))
+        XCTAssertEqual(failure.label, "The Mac could not resume the coordinator.")
+        XCTAssertTrue(waitUntilHittable(resume))
+        attachScreenshot(named: "coordinator-ended-resume-failed", of: app)
+
+        (app, detail, resume) = open([ended: "restart-only"])
+        XCTAssertEqual(
+            detail.label,
+            "Claude Code ended (status 9). The coordinator starts on your Mac."
+        )
+        XCTAssertFalse(resume.exists)
+        attachScreenshot(named: "coordinator-ended-restart-only", of: app)
+
+        (app, detail, resume) = open([ended: "read-only"])
+        XCTAssertEqual(detail.label, "Claude Code ended (status 9). Choose Resume or Restart Coordinator in the Mac's chat.")
+        XCTAssertFalse(resume.exists)
+    }
+
+    /// After a quit cut a turn of the coordinator's direct session, the
+    /// chat says so over its rows, in the Mac's words, with Send Again and
+    /// Dismiss. Each ends the notice; the Mac does the sending. The notice
+    /// floats over the chat, so the field keeps its place. A phone without
+    /// send access gets the text alone.
+    func testTheChatSaysACutOffTurnWithSendAgainAndDismiss() {
+        let cutOff = "TOASTTY_MOBILE_FIXTURE_COORDINATOR_CUT_OFF"
+        var app = openCoordinatorChat(environment: [cutOff: "1"])
+        var text = app.staticTexts["toastty-mobile-coordinator-cut-off-text"]
+        XCTAssertTrue(text.waitForExistence(timeout: 5))
+        XCTAssertEqual(
+            text.label,
+            "The turn for “Summarize the open pull requests” was cut off: Toastty or Claude Code quit during it. "
+                + "Its reply may be missing or incomplete. Nothing was sent again."
+        )
+        var sendAgain = app.buttons["toastty-mobile-coordinator-cut-off-send-again"]
+        var dismiss = app.buttons["toastty-mobile-coordinator-cut-off-dismiss"]
+        XCTAssertTrue(waitUntilHittable(sendAgain))
+        XCTAssertTrue(dismiss.isHittable)
+        XCTAssertGreaterThanOrEqual(sendAgain.frame.minY, text.frame.maxY - 1)
+        // The notice floats over the chat: the field keeps its place.
+        XCTAssertLessThan(dismiss.frame.maxY, composerTop(in: app))
+        attachScreenshot(named: "coordinator-cut-off-notice", of: app)
+
+        let fieldTop = composerTop(in: app)
+        sendAgain.tap()
+        XCTAssertTrue(text.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(composerTop(in: app), fieldTop, accuracy: 1)
+        attachScreenshot(named: "coordinator-cut-off-ended", of: app)
+
+        app = openCoordinatorChat(environment: [cutOff: "1"])
+        text = app.staticTexts["toastty-mobile-coordinator-cut-off-text"]
+        dismiss = app.buttons["toastty-mobile-coordinator-cut-off-dismiss"]
+        XCTAssertTrue(waitUntilHittable(dismiss))
+        dismiss.tap()
+        XCTAssertTrue(text.waitForNonExistence(timeout: 5))
+
+        app = openCoordinatorChat(environment: [cutOff: "read-only"])
+        text = app.staticTexts["toastty-mobile-coordinator-cut-off-text"]
+        sendAgain = app.buttons["toastty-mobile-coordinator-cut-off-send-again"]
+        XCTAssertTrue(text.waitForExistence(timeout: 5))
+        XCTAssertFalse(sendAgain.exists)
+        XCTAssertFalse(app.buttons["toastty-mobile-coordinator-cut-off-dismiss"].exists)
+    }
+
     /// The tab's … menu, in Panels' place left of Next, opens the
     /// coordinator's policy, ledger and friction notes read-only. It lists
     /// the workspace's panels after them, without the panel that already
@@ -863,6 +957,36 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         attachScreenshot(named: "coordinator-queue-interrupted-resumed", of: app)
     }
 
+    /// A held message that the coordinator never took, because Toastty or
+    /// Claude Code quit first, says on its row alone that it was not sent,
+    /// above its Resume and Remove. Resume sends it, and the warning goes.
+    func testAMessageThatWasNotSentWarnsOnItsRowUntilResume() {
+        let app = openWaitingMessages(environment: ["TOASTTY_MOBILE_FIXTURE_COORDINATOR_QUEUE_NOT_TAKEN": "1"])
+        let row = queuedRow("fixture-own-1", in: app)
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.label.hasSuffix("Paused in queue"))
+        let warning = queuedNote("warning", "fixture-own-1", in: app)
+        XCTAssertTrue(warning.exists)
+        XCTAssertEqual(
+            warning.label,
+            "Not sent: Toastty or Claude Code quit before the coordinator took this message, "
+                + "so the conversation does not have it. Choose Resume to send it, or Remove."
+        )
+        for id in ["fixture-chat-1", "fixture-chat-2", "fixture-own-2", "fixture-own-3"] {
+            XCTAssertFalse(queuedNote("warning", id, in: app).exists, id)
+        }
+        let resume = queuedAction("resume", "fixture-own-1", in: app)
+        XCTAssertEqual(resume.label, "Resume")
+        XCTAssertTrue(queuedAction("remove", "fixture-own-1", in: app).exists)
+        XCTAssertTrue(scrollIntoUncoveredTranscript(resume, in: app))
+        XCTAssertGreaterThanOrEqual(resume.frame.minY, warning.frame.maxY - 1)
+        attachScreenshot(named: "coordinator-queue-not-sent-warning", of: app)
+
+        resume.tap()
+        XCTAssertTrue(waitUntil(timeout: 5) { warning.exists == false })
+        XCTAssertTrue(row.label.hasSuffix("Queued, sends after this turn"))
+    }
+
     /// When the Mac cannot remove a message, its row stays and says so.
     func testAFailedRemoveLeavesTheRowAndSaysSo() {
         let app = openWaitingMessages(environment: ["TOASTTY_MOBILE_FIXTURE_COORDINATOR_QUEUE_REMOVE_FAILS": "1"])
@@ -1343,6 +1467,117 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertTrue(queued.waitForNonExistence(timeout: 5))
         XCTAssertTrue(waitForLabel("Queue message", of: send))
         attachScreenshot(named: "coordinator-reply-edit", of: app)
+    }
+
+    // MARK: - Review cards
+
+    /// The coordinator's review cards draw from the tasks on the Mac's
+    /// board, as in the Mac's chat. A card shows its task's Merge only while
+    /// the task's Merge control offers it; Merge asks first, as the task bar
+    /// does, and the card then shows the merge under way. A task with no
+    /// pull request gets Complete Task, which also asks first and closes the
+    /// card. A merged pull request closes its card to one line, and a task
+    /// that the Mac does not have gets a plain card with no buttons. Reply
+    /// quotes the message, the chip opens the task, and the last card holds
+    /// the message's Copy, or, once closed, its Copy and Reply under it.
+    func testReviewCardsDrawFromTheTasksAndMergeAsTheTaskBarDoes() {
+        let app = launch(coordinator: "quiet", environment: ["TOASTTY_MOBILE_FIXTURE_COORDINATOR_CARDS": "1"])
+        app.tabBars.buttons["Coordinator"].tap()
+        XCTAssertTrue(app.staticTexts["toastty-mobile-coordinator-title"].waitForExistence(timeout: 5))
+        let merge = app.buttons["toastty-card-review-36-merge"]
+        XCTAssertTrue(merge.waitForExistence(timeout: 5))
+        XCTAssertEqual(merge.label, "Merge PR #36")
+        XCTAssertFalse(textView(containing: "\"cards\"", in: app).exists, "The block shows as cards, not as its text")
+        XCTAssertTrue(scrollIntoUncoveredTranscript(merge, in: app))
+        XCTAssertTrue(app.buttons["toastty-card-review-36-reply"].exists)
+        XCTAssertFalse(app.buttons["toastty-card-review-36-open-pr"].exists, "The chip opens the task: no Open PR")
+        attachScreenshot(named: "coordinator-review-card", of: app)
+
+        // GitHub holds the next one: no Merge, and the card says why. Reply
+        // stays.
+        let blocked = app.staticTexts["toastty-card-review-45-status"]
+        XCTAssertTrue(scrollIntoUncoveredTranscript(blocked, in: app))
+        XCTAssertEqual(blocked.label, "Checks failing")
+        XCTAssertFalse(app.buttons["toastty-card-review-45-merge"].exists)
+        XCTAssertTrue(app.buttons["toastty-card-review-45-reply"].exists)
+        // A merged pull request closes its card; an unknown task has no
+        // buttons.
+        let closed = app.staticTexts["toastty-card-review-259-closed"]
+        XCTAssertTrue(scrollIntoUncoveredTranscript(closed, in: app))
+        XCTAssertEqual(closed.label, "PR #259 merged")
+        XCTAssertFalse(app.buttons["toastty-card-review-259-merge"].exists)
+        let unknown = app.descendants(matching: .any)["toastty-card-review-gone-unknown-task"]
+        XCTAssertTrue(scrollIntoUncoveredTranscript(unknown, in: app))
+        for button in ["merge", "complete", "reply"] {
+            XCTAssertFalse(app.buttons["toastty-card-review-gone-\(button)"].exists, button)
+        }
+        attachScreenshot(named: "coordinator-review-cards-closed-and-plain", of: app)
+
+        // The last card: a task with no pull request. Its button is the
+        // task's Complete Task, and it holds the message's Copy in place of
+        // the buttons under the message.
+        let complete = app.buttons["toastty-card-review-hero-complete"]
+        XCTAssertTrue(scrollIntoUncoveredTranscript(complete, in: app))
+        XCTAssertEqual(complete.label, "Complete Task")
+        XCTAssertTrue(app.descendants(matching: .any)["toastty-card-review-hero-no-pull-request"].exists)
+        let heroCard = app.descendants(matching: .any)["toastty-card-review-hero"]
+        let copy = heroCard.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'toastty-mobile-transcript-copy-'")).firstMatch
+        XCTAssertTrue(copy.exists, "The last card holds the message's Copy")
+        let rowSuffix = String(copy.identifier.dropFirst("toastty-mobile-transcript-copy-".count))
+        let messageReply = app.buttons["toastty-mobile-transcript-reply-\(rowSuffix)"]
+        XCTAssertFalse(messageReply.exists, "The card's Reply stands for the message's")
+        attachScreenshot(named: "coordinator-review-card-complete-task", of: app)
+
+        // Reply quotes the card's message.
+        let reply = app.buttons["toastty-card-review-36-reply"]
+        XCTAssertTrue(scrollIntoUncoveredTranscript(reply, in: app))
+        reply.tap()
+        let excerpt = app.staticTexts["toastty-mobile-composer-reply-excerpt"]
+        XCTAssertTrue(excerpt.waitForExistence(timeout: 5))
+        XCTAssertTrue(excerpt.label.hasPrefix("compact-session-rows is ready for your review."), excerpt.label)
+        attachScreenshot(named: "coordinator-review-card-reply", of: app)
+        dropTheKeyboard(in: app)
+
+        // Merge asks first, then runs the task's merge.
+        XCTAssertTrue(scrollIntoUncoveredTranscript(merge, in: app))
+        merge.tap()
+        let confirm = app.alerts.buttons["Merge PR #36"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        attachScreenshot(named: "coordinator-review-card-merge-confirm", of: app)
+        confirm.tap()
+        let status = app.staticTexts["toastty-card-review-36-status"]
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertEqual(status.label, "Merging PR #36…")
+        XCTAssertFalse(merge.exists, "The merge under way offers no second Merge")
+        XCTAssertTrue(scrollIntoUncoveredTranscript(status, in: app))
+        attachScreenshot(named: "coordinator-review-card-merging", of: app)
+
+        // Complete Task asks first, as the task bar does, then closes the
+        // card. The closed last card has the message's Copy and Reply under
+        // it.
+        XCTAssertTrue(scrollIntoUncoveredTranscript(complete, in: app))
+        complete.tap()
+        let confirmComplete = app.alerts.buttons["Complete Task"]
+        XCTAssertTrue(confirmComplete.waitForExistence(timeout: 5))
+        attachScreenshot(named: "coordinator-review-card-complete-confirm", of: app)
+        confirmComplete.tap()
+        let done = app.staticTexts["toastty-card-review-hero-closed"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        XCTAssertEqual(done.label, "Done")
+        XCTAssertFalse(complete.exists)
+        XCTAssertTrue(scrollIntoUncoveredTranscript(messageReply, in: app), "The closed card has the message's Reply under it")
+        XCTAssertTrue(app.buttons["toastty-mobile-transcript-copy-\(rowSuffix)"].exists)
+        attachScreenshot(named: "coordinator-review-card-completed", of: app)
+
+        // The chip opens the task, as a task's chip in the chat does.
+        let chip = app.buttons["toastty-card-review-36-task"]
+        XCTAssertTrue(scrollIntoUncoveredTranscript(chip, in: app))
+        chip.tap()
+        let taskSpace = app.navigationBars["compact-session-rows"]
+        XCTAssertTrue(taskSpace.waitForExistence(timeout: 5), "The chip opens the task")
+        attachScreenshot(named: "coordinator-review-card-chip-opens-task", of: app)
+        taskSpace.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.staticTexts["toastty-mobile-coordinator-title"].waitForExistence(timeout: 5))
     }
 
     // MARK: - Offer cards

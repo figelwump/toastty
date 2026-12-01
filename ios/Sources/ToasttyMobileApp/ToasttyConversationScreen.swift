@@ -54,6 +54,10 @@ struct ToasttyConversationScreen: View {
     /// to go. Its messages have Copy, and the coordinator's have Reply, as
     /// in the Mac's coordinator chat.
     let isCoordinatorRoot: Bool
+    /// The turn of the coordinator's chat that a quit cut off, while the
+    /// Mac says so, and its two actions.
+    let coordinatorCutOff: ToasttyCoordinatorCutOffNotice?
+    let coordinatorCutOffAction: (ToasttyCoordinatorCutOffAction) -> Void
     /// Reply on a coordinator's message. False when the draft cannot
     /// become a reply; `replyNotice` then says why.
     let replyToMessage: (CoordinatorReplyTarget) -> Bool
@@ -100,6 +104,8 @@ struct ToasttyConversationScreen: View {
         onVisibleLiveEdge: @escaping (MobileSessionStatus) -> Void = { _ in },
         openTaskSpace: @escaping (UUID) -> Void = { _ in },
         isCoordinatorRoot: Bool = false,
+        coordinatorCutOff: ToasttyCoordinatorCutOffNotice? = nil,
+        coordinatorCutOffAction: @escaping (ToasttyCoordinatorCutOffAction) -> Void = { _ in },
         replyToMessage: @escaping (CoordinatorReplyTarget) -> Bool = { _ in false },
         cancelReply: @escaping () -> Void = {},
         offerAnswers: ToasttyOfferAnswers = ToasttyOfferAnswers(),
@@ -132,6 +138,8 @@ struct ToasttyConversationScreen: View {
         self.onVisibleLiveEdge = onVisibleLiveEdge
         self.openTaskSpace = openTaskSpace
         self.isCoordinatorRoot = isCoordinatorRoot
+        self.coordinatorCutOff = coordinatorCutOff
+        self.coordinatorCutOffAction = coordinatorCutOffAction
         self.replyToMessage = replyToMessage
         self.cancelReply = cancelReply
         self.offerAnswers = offerAnswers
@@ -212,6 +220,10 @@ struct ToasttyConversationScreen: View {
                     newMessages: newMessages,
                     liveMessage: isCoordinatorRoot ? liveMessage : nil
                 )
+                // The coordinator's cards draw from the tasks' records, in
+                // the scope of the task action presenter, which asks before
+                // a merge.
+                .modifier(ToasttyOptionalCoordinatorCards(controller: isCoordinatorRoot ? controller : nil))
                 // The phone has a transcript only while the conversation is
                 // open, and each opening loads it again; another tab, or a
                 // screen pushed over it, closes it. Each load gets a new
@@ -240,12 +252,20 @@ struct ToasttyConversationScreen: View {
                                 floatsOverChat: true,
                                 releaseLocalDraft: releaseLocalDraft
                             )
+                            if let coordinatorCutOff {
+                                ToasttyCoordinatorCutOffNoticeView(
+                                    notice: coordinatorCutOff, perform: coordinatorCutOffAction
+                                )
+                                .modifier(ToasttyFloatingNoticeBackground(enabled: true))
+                                .transition(.opacity)
+                            }
                         }
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 10)
                 }
                 .animation(.easeOut(duration: 0.2), value: controller.chatConnection == .offline)
+                .animation(.easeOut(duration: 0.2), value: coordinatorCutOff?.id)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     ToasttyConversationComposerBar(
                         conversation: conversation,
@@ -1143,7 +1163,7 @@ private struct ToasttyComposerStatus: View {
     var body: some View {
         if presentation.canReleaseLocalDraft {
             localDraftReleaseStatus
-                .modifier(NoticeBackground(enabled: floatsOverChat))
+                .modifier(ToasttyFloatingNoticeBackground(enabled: floatsOverChat))
         } else if case .disabled(let reason) = presentation.gate, !presentation.waitsForConnection {
             composerDisabledStatus(reason)
                 .font(.caption.monospaced())
@@ -1154,7 +1174,7 @@ private struct ToasttyComposerStatus: View {
                 .accessibilityValue(composerStatusAccessibilityValue(reason))
                 .accessibilityAddTraits(.updatesFrequently)
                 .accessibilityIdentifier("toastty-mobile-composer-status")
-                .modifier(NoticeBackground(enabled: floatsOverChat))
+                .modifier(ToasttyFloatingNoticeBackground(enabled: floatsOverChat))
                 .allowsHitTesting(!floatsOverChat)
         } else if let feedback = presentation.inlineFeedback {
             Label(feedback, systemImage: "exclamationmark.circle")
@@ -1165,7 +1185,7 @@ private struct ToasttyComposerStatus: View {
                 .accessibilityLabel("Composer notice. \(feedback)")
                 .accessibilityAddTraits(.updatesFrequently)
                 .accessibilityIdentifier("toastty-mobile-composer-status")
-                .modifier(NoticeBackground(enabled: floatsOverChat))
+                .modifier(ToasttyFloatingNoticeBackground(enabled: floatsOverChat))
                 .allowsHitTesting(!floatsOverChat)
         }
     }
@@ -1265,29 +1285,30 @@ private struct ToasttyComposerStatus: View {
         default: ""
         }
     }
+}
 
-    private struct NoticeBackground: ViewModifier {
-        let enabled: Bool
+/// The surface of a notice that floats over the coordinator's chat.
+struct ToasttyFloatingNoticeBackground: ViewModifier {
+    let enabled: Bool
 
-        func body(content: Content) -> some View {
-            if enabled {
-                content
-                    // Keep enough of the transcript visible while a notice
-                    // floats over it. The label still reads in full.
-                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(ToasttyDesignTokens.elevatedSurface, in: shape)
-                    .overlay { shape.strokeBorder(ToasttyDesignTokens.border, lineWidth: 1) }
-                    .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
-            } else {
-                content
-            }
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                // Keep enough of the transcript visible while a notice
+                // floats over it. The label still reads in full.
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(ToasttyDesignTokens.elevatedSurface, in: shape)
+                .overlay { shape.strokeBorder(ToasttyDesignTokens.border, lineWidth: 1) }
+                .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
+        } else {
+            content
         }
+    }
 
-        private var shape: RoundedRectangle {
-            RoundedRectangle(cornerRadius: ToasttyDesignTokens.controlCornerRadius)
-        }
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: ToasttyDesignTokens.controlCornerRadius)
     }
 }
 

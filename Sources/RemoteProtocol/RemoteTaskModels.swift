@@ -143,16 +143,49 @@ public enum RemoteTaskPullRequestState: String, Codable, Equatable, Sendable {
     case closed
 }
 
+/// The checks of an open pull request's head commit, taken together, as
+/// GitHub last reported them.
+public enum RemoteTaskPullRequestChecks: String, Codable, Equatable, Sendable {
+    case passing
+    case running
+    case failing
+}
+
 public struct RemoteTaskPullRequest: Codable, Equatable, Sendable {
     public var number: Int
     public var url: URL
     /// Absent until the Mac has asked GitHub.
     public var state: RemoteTaskPullRequestState?
+    /// The head commit's checks while the pull request is open. Absent
+    /// when it has none, before the Mac has asked GitHub, and from older
+    /// hosts. A value that this build does not know reads as absent.
+    public var checks: RemoteTaskPullRequestChecks?
 
-    public init(number: Int, url: URL, state: RemoteTaskPullRequestState? = nil) {
+    public init(number: Int, url: URL, state: RemoteTaskPullRequestState? = nil, checks: RemoteTaskPullRequestChecks? = nil) {
         self.number = number
         self.url = url
         self.state = state
+        self.checks = checks
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case number, url, state, checks
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        number = try container.decode(Int.self, forKey: .number)
+        url = try container.decode(URL.self, forKey: .url)
+        state = try container.decodeIfPresent(RemoteTaskPullRequestState.self, forKey: .state)
+        checks = (try? container.decodeIfPresent(String.self, forKey: .checks)).flatMap(RemoteTaskPullRequestChecks.init(rawValue:))
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(number, forKey: .number)
+        try container.encode(url, forKey: .url)
+        try container.encodeIfPresent(state, forKey: .state)
+        try container.encodeIfPresent(checks, forKey: .checks)
     }
 }
 

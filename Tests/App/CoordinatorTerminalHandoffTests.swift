@@ -29,9 +29,18 @@ struct CoordinatorTerminalHandoffTests {
           ;;
         *'"type":"user"'*)
           printf '{"type":"system","subtype":"init","session_id":"native-direct","apiKeySource":"none"}\n'
-          if [ ! -f "$directory/signed-in" ]; then
-            printf '{"type":"assistant","message":{"id":"refused","model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"Not logged in"}]},"parent_tool_use_id":null,"session_id":"native-direct","error":"authentication_failed","is_api_error_message":true}\n'
+          id=$(printf '%s' "$line" | sed -n 's/.*"uuid":"\([^"]*\)".*/\1/p')
+          if [ -f "$directory/access-denied" ]; then
+            message='Failed to authenticate. API Error: 403 Access denied'
+            status=403
+          elif [ ! -f "$directory/signed-in" ]; then
+            message='Not logged in · Please run /login'
+            status=null
+          else
+            continue
           fi
+          printf '{"type":"assistant","message":{"id":"refused","model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"%s"}]},"parent_tool_use_id":null,"session_id":"native-direct","error":"authentication_failed","is_api_error_message":true,"user_message_uuid":"%s","api_error_status":%s}\n' "$message" "$id" "$status"
+          printf '{"type":"result","subtype":"success","is_error":true,"session_id":"native-direct","terminal_reason":"api_error","user_message_uuid":"%s","api_error_status":%s}\n' "$id" "$status"
           ;;
       esac
     done
@@ -91,6 +100,10 @@ struct CoordinatorTerminalHandoffTests {
         /// The sign-in is gone, as after a sign-out in another Claude Code.
         func signOutOfClaude() throws {
             try FileManager.default.removeItem(at: bin.appendingPathComponent("signed-in"))
+        }
+
+        func denyClaudeAccess() throws {
+            try Data().write(to: bin.appendingPathComponent("access-denied"))
         }
 
         /// The arguments of each start of the stand-in, oldest first.
@@ -170,6 +183,8 @@ struct CoordinatorTerminalHandoffTests {
         #expect(fixture.controller.session == nil)
         #expect(fixture.controller.showsTerminal)
         #expect(try fixture.base.status().awaitsSignIn)
+        // The header's switch, as Chat, is the way back to the chat.
+        #expect(fixture.controller.panelHeaderOffersModeToggle)
 
         // The user gives the sign-in up. The command ends, the start fails
         // for the same reason, and the failure offers the sign-in again.
@@ -202,6 +217,9 @@ struct CoordinatorTerminalHandoffTests {
         #expect(status.agentIsDirectSession)
         #expect(status.startFailure == nil)
         #expect(status.awaitsSignIn == false)
+        // The chat shows, and the header has no Terminal: nothing of the
+        // direct session is in its terminal.
+        #expect(fixture.controller.panelHeaderOffersModeToggle == false)
         // The sign-in command was the only text typed into the terminal.
         #expect(fixture.router.sendAttemptCount == 2)
     }
@@ -319,6 +337,31 @@ struct CoordinatorTerminalHandoffTests {
         #expect(try fixture.starts().last?.contains("--resume \(fixture.nativeSessionID)") == true)
     }
 
+    @Test func accessDenialOffersResumeOfTheSameConversationWithoutSignIn() async throws {
+        let fixture = try Fixture()
+        try await fixture.openAsDirectSession()
+        try fixture.denyClaudeAccess()
+        let direct = try #require(fixture.host.attached.first)
+        #expect(direct.send(text: "Check the tasks", clientRequestID: "original", deliveryMode: .prompt) == .delivered)
+        #expect(direct.send(text: "Also check CI", clientRequestID: "later", deliveryMode: .steer) == .delivered)
+        await fixture.base.waitUntil("the access denial ends the session", timeout: .seconds(10)) {
+            (try? fixture.base.status())?.agentState == .notRunning
+        }
+        let status = try fixture.base.status()
+        #expect(status.startFailure?.contains("HTTP 403") == true)
+        #expect(!status.startFailureNeedsSignIn)
+        #expect(fixture.controller.canResumeEndedAgent)
+
+        let hooks = fixture.reportStartsFromTheHooks()
+        defer { hooks.cancel() }
+        _ = try await fixture.controller.open()
+        #expect(try fixture.base.status().agentIsDirectSession)
+        #expect(try fixture.starts().last?.contains("--resume \(fixture.nativeSessionID)") == true)
+        #expect(fixture.controller.pausedEntries.map(\.text) == ["Also check CI"])
+        #expect(fixture.controller.pausedEntries.first?.attachmentFolders.contains("later") == true)
+        #expect(fixture.router.sendAttemptCount == 0)
+    }
+
     /// A direct session that ends by itself has a notice with Resume when
     /// Toastty saved its conversation. When it ended because Claude Code
     /// has no sign-in, a Resume would fail for the same reason, so the
@@ -396,6 +439,9 @@ struct CoordinatorTerminalHandoffTests {
         // The recovery after a quota types into the agent's terminal: a
         // direct session's agent does not run there.
         #expect(fixture.controller.claudeRecoveryHold(directSession) == .requiresTerminal)
+        // The header has no Terminal while the direct session runs: Continue
+        // in Terminal, in the "…" menu, is the way to the terminal.
+        #expect(fixture.controller.panelHeaderOffersModeToggle == false)
 
         try await fixture.controller.continueInTerminal()
 
@@ -414,6 +460,11 @@ struct CoordinatorTerminalHandoffTests {
         #expect(fixture.controller.offersContinueInTerminal == false)
         #expect(fixture.host.attached.isEmpty)
         #expect(fixture.controller.showsTerminal)
+        // Claude Code runs in the terminal: the header has Chat, and then
+        // Terminal again while the chat shows.
+        #expect(fixture.controller.panelHeaderOffersModeToggle)
+        fixture.controller.showsTerminal = false
+        #expect(fixture.controller.panelHeaderOffersModeToggle)
         // The way back: with the setting still on, the next launch goes
         // on with this conversation as a direct session.
         #expect(fixture.controller.resumesAsDirectSession(panelID: panelID))
@@ -437,6 +488,7 @@ struct CoordinatorTerminalHandoffTests {
             (try? fixture.base.status())?.agentIsDirectSession == true && fixture.controller.isStarting == false
         }
         #expect(try fixture.base.status().agentState == .running)
+        #expect(fixture.controller.panelHeaderOffersModeToggle == false)
         let resumed = try #require(fixture.starts().dropFirst(startsBefore).last)
         #expect(resumed.contains("--resume \(fixture.nativeSessionID)"))
         #expect(resumed.contains("stream-json"))
@@ -477,6 +529,10 @@ struct CoordinatorTerminalHandoffTests {
         }
 
         // The direct session was not ended for a launch that cannot be typed.
+        // The terminal shows, so that the user can end its command: the
+        // header of the chat has no Terminal button.
+        #expect(fixture.controller.showsTerminal)
+        #expect(fixture.controller.panelHeaderOffersModeToggle)
         #expect(fixture.controller.offersContinueInTerminal)
         #expect(fixture.host.attached.count == 1)
         #expect(fixture.router.sendAttemptCount == 0)

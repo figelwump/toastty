@@ -171,6 +171,37 @@ extension View {
     }
 }
 
+/// The coordinator chat's cards on the phone. A card reads its task as the
+/// Mac's board shows it, or as the Mac's list of finished tasks does, and
+/// its main button, Merge or Complete Task, is the task bar's: the phone
+/// asks first, and the Mac checks the task's current control and pull
+/// request again.
+struct ToasttyCoordinatorMessageCardsModifier: ViewModifier {
+    let controller: HomeScreenController
+    @Environment(\.toasttyTaskActionRunner) private var runner
+
+    func body(content: Content) -> some View {
+        content.toasttyMessageCards(ToasttyMessageCards(
+            tasks: Self.tasks(board: controller.snapshot.taskBoard, finished: controller.finishedTasks),
+            canActOnTasks: runner != nil && controller.canActOnTasks,
+            actions: ToasttyMessageCardActions(run: { [runner] item, task in
+                guard let offered = ToasttyMessageCards.mainAction(for: task), offered.action == item.action else { return }
+                runner?.run(offered, task)
+            })
+        ))
+    }
+
+    /// The tasks on the board, over the finished ones: a finished task whose
+    /// task space is still open is on both, and the board has its actions.
+    static func tasks(board: MobileTaskBoard?, finished: ToasttyFinishedTasks) -> [UUID: RemoteTaskSummary] {
+        var tasks = finished.summariesByID
+        for task in board?.tasks ?? [] where task.hasRecord {
+            tasks[task.id] = task
+        }
+        return tasks
+    }
+}
+
 // MARK: - Task bar
 
 /// Under a task space session's title, like the Mac's top bar: the task's
@@ -746,5 +777,19 @@ struct ToasttyTaskArchiveSheet: View {
             rows.append(CheckRow(isClear: false, text: "\(documents) in the task space"))
         }
         return rows
+    }
+}
+
+/// The coordinator's cards in the coordinator's chat only. Any other chat
+/// shows a block of cards as its text.
+struct ToasttyOptionalCoordinatorCards: ViewModifier {
+    let controller: HomeScreenController?
+
+    func body(content: Content) -> some View {
+        if let controller {
+            content.modifier(ToasttyCoordinatorMessageCardsModifier(controller: controller))
+        } else {
+            content
+        }
     }
 }

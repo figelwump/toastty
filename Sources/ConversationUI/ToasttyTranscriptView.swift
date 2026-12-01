@@ -2077,7 +2077,7 @@ private struct ToasttySendScrollItem: Equatable {
 
 /// The size of a message's copy button. A message that is still sending
 /// keeps the same space, so its bubble does not move when it is sent.
-private enum ToasttyMessageCopyButtonMetrics {
+enum ToasttyMessageCopyButtonMetrics {
     #if os(macOS)
     static let size = CGSize(width: 24, height: 20)
     #else
@@ -2550,8 +2550,92 @@ private struct ToasttyHostMessageLine: View {
 /// rows, and its copy button, under the last row, shows while the pointer is
 /// over any of them.
 @MainActor @Observable
-private final class ToasttyMessageHoverState {
+final class ToasttyMessageHoverState {
     var blockID: ToasttyTranscriptBlockID?
+}
+
+/// Copy under a message, or in the corner of the coordinator's card that
+/// ends it. On the Mac it shows while the pointer is over the message, and
+/// for a moment after a copy. Its space is always kept, so the transcript
+/// does not move when it appears. `alignment` lines the icon up with the
+/// message's edge.
+struct ToasttyMessageCopyButton: View {
+    /// The whole message: a long message's rows each hold it.
+    let text: String
+    let rowID: ToasttyTranscriptRowID
+    var alignment: Alignment = .leading
+    @Environment(ToasttyMessageHoverState.self) private var messageHover: ToasttyMessageHoverState?
+    /// Counts copies, so a second copy restarts the copied mark's timer.
+    @State private var copyCount = 0
+
+    var body: some View {
+        let showsCopiedMark = copyCount > 0
+        #if os(macOS)
+        let isVisible = messageHover?.blockID?.rowID == rowID || showsCopiedMark
+        #else
+        let isVisible = true
+        #endif
+        Button {
+            ConversationPasteboard.copy(text)
+            copyCount += 1
+        } label: {
+            Image(systemName: showsCopiedMark ? "checkmark" : "doc.on.doc")
+                .conversationFont(.caption)
+                .frame(
+                    width: ToasttyMessageCopyButtonMetrics.size.width,
+                    height: ToasttyMessageCopyButtonMetrics.size.height,
+                    alignment: alignment
+                )
+                .contentShape(Rectangle())
+        }
+        .conversationPlainButtonOnMac()
+        .foregroundStyle(ConversationDesignTokens.mutedText)
+        .help(showsCopiedMark ? "Copied" : "Copy message")
+        .accessibilityLabel(showsCopiedMark ? "Copied" : "Copy message")
+        .accessibilityIdentifier("toastty-mobile-transcript-copy-\(rowID.accessibilitySuffix)")
+        .opacity(isVisible ? 1 : 0)
+        .allowsHitTesting(isVisible)
+        .animation(.easeOut(duration: 0.12), value: isVisible)
+        .task(id: copyCount) {
+            guard copyCount > 0 else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            copyCount = 0
+        }
+    }
+}
+
+/// Reply, next to Copy under an agent's message. It shows while the
+/// pointer is over the message, as Copy does.
+struct ToasttyMessageReplyIconButton: View {
+    let rowID: ToasttyTranscriptRowID
+    let reply: () -> Void
+    @Environment(ToasttyMessageHoverState.self) private var messageHover: ToasttyMessageHoverState?
+
+    var body: some View {
+        #if os(macOS)
+        let isVisible = messageHover?.blockID?.rowID == rowID
+        #else
+        let isVisible = true
+        #endif
+        Button(action: reply) {
+            Image(systemName: "arrowshape.turn.up.left")
+                .font(.caption)
+                .frame(
+                    width: ToasttyMessageCopyButtonMetrics.size.width,
+                    height: ToasttyMessageCopyButtonMetrics.size.height
+                )
+                .contentShape(Rectangle())
+        }
+        .conversationPlainButtonOnMac()
+        .foregroundStyle(ConversationDesignTokens.mutedText)
+        .help("Reply to this message")
+        .accessibilityLabel("Reply to message")
+        .accessibilityIdentifier("toastty-mobile-transcript-reply-\(rowID.accessibilitySuffix)")
+        .opacity(isVisible ? 1 : 0)
+        .allowsHitTesting(isVisible)
+        .animation(.easeOut(duration: 0.12), value: isVisible)
+    }
 }
 
 private struct ToasttyTranscriptRowView: View {
@@ -2578,8 +2662,7 @@ private struct ToasttyTranscriptRowView: View {
     @Environment(ToasttyMessageHoverState.self) private var messageHover: ToasttyMessageHoverState?
     @Environment(\.toasttyMessageReply) private var messageReply
     @Environment(\.toasttyDrawsOfferCards) private var drawsOfferCards
-    /// Counts copies, so a second copy restarts the copied mark's timer.
-    @State private var messageCopyCount = 0
+    @Environment(\.toasttyDrawsMessageCards) private var drawsMessageCards
 
     @ViewBuilder
     var body: some View {
@@ -2700,9 +2783,14 @@ private struct ToasttyTranscriptRowView: View {
         // keeps their room, so nothing moves when its row comes.
         let copiesMessage = hasCopyButton && isLive == false
         let repliesToMessage = hasReplyButton && isLive == false
-        // The offers of a message are cards with their own labels. The
+        // A message that ends with the coordinator's cards: its last card
+        // holds the message's Copy and Reply (`ToasttyMessageCardGroupView`).
+        let cardsHoldButtons = isUser == false && drawsMessageCards && (chunk?.isLast ?? true)
+            && ToasttyMessageCards.lastCardGroup(in: text) != nil
+        // The offers and cards of a message have their own labels. The
         // message's label names them and leaves out their data.
-        let spokenText = isUser == false && drawsOfferCards ? ToasttyOfferGroupView.spokenText(of: text) : text
+        let spokenText = isUser == false && (drawsOfferCards || drawsMessageCards)
+            ? ToasttyOfferGroupView.spokenText(of: text) : text
         let accessibilityLabel = spokenText + (metadata.map { ", " + $0 } ?? "")
 
         if isUser {
@@ -2714,7 +2802,7 @@ private struct ToasttyTranscriptRowView: View {
                 text: text, caption: metadata, quote: quote, attachments: attachments, attachmentMessage: attachmentMessage
             ) {
                 if copiesMessage {
-                    messageCopyButton(copiedText, alignment: .trailing)
+                    ToasttyMessageCopyButton(text: copiedText, rowID: row.id, alignment: .trailing)
                 }
             }
             .accessibilityLabel(accessibilityLabel)
@@ -2730,8 +2818,13 @@ private struct ToasttyTranscriptRowView: View {
                             ? ConversationDesignTokens.secondaryText
                             : ConversationDesignTokens.primaryText
                     )
-                    // The agent's own message: its offers draw as cards.
-                    .environment(\.toasttyOfferRow, ToasttyOfferRow(rowID: row.id, timestamp: row.timestamp))
+                    // The agent's own message: its offers and cards draw as
+                    // cards.
+                    .environment(\.toasttyOfferRow, ToasttyOfferRow(
+                        rowID: row.id, timestamp: row.timestamp, text: text,
+                        endButtons: cardsHoldButtons
+                            ? ToasttyMessageCardEndButtons(copies: copiesMessage, replies: repliesToMessage) : nil
+                    ))
 
                     if let metadata {
                         Text(metadata)
@@ -2739,13 +2832,16 @@ private struct ToasttyTranscriptRowView: View {
                             .foregroundStyle(ConversationDesignTokens.mutedText)
                     }
                 }
-                if copiesMessage || repliesToMessage {
+                if cardsHoldButtons {
+                    // The coordinator's last card holds Copy and Reply
+                    // (`ToasttyOfferRow.endButtons`).
+                } else if copiesMessage || repliesToMessage {
                     HStack(spacing: 2) {
                         if copiesMessage {
-                            messageCopyButton(text, alignment: .leading)
+                            ToasttyMessageCopyButton(text: text, rowID: row.id)
                         }
                         if repliesToMessage {
-                            messageReplyButton(text)
+                            ToasttyMessageReplyIconButton(rowID: row.id) { replyToMessage(text) }
                         }
                     }
                 } else if isLive, hasCopyButton || hasReplyButton {
@@ -2777,80 +2873,11 @@ private struct ToasttyTranscriptRowView: View {
 
     private func copyMessage(_ text: String) {
         ConversationPasteboard.copy(text)
-        messageCopyCount += 1
     }
 
     /// `text` is the whole message: a long message's rows each hold it.
     private func replyToMessage(_ text: String) {
         messageReply?.reply(ToasttyMessageReplyRequest(rowID: row.id, text: text, timestamp: row.timestamp))
-    }
-
-    /// Reply, next to Copy under an agent's message. It shows while the
-    /// pointer is over the message, as Copy does.
-    private func messageReplyButton(_ text: String) -> some View {
-        #if os(macOS)
-        let isVisible = messageHover?.blockID?.rowID == row.id
-        #else
-        let isVisible = true
-        #endif
-        return Button {
-            replyToMessage(text)
-        } label: {
-            Image(systemName: "arrowshape.turn.up.left")
-                .font(.caption)
-                .frame(
-                    width: ToasttyMessageCopyButtonMetrics.size.width,
-                    height: ToasttyMessageCopyButtonMetrics.size.height
-                )
-                .contentShape(Rectangle())
-        }
-        .conversationPlainButtonOnMac()
-        .foregroundStyle(ConversationDesignTokens.mutedText)
-        .help("Reply to this message")
-        .accessibilityLabel("Reply to message")
-        .accessibilityIdentifier("toastty-mobile-transcript-reply-\(row.id.accessibilitySuffix)")
-        .opacity(isVisible ? 1 : 0)
-        .allowsHitTesting(isVisible)
-        .animation(.easeOut(duration: 0.12), value: isVisible)
-    }
-
-    /// A small button under the message. It shows while the pointer is over
-    /// the message, and for a moment after a copy. Its space is always kept,
-    /// so the transcript does not move when it appears.
-    /// `alignment` lines the icon up with the message's edge.
-    private func messageCopyButton(_ text: String, alignment: Alignment) -> some View {
-        let showsCopiedMark = messageCopyCount > 0
-        #if os(macOS)
-        let isVisible = messageHover?.blockID?.rowID == row.id || showsCopiedMark
-        #else
-        let isVisible = true
-        #endif
-        return Button {
-            copyMessage(text)
-        } label: {
-            Image(systemName: showsCopiedMark ? "checkmark" : "doc.on.doc")
-                .conversationFont(.caption)
-                .frame(
-                    width: ToasttyMessageCopyButtonMetrics.size.width,
-                    height: ToasttyMessageCopyButtonMetrics.size.height,
-                    alignment: alignment
-                )
-                .contentShape(Rectangle())
-        }
-        .conversationPlainButtonOnMac()
-        .foregroundStyle(ConversationDesignTokens.mutedText)
-        .help(showsCopiedMark ? "Copied" : "Copy message")
-        .accessibilityLabel(showsCopiedMark ? "Copied" : "Copy message")
-        .accessibilityIdentifier("toastty-mobile-transcript-copy-\(row.id.accessibilitySuffix)")
-        .opacity(isVisible ? 1 : 0)
-        .allowsHitTesting(isVisible)
-        .animation(.easeOut(duration: 0.12), value: isVisible)
-        .task(id: messageCopyCount) {
-            guard messageCopyCount > 0 else { return }
-            try? await Task.sleep(for: .seconds(1.5))
-            guard !Task.isCancelled else { return }
-            messageCopyCount = 0
-        }
     }
 
     private func marker(icon: String, text: String) -> some View {

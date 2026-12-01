@@ -88,6 +88,8 @@ public struct DirectSessionTurnEnd: Equatable, Sendable {
     public var queuedTurnCount: Int
     /// The agent's own text for the error of a failed turn.
     public var errorMessage: String?
+    /// The cause of a failed Claude turn, when the Claude driver ended it.
+    public var claudeFailure: ClaudeStreamFailure?
     /// The agent's last message of the turn, from a driver that keeps it.
     public var lastMessage: String?
 
@@ -97,7 +99,8 @@ public struct DirectSessionTurnEnd: Equatable, Sendable {
         interrupted: Bool,
         queuedTurnCount: Int = 0,
         errorMessage: String? = nil,
-        lastMessage: String? = nil
+        lastMessage: String? = nil,
+        claudeFailure: ClaudeStreamFailure? = nil
     ) {
         self.clientRequestIDs = clientRequestIDs
         self.failed = failed
@@ -105,6 +108,7 @@ public struct DirectSessionTurnEnd: Equatable, Sendable {
         self.queuedTurnCount = queuedTurnCount
         self.errorMessage = errorMessage
         self.lastMessage = lastMessage
+        self.claudeFailure = claudeFailure
     }
 }
 

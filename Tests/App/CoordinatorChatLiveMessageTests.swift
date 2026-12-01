@@ -239,6 +239,15 @@ struct CoordinatorChatLiveMessageTests {
         #expect(ToasttyLiveMessage.shownText(of: "An example:\n\n```toastty-offers") == "An example:")
         #expect(ToasttyLiveMessage.shownText(of: "An example:\n\n```toastty-offers-example\n{}\n```\n\nMore.")
             == "An example:\n\n```toastty-offers-example\n{}\n```\n\nMore.")
+        // The coordinator's cards follow the same rule, and the first block
+        // of either kind ends the text.
+        let cards = "```toastty-cards\n{\"cards\":[{\"id\":\"a\"}]}\n```"
+        #expect(ToasttyLiveMessage.shownText(of: "Ready for your review.\n\n" + cards) == "Ready for your review.")
+        #expect(ToasttyLiveMessage.shownText(of: "Ready.\n\n```toastty-ca") == "Ready.")
+        #expect(ToasttyLiveMessage.shownText(of: "Ready.\n\n" + cards + "\n\nAnd offers:\n\n" + offers) == "Ready.")
+        #expect(ToasttyLiveMessage.shownText(of: "Offers.\n\n" + offers + "\n\nReady.\n\n" + cards) == "Offers.")
+        #expect(ToasttyLiveMessage.shownText(of: "An example:\n\n```toastty-cards-example\n{}\n```\n\nMore.")
+            == "An example:\n\n```toastty-cards-example\n{}\n```\n\nMore.")
         // Any other code block shows as Claude writes it.
         #expect(ToasttyLiveMessage.shownText(of: "Run:\n\n```bash\nls") == "Run:\n\n```bash\nls")
         #expect(ToasttyLiveMessage.shownText(of: "Use `ls` here") == "Use `ls` here")

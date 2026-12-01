@@ -1081,6 +1081,11 @@ def run(check, agent_type, frames, only=()):
         conversation_id = conversation()['conversationID']
         show_coordinator()
         window_picture('handoff-01-chat-of-the-direct-session')
+        # The header has no Terminal while a direct session runs and the chat shows: its terminal is a
+        # plain shell. Required at the end, so that a failure here does not stop the handoff that the
+        # next part needs.
+        header_without_terminal = (ui.exists('coordinator.chat.composer')
+                                   and not ui.exists('coordinator.panel.mode-toggle'))
 
         # Long enough for the clicks: a turn that ended first would let the handoff happen here.
         busy_id = phone_send(sleeps(10, 'HANDOFF-BUSY-DONE'), 'handoff-busy')
@@ -1135,6 +1140,13 @@ def run(check, agent_type, frames, only=()):
         reply('QUEUED-FOR-TERMINAL')
         wait_for('the open prompt in the terminal', prompt_open, timeout=120)
         window_picture('handoff-04-claude-code-in-the-terminal')
+        # Claude Code runs in the terminal: the header has Chat, and Terminal again once the chat shows.
+        require(ui.has_label('Show Chat'), 'The header has no Chat button while the terminal shows')
+        ui.run('press', 'coordinator.panel.mode-toggle')
+        wait_for('the Terminal button in the header of the chat', lambda: ui.exists('coordinator.chat.composer')
+                 and ui.exists('coordinator.panel.mode-toggle'), timeout=30)
+        window_picture('handoff-05-terminal-button-for-claude-code-in-the-terminal')
+        require(header_without_terminal, 'The header of the chat of a direct session had the Terminal button')
         step('Continue in Terminal moved the same conversation to the terminal, and the waiting message ran there',
              moved=moved, queued=queued, screen=screen()[-400:])
 
@@ -1247,7 +1259,145 @@ def run(check, agent_type, frames, only=()):
 
     crashed_turn_tool_calls = agent.sleep_calls
 
-    # 14. The way back: with the setting off, the same conversation goes on in the terminal. The part
+    # 14. What a paired phone reads and does after a quit. A message that a phone queued waits through
+    #     a kill of the app as a held "not sent" entry, and the phone lets it go. The phone reads the
+    #     cut-off turn and dismisses its notice. After Claude Code ends by itself, the phone reads why,
+    #     resumes the agent, and the conversation keeps its ID; the phone then sends the cut-off
+    #     message again.
+    def phone_after_a_quit():
+        def queue():
+            code, body = gateway.call('GET', '/api/coordinator.queue')
+            require(code == 200 and body, f"The phone could not read the coordinator's queue: {code} {body}")
+            return body
+
+        def queue_action(action, conversation_id, **fields):
+            code, body = gateway.call('POST', '/api/conversation.queue.update', dict(
+                protocolVersion='1.0', conversationID=conversation_id, action=action, **fields))
+            require(code == 200, f'The phone\'s {action} was refused: {code} {body}')
+            return body.get('result')
+
+        def message(request_id, timeout=180):
+            return find(lambda e: e['kind'] == 'user_message' and e['payload'].get('clientRequestID') == request_id,
+                        f'the message {request_id}', timeout=timeout)
+
+        def copies(marker):
+            return len([t for t in user_texts() if marker in t])
+
+        settle()
+        conversation_id = conversation()['conversationID']
+        files = agent.conversations()
+        require('cutOffTurn' not in queue() and 'endedAgent' not in queue(),
+                f'The queue has a notice before any quit: {queue()}')
+
+        # a. A phone's queued message, and a kill of the app during the turn it waited for.
+        busy_id = phone_send(sleeps(10, 'SHOULD-NOT-FINISH-AFTER-KILL'), 'kill-busy')
+        busy_receipt = receipt(busy_id)
+        find(lambda e: e['kind'] == 'tool_started' and e['payload'].get('toolName') == agent.shell_tool,
+             'the first sleep', after=busy_receipt)
+        turn_epoch = wait_for('the turn to run', working, timeout=60)['inputControl']['turnEpoch']
+        queued_id = phone_send(word('PHONE-KEPT-OK'), 'kept', mode='queue', epoch=turn_epoch)
+        # A steer goes to the process at once. Claude Code holds it until the
+        # running tool call ends, so the kill right after it comes before
+        # Claude takes it, as a rule. Codex may take it at once.
+        steer_id = phone_send(word('PHONE-STEER-OK'), 'steer', mode='steer', epoch=turn_epoch)
+        death = kill_app(child_deadline=15)
+        mark_log()
+        launch(direct)
+        started_direct(resumes=True)
+        require(conversation()['conversationID'] == conversation_id, 'The relaunch gave the conversation a new ID')
+        after_kill = wait_for('the phone\'s message as a held entry',
+                              lambda: (q := queue()).get('entries') and q.get('cutOffTurn') and q, timeout=60)
+        held = [e for e in after_kill['entries'] if e.get('isHeld')]
+        kept_rows = [e for e in held if e['id'] == queued_id]
+        require(len(kept_rows) == 1 and kept_rows[0].get('quitBeforeTaken') is True
+                and 'PHONE-KEPT-OK' in kept_rows[0]['text'] and after_kill.get('heldSetToken'),
+                f'The phone\'s queued message did not come back as a held "not sent" entry: {after_kill}')
+        # The steer: Claude never took it, so it is a held row under a new ID that names the phone's.
+        # If Claude took it in the moment before the kill, it is in the transcript and has no row.
+        steer_rows = [e for e in held if e.get('originalID') == steer_id]
+        # The relaunch's recovery counts the busy turn's message, and the steer if Claude took it.
+        recovery = log_records("Read the direct session's unfinished turn against its transcript")
+        require(recovery and recovery[-1].get('taken') in ('1', '2'), f'No recovery of the cut-off turn: {recovery}')
+        steer_taken = recovery[-1].get('taken') == '2'
+        require((len(steer_rows) == 1 and steer_rows[0]['id'] != steer_id and steer_rows[0].get('quitBeforeTaken') is True
+                 and not steer_taken) or (not steer_rows and steer_taken),
+                f'The phone\'s steer is neither a recovered row that names its ID nor taken: {after_kill} {recovery}')
+        require(not any(e['id'] == steer_id for e in after_kill['entries']), f'The steer kept its ID: {after_kill}')
+        cut_off = after_kill['cutOffTurn']
+        require(cut_off.get('id') and 'sleep 4' in cut_off.get('message', ''),
+                f'The queue does not name the cut-off turn: {after_kill}')
+        time.sleep(15)
+        require(copies('PHONE-KEPT-OK') == 0 and copies('SHOULD-NOT-FINISH-AFTER-KILL') == 1
+                and (steer_taken or copies('PHONE-STEER-OK') == 0),
+                'Toastty sent a message again without the user')
+        # Dismiss from the phone. A tap that names another notice changes nothing.
+        require(queue_action('coordinator_dismiss_cut_off', conversation_id, clientRequestID='another-notice') == 'stale',
+                'A Dismiss that names another notice was taken')
+        require(queue().get('cutOffTurn') == cut_off, 'A stale Dismiss changed the notice')
+        dismissed = queue_action('coordinator_dismiss_cut_off', conversation_id, clientRequestID=cut_off['id'])
+        require(dismissed == 'updated', f'The phone\'s Dismiss gave {dismissed}')
+        wait_for('the queue without the notice', lambda: 'cutOffTurn' not in queue(), timeout=30)
+        # Resume from the phone: the held message goes, under the ID that the phone gave it.
+        let_go = queue_action('coordinator_resume', conversation_id, heldSetToken=after_kill['heldSetToken'])
+        require(let_go == 'updated', f'The phone\'s Resume of the held message gave {let_go}')
+        kept = message(queued_id)
+        reply('PHONE-KEPT-OK', after=kept)
+        require(copies('PHONE-KEPT-OK') == 1, f"The phone's message is in the transcript {copies('PHONE-KEPT-OK')} times")
+        if steer_rows:
+            reply('PHONE-STEER-OK', after=message(steer_rows[0]['id']))
+        settle()
+        if steer_rows:
+            require(copies('PHONE-STEER-OK') == 1,
+                    f"The phone's steer is in the transcript {copies('PHONE-STEER-OK')} times")
+
+        # b. The agent ends by itself during a turn. The app keeps running.
+        end_id = phone_send(sleeps(2, 'RAN-AFTER-SEND-AGAIN'), 'end')
+        end_receipt = receipt(end_id)
+        find(lambda e: e['kind'] == 'tool_started' and e['payload'].get('toolName') == agent.shell_tool,
+             'the first sleep', after=end_receipt)
+        child = stream_processes(app_pid())[0]['pid']
+        os.kill(child, 9)
+        ended = wait_for('the phone to read that the agent ended', lambda: (q := queue()).get('endedAgent') and q,
+                         timeout=60)
+        ended_agent = ended['endedAgent']
+        require(f'{agent.display} ended' in ended_agent.get('reason', '')
+                and ended_agent.get('resumableConversationID') == conversation_id
+                and not ended.get('conversationID'),
+                f'The queue does not say that the agent ended, with its conversation to resume: {ended}')
+        listed_while_ended = conversation() is not None
+        require(queue_action('coordinator_resume_agent', str(uuid.uuid4()).upper()) == 'stale',
+                'A Resume that names another conversation was taken')
+        require(status().get('agentState') == 'notRunning', f'A stale Resume started the agent: {status()}')
+        mark_log()
+        resumed_by_phone = queue_action('coordinator_resume_agent', conversation_id)
+        require(resumed_by_phone == 'updated', f'The phone\'s Resume of the agent gave {resumed_by_phone}')
+        resumed = started_direct(resumes=True)
+        require(agent.resumed_process(resumed['process']['command']), f"Not resumed: {resumed['process']}")
+        after_resume = conversation()['conversationID']
+        require(after_resume == conversation_id,
+                f'The conversation has a new ID after Resume: {conversation_id} became {after_resume}')
+        require(agent.conversations() == files, f'Resume started another conversation: {agent.conversations()}')
+        again = wait_for('the cut-off turn after Resume', lambda: (q := queue()).get('cutOffTurn') and q, timeout=60)
+        require('endedAgent' not in again and again.get('conversationID') == conversation_id,
+                f'The queue still says that the agent ended: {again}')
+        require(copies('RAN-AFTER-SEND-AGAIN') == 1, 'The cut-off message was sent again without the user')
+        # Send Again from the phone: the same text runs as a new message, and the notice goes.
+        last = events()[-1]
+        sent_again = queue_action('coordinator_send_cut_off_again', conversation_id,
+                                  clientRequestID=again['cutOffTurn']['id'])
+        require(sent_again == 'updated', f'The phone\'s Send Again gave {sent_again}')
+        reply('RAN-AFTER-SEND-AGAIN', after=last, timeout=300)
+        require(copies('RAN-AFTER-SEND-AGAIN') == 2,
+                f"The cut-off message is in the transcript {copies('RAN-AFTER-SEND-AGAIN')} times after Send Again")
+        wait_for('the queue without the notice', lambda: 'cutOffTurn' not in queue(), timeout=30)
+        settle()
+        state['files'] = agent.conversations()
+        step('a phone read the states after a quit, and its actions reached the Mac', childEnded=death,
+             heldAfterKill=held, steerID=steer_id, steerTakenBeforeKill=steer_taken, cutOffAfterKill=cut_off, endedAgent=ended_agent, listedWhileEnded=listed_while_ended,
+             conversationBeforeResume=conversation_id, conversationAfterResume=after_resume,
+             cutOffAfterResume=again['cutOffTurn'], resumed=resumed['process']['command'][-200:])
+
+    # 15. The way back: with the setting off, the same conversation goes on in the terminal. The part
     #     makes its own record of the agent's conversations before it stops the app, so it also runs alone.
     def terminal_again():
         if not any(e['kind'] == 'assistant_message' for e in events()):
@@ -1421,6 +1571,8 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(agent.cli)}
         require('--resume' in resumed['process']['command'], f'The start after the sign-in did not resume: {resumed}')
         wait_for('the chat to show again', lambda: ui.exists('coordinator.chat.composer'), timeout=30)
         require(not ui.exists('coordinator.chat.notice.sign-in'), 'The notice with Sign In stayed')
+        wait_for('the header without the Terminal button', lambda: not ui.exists('coordinator.panel.mode-toggle'),
+                 timeout=30)
         ask(word('AFTER-SIGN-IN-OK'), 'AFTER-SIGN-IN-OK', 'after-sign-in')
         # The same conversation of Claude Code: no new transcript file. Toastty's own ID of the conversation
         # is new after a start that failed, as after each failed start.
@@ -1776,8 +1928,8 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(agent.cli)}
         start()
         parts = (phone_message, mac_message, idle_wake, busy_turn, steered_turn, stopped_turn, permission_request,
                  question, text_command, compaction, continue_in_terminal, back_to_a_direct_session,
-                 closed_workspace, crash_at_the_prompt, crash_during_a_turn, terminal_again, sign_in,
-                 replay_streamed_text, streamed_text)
+                 closed_workspace, crash_at_the_prompt, crash_during_a_turn, phone_after_a_quit, terminal_again,
+                 sign_in, replay_streamed_text, streamed_text)
         unknown = set(only) - {body.__name__ for body in parts}
         require(not unknown, f'No such part: {sorted(unknown)}')
         for body in parts:

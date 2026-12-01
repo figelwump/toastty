@@ -344,13 +344,26 @@ enum RemoteTaskBoardProjection {
 
     static func pullRequest(_ item: TaskBoardItem) -> RemoteTaskPullRequest? {
         guard let link = item.pullRequest, let url = URL(string: link.url) else { return nil }
-        let state: RemoteTaskPullRequestState? = item.pullRequestState.map { answer in
+        var state: RemoteTaskPullRequestState? = item.pullRequestState.map { answer in
             switch answer.state {
             case .open: answer.isDraft ? .draft : .open
             case .merged: .merged
             case .closed: .closed
             }
         }
-        return RemoteTaskPullRequest(number: link.number, url: url, state: state)
+        // The record keeps the merge: after a relaunch, GitHub's answer for
+        // a finished task can be missing for good.
+        if state == nil, item.record?.mergedAt != nil { state = .merged }
+        let checks: RemoteTaskPullRequestChecks? = item.pullRequestState.flatMap { answer in
+            guard answer.state == .open else { return nil }
+            return answer.mergeability?.checks.map { checks in
+                switch checks {
+                case .passing: .passing
+                case .running: .running
+                case .failing: .failing
+                }
+            }
+        }
+        return RemoteTaskPullRequest(number: link.number, url: url, state: state, checks: checks)
     }
 }

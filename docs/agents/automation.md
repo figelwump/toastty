@@ -529,6 +529,22 @@ It checks, in this order:
   Claude's transcript (its log line "Read the direct session's unfinished
   turn against its transcript" has `taken=1`), sends nothing again, the
   cut-off turn does not finish, and the next message runs.
+- What a paired phone reads and does after a quit (`phone_after_a_quit`).
+  A message that a phone queued waits through a kill of the app: after the
+  relaunch the phone reads it in `/api/coordinator.queue` as a held entry
+  with `quitBeforeTaken`, under its own ID, and nothing is sent again. A
+  steer from the phone that Claude had not taken at the kill comes back the
+  same way under a new ID, with `originalID` set to the phone's ID (if
+  Claude took it in that moment, the check records that instead). The
+  phone reads the cut-off turn (`cutOffTurn`), dismisses its notice, and
+  lets the held message go, which then runs once. After a kill of only the
+  Claude Code process during a turn, the phone reads `endedAgent` with the
+  conversation to resume, and its `coordinator_resume_agent` starts the
+  agent again: the session list shows the same conversation ID, and Claude
+  goes on in the same transcript. The phone's
+  `coordinator_send_cut_off_again` then runs the cut-off message as a new
+  message. A request that names another notice or another conversation is
+  answered `stale` and changes nothing.
 - With the setting off, the next launch resumes the same conversation in
   the terminal, and it takes a message there, in the transcript that was
   written last before the app stopped. The part records the agent's
@@ -811,6 +827,40 @@ that relaunch the check writes the message's ID as `typingEntryID` into the save
 reads it marked `typingWasInterrupted` and the Mac chat shows its notice until
 the Resume. It
 writes `remote-coordinator-chat-check-waiting-messages.json` and the app log.
+
+### Coordinator review card
+
+```bash
+sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-review-card-check.py --gui-session'
+sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-review-card-check.py --gui-session --direct-session'
+```
+
+This check mutates one disposable Toastty instance on the dedicated
+validation Mac, with a throwaway runtime home and user home; the installed
+production app is not touched. It reuses the setup of the coordinator skill
+check below: the real, authenticated Claude CLI with the shipped
+instructions as the coordinator (subscription usage), a fake task agent and a
+fake `gh` that serves the task's pull request. `--direct-session` runs the
+coordinator's Claude Code as a direct session. It needs the remote Mac's
+screen unlocked, and takes about 10 minutes.
+
+A task with an open pull request and good proof goes to review. The check
+proves that the coordinator brings it with a valid `toastty-cards` block for
+the task (see [Review cards](../tasks.md#review-cards)), and then, through the
+real UI with `ax-drive.swift`, that the chat draws the card without the
+block's data and without Open PR; Reply quotes the message; the card's task
+chip opens the task's space with the chat in the dock; Merge PR in the dock
+sends the task's agent the merge request and the card shows the merge under
+way; the merged pull request closes the card to one line; a second task,
+ready for review with no pull request, comes as a card with Complete Task,
+whose alert's default button marks the task Done and closes the card; and a
+relaunch draws the same closed cards. It
+writes `result.json`, the app log, Claude's transcripts and the task agent's
+events under `remote-coordinator-review-card-check` (or `…-direct`) in the
+run's artifacts. A build that can capture its window outside automation mode
+also writes PNG frames under `frames/`.
 
 ### Coordinator composer attachments
 
