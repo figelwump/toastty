@@ -1430,7 +1430,54 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(agent.cli)}
         step('after the sign-in the coordinator started by itself and went on with its conversation',
              resumed=resumed['process']['command'][-200:], plan=resumed['log'].get('plan'))
 
-    # 15. Streamed text. The app runs once more, in automation mode, which can draw its window into a
+    def replay_streamed_text():
+        if agent.name != 'codex':
+            return
+        # Both launches use the normal saved workspace. The capture mode below starts a fresh workspace.
+        conversation_id = conversation()['conversationID']
+        session_id = status()['sessionID']
+        adoption = next(r for r in reversed(log_records("Started the coordinator's agent as a direct session"))
+                        if r.get('session_id') == session_id)
+        native_thread_id = adoption['native_session_id']
+        mark = 'DIRECT-REPLAY-END'
+        device = DeviceStream(port, steer.TOKEN)
+        try:
+            _, _, answer = ask('Use no tools. Write one paragraph of about 100 words about a lighthouse '
+                               f'keeper and finish with exactly {mark}.', mark)
+            row_id = answer['eventID']
+            def frames_with_row():
+                frames = device.taken()
+                return frames if any(f['type'] == 'conversation_events' and row_id in f['eventIDs'] for f in frames) else None
+
+            frames = wait_for('the live text and its completed row', frames_with_row, timeout=30)
+            handoff = next((f for f in frames if f['type'] == 'conversation_live_text'
+                            and row_id in f['rowEventIDs']), None)
+            require(handoff is not None, 'The live text did not name the replay item')
+            require(any(f['type'] == 'conversation_live_text' and f.get('id') == handoff['id']
+                        and f.get('text') and not f['rowEventIDs'] for f in frames),
+                    'The device had no partial text before the replay item completed')
+            wire = live_text_facts(frames, handoff['id'])
+        finally:
+            device.close()
+
+        kill_app(child_deadline=30)
+        mark_log()
+        launch(direct)
+        resumed = started_direct(resumes=True)
+        require(resumed['adopted']['native_session_id'] == native_thread_id, f'Relaunch changed the Codex thread: {resumed}')
+        require(conversation()['conversationID'] == conversation_id, 'Relaunch changed the conversation ID')
+        find(lambda e: e['eventID'] == row_id, 'the replayed story row', timeout=60)
+        story_rows = [e['eventID'] for e in events() if e['kind'] == 'assistant_message'
+                      and mark in e['payload'].get('text', '')]
+        require(story_rows == [row_id], f'Replay changed or duplicated the story row: {story_rows}')
+        rollout_ids = [f"codex:msg:{item.get('id')}" for record in transcript_records()
+                       if record.get('type') == 'response_item'
+                       and (item := record.get('payload') or {}).get('role') == 'assistant']
+        require(rollout_ids.count(row_id) == 1, 'The story row did not match one saved Codex item')
+        step('rollout replay showed the same streamed item once', nativeThreadID=native_thread_id,
+             rowEventID=row_id, wire=wire)
+
+    # Streamed text. The app runs once more, in automation mode, which can draw its window into a
     #     file, with the coordinator's chat on screen. The chat updates several times as the agent
     #     writes. Each completed item replaces its live text. Stop leaves the rows reported by the
     #     provider. The end of the process takes unfinished text away. Paired phones listen on the gateway's stream
@@ -1524,7 +1571,6 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(agent.cli)}
         wait_for('the direct session to take messages', lambda: log_records('A direct session takes messages'),
                  timeout=180, interval=1)
         wait_for('the open prompt', prompt_open, timeout=120)
-        conversation_id = conversation()['conversationID']
         adoption = wait_for('the coordinator to take the session',
                             lambda: log_records("Started the coordinator's agent as a direct session"),
                             timeout=120)[-1]
@@ -1554,7 +1600,6 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(agent.cli)}
         time.sleep(1.5)
         capture('streamed-text-2-more-text', live=shown)
         answer = reply('DIRECT-STORY-END', after=got)
-        story_event_id = answer['eventID']
         end = ended(shown)
         cpu, wall = round(main_thread_cpu() - cpu_start, 2), round(time.time() - wall_start, 1)
         require(end.get('reason') == 'row', f'The live answer did not end with its row: {end}')
@@ -1677,25 +1722,6 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(agent.cli)}
         step('the end of the process took the unfinished text out of the chat', live=end,
              startFailure=status().get('startFailure'), captures=[c['path'] for c in captures])
 
-        if agent.name == 'codex':
-            # Replay checks the saved row after the old process and projection exit.
-            state['instance'].kill()
-            mark_log()
-            launch(direct)
-            cli('coordinator', 'open')
-            started_direct(resumes=True)
-            require(conversation()['conversationID'] == conversation_id, 'Relaunch changed the conversation ID')
-            find(lambda e: e['eventID'] == story_event_id, 'the replayed story row', timeout=60)
-            history = events()
-            story_rows = [e['eventID'] for e in history if e['kind'] == 'assistant_message'
-                          and 'DIRECT-STORY-END' in e['payload'].get('text', '')]
-            require(story_rows == [story_event_id], f'Replay changed or duplicated the story row: {story_rows}')
-            rollout_ids = [f"codex:msg:{item.get('id')}" for record in transcript_records()
-                           if record.get('type') == 'response_item'
-                           and (item := record.get('payload') or {}).get('role') == 'assistant']
-            require(rollout_ids.count(story_event_id) == 1, 'The story row did not match one saved Codex item')
-            step('rollout replay showed the same completed item once', rowEventID=story_event_id)
-
     failures = []
 
     def brief(listed):
@@ -1750,7 +1776,8 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(agent.cli)}
         start()
         parts = (phone_message, mac_message, idle_wake, busy_turn, steered_turn, stopped_turn, permission_request,
                  question, text_command, compaction, continue_in_terminal, back_to_a_direct_session,
-                 closed_workspace, crash_at_the_prompt, crash_during_a_turn, terminal_again, sign_in, streamed_text)
+                 closed_workspace, crash_at_the_prompt, crash_during_a_turn, terminal_again, sign_in,
+                 replay_streamed_text, streamed_text)
         unknown = set(only) - {body.__name__ for body in parts}
         require(not unknown, f'No such part: {sorted(unknown)}')
         for body in parts:
