@@ -1,3 +1,4 @@
+import Combine
 import ConversationUI
 import CryptoKit
 import Darwin
@@ -11,6 +12,8 @@ import ToasttyMobileDomain
 @MainActor
 @Observable
 final class CoordinatorPreviewCache {
+    // Deliver Mac receipts even while the saved screen covers the live chat.
+    let macHistoryUpdates = PassthroughSubject<Void, Never>()
     private(set) var enabled: Bool
     private(set) var page: CoordinatorPreviewPage?
 
@@ -67,6 +70,10 @@ final class CoordinatorPreviewCache {
         }
         pairingScope = scope
         retryRestore()
+    }
+
+    func macHistoryDidUpdate() {
+        if page != nil { macHistoryUpdates.send(()) }
     }
 
     func retryRestore() {

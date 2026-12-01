@@ -113,7 +113,9 @@ final class ToasttyMobileCoordinatorReopenUITests: XCTestCase {
         let jump = app.buttons["toastty-mobile-transcript-jump-latest"]
         XCTAssertTrue(waitUntilHittable(jump))
         XCTAssertTrue(liveAnchor.exists)
-        XCTAssertEqual(liveAnchor.frame.minY - liveTranscript.frame.minY, savedOffset, accuracy: 8)
+        // The live scroll view extends behind the navigation bar.
+        let liveTop = max(liveTranscript.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+        XCTAssertEqual(liveAnchor.frame.minY - liveTop, savedOffset, accuracy: 8)
         XCTAssertFalse(liveRow(newReplySequence, in: app).isHittable)
         attachScreenshot("08-handoff-reading-after", app)
 

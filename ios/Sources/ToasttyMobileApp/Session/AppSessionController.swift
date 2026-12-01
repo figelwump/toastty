@@ -24,6 +24,7 @@ struct CoordinatorPreviewSnapshot: Equatable {
 protocol AppLiveSessionsControlling: AnyObject {
     var coordinatorPreviewSnapshot: CoordinatorPreviewSnapshot? { get }
     func setCoveredBySavedPage(_ covered: Bool)
+    func installCoordinatorPreview(_ cache: CoordinatorPreviewCache)
     var projectionRunID: String? { get }
     var projectionGeneration: UInt64? { get }
     var activeConversationCursor: UInt64? { get }
@@ -53,6 +54,7 @@ extension LiveSessionsController: AppLiveSessionsControlling {
 extension AppLiveSessionsControlling {
     var coordinatorPreviewSnapshot: CoordinatorPreviewSnapshot? { nil }
     func setCoveredBySavedPage(_ covered: Bool) {}
+    func installCoordinatorPreview(_ cache: CoordinatorPreviewCache) {}
     func installDiagnosticEventHandler(_ handler: @escaping @MainActor (ToasttyConnectionDiagnosticEvent) -> Void) {}
     var activeConversationController: LiveConversationController? { nil }
     var supportsPushNotifications: Bool { false }
@@ -644,6 +646,7 @@ final class AppSessionController {
                 case .unreachable:
                     self.state = .paired(.unreachable)
                 }
+                if freshness == .live { self.coordinatorPreview.macHistoryDidUpdate() }
                 self.updatePushConnection()
             }
         )
@@ -651,6 +654,7 @@ final class AppSessionController {
         releaseBackgroundHold()
         liveController?.stopObserving()
         liveController = controller
+        controller.installCoordinatorPreview(coordinatorPreview)
         controller.installDiagnosticEventHandler(onDiagnosticEvent)
         await controller.updateDeviceScopes(credential.device.scopes)
         beginInitialConnectTimeout(sessionID: sessionID)

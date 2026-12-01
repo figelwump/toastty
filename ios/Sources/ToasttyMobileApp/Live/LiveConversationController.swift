@@ -50,6 +50,7 @@ final class LiveConversationController {
     /// The chat's header shows the connection from this phase too.
     @ObservationIgnored
     var onPhaseChange: @MainActor () -> Void = {}
+    var onCoveredHistoryReady: @MainActor () -> Void = {}
     private(set) var runtimePhase: ConversationRuntimePhase = .idle
     private(set) var change: LiveConversationChange = .initial
     private(set) var cursor: ConversationEventCursor?
@@ -788,6 +789,9 @@ final class LiveConversationController {
         // takes the live text's place.
         updateLiveMessage()
         reconcileInteractionAnswerStates()
+        if isCoveredBySavedPage, phase == .live, pageConfirmedAt != nil {
+            onCoveredHistoryReady()
+        }
     }
 
     /// The sends that the Mac brought back under new IDs, as every read of

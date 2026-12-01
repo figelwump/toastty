@@ -225,6 +225,7 @@ struct ToasttyMobileRootView: View {
         .background {
             AppIconBadgeSync(sessionController: sessionController, controller: appIconBadgeController)
         }
+        .onReceive(sessionController.coordinatorPreview.macHistoryUpdates) { _ in updateCoordinatorPreview() }
         .onChange(of: previewInputs, initial: true) { _, _ in updateCoordinatorPreview() }
         .onChange(of: coordinatorRootIsVisible) { wasVisible, visible in
             if wasVisible && !visible { forgetCoordinatorVisit() }

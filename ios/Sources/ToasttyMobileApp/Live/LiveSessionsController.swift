@@ -426,6 +426,12 @@ final class LiveSessionsController {
                                           generation: conversation?.projectionGeneration)
     }
 
+    @ObservationIgnored private weak var coordinatorPreview: CoordinatorPreviewCache?
+
+    func installCoordinatorPreview(_ cache: CoordinatorPreviewCache) {
+        coordinatorPreview = cache
+    }
+
     func setCoveredBySavedPage(_ covered: Bool) {
         isCoveredBySavedPage = covered
         activeConversationController?.setCoveredBySavedPage(covered)
@@ -817,6 +823,10 @@ final class LiveSessionsController {
         controller.onPhaseChange = { [weak self, weak controller] in
             guard let self, let controller, self.activeConversationController === controller else { return }
             self.applyChatConnection()
+        }
+        controller.onCoveredHistoryReady = { [weak self, weak controller] in
+            guard let self, let controller, activeConversationController === controller else { return }
+            coordinatorPreview?.macHistoryDidUpdate()
         }
         controller.setCoveredBySavedPage(isCoveredBySavedPage)
         controller.consumeConnectionState(coordinatorState)
