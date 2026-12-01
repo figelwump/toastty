@@ -1600,6 +1600,10 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(agent.cli)}
     # it cannot refresh its sign-in, with the lines that a revoked sign-in gave: the real one cannot be
     # revoked without signing the host out.
     def codex_sign_in():
+        # Codex writes a conversation's file at its first turn. Without one, a start has nothing to go on
+        # with, as when this part runs alone.
+        ask(word('BEFORE-SIGN-IN-OK'), 'BEFORE-SIGN-IN-OK', 'before-sign-in')
+        require(agent.transcripts(), f'Codex wrote no file for the conversation {agent.conversations()}')
         files = agent.conversations()
         coordinator_check.wait_for_layout(runtime_home, '"isCoordinator"', '"resumeRecord"')
         state['instance'].kill()
