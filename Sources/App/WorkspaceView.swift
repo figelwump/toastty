@@ -4628,9 +4628,14 @@ struct PanelCardView: View {
 
         if let coordinatorController, isCoordinatorPanel {
             // Dock, Terminal, then "…": the dock and the switch need the chat.
+            // The switch hides itself for a direct session while the chat shows.
             if coordinatorController.chatIsAvailable {
                 CoordinatorPanelDockButton(controller: coordinatorController)
-                CoordinatorPanelModeToggle(store: store, controller: coordinatorController)
+                CoordinatorPanelModeToggle(
+                    store: store,
+                    controller: coordinatorController,
+                    sessionRuntimeStore: sessionRuntimeStore
+                )
             }
             CoordinatorPanelActionsButton(controller: coordinatorController)
         }

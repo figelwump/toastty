@@ -170,6 +170,8 @@ struct CoordinatorTerminalHandoffTests {
         #expect(fixture.controller.session == nil)
         #expect(fixture.controller.showsTerminal)
         #expect(try fixture.base.status().awaitsSignIn)
+        // The header's switch, as Chat, is the way back to the chat.
+        #expect(fixture.controller.panelHeaderOffersModeToggle)
 
         // The user gives the sign-in up. The command ends, the start fails
         // for the same reason, and the failure offers the sign-in again.
@@ -202,6 +204,9 @@ struct CoordinatorTerminalHandoffTests {
         #expect(status.agentIsDirectSession)
         #expect(status.startFailure == nil)
         #expect(status.awaitsSignIn == false)
+        // The chat shows, and the header has no Terminal: nothing of the
+        // direct session is in its terminal.
+        #expect(fixture.controller.panelHeaderOffersModeToggle == false)
         // The sign-in command was the only text typed into the terminal.
         #expect(fixture.router.sendAttemptCount == 2)
     }
@@ -396,6 +401,9 @@ struct CoordinatorTerminalHandoffTests {
         // The recovery after a quota types into the agent's terminal: a
         // direct session's agent does not run there.
         #expect(fixture.controller.claudeRecoveryHold(directSession) == .requiresTerminal)
+        // The header has no Terminal while the direct session runs: Continue
+        // in Terminal, in the "…" menu, is the way to the terminal.
+        #expect(fixture.controller.panelHeaderOffersModeToggle == false)
 
         try await fixture.controller.continueInTerminal()
 
@@ -414,6 +422,11 @@ struct CoordinatorTerminalHandoffTests {
         #expect(fixture.controller.offersContinueInTerminal == false)
         #expect(fixture.host.attached.isEmpty)
         #expect(fixture.controller.showsTerminal)
+        // Claude Code runs in the terminal: the header has Chat, and then
+        // Terminal again while the chat shows.
+        #expect(fixture.controller.panelHeaderOffersModeToggle)
+        fixture.controller.showsTerminal = false
+        #expect(fixture.controller.panelHeaderOffersModeToggle)
         // The way back: with the setting still on, the next launch goes
         // on with this conversation as a direct session.
         #expect(fixture.controller.resumesAsDirectSession(panelID: panelID))
@@ -437,6 +450,7 @@ struct CoordinatorTerminalHandoffTests {
             (try? fixture.base.status())?.agentIsDirectSession == true && fixture.controller.isStarting == false
         }
         #expect(try fixture.base.status().agentState == .running)
+        #expect(fixture.controller.panelHeaderOffersModeToggle == false)
         let resumed = try #require(fixture.starts().dropFirst(startsBefore).last)
         #expect(resumed.contains("--resume \(fixture.nativeSessionID)"))
         #expect(resumed.contains("stream-json"))
@@ -477,6 +491,10 @@ struct CoordinatorTerminalHandoffTests {
         }
 
         // The direct session was not ended for a launch that cannot be typed.
+        // The terminal shows, so that the user can end its command: the
+        // header of the chat has no Terminal button.
+        #expect(fixture.controller.showsTerminal)
+        #expect(fixture.controller.panelHeaderOffersModeToggle)
         #expect(fixture.controller.offersContinueInTerminal)
         #expect(fixture.host.attached.count == 1)
         #expect(fixture.router.sendAttemptCount == 0)
