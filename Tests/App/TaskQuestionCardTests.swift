@@ -40,7 +40,9 @@ struct TaskQuestionCardTests {
     ) throws -> UUID {
         let session = try sessionID(task)
         fixture.sessions.report(session, .working)
-        let record = try fixture.coordinator.needsReply(taskID: task.id, question: question, approval: approval)
+        let record = try fixture.coordinator.needsReply(
+            taskID: task.id, question: question, approval: approval, askingSessionID: session
+        )
         fixture.sessions.report(session, .ready)
         return try #require(record.replyRequest?.id)
     }
@@ -125,6 +127,43 @@ struct TaskQuestionCardTests {
         #expect(fixture.record(task.id)?.questionAnswers == nil)
     }
 
+    /// A question that another caller set for the task, such as another
+    /// agent or a script, has no ID: no card answers it.
+    @Test func onlyTheTasksOwnAgentAsksAQuestionThatACardAnswers() async throws {
+        let fixture = try Fixture()
+        let task = try await fixture.startedTask()
+        for caller in [nil, "another-session"] {
+            let record = try fixture.coordinator.needsReply(taskID: task.id, question: "Which?", askingSessionID: caller)
+            #expect(record.replyRequest?.id == nil)
+            #expect(record.replyRequest?.approvalOrigin == nil)
+        }
+        // The task's own agent: its question has an ID and a conversation.
+        _ = try asked(fixture, task)
+        #expect(fixture.record(task.id)?.replyRequest?.approvalOrigin?.sessionID == (try sessionID(task)))
+    }
+
+    /// An answer that waits goes out when the agent's prompt opens, with no
+    /// other event: the watch monitor runs while it waits. An error that
+    /// ended the turn leaves the prompt open to it too, as to a `task send`
+    /// message that waits.
+    @Test func anAnswerThatWaitsGoesOutWhenThePromptOpens() async throws {
+        let fixture = try Fixture()
+        let task = try await fixture.startedTask()
+        let session = try sessionID(task)
+        let requestID = try asked(fixture, task)
+        fixture.sessions.report(session, .working)
+        #expect(try answer(fixture, task, requestID).delivery == .queued)
+        fixture.sessions.report(session, .ready)
+        await fixture.waitUntil("the answer to be typed") { (try? messages(fixture, to: task).count) == 1 }
+        #expect(fixture.record(task.id)?.questionAnswer(requestID: requestID)?.delivery == .sent)
+
+        let second = try asked(fixture, task, "Second?")
+        fixture.sessions.report(session, .working)
+        fixture.sessions.report(session, .error)
+        _ = try answer(fixture, task, second)
+        #expect(try messages(fixture, to: task).count == 2)
+    }
+
     /// The answer waits while the agent's prompt shows a dialog. The user
     /// then answers in the task: the turn that starts drops the card's
     /// answer, which is never typed. A later question that the user
@@ -165,11 +204,22 @@ struct TaskQuestionCardTests {
         #expect(fixture.record(task.id)?.questionAnswer(requestID: third) == nil)
     }
 
+    enum NextConversation: CaseIterable {
+        /// The same conversation, resumed under a new session.
+        case resumed
+        /// Another conversation in a new session in the same pane.
+        case replaced
+        /// `/clear`: the same session, another conversation.
+        case cleared
+    }
+
     /// An answer that waits goes only to the conversation that asked: a
     /// resumed conversation gets it, another one in the same pane does
-    /// not, and its question closes.
-    @Test(arguments: [true, false])
-    func anAnswerThatWaitsFollowsOnlyTheConversationThatAsked(restored: Bool) async throws {
+    /// not, nor does the conversation that `/clear` starts, and the
+    /// question closes.
+    @Test(arguments: NextConversation.allCases)
+    func anAnswerThatWaitsFollowsOnlyTheConversationThatAsked(next: NextConversation) async throws {
+        let restored = next == .resumed
         let fixture = try Fixture()
         let task = try await fixture.startedTask()
         let session = try sessionID(task)
@@ -182,10 +232,13 @@ struct TaskQuestionCardTests {
         let reloaded = fixture.makeCoordinator(records: TaskRecordStore(fileURL: fixture.recordsFile))
         fixture.replaceCoordinator(reloaded)
 
-        fixture.sessions.stop(session)
-        agent.sessionID = "new-session"
+        if next != .cleared {
+            fixture.sessions.stop(session)
+            agent.sessionID = "new-session"
+        }
         agent.nativeConversationID = restored ? "original-conversation" : "another-conversation"
         fixture.sessions.sessions[agent.sessionID] = agent
+        fixture.sessions.sessionsShowingInteraction.remove(session)
         fixture.sessions.report(agent.sessionID, .ready)
         reloaded.evaluateWatches()
 

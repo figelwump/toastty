@@ -202,7 +202,8 @@ extension HomeScreenController {
         case .keepAsIs: return "Left \(title) as it is."
         case .retry: return "Retrying \(title) on your Mac."
         case .delete: return "Deleted \(title)."
-        case .answerQuestion: return "Your answers went to \(title)."
+        // The Mac has saved them; the card shows when the task gets them.
+        case .answerQuestion: return "Your Mac has your answers for \(title)."
         }
     }
 

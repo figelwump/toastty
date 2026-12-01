@@ -346,10 +346,15 @@ extension TaskCoordinator {
 
     /// `task.needs-reply`: the agent ends its turn with a question for the
     /// user. The task waits in Needs you, even after the user reads the
-    /// turn, until the task's agent starts new work.
+    /// turn, until the task's agent starts new work. `askingSessionID` is
+    /// the managed session that ran the command: a question that the
+    /// task's own agent asked gets an ID and its conversation, so that a
+    /// coordinator's question card can answer it, and only into that
+    /// conversation.
     @discardableResult
     func needsReply(
-        taskID: UUID, question: String?, approval: Bool = false, fleetChecks: TaskFleetChecks? = nil
+        taskID: UUID, question: String?, approval: Bool = false, fleetChecks: TaskFleetChecks? = nil,
+        askingSessionID: String? = nil
     ) throws -> TaskRecord {
         guard let record = records.record(id: taskID) else {
             throw TaskError("No task has ID \(taskID.uuidString).")
@@ -367,14 +372,16 @@ extension TaskCoordinator {
                 throw TaskError("The task's agent must be running to ask a checked approval question.")
             }
             origin = .init(sessionID: session.sessionID, conversationID: session.nativeConversationID, provider: session.agent.rawValue)
-        } else if let session = liveAgentSession(of: record, ownAgentOnly: true) {
+        } else if let askingSessionID, let session = liveAgentSession(of: record, ownAgentOnly: true),
+                  session.sessionID == askingSessionID {
             // A question card's answer goes only to the conversation that
-            // asked.
+            // asked. A question that another caller set has none, and no
+            // card answers it.
             origin = .init(sessionID: session.sessionID, conversationID: session.nativeConversationID, provider: session.agent.rawValue)
         }
         let at = now()
         let request = TaskReplyRequest(
-            id: UUID(), askedAt: at, question: question, approvalID: approval ? UUID() : nil,
+            id: origin == nil ? nil : UUID(), askedAt: at, question: question, approvalID: approval ? UUID() : nil,
             fleetChecks: fleetChecks, approvalOrigin: origin
         )
         let endsQuestion = noteQuestionEnds(record, at: at)

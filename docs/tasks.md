@@ -1497,9 +1497,12 @@ relaunch resumes does not show it.
   task stops waiting for that question first. When the answer is typed,
   Toastty tells the coordinator in a message of its own, which the chat
   shows as one line ("card answer sent to the task"), so that it does not
-  ask you again. Each question that a task asks with `task needs-reply` has
-  an ID (`replyRequest.id` in `task get --json`), and a card names it: the
-  card takes an answer only while its task waits for that question. After
+  ask you again. Each question that a task's own agent asks with
+  `task needs-reply` has an ID (`replyRequest.id` in `task get --json`), and
+  a card names it: the card takes an answer only while its task waits for
+  that question, and the answer goes only to the conversation that asked. A
+  question that another caller set has no ID, and the coordinator passes it
+  on in words. After
   that it closes to one line: "You answered …" (with "waits for the task's
   prompt" or "not sent" when the answer did not reach the task), "Answered
   in the task" when you typed in the task since the question, "The task

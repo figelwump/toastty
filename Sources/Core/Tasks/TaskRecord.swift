@@ -303,10 +303,16 @@ public struct TaskReplyRequest: Codable, Equatable, Sendable {
             self.provider = provider
         }
 
+        /// The same conversation: when both conversation IDs are known,
+        /// they decide, since `/clear` keeps the managed session and starts
+        /// another conversation in it, and a resume keeps the conversation
+        /// under a new session. Otherwise the session decides.
         public func matches(sessionID: String, conversationID: String?, provider: String) -> Bool {
             guard self.provider == provider else { return false }
+            if let mine = self.conversationID, let theirs = conversationID {
+                return mine == theirs
+            }
             return self.sessionID == sessionID
-                || (self.conversationID != nil && self.conversationID == conversationID)
         }
     }
 

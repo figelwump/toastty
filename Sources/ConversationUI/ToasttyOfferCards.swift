@@ -174,9 +174,12 @@ final class ToasttyOfferSelections {
     /// The closed cards that show the coordinator's note.
     var closedCardsShowingNote: Set<CardKey> = []
 
-    /// One question of a coordinator's question card.
+    /// One question of a coordinator's question card. The task's question
+    /// ID is part of it: two blocks of one message can give two cards the
+    /// same ID.
     struct QuestionKey: Hashable {
         var card: CardKey
+        var requestID: UUID
         var question: Int
     }
 

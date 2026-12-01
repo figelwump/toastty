@@ -115,7 +115,10 @@ extension AppControlExecutor {
                 }
             }
             let updated = try perform {
-                try coordinator.needsReply(taskID: record.id, question: args.taskString("question"), approval: approval, fleetChecks: fleetChecks)
+                try coordinator.needsReply(
+                    taskID: record.id, question: args.taskString("question"), approval: approval, fleetChecks: fleetChecks,
+                    askingSessionID: callerManagedSession()?.sessionID
+                )
             }
             return .init(didMutateState: true, result: Self.taskSnapshot(updated))
         case .taskAnswer:

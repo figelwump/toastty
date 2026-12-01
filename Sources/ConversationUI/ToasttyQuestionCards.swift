@@ -272,7 +272,7 @@ private struct ToasttyOpenQuestionCardView: View {
     }
 
     private func choiceKey(_ index: Int) -> ToasttyOfferSelections.QuestionKey {
-        .init(card: key, question: index)
+        .init(card: key, requestID: question.content.requestID, question: index)
     }
 
     private func chosen(_ index: Int) -> Int? {

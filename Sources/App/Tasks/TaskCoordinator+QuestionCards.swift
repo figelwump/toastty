@@ -51,8 +51,12 @@ extension TaskCoordinator {
         guard request.approvalID == nil else {
             throw TaskError("This question takes Approve or Decline on its approval card.")
         }
-        if let session = liveAgentSession(of: record, ownAgentOnly: true), request.approvalOrigin != nil,
-           expects(session, for: request) == false {
+        // Only a question that the task's own agent asked has a conversation
+        // (`needsReply`); the answer goes nowhere else.
+        guard request.approvalOrigin != nil else {
+            throw TaskError("The task no longer waits for this answer.")
+        }
+        if let session = liveAgentSession(of: record, ownAgentOnly: true), expects(session, for: request) == false {
             throw TaskError("This question belongs to an earlier conversation.")
         }
         let answer = TaskQuestionAnswer(
@@ -71,21 +75,25 @@ extension TaskCoordinator {
 
     /// Types each card answer that waits, at its task agent's open prompt.
     /// An answer whose question no longer waits, or whose conversation is
-    /// gone, is dropped untyped.
+    /// gone, is dropped untyped. Then gives the coordinator the note of each
+    /// answer that reached its task.
     func deliverQuestionAnswers(at: Date) {
         for record in records.records {
             guard var answer = record.questionAnswers?.last(where: { $0.delivery == .queued }) else { continue }
             guard let request = record.replyRequest, request.id == answer.requestID, request.approvalID == nil,
-                  finishedReason(record) == nil else {
+                  let origin = request.approvalOrigin, finishedReason(record) == nil else {
                 settleQuestionAnswer(.cancelled, answer: answer, taskID: record.id)
                 continue
             }
             guard let session = liveAgentSession(of: record, ownAgentOnly: true) else { continue }
             // It goes before a waiting `task send` message, whose turn would
-            // clear the question.
+            // clear the question, and takes the prompts that such a message
+            // takes: also that of an agent whose turn an error ended.
             guard wasInterruptedAtQuit(record) == false,
-                  let turnEnd = automaticPromptTurnEnd(for: session, yieldsToSteer: false) else { continue }
-            if let origin = request.approvalOrigin, expects(session, for: request) == false {
+                  let turnEnd = automaticPromptTurnEnd(for: session, yieldsToSteer: false, rest: .reportedOrStopped) else {
+                continue
+            }
+            if expects(session, for: request) == false {
                 // A resumed conversation can report its ID late.
                 if origin.conversationID != nil, origin.provider == session.agent.rawValue,
                    session.nativeConversationID == nil {
@@ -104,14 +112,14 @@ extension TaskCoordinator {
             switch deliver(message, to: session, taskID: record.id, automaticPromptTurnEnd: turnEnd) {
             case .delivered:
                 settleQuestionAnswer(.sent, answer: answer, taskID: record.id)
-                tellCoordinator(answer, record: record, confirmed: true)
             case .uncertain:
-                tellCoordinator(answer, record: record, confirmed: false)
+                break
             case .unavailable:
                 answer.sessionID = nil
                 settleQuestionAnswer(.queued, answer: answer, taskID: record.id)
             }
         }
+        tellCoordinator(at: at)
     }
 
     /// The question of `record` ends with new work in its task: the turn
@@ -126,7 +134,10 @@ extension TaskCoordinator {
             answer.delivery = .cancelled
             return { $0.recordQuestionAnswer(answer) }
         }
-        guard let typedAt = lastUserInputAt(of: record), typedAt > request.askedAt else { return nil }
+        // Only the asking agent's own terminal, or a phone's message to it:
+        // typing in another shell of the task space answers nothing.
+        guard let session = liveAgentSession(of: record, ownAgentOnly: true),
+              let typedAt = sessions?.lastUserInputAt(panelID: session.panelID), typedAt > request.askedAt else { return nil }
         let answer = TaskQuestionAnswer(requestID: requestID, outcome: .inTask, at: at)
         return { $0.recordQuestionAnswer(answer) }
     }
@@ -153,20 +164,37 @@ extension TaskCoordinator {
         }
     }
 
-    /// The coordinator's note that the answer went to the task, through
-    /// the one way into the coordinator for both its kinds. It is
-    /// Toastty's message, not the user's, so it waits for an open prompt.
-    private func tellCoordinator(_ answer: TaskQuestionAnswer, record: TaskRecord, confirmed: Bool) {
-        guard let controller = coordinatorController, let cardID = answer.cardID else { return }
-        let note = CoordinatorMessageHeader.cardAnswerSentMessage(
-            taskID: record.id, taskTitle: record.title, cardID: cardID, answers: answer.answers, confirmed: confirmed
-        )
-        do {
-            try controller.send(note)
-        } catch {
-            ToasttyLog.warning("Could not tell the coordinator about a card's answer", category: .tasks, metadata: [
-                "task_id": record.id.uuidString, "error": error.localizedDescription,
-            ])
+    /// Types the coordinator's note for each card answer that reached its
+    /// task, through the one way into the coordinator for both its kinds.
+    /// It is Toastty's message, not the user's: it waits for an open prompt
+    /// and never goes into a running turn. The answer's record keeps
+    /// whether the note was typed, as a wake digest's outbox does, so a
+    /// note that waits survives a quit and is typed once.
+    private func tellCoordinator(at: Date) {
+        for record in records.records {
+            guard let answer = record.questionAnswers?.last(where: { $0.awaitsCoordinatorNote(at: at) }) else { continue }
+            func noted() {
+                var updated = answer
+                updated.coordinatorNotedAt = at
+                saveOrDefer(taskID: record.id) { $0.recordQuestionAnswer(updated) }
+            }
+            guard let controller = coordinatorController, let cardID = answer.cardID else {
+                noted()
+                continue
+            }
+            let note = CoordinatorMessageHeader.cardAnswerSentMessage(
+                taskID: record.id, taskTitle: record.title, cardID: cardID, answers: answer.answers,
+                confirmed: answer.delivery == .sent
+            )
+            do {
+                guard try controller.send(note, queueWhenHeld: false).wasTyped else { continue }
+            } catch {
+                // No coordinator runs: nobody needs the note.
+                ToasttyLog.info("Gave up the coordinator's note about a card's answer", category: .tasks, metadata: [
+                    "task_id": record.id.uuidString, "error": error.localizedDescription,
+                ])
+            }
+            noted()
         }
     }
 }

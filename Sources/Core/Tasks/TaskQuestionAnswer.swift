@@ -41,6 +41,20 @@ public struct TaskQuestionAnswer: Codable, Equatable, Sendable {
     public var delivery: Delivery?
     /// The session that the answer was typed into.
     public var sessionID: String?
+    /// When the coordinator's note about the answer was typed, or Toastty
+    /// gave it up because no coordinator runs. Saved, so that a note that
+    /// waits for the coordinator's prompt survives a quit.
+    public var coordinatorNotedAt: Date?
+
+    /// How long a note waits for the coordinator's open prompt.
+    public static let coordinatorNoteLifetime: TimeInterval = 24 * 60 * 60
+
+    /// A card's answer reached the task, and the coordinator does not have
+    /// its note yet.
+    public func awaitsCoordinatorNote(at date: Date) -> Bool {
+        outcome == .card && coordinatorNotedAt == nil && (delivery == .sent || delivery == .sentUnconfirmed)
+            && date.timeIntervalSince(at) < Self.coordinatorNoteLifetime
+    }
 
     public init(
         requestID: UUID, outcome: Outcome, at: Date, cardID: String? = nil,

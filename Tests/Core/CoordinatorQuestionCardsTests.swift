@@ -28,7 +28,7 @@ struct CoordinatorQuestionCardsTests {
     }
 
     @Test func aCardReadsItsQuestionsChoicesAndSuggestion() throws {
-        let json = block(#"""
+        let json = Self.block(#"""
             , "request": "\#(Self.requestID.uuidString.lowercased())",
               "questions": [
                 {"text": "Which\nshortcut?", "choices": ["A: Cmd-Shift-F\n  when focused", "B: Option-Cmd-B"], "suggested": "A: Cmd-Shift-F when focused"},
