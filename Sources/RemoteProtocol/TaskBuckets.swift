@@ -198,12 +198,17 @@ public enum TaskBuckets<Key: Hashable> {
                 layout.pin = Pin(key: selected.key, bucket: bucket)
             }
         }
-        let allFamilies = families(candidates)
         for bucket in TaskBucket.needsYouSegmentBuckets {
+            // The bucket's own rows and their parents, so a parent whose
+            // own state lists elsewhere can group its children here.
+            let own = Set(candidates.filter { listed[$0.key] == bucket }.map(\.key))
+            let parents = Set(candidates.compactMap { own.contains($0.key) ? $0.parent : nil })
             var entries: [Entry<Payload>] = []
-            for family in allFamilies {
-                let rootLists = listed[family.root.key] == bucket
-                let children = family.children.filter { listed[$0.key] == bucket }
+            for family in families(candidates.filter { own.contains($0.key) || parents.contains($0.key) }) {
+                let rootLists = own.contains(family.root.key)
+                // A parent that lands under a task of its own cannot group
+                // its children, which then list alone and name it.
+                let children = family.children.filter { own.contains($0.key) }
                 guard rootLists || children.isEmpty == false else { continue }
                 var root = entry(family.root, in: bucket, apartFromParent: family.root.parent != nil)
                 if rootLists == false {

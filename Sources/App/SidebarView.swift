@@ -1767,6 +1767,7 @@ struct SidebarView: View {
         row.isLinkedChild = entry.isLinkedChild
         row.parentTask = entry.payload.parentTask
         row.listsApartFromParent = entry.listsApartFromParent
+        row.isGroupingParent = entry.isGroupingParent
         if hidesChildProgress {
             // The fold line under the row shows it.
             row.childProgressLabel = nil
@@ -5581,8 +5582,14 @@ struct SidebarView: View {
             )
         }
         .accessibilityIdentifier("sidebar.workspace.subspace.\(row.id.uuidString)")
-        .background(subspaceFrameMeasurement(id: .row(row.id)))
-        .id(row.id)
+        // A repeated parent leaves the row's frame and scroll target to its
+        // own place, so selecting it never scrolls to the copy.
+        .background {
+            if row.isGroupingParent == false {
+                subspaceFrameMeasurement(id: .row(row.id))
+            }
+        }
+        .modifier(SidebarRowScrollTarget(id: row.id, isGroupingParent: row.isGroupingParent))
         .contextMenu {
             // A task's own items replace the merge items and the done mark:
             // its Mark Done and merge are what done means for it.
@@ -6303,6 +6310,26 @@ struct SidebarShortcutBadge: View {
                 in: RoundedRectangle(cornerRadius: 3)
             )
             .animation(.easeOut(duration: 0.12), value: highlighted)
+    }
+}
+
+/// A subspace row's scroll target: its workspace ID, which selection
+/// scrolls to, except on a parent that Needs you repeats to group its
+/// child tasks.
+private struct SidebarRowScrollTarget: ViewModifier {
+    private struct GroupingParentID: Hashable {
+        let id: UUID
+    }
+
+    let id: UUID
+    let isGroupingParent: Bool
+
+    func body(content: Content) -> some View {
+        if isGroupingParent {
+            content.id(GroupingParentID(id: id))
+        } else {
+            content.id(id)
+        }
     }
 }
 

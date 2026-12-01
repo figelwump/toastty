@@ -90,6 +90,9 @@ enum SidebarSubspacePresentation {
         /// that task with a ↖.
         var listsApartFromParent = false
         var parentTaskTitle: String? { listsApartFromParent ? parentTask?.title : nil }
+        /// The Needs you segment repeats the row only to group its child
+        /// tasks; the row's own place, if any, is in the other bucket.
+        var isGroupingParent = false
         /// How many of the tasks this one started have merged, such as
         /// "1/3 merged".
         var childProgressLabel: String? = nil

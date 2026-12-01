@@ -348,4 +348,25 @@ struct SidebarBucketsTests {
         #expect(list.entries(.needsYou).isEmpty)
         #expect(names(list.entries(.readyToReview)) == ["Parent (parent)", "  Pull request"])
     }
+
+    /// One level only. A grandchild lists under its parent where the
+    /// parent can group it, and alone, naming the parent, where the parent
+    /// lists under a task of its own.
+    @Test func needsYouGroupsAGrandchildOnlyWhereItsParentIsARoot() {
+        var candidates = [
+            row("Grandparent", .running),
+            row("Parent", .readyToReview, parent: "Grandparent"),
+            row("Grandchild", .needsYou, parent: "Parent"),
+        ]
+        var list = SidebarBuckets.needsYou(candidates, pin: nil)
+        #expect(names(list.entries(.needsYou)) == ["Parent (parent) ↖", "  Grandchild"])
+        #expect(names(list.entries(.readyToReview)) == ["Grandparent (parent)", "  Parent"])
+
+        // A sibling that asks brings the grandparent into Needs you, so the
+        // parent lands under it and cannot group the grandchild.
+        candidates.append(row("Sibling asks", .needsYou, parent: "Grandparent"))
+        list = SidebarBuckets.needsYou(candidates, pin: nil)
+        #expect(names(list.entries(.needsYou)) == ["Grandparent (parent)", "  Sibling asks", "Grandchild ↖"])
+        #expect(names(list.entries(.readyToReview)) == ["Grandparent (parent)", "  Parent"])
+    }
 }
