@@ -130,6 +130,9 @@ public struct CodexAppServerSession: DirectSessionDriver {
     /// What each file change of the running turn would write, by item ID. A
     /// request to approve a change names only the item.
     private var fileChangePreviews: [String: String] = [:]
+    /// The account request was sent again after an error; see
+    /// `receiveError`.
+    private var accountReadRetried = false
     /// What the log says about the start, as the answers to the start
     /// requests give it.
     private var startDetails: [String: String] = [:]
@@ -520,16 +523,16 @@ public struct CodexAppServerSession: DirectSessionDriver {
         case .initialize:
             return fail("Codex refused Toastty's start request: \(message).")
         case .account:
-            // Codex 0.172.0 refuses this request when the sign-in that it
-            // saved no longer works, for example a refresh token that was
-            // revoked. The error has no kind, only text. A new sign-in
-            // writes the saved one again, so it is the fix here; a start
-            // after it that fails for another reason shows that reason.
-            failedForMissingSignIn = requirements.requiresPlanSignIn
-            return fail(
-                "Codex could not read its sign-in: \(message). Toastty sent it no message."
-                    + (requirements.requiresPlanSignIn ? " Sign in with `codex login`, then start the coordinator again." : "")
-            )
+            // Codex 0.172.0 refuses this request once when it cannot
+            // refresh the sign-in that it saved, as after a revoked
+            // sign-in, and then reads no account. The error has no kind,
+            // and a failed request to the network gives one too, so the
+            // answer to a second request decides.
+            if accountReadRetried == false {
+                accountReadRetried = true
+                return [.write(requestLine(.account, method: "account/read", params: ["refreshToken": false]))]
+            }
+            return fail("Codex did not tell Toastty which account it uses: \(message). Toastty sent it no message.")
         case .skills:
             return fail("Codex did not tell Toastty which skills it offers: \(message). Toastty sent it no message.")
         case .thread:

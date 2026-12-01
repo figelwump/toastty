@@ -53,24 +53,52 @@ struct CodexAppServerSessionTests {
         #expect(session.failedForMissingSignIn)
     }
 
-    /// Codex 0.172.0 refuses the account request when it cannot refresh
-    /// the sign-in that it saved, as after a revoked sign-in.
-    @Test func aStartWhoseSignInCannotBeReadOffersTheSignIn() {
-        var session = CodexAppServerSession(settings: Self.settings, identity: "test")
-        _ = session.startLines()
-        _ = session.receive(line: Self.result(1, "{}"), at: Self.start)
-        let outputs = session.receive(
-            line: #"{"error":{"code":-32603,"message":"Your access token could not be refreshed. Please log out and sign in again."},"id":2}"#,
+    /// Codex 0.172.0 refuses the account request once when it cannot
+    /// refresh the sign-in that it saved, as after a revoked sign-in, and
+    /// then reads no account. The second answer decides: an error that
+    /// stays is no reason to offer the sign-in.
+    @Test func anAccountRequestThatCodexRefusesIsAskedOnceMore() throws {
+        let refusal = #"{"error":{"code":-32603,"message":"Your access token could not be refreshed. Please log out and sign in again."},"id":2}"#
+        var revoked = CodexAppServerSession(settings: Self.settings, identity: "test")
+        _ = revoked.startLines()
+        _ = revoked.receive(line: Self.result(1, "{}"), at: Self.start)
+        let again = try Self.requiredObject(Self.written(revoked.receive(line: refusal, at: Self.start)).first)
+        #expect(again["method"] as? String == "account/read")
+        #expect(revoked.phase == .starting)
+        let outputs = revoked.receive(
+            line: Self.result(3, #"{"account":null,"userId":null,"requiresOpenaiAuth":true,"workspaceRouting":null}"#),
             at: Self.start
         )
         guard case .failed(let reason)? = outputs.first else {
             Issue.record("Expected the start to fail, got \(outputs)")
             return
         }
-        #expect(reason.contains("Your access token could not be refreshed."))
-        #expect(reason.contains("`codex login`"))
-        #expect(session.failedForMissingSignIn)
-        #expect(session.messageLine(text: "hello", clientRequestID: "m1") == nil)
+        #expect(reason.contains("It has no sign-in."))
+        #expect(revoked.failedForMissingSignIn)
+
+        // A failure that is not the sign-in's, such as the network's.
+        var offline = CodexAppServerSession(settings: Self.settings, identity: "test")
+        _ = offline.startLines()
+        _ = offline.receive(line: Self.result(1, "{}"), at: Self.start)
+        _ = offline.receive(line: refusal, at: Self.start)
+        let failed = offline.receive(
+            line: #"{"error":{"code":-32603,"message":"workspace discovery failed"},"id":3}"#,
+            at: Self.start
+        )
+        guard case .failed(let offlineReason)? = failed.first else {
+            Issue.record("Expected the start to fail, got \(failed)")
+            return
+        }
+        #expect(offlineReason.contains("workspace discovery failed"))
+        #expect(offline.failedForMissingSignIn == false)
+
+        // A second answer with the plan goes on with the start.
+        var recovered = CodexAppServerSession(settings: Self.settings, identity: "test")
+        _ = recovered.startLines()
+        _ = recovered.receive(line: Self.result(1, "{}"), at: Self.start)
+        _ = recovered.receive(line: refusal, at: Self.start)
+        let next = try Self.requiredObject(Self.written(recovered.receive(line: Self.accountAnswer(3), at: Self.start)).first)
+        #expect(next["method"] as? String == "thread/start")
     }
 
     @Test func aStartWithoutTheRequiredSkillFails() throws {
