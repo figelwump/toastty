@@ -1083,6 +1083,11 @@ def run(check, agent_type, frames, only=()):
         conversation_id = conversation()['conversationID']
         show_coordinator()
         window_picture('handoff-01-chat-of-the-direct-session')
+        # The header has no Terminal while a direct session runs and the chat shows: its terminal is a
+        # plain shell. Required at the end, so that a failure here does not stop the handoff that the
+        # next part needs.
+        header_without_terminal = (ui.exists('coordinator.chat.composer')
+                                   and not ui.exists('coordinator.panel.mode-toggle'))
 
         # Long enough for the clicks: a turn that ended first would let the handoff happen here.
         busy_id = phone_send(sleeps(10, 'HANDOFF-BUSY-DONE'), 'handoff-busy')
@@ -1137,6 +1142,13 @@ def run(check, agent_type, frames, only=()):
         reply('QUEUED-FOR-TERMINAL')
         wait_for('the open prompt in the terminal', prompt_open, timeout=120)
         window_picture('handoff-04-claude-code-in-the-terminal')
+        # Claude Code runs in the terminal: the header has Chat, and Terminal again once the chat shows.
+        require(ui.has_label('Show Chat'), 'The header has no Chat button while the terminal shows')
+        ui.run('press', 'coordinator.panel.mode-toggle')
+        wait_for('the Terminal button in the header of the chat', lambda: ui.exists('coordinator.chat.composer')
+                 and ui.exists('coordinator.panel.mode-toggle'), timeout=30)
+        window_picture('handoff-05-terminal-button-for-claude-code-in-the-terminal')
+        require(header_without_terminal, 'The header of the chat of a direct session had the Terminal button')
         step('Continue in Terminal moved the same conversation to the terminal, and the waiting message ran there',
              moved=moved, queued=queued, screen=screen()[-400:])
 
@@ -1423,6 +1435,8 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(agent.cli)}
         require('--resume' in resumed['process']['command'], f'The start after the sign-in did not resume: {resumed}')
         wait_for('the chat to show again', lambda: ui.exists('coordinator.chat.composer'), timeout=30)
         require(not ui.exists('coordinator.chat.notice.sign-in'), 'The notice with Sign In stayed')
+        wait_for('the header without the Terminal button', lambda: not ui.exists('coordinator.panel.mode-toggle'),
+                 timeout=30)
         ask(word('AFTER-SIGN-IN-OK'), 'AFTER-SIGN-IN-OK', 'after-sign-in')
         # The same conversation of Claude Code: no new transcript file. Toastty's own ID of the conversation
         # is new after a start that failed, as after each failed start.

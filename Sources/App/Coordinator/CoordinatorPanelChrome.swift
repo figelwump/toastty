@@ -3,14 +3,24 @@ import CoreState
 import SwiftUI
 
 /// The switch in the header of the coordinator's panel: the chat, or the
-/// terminal the agent runs in.
+/// terminal the agent runs in. A direct session has no Terminal here; see
+/// `CoordinatorController.panelHeaderOffersModeToggle`.
 struct CoordinatorPanelModeToggle: View {
     /// Observed: it publishes which one shows.
     @ObservedObject var store: AppStore
-    let controller: CoordinatorController
+    /// Observed: it publishes the start and the end of a direct session.
+    @ObservedObject var controller: CoordinatorController
+    /// Observed: it publishes the end of a session that the controller
+    /// learns of only from the session registry.
+    @ObservedObject var sessionRuntimeStore: SessionRuntimeStore
 
     var body: some View {
-        let showsTerminal = store.coordinatorShowsTerminal
+        if controller.panelHeaderOffersModeToggle {
+            toggle(showsTerminal: store.coordinatorShowsTerminal)
+        }
+    }
+
+    private func toggle(showsTerminal: Bool) -> some View {
         Button {
             if showsTerminal {
                 // The chat's field takes the keyboard when the chat shows.
@@ -37,10 +47,7 @@ struct CoordinatorPanelModeToggle: View {
         .buttonStyle(.plain)
         .help(showsTerminal
             ? "Show the coordinator's conversation as a chat"
-            : controller.status?.agentIsDirectSession == true
-                // The agent of a direct session does not run there.
-                ? "Show the coordinator's terminal, a plain shell. To run the coordinator there, choose Continue in Terminal from the … menu"
-                : "Show the coordinator's terminal, for a login, a folder-trust or a permission prompt")
+            : "Show the coordinator's terminal, for a login, a folder-trust or a permission prompt")
         .accessibilityLabel(showsTerminal ? "Show Chat" : "Show Terminal")
         .accessibilityIdentifier("coordinator.panel.mode-toggle")
     }

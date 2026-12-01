@@ -1587,7 +1587,10 @@ What is different from the terminal:
   The coordinator's row shows that a request waits, and shows the agent as
   working again from the moment of the answer.
 - **The terminal of the coordinator's panel is a plain shell.** Keys typed
-  there are not a draft and do not reach the agent.
+  there are not a draft and do not reach the agent. While the chat shows,
+  the panel's header has no Terminal button. Sign In and Continue in
+  Terminal show the terminal themselves, and the header's Chat button goes
+  back to the chat.
 - **The chat shows an answer while Claude writes it,** on the Mac and in
   the iPhone app's Coordinator chat. The text stands where the finished
   message will stand, and the message takes its place without a change on
@@ -1652,7 +1655,8 @@ not change.
 - It is refused while a turn runs or a request waits. Stop the turn, or
   wait for its end, and choose it again. It is also refused while another
   command runs in the coordinator's terminal, and for a conversation that
-  has no message yet.
+  has no message yet. When a command runs there, the terminal shows, so
+  that you can end the command.
 - Messages that wait in the coordinator's queue stay there. They go to the
   Claude Code in the terminal when its prompt opens, in order.
 - The way back: with the setting still on, the next launch of Toastty goes
