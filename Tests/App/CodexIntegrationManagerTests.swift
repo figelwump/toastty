@@ -260,25 +260,48 @@ final class CodexSkillsManagerTests: XCTestCase {
         XCTAssertEqual(repaired.availability, .ready)
     }
 
-    func testPausedAutomaticUpdateDoesNotReturnCachedPreviousConfiguration() throws {
+    func testPausedAutomaticUpdateKeepsUsingOnlyVerifiedCachedSkills() throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
-        _ = try fixture.manager.prepareForManagedLaunch(runtime: fixture.runtime())
+        let runtime = fixture.runtime()
+        let first = try fixture.manager.prepareForManagedLaunch(runtime: runtime)
         try fixture.changeBundledPlugin(version: "0.2.1")
+        let restarted = fixture.makeRestartedManager()
         fixture.pluginClient.installError = CodexPluginCLIError.commandFailed(
             "plugin add",
             1,
             "fixture update failure"
         )
-        _ = try fixture.manager.prepareForManagedLaunch(runtime: fixture.runtime())
-        _ = try fixture.manager.prepareForManagedLaunch(runtime: fixture.runtime())
+        for _ in 0..<2 {
+            let fallback = try restarted.prepareForRestoredManagedLaunch(runtime: runtime)
+            XCTAssertEqual(fallback.configuration, first.configuration)
+        }
         fixture.recorder.reset()
 
-        let paused = try fixture.manager.prepareForManagedLaunch(runtime: fixture.runtime())
+        let pausedRestore = try restarted.prepareForRestoredManagedLaunch(runtime: runtime)
+        let pausedLaunch = try restarted.prepareForManagedLaunch(runtime: runtime)
 
-        XCTAssertNil(paused.configuration)
-        XCTAssertEqual(paused.status.availability, .failed)
+        XCTAssertEqual(pausedRestore.configuration, first.configuration)
+        XCTAssertEqual(pausedLaunch.configuration, first.configuration)
+        XCTAssertTrue(pausedRestore.status.updatePending)
+        XCTAssertTrue(pausedRestore.status.detail.contains("Automatic repair is paused"))
         XCTAssertEqual(fixture.recorder.operations, [])
+
+        let skillURL = URL(fileURLWithPath: try XCTUnwrap(first.status.cachePath), isDirectory: true)
+            .appendingPathComponent("skills/toastty-capabilities/SKILL.md")
+        try "\nCorrupted while automatic updates were paused.\n".append(to: skillURL)
+
+        let invalid = try restarted.prepareForManagedLaunch(runtime: runtime)
+
+        XCTAssertNil(invalid.configuration)
+        XCTAssertNil(restarted.cachedLaunchConfiguration(runtime: runtime))
+        XCTAssertEqual(invalid.status.availability, .failed)
+        XCTAssertEqual(fixture.recorder.operations, [])
+
+        fixture.pluginClient.installError = nil
+        let repaired = try restarted.repair(runtime: runtime)
+        XCTAssertTrue(repaired.isReady)
+        XCTAssertEqual(repaired.installedVersion, "0.2.1")
     }
 
     func testForeignProfileConfigIsPreservedAndDeliversNoSkills() throws {
