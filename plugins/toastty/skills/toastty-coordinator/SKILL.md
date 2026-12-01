@@ -619,8 +619,9 @@ created for this handoff. Use each returned `markdownLink` as written so it
 shows as a task chip on Mac and iPhone. Include each task ID once. Leave
 out existing, mentioned or inferred tasks. Put tasks known to need the user
 first, then keep creation order. For each, give its project, the agent, model
-and effort you passed (or "the default"), and what the task will do. One task
-needs only one or two lines. Do not answer the request yourself.
+and effort you passed (or "the default"), and what the task will do. For one
+task, put this in one short paragraph. Leave out routine routing, setup and
+worktree details. Do not answer the request yourself.
 
 `task create` usually returns while setup continues. Say the task was
 created and say its agent started only when the setup state confirms it.
