@@ -49,9 +49,17 @@ Toastty also prepares a few support paths inside the runtime home:
 ## What stays outside
 
 - User-authored skill sources stay under the real `~/.toastty/skills` by default, even for runtime-isolated instances. Toastty keeps generated snapshots, staging, and receipts under the runtime home's `agent-plugins/` directory instead. Automated harnesses can set `TOASTTY_USER_SKILLS_ROOT` in the app environment to redirect the source directory when they need full isolation.
-- The preferred automation socket still lives under the system temp directory so the Unix socket path stays short enough for macOS limits. When a runtime-isolated launch finds that stable path already owned by a live Toastty listener, it falls back to a per-process sibling path such as `events-v1-<pid>.sock` instead of stealing the existing socket.
+- The preferred automation socket still lives under the system temp directory so the Unix socket path stays short enough for macOS limits. A launch never takes a live socket from another listener: when an explicit `TOASTTY_SOCKET_PATH` names a live socket, the launch runs without automation and reports the error.
 - The app bundle and DerivedData location are only sandboxed if the caller chooses per-run paths. The automation helpers do this by default, but the app itself does not force it.
 - Shell integration installation is disabled while runtime sandboxing is enabled so isolated dev/test runs never rewrite the user's login shell files. In `DEBUG` builds only, `TOASTTY_DEBUG_ALLOW_REAL_SHELL_INTEGRATION_INSTALL=1` provides an explicit opt-in bypass for manual installer validation against the real shell config from an Xcode-launched run.
+
+## One app for each state folder
+
+Only one Toastty process at a time uses a state folder: `~/.toastty`, or the runtime home. Two processes on one folder would each load their own copy of the task records and layout, resume the same agents, and save whole files over each other.
+
+At launch, before Toastty reads, prunes or writes anything in the folder, it takes an exclusive `flock` on `toastty.lock` in the folder and keeps it until the process exits. A crash also releases it. When another process holds the lock, the launch quits: an interactive launch shows an alert that names the running copy and can bring it forward, and an automation launch writes the reason to stderr. Both exit with status 1 and write a `bootstrap` warning to the folder's log. Separate runtime homes have separate locks, so they still run side by side. A test host skips the lock.
+
+Builds from before the lock do not take it. When no process holds the lock but an older build still uses the folder, the launch quits too. Such a build shows in two ways. For a runtime home, `instance.json` records a process that still runs and started no later than the recorded launch time. Or one of the folder's own sockets has a live listener. For a runtime home, these sockets are `events-v1.sock` and `events-v1-<pid>.sock` in its socket directory; for `~/.toastty`, they are the `events-v1-<pid>.sock` files in `$TMPDIR/toastty-$UID/`. A per-process socket counts only when the process in its name is the listener. A path set with `TOASTTY_SOCKET_PATH` is not one of these sockets, because it can belong to another folder's app. An older build that starts after a new one still opens the folder, because only that build could check.
 
 ## `instance.json`
 
@@ -69,7 +77,7 @@ It always records:
 - `worktreeRootPath`
 - `userDefaultsSuiteName`
 - `logFilePath`
-- `socketPath` (the authoritative resolved socket path for this launch, which may differ from the stable runtime-home-derived preferred path when fallback is used)
+- `socketPath` (the authoritative resolved socket path for this launch)
 
 It may also record these fields when the launch flow provided them:
 

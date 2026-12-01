@@ -38,10 +38,12 @@ enum AutomationSocketStartupError: LocalizedError, Equatable {
     }
 }
 
-private enum AutomationSocketBindingAvailability: Equatable {
+enum AutomationSocketBindingAvailability: Equatable {
     case available
     case stale
-    case live
+    /// A listener accepted a connection. `listenerProcessID` is the
+    /// listener's process, when the kernel reports it.
+    case live(listenerProcessID: Int32?)
     case inspectionFailed(Int32)
 }
 
@@ -121,37 +123,6 @@ final class AutomationSocketServer: @unchecked Sendable {
 
     deinit {
         stopListening()
-    }
-
-    static func recommendedSocketPath(
-        preferredSocketPath: String,
-        environment: [String: String],
-        processID: Int32 = getpid(),
-        fileManager: FileManager = .default
-    ) -> String {
-        let runtimePreferredSocketPath = ToasttyRuntimePaths.resolve(environment: environment)
-            .automationSocketFileURL?
-            .path
-        guard preferredSocketPath == runtimePreferredSocketPath else {
-            return preferredSocketPath
-        }
-
-        switch socketBindingAvailability(for: preferredSocketPath, fileManager: fileManager) {
-        case .live:
-            return alternateSocketPath(for: preferredSocketPath, processID: processID)
-        case .available, .stale, .inspectionFailed:
-            return preferredSocketPath
-        }
-    }
-
-    static func alternateSocketPath(
-        for preferredSocketPath: String,
-        processID: Int32 = getpid()
-    ) -> String {
-        let preferredSocketURL = URL(fileURLWithPath: preferredSocketPath, isDirectory: false)
-        return preferredSocketURL.deletingLastPathComponent()
-            .appendingPathComponent("events-v1-\(processID).sock", isDirectory: false)
-            .path
     }
 
     private func startListening() throws {
@@ -650,7 +621,7 @@ final class AutomationSocketServer: @unchecked Sendable {
         String(cString: strerror(errorNumber))
     }
 
-    private static func socketBindingAvailability(
+    static func socketBindingAvailability(
         for socketPath: String,
         fileManager: FileManager = .default
     ) -> AutomationSocketBindingAvailability {
@@ -688,8 +659,11 @@ final class AutomationSocketServer: @unchecked Sendable {
                 }
             }
             if connectResult == 0 {
+                var listenerProcessID: pid_t = 0
+                var length = socklen_t(MemoryLayout<pid_t>.size)
+                let peerResult = getsockopt(fileDescriptor, SOL_LOCAL, LOCAL_PEERPID, &listenerProcessID, &length)
                 close(fileDescriptor)
-                return .live
+                return .live(listenerProcessID: peerResult == 0 && listenerProcessID > 0 ? listenerProcessID : nil)
             }
 
             let errorNumber = errno
