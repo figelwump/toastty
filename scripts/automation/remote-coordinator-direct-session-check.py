@@ -1657,7 +1657,10 @@ for line in sys.stdin.buffer:
         # Codex also writes the message to the conversation's file before it asks the model, so the
         # conversation keeps it after the session ends.
         for path in glob.glob(codex_home + '/sessions/**/rollout-*-' + thread + '.jsonl', recursive=True):
-            record = dict(timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z'),
+            # Codex resumes a conversation only when its file's last record has the next ordinal.
+            with open(path) as file:
+                last = json.loads(file.read().strip().splitlines()[-1])
+            record = dict(ordinal=last['ordinal'] + 1, timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z'),
                           type='event_msg', payload=dict(type='item_completed', thread_id=thread, turn_id=turn,
                                                          item=dict(type='UserMessage', id=item['id'], client_id=item['clientId'],
                                                                    content=[dict(type='text', text=part.get('text', ''), text_elements=[])
