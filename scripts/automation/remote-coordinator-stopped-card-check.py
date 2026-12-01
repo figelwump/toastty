@@ -236,8 +236,17 @@ def run_check(run):
         run.step('the finished task\'s note stays', task=new_task.get('title'))
 
     # 6. Show Terminal opens the stopped task's space, with the chat in the
-    # dock, which draws the same cards.
-    run.click(f'{stopped_prefix}-terminal')
+    # dock, which draws the same cards. Later messages pushed the card up:
+    # the count brings it back, as it is still the oldest that waits.
+    ui.ax('press', WAITING)
+    time.sleep(1.5)
+    card = run.frame(stopped_prefix)
+    transcript = run.frame('toastty-mobile-transcript')
+    run.check('after more messages, the count shows the stopped card again',
+              bool(transcript and card and transcript[1] - 2 <= card[1] <= transcript[1] + transcript[3] / 2),
+              dict(transcript=transcript, card=card))
+    run.capture('count-shows-the-oldest-again')
+    ui.ax('press', f'{stopped_prefix}-terminal')
     wait_for('the stopped task\'s space', lambda: run.selected_workspace() == stuck.space, timeout=20)
     wait_for('the chat in the dock', lambda: ui.exists('coordinator.dock'), timeout=20)
     wait_for('the stopped card in the dock', lambda: ui.exists(f'{stopped_prefix}-terminal'), timeout=30)
