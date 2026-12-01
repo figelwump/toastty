@@ -803,6 +803,7 @@ final class RemoteAccessService: ObservableObject {
         PendingSendConfirmationKey: PendingSendConfirmationWork
     ] = [:]
 
+    private let coordinatorPageCacheURL: URL
     private var tailersByConversationID: [RemoteConversationID: RemoteTranscriptTailer] = [:]
     /// The agents that Toastty runs as its own processes, by the panel that
     /// holds each one's conversation. See `DirectConversationSession`.
@@ -812,6 +813,10 @@ final class RemoteAccessService: ObservableObject {
     /// transcript file gives the conversation's history up to that moment.
     /// The session gives everything after it.
     private var directSessionSyncByConversationID: [RemoteConversationID: (bindingID: UUID, at: Date)] = [:]
+    /// Gives a direct session's live text to the paired devices.
+    private lazy var liveTextBroadcaster = RemoteLiveTextBroadcaster { [weak self] liveText in
+        self?.server.broadcastLiveText(liveText) ?? 0
+    }
     private var activeSessionIDByConversationID: [RemoteConversationID: String] = [:]
     private var panelIDByConversationID: [RemoteConversationID: UUID] = [:]
     private var conversationIDByPanelID: [UUID: RemoteConversationID] = [:]
@@ -905,6 +910,7 @@ final class RemoteAccessService: ObservableObject {
         let attachmentStoreDirectoryURL = runtimePaths.remoteAccessDirectoryURL.appendingPathComponent("attachments", isDirectory: true)
         self.attachmentStoreDirectoryURL = attachmentStoreDirectoryURL
         self.attachmentStore = RemoteMessageAttachmentStore(root: attachmentStoreDirectoryURL)
+        coordinatorPageCacheURL = runtimePaths.configDirectoryURL.appendingPathComponent("coordinator-transcript-page.json")
         self.previewScratchpadDirectory = runtimePaths.scratchpadDocumentsDirectoryURL
         self.store = store
         self.annotationStyleStore = annotationStyleStore
@@ -1113,6 +1119,7 @@ final class RemoteAccessService: ObservableObject {
         server.onWebSocketCountsChanged = { [weak self] counts in
             guard let self else { return }
             let previousCount = self.connectedClientCount
+            let previousNativeCount = self.connectedNativeClientCount
             self.connectedClientCount = counts.total
             self.connectedNativeClientCount = counts.native
             self.updatePanelMetadataPolling()
@@ -1121,6 +1128,10 @@ final class RemoteAccessService: ObservableObject {
                 // instead of waiting for the next registry change.
                 self.broadcastSessionList()
             }
+            self.liveTextBroadcaster.noteNativeClients(
+                connected: counts.native > 0,
+                newClient: counts.native > previousNativeCount
+            )
         }
         server.onListenerReady = { [weak self] port in
             guard let self else { return }
@@ -1747,6 +1758,17 @@ final class RemoteAccessService: ObservableObject {
         case .registrationUnavailable:
             clearPushRegistration(registration)
         case .unsupportedAlert:
+            // A relay deployed before production alerts refuses them
+            // without sending anything. Send the task's normal alert in
+            // place of one, also while the Mac is in use.
+            if let fallback = alert.fallback {
+                ToasttyLog.info("Notification relay refused a production alert; sending the task alert", category: .automation)
+                await deliverTaskAlert(
+                    RemoteTaskAlerts.TaskAlert(notification: fallback, replaced: alert.replaced),
+                    to: registration, configuration: configuration
+                )
+                return
+            }
             // A relay deployed before task alerts refuses them without
             // sending anything. Send the session alerts this one replaced,
             // as the Mac did before task alerts.
@@ -1808,9 +1830,12 @@ final class RemoteAccessService: ObservableObject {
             conversationID: { [weak self] item in self?.taskConversationID(item) }
         )
         // As for session alerts: drop alerts while the Mac is in use. A held
-        // alert whose user came back to the Mac during the hold goes too.
-        guard deliveries.isEmpty == false, pushMacPresence().allowsPush else { return }
-        for delivery in deliveries {
+        // alert whose user came back to the Mac during the hold goes too. A
+        // production alert goes out also while the Mac is in use: an outage
+        // must reach the phone at once.
+        guard deliveries.isEmpty == false else { return }
+        let allowsPush = pushMacPresence().allowsPush
+        for delivery in deliveries where allowsPush || delivery.goesOutWhileMacInUse {
             switch delivery {
             case .session(let notification):
                 startPushDelivery(eventID: notification.eventID, configuration: pushConfiguration) { [weak self] registration in
@@ -2473,7 +2498,9 @@ final class RemoteAccessService: ObservableObject {
         conversationID: RemoteConversationID?
     ) -> RemoteCoordinatorCutOffTurn? {
         guard conversationID != nil else { return nil }
-        return controller.cutOffMessage.map { RemoteCoordinatorQueueProjection.cutOffTurn($0) }
+        return controller.cutOffMessage.map {
+            RemoteCoordinatorQueueProjection.cutOffTurn($0, agent: controller.directSessionAgent)
+        }
     }
 
     /// The coordinator's direct session that ended by itself, with the
@@ -3484,6 +3511,9 @@ final class RemoteAccessService: ObservableObject {
         providerFeedIdentityByConversationID.removeValue(forKey: conversationID)
         providerFeedLastFingerprintByConversationID.removeValue(forKey: conversationID)
         directSessionSyncByConversationID.removeValue(forKey: conversationID)
+        // No report of the session reaches this conversation from here
+        // on, so its text must not be given to a device later.
+        liveTextBroadcaster.forget(conversationID)
         pendingSendCorrelator.discard(for: conversationID)
         discardQueuedEntries(sendQueue.removeAll(for: conversationID))
         sendQueue.removeConversation(conversationID)
@@ -3753,6 +3783,16 @@ final class RemoteAccessService: ObservableObject {
         return true
     }
 
+    private func coordinatorPageCache(
+        for conversationID: RemoteConversationID, path: String, provider: AgentKind
+    ) -> CoordinatorTranscriptPageCache? {
+        guard let coordinator = store.state.coordinator, let panel = coordinator.panelID,
+              case .terminal(let terminal)? = store.state.workspacesByID[coordinator.workspaceID]?.panelState(for: panel),
+              terminal.remoteConversationID == conversationID, let record = terminal.resumeRecord,
+              record.sessionFilePath == path, record.agent == provider else { return nil }
+        return CoordinatorTranscriptPageCache(url: coordinatorPageCacheURL, nativeSessionID: record.nativeSessionID)
+    }
+
     private func startTailer(for conversationID: RemoteConversationID, provider: AgentKind, path: String) {
         guard ProviderTranscriptSupport.hasFileTranscript(provider) else { return }
         // Every fresh tailer replays from byte zero. Discard correlation before
@@ -3760,6 +3800,7 @@ final class RemoteAccessService: ObservableObject {
         // accepted against the previous file/tailer lifetime.
         discardPendingSendCorrelation(for: conversationID)
         let generation = conversationTrackingGeneration
+        let pageCache = coordinatorPageCache(for: conversationID, path: path, provider: provider)
         let tailer = RemoteTranscriptTailer(
             conversationID: conversationID,
             fileURL: URL(filePath: path),
@@ -3769,6 +3810,14 @@ final class RemoteAccessService: ObservableObject {
                     preconditionFailure("file transcript provider is missing a parser")
                 }
                 return parser
+            },
+            pageCache: pageCache,
+            currentPage: { [weak self] in
+                guard let self,
+                      case .page(let page) = self.projectionStore.conversationEvents(
+                          for: conversationID, before: nil, limit: CoordinatorChatModel.pageSize
+                      ) else { return nil }
+                return page
             }
         ) { [weak self] conversationID, event in
             self?.handleTailerEvent(conversationID, event, generation: generation)
@@ -3816,7 +3865,7 @@ final class RemoteAccessService: ObservableObject {
             )
             drainSendQueue(for: conversationID)
 
-        case .initialReadStarted, .initialReadComplete, .initialReadUnavailable:
+        case .verifiedPageAvailable, .initialReadStarted, .initialReadComplete, .initialReadUnavailable:
             notifyLocalSubscribers(of: conversationID)
 
         case .fileReplaced:
@@ -3854,8 +3903,35 @@ final class RemoteAccessService: ObservableObject {
         directSessionsByPanelID.removeValue(forKey: session.panelID)
         if let conversationID = conversationIDByPanelID[session.panelID] {
             directSessionSyncByConversationID.removeValue(forKey: conversationID)
+            liveTextBroadcaster.forget(conversationID)
+            // The conversation can go on in the panel's terminal, as after
+            // Continue in Terminal. A terminal agent's turn end is a report
+            // again, and its prompt needs the time to settle.
+            projectionStore.setHostReadsTurnState(false, for: conversationID)
         }
         syncConversations()
+    }
+
+    /// Whether the panel's conversation takes each turn's start and end
+    /// from a direct session's process; see
+    /// `ConversationProjector.hostReadsTurnState`.
+    func hostReadsTurnState(inPanel panelID: UUID) -> Bool {
+        conversationIDByPanelID[panelID].flatMap { projectionStore.projectorState(for: $0) }?.hostReadsTurnState == true
+    }
+
+    /// Takes the text that a direct session's agent writes now, for the
+    /// paired devices. The text goes into no event and no saved state.
+    func noteDirectSessionPartialText(
+        _ text: ClaudeStreamSession.PartialText?,
+        from session: any DirectConversationSession
+    ) {
+        guard directSessionsByPanelID[session.panelID] === session,
+              let conversationID = conversationIDByPanelID[session.panelID] else { return }
+        // Only the session that the conversation follows has rows to come.
+        liveTextBroadcaster.note(
+            directSession(forPanel: session.panelID) === session ? text : nil,
+            for: conversationID
+        )
     }
 
     /// The panel's direct session, while the managed session that it runs
@@ -3868,6 +3944,16 @@ final class RemoteAccessService: ObservableObject {
             return nil
         }
         return session
+    }
+
+    /// The panel's agent is a direct session, and its process is not
+    /// attached now: between the end of the process and the start of the
+    /// agent that follows it, as during Continue in Terminal. A message for
+    /// it must not go to the panel's terminal, which is a plain shell.
+    private func lacksItsDirectSession(panelID: UUID) -> Bool {
+        guard directSession(forPanel: panelID) == nil,
+              let active = sessionRuntimeStore.sessionRegistry.activeSession(for: panelID) else { return false }
+        return sessionRuntimeStore.isDirectSession(sessionID: active.sessionID)
     }
 
     /// Takes what a direct session observed. The observations go into the
@@ -3890,7 +3976,14 @@ final class RemoteAccessService: ObservableObject {
             directSessionSyncByConversationID[conversationID] = (projector.bindingID, Date())
             projectionStore.setHostReadsTurnState(true, for: conversationID)
         }
+        // Codex starts a turn some time before it writes the turn's user
+        // message. A send's deadline waits for a turn that runs, as it does
+        // for a Codex session in a terminal.
+        let tracksCodexTurns = projector.provider == .codex
         let stamped = observations.map { observation -> ProviderTranscriptObservation in
+            defer {
+                if tracksCodexTurns { trackCodexTurn(observation, for: conversationID) }
+            }
             guard case .transcript(.userMessage(let payload)) = observation.payload,
                   let clientRequestID = payload.clientRequestID else { return observation }
             let stamped = pendingSendCorrelator.stampReceipt(observation, for: conversationID)
@@ -3977,6 +4070,7 @@ final class RemoteAccessService: ObservableObject {
         if let session = directSession(forPanel: panelID) {
             return session.send(text: text, clientRequestID: clientRequestID, deliveryMode: deliveryMode)
         }
+        guard lacksItsDirectSession(panelID: panelID) == false else { return .unavailable }
         return terminalRuntimeRegistry.sendRemoteText(
             text,
             submit: true,
@@ -4263,6 +4357,8 @@ final class RemoteAccessService: ObservableObject {
         let isSurfaceReadyForInput: Bool
         if let session = directSession(forPanel: panelID) {
             isSurfaceReadyForInput = session.acceptsInput
+        } else if lacksItsDirectSession(panelID: panelID) {
+            isSurfaceReadyForInput = false
         } else {
             let promptState = terminalRuntimeRegistry.promptState(panelID: panelID)
             isSurfaceReadyForInput = promptState != .unavailable && promptState != .exited
@@ -4286,9 +4382,21 @@ final class RemoteAccessService: ObservableObject {
         return RemoteInputCoordinator.DeliveryContext(
             deviceHasSendScope: deviceHasSendScope,
             sessionWritesEnabled: sessionWritesEnabled,
-            isBoundToLiveSurface: activeSessionIDByConversationID[conversationID] != nil,
+            isBoundToLiveSurface: followsThePanelsSession(conversationID, panelID: panelID),
             isSurfaceReadyForInput: isSurfaceReadyForInput
         )
+    }
+
+    /// Whether the conversation's projection follows the managed session
+    /// that is the panel's active one. An agent that starts in the panel
+    /// replaces that session at once, and the projection follows when the
+    /// registry's change has settled. In between, the prompt state is the
+    /// old session's and says nothing about the new agent: after Continue
+    /// in Terminal it is the direct session's open prompt, while Claude
+    /// Code is not up in the terminal yet.
+    private func followsThePanelsSession(_ conversationID: RemoteConversationID, panelID: UUID) -> Bool {
+        guard let sessionID = activeSessionIDByConversationID[conversationID] else { return false }
+        return sessionRuntimeStore.sessionRegistry.activeSession(for: panelID)?.sessionID == sessionID
     }
 
     // MARK: - Queue, steer, and stop
@@ -5689,6 +5797,11 @@ extension RemoteAccessService: LocalConversationAccess {
         return tailersByConversationID[conversationID]?.id
     }
 
+    fileprivate func verifiedPage(subscriptionID: UUID) -> ConversationEventPage? {
+        guard let id = localConversationID(subscriptionID: subscriptionID) else { return nil }
+        return tailersByConversationID[id]?.verifiedPage
+    }
+
     fileprivate func isReadingInitialTranscript(subscriptionID: UUID) -> Bool {
         guard let conversationID = localConversationID(subscriptionID: subscriptionID) else { return false }
         return tailersByConversationID[conversationID]?.isReadingInitialContent ?? false
@@ -5848,6 +5961,8 @@ private final class ServiceConversationSubscription: LocalConversationSubscripti
     var transcriptReadID: UUID? {
         service?.transcriptReadID(subscriptionID: id)
     }
+
+    var verifiedInitialPage: ConversationEventPage? { service?.verifiedPage(subscriptionID: id) }
 
     var isReadingInitialTranscript: Bool {
         service?.isReadingInitialTranscript(subscriptionID: id) ?? false

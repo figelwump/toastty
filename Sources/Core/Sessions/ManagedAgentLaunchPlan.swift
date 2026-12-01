@@ -13,6 +13,9 @@ public struct ManagedAgentLaunchRequest: Codable, Equatable, Sendable {
     /// Whether `argv` carries the agent's first prompt, so the agent starts
     /// a turn as soon as it boots. Older clients omit this field.
     public let startsWithPrompt: Bool
+    /// Whether this launch starts or resumes the coordinator's agent. Only
+    /// Toastty's own coordinator launches set it. Older requests omit it.
+    public let isCoordinator: Bool
     /// The launch goes on with the conversation that the panel's last agent
     /// had, by the caller's own record of it, so the panel keeps the
     /// identity that paired devices know the conversation by. Set only in
@@ -30,6 +33,7 @@ public struct ManagedAgentLaunchRequest: Codable, Equatable, Sendable {
         case parentSessionID
         case codexCapabilityHint
         case startsWithPrompt
+        case isCoordinator
     }
 
     public init(
@@ -41,7 +45,8 @@ public struct ManagedAgentLaunchRequest: Codable, Equatable, Sendable {
         preflightPolicy: ManagedAgentLaunchPreflightPolicy = .skip,
         parentSessionID: String? = nil,
         codexCapabilityHint: ManagedCodexCapabilityHint? = nil,
-        startsWithPrompt: Bool = false
+        startsWithPrompt: Bool = false,
+        isCoordinator: Bool = false
     ) {
         self.agent = agent
         self.panelID = panelID
@@ -52,6 +57,7 @@ public struct ManagedAgentLaunchRequest: Codable, Equatable, Sendable {
         self.parentSessionID = Self.normalizedOptionalText(parentSessionID)
         self.codexCapabilityHint = codexCapabilityHint
         self.startsWithPrompt = startsWithPrompt
+        self.isCoordinator = isCoordinator
     }
 
     public init(from decoder: any Decoder) throws {
@@ -73,6 +79,7 @@ public struct ManagedAgentLaunchRequest: Codable, Equatable, Sendable {
             forKey: .codexCapabilityHint
         )
         startsWithPrompt = try container.decodeIfPresent(Bool.self, forKey: .startsWithPrompt) ?? false
+        isCoordinator = try container.decodeIfPresent(Bool.self, forKey: .isCoordinator) ?? false
     }
 }
 

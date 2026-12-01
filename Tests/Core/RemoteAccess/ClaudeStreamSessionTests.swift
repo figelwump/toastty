@@ -23,7 +23,9 @@ struct ClaudeStreamSessionTests {
             return
         }
         #expect(reason.contains("without a Claude plan sign-in"))
-        let refused = session.userMessageLine(text: "hello", clientRequestID: "m1")
+        // The host can offer the sign-in for this failure.
+        #expect(session.failedForMissingSignIn)
+        let refused = session.messageLine(text: "hello", clientRequestID: "m1")
         #expect(refused == nil)
         let ignored = session.receive(line: Self.systemInit(), at: Self.start)
         #expect(ignored.isEmpty)
@@ -41,6 +43,8 @@ struct ClaudeStreamSessionTests {
             return
         }
         #expect(reason.contains("without Toastty's skills"))
+        // A sign-in does not fix this failure.
+        #expect(session.failedForMissingSignIn == false)
 
         var withSkill = ClaudeStreamSession(
             requirements: .init(anyOfCommands: ["toastty:toastty-coordinator", "toastty-coordinator"]),
@@ -51,7 +55,7 @@ struct ClaudeStreamSessionTests {
             line: Self.startAnswer(withSkill, commands: ["deep-research", "toastty:toastty-coordinator"]),
             at: Self.start
         )
-        #expect(started.first == .ready(Self.account))
+        #expect(started.first == .ready(details: Self.account.details))
     }
 
     @Test func aTurnThatWouldBillAnAPIKeyStopsTheSession() {
@@ -63,6 +67,45 @@ struct ClaudeStreamSessionTests {
         }
         #expect(reason.contains("ANTHROPIC_API_KEY"))
         #expect(session.phase == .failed(reason))
+    }
+
+    @Test func aTurnRefusedForALostSignInStopsTheSessionAndOffersTheSignIn() throws {
+        // The user signed out in another Claude Code. Claude Code 2.1.332
+        // then answers the next message itself, with this record.
+        var session = Self.readySession()
+        let sent = try Self.send("What needs me?", id: "m1", to: &session)
+        let messageID = try Self.messageID(of: sent)
+        _ = session.receive(line: Self.systemInit(), at: Self.start)
+        _ = session.receive(line: Self.user("What needs me?", uuid: messageID, replay: true), at: Self.start)
+        #expect(session.failedForMissingSignIn == false)
+
+        let refused = #"{"type":"assistant","message":{"id":"58ac80a7","model":"<synthetic>","role":"assistant","stop_reason":"stop_sequence","stop_sequence":"","type":"message","content":[{"type":"text","text":"Not logged in · Please run /login"}]},"parent_tool_use_id":null,"session_id":"native-1","uuid":"254a239c","timestamp":"\#(Self.stamp)","error":"authentication_failed","is_api_error_message":true,"user_message_uuids":["\#(messageID)"]}"#
+        let outputs = session.receive(line: refused, at: Self.start)
+        guard case .failed(let reason)? = outputs.last else {
+            Issue.record("Expected the session to fail, got \(outputs)")
+            return
+        }
+        #expect(reason.contains("lost its Claude plan sign-in"))
+        // The turn ended as a failed turn of that message first, so its
+        // sender, such as a wake digest, can send it again.
+        #expect(outputs.contains(.turnEnded(.init(
+            clientRequestIDs: ["m1"], failed: true, interrupted: false, queuedTurnCount: 0
+        ))))
+        #expect(session.phase == .failed(reason))
+        #expect(session.failedForMissingSignIn)
+        // No further message goes to a process without a sign-in.
+        #expect(session.messageLine(text: "again", clientRequestID: "m2") == nil)
+    }
+
+    @Test func anAnswerWithAnotherErrorDoesNotStopTheSession() throws {
+        // A rate limit or a server error ends the turn, not the session.
+        var session = Self.readySession()
+        _ = session.receive(line: Self.systemInit(), at: Self.start)
+        let overloaded = #"{"type":"assistant","message":{"id":"m-err","model":"<synthetic>","role":"assistant","stop_reason":"stop_sequence","type":"message","content":[{"type":"text","text":"API Error: Overloaded"}]},"parent_tool_use_id":null,"session_id":"native-1","uuid":"u-err","timestamp":"\#(Self.stamp)","error":"server_error","is_api_error_message":true}"#
+        let outputs = session.receive(line: overloaded, at: Self.start)
+        #expect(outputs.contains { if case .failed = $0 { return true } else { return false } } == false)
+        #expect(session.phase == .ready)
+        #expect(session.failedForMissingSignIn == false)
     }
 
     // MARK: - Messages and turns
@@ -502,7 +545,7 @@ struct ClaudeStreamSessionTests {
         var session = ClaudeStreamSession(identity: "test", at: start)
         _ = session.startRequestLine()
         let outputs = session.receive(line: startAnswer(session), at: start)
-        precondition(outputs.first == .ready(account))
+        precondition(outputs.first == .ready(details: account.details))
         return session
     }
 
@@ -557,7 +600,7 @@ struct ClaudeStreamSessionTests {
 
     /// The line of one message of the host.
     static func send(_ text: String, id: String, to session: inout ClaudeStreamSession) throws -> String {
-        let line = session.userMessageLine(text: text, clientRequestID: id)
+        let line = session.messageLine(text: text, clientRequestID: id)
         return try #require(line)
     }
 
@@ -727,7 +770,7 @@ struct ClaudeStreamLaunchTests {
     }
 }
 
-struct ClaudeStreamProcessTests {
+struct AgentLineProcessTests {
     /// A stand-in for Claude Code: it answers each line with one line, so
     /// the test sees both directions, a line split over two writes, the
     /// error output and the exit.
@@ -739,8 +782,8 @@ struct ClaudeStreamProcessTests {
         exit 3
         """
         let events = Events()
-        let process = ClaudeStreamProcess(
-            launch: ClaudeStreamLaunch(
+        let process = AgentLineProcess(
+            launch: AgentProcessLaunch(
                 executablePath: "/bin/sh",
                 arguments: ["-c", script],
                 environment: ["PATH": "/usr/bin:/bin"],
@@ -812,15 +855,15 @@ struct ClaudeStreamProcessTests {
 
     final class Events: @unchecked Sendable {
         private let lock = NSLock()
-        private var events: [ClaudeStreamProcess.Event] = []
+        private var events: [AgentLineProcess.Event] = []
 
-        var all: [ClaudeStreamProcess.Event] { lock.withLock { events } }
+        var all: [AgentLineProcess.Event] { lock.withLock { events } }
 
-        func append(_ event: ClaudeStreamProcess.Event) {
+        func append(_ event: AgentLineProcess.Event) {
             lock.withLock { events.append(event) }
         }
 
-        func wait(_ condition: ([ClaudeStreamProcess.Event]) -> Bool) async throws {
+        func wait(_ condition: ([AgentLineProcess.Event]) -> Bool) async throws {
             let deadline = ContinuousClock.now.advanced(by: .seconds(10))
             while condition(all) == false {
                 guard ContinuousClock.now < deadline else {
@@ -833,7 +876,7 @@ struct ClaudeStreamProcessTests {
     }
 }
 
-private extension ClaudeStreamProcess.Event {
+private extension AgentLineProcess.Event {
     var isExit: Bool {
         if case .exited = self { return true }
         return false

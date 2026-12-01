@@ -327,6 +327,18 @@ public struct SessionRegistry: Codable, Equatable, Sendable {
     }
 
     @discardableResult
+    public mutating func finishPendingBackgroundTasks(sessionID: String, ids: Set<String>, at now: Date) -> Bool {
+        guard var record = activeSession(sessionID: sessionID) else { return false }
+        let originalCount = record.pendingBackgroundTaskCount
+        record.pendingBackgroundTasks.removeAll { ids.contains($0.id) }
+        guard record.pendingBackgroundTaskCount != originalCount else { return false }
+        record.lastActivityFinishedAt = now
+        record.updatedAt = now
+        sessionsByID[sessionID] = record
+        return true
+    }
+
+    @discardableResult
     public mutating func pruneBackgroundActivities(
         at now: Date,
         shouldRemove: (SessionBackgroundActivity) -> Bool

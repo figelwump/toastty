@@ -33,8 +33,15 @@ enum RemoteCoordinatorQueueProjection {
     /// the `uuid` of the message's line, with the excerpt that the Mac's
     /// notice quotes.
     @MainActor
-    static func cutOffTurn(_ message: CoordinatorWorkspaceRecord.UnfinishedMessage) -> RemoteCoordinatorCutOffTurn {
-        RemoteCoordinatorCutOffTurn(id: message.messageID, message: CoordinatorChatModel.excerpt(of: message.text))
+    static func cutOffTurn(
+        _ message: CoordinatorWorkspaceRecord.UnfinishedMessage,
+        agent: AgentKind?
+    ) -> RemoteCoordinatorCutOffTurn {
+        RemoteCoordinatorCutOffTurn(
+            id: message.messageID,
+            message: CoordinatorChatModel.excerpt(of: message.text),
+            agentName: (agent ?? .claude).displayName
+        )
     }
 
     static func entry(_ entry: CoordinatorController.QueuedEntry, isHeld: Bool) -> RemoteCoordinatorQueueEntry {

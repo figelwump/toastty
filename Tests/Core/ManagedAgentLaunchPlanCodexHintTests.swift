@@ -19,6 +19,8 @@ final class ManagedAgentLaunchPlanCodexHintTests: XCTestCase {
         let request = try JSONDecoder().decode(ManagedAgentLaunchRequest.self, from: data)
 
         XCTAssertNil(request.codexCapabilityHint)
+        // Only Toastty's own coordinator launches set the mark.
+        XCTAssertFalse(request.isCoordinator)
     }
 
     func testCodexCapabilityHintRoundTrips() throws {
@@ -31,7 +33,8 @@ final class ManagedAgentLaunchPlanCodexHintTests: XCTestCase {
                 resolvedExecutablePath: "/opt/codex/bin/codex",
                 codexHomePath: "/tmp/isolated codex home",
                 processPath: "/opt/codex/bin:/usr/bin:/bin"
-            )
+            ),
+            isCoordinator: true
         )
 
         let decoded = try JSONDecoder().decode(

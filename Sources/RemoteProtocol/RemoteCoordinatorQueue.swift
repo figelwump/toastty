@@ -81,10 +81,14 @@ public struct RemoteCoordinatorCutOffTurn: Codable, Equatable, Sendable {
     /// The first line of the message, shortened, as the Mac's notice quotes
     /// it.
     public var message: String
+    /// The direct session's agent, as the Mac's notice names it: "Claude
+    /// Code" or "Codex". `nil` from a Mac that does not say.
+    public var agentName: String?
 
-    public init(id: String, message: String) {
+    public init(id: String, message: String, agentName: String? = nil) {
         self.id = id
         self.message = message
+        self.agentName = agentName
     }
 }
 
@@ -210,11 +214,15 @@ public struct RemoteCoordinatorQueueEntry: Codable, Equatable, Sendable {
 /// the sentence that names its own buttons.
 public enum CoordinatorCutOffText {
     /// The notice of a turn that a quit cut off, quoting the first line of
-    /// its message.
-    public static func turnCutOff(message: String) -> String {
-        "The turn for “\(message)” was cut off: Toastty or Claude Code quit during it. "
+    /// its message, and naming the agent of the direct session.
+    public static func turnCutOff(message: String, agentName: String) -> String {
+        "The turn for “\(message)” was cut off: Toastty or \(agentName) quit during it. "
             + "Its reply may be missing or incomplete. Nothing was sent again."
     }
+
+    /// The agent a notice names when the Mac does not say: an older Mac's
+    /// direct session is always Claude Code.
+    public static let defaultAgentName = "Claude Code"
 
     /// On a held message that the coordinator never took.
     public static let notSent = "Not sent: Toastty or Claude Code quit before the coordinator took this message, "

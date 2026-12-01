@@ -1,8 +1,9 @@
 import CoreState
+import CryptoKit
 import Foundation
 import RemoteProtocol
 
-/// Tails one Codex rollout file for the remote-access projection.
+/// Tails one provider transcript for the conversation projection.
 ///
 /// Reads the whole file from the start on first poll (the projection
 /// deduplicates by fingerprint, so full re-reads are idempotent), then follows
@@ -19,6 +20,7 @@ final class RemoteTranscriptTailer {
         /// A previously unavailable file can now be read. Its history must
         /// not be mistaken for live output after an empty initial page.
         case initialReadStarted
+        case verifiedPageAvailable
         /// The file is not readable yet. Keep polling without leaving the
         /// chat loading or withholding its live session controls.
         case initialReadUnavailable
@@ -36,6 +38,9 @@ final class RemoteTranscriptTailer {
     private let pollIntervalNanoseconds: UInt64
     private let makeParser: @Sendable () -> any ProviderTranscriptLineParser
     private let onEvent: @MainActor (RemoteConversationID, Event) -> Void
+    private let pageCache: CoordinatorTranscriptPageCache?
+    private let currentPage: @MainActor () -> ConversationEventPage?
+    private(set) var verifiedPage: ConversationEventPage?
     private var task: Task<Void, Never>?
     private(set) var isReadingInitialContent = true
 
@@ -45,6 +50,8 @@ final class RemoteTranscriptTailer {
         provider: AgentKind,
         makeParser: @escaping @Sendable () -> any ProviderTranscriptLineParser,
         pollIntervalNanoseconds: UInt64 = 500_000_000,
+        pageCache: CoordinatorTranscriptPageCache? = nil,
+        currentPage: @escaping @MainActor () -> ConversationEventPage? = { nil },
         onEvent: @escaping @MainActor (RemoteConversationID, Event) -> Void
     ) {
         self.conversationID = conversationID
@@ -52,6 +59,8 @@ final class RemoteTranscriptTailer {
         self.provider = provider
         self.makeParser = makeParser
         self.pollIntervalNanoseconds = pollIntervalNanoseconds
+        self.pageCache = pageCache
+        self.currentPage = currentPage
         self.onEvent = onEvent
     }
 
@@ -71,17 +80,29 @@ final class RemoteTranscriptTailer {
                 self.id = UUID()
                 self.isReadingInitialContent = true
             case .initialReadComplete, .initialReadUnavailable:
+                self.verifiedPage = nil
                 self.isReadingInitialContent = false
-            case .observations, .fileReplaced:
+            case .observations, .fileReplaced, .verifiedPageAvailable:
                 break
             }
             onEvent(id, event)
+        }
+        let pageCache = pageCache
+        let currentPage = currentPage
+        let showPage: @MainActor @Sendable (ConversationEventPage) -> Void = { [weak self] page in
+            guard let self, self.task != nil, self.isReadingInitialContent else { return }
+            self.verifiedPage = page
+            self.onEvent(conversationID, .verifiedPageAvailable)
         }
         let makeParser = makeParser
         let provider = provider
 
         task = Task.detached(priority: .utility) {
             var parser = makeParser()
+            var digest = SHA256()
+            // A panel can have hook events or an older file's events in its
+            // projection. Only cache rows actually observed in this file.
+            var fileEventIDs: Set<String> = []
             var offset: UInt64 = 0
             var identity: FileIdentity?
             var remainder = Data()
@@ -118,6 +139,11 @@ final class RemoteTranscriptTailer {
                         initialReadStarted = true
                         initialReadUnavailable = false
                         await onEvent(conversationID, .initialReadStarted)
+                        if offset == 0, let page = pageCache?.read(
+                            from: handle, path: fileURL.path, conversationID: conversationID, provider: provider
+                        ) {
+                            await showPage(page)
+                        }
                     }
                     try? handle.seek(toOffset: offset)
                     while offset < size, Task.isCancelled == false {
@@ -138,6 +164,7 @@ final class RemoteTranscriptTailer {
                             break
                         }
                         guard data.isEmpty == false else { break }
+                        if pageCache != nil { digest.update(data: data) }
                         offset += UInt64(data.count)
                         remainder.append(data)
 
@@ -147,7 +174,9 @@ final class RemoteTranscriptTailer {
                             let lineData = remainder[consumedThrough..<newlineIndex]
                             consumedThrough = remainder.index(after: newlineIndex)
                             guard let line = String(data: lineData, encoding: .utf8) else { continue }
-                            observations.append(contentsOf: parser.parseLine(line))
+                            let parsed = parser.parseLine(line)
+                            if pageCache != nil { Self.rememberFileEvents(parsed, provider: provider, in: &fileEventIDs) }
+                            observations.append(contentsOf: parsed)
                             if observations.count >= observationBatchSize {
                                 await onEvent(conversationID, Self.observationsEvent(observations))
                                 observations.removeAll(keepingCapacity: true)
@@ -158,6 +187,14 @@ final class RemoteTranscriptTailer {
                         }
                         if observations.isEmpty == false {
                             await onEvent(conversationID, Self.observationsEvent(observations))
+                        }
+
+                        // A compaction can repeat many old records. Keep the
+                        // confirmed IDs of the real newest page across those
+                        // duplicates, instead of taking the last N records.
+                        if fileEventIDs.count > 2 * RemoteConversationProjectionStore.defaultPageLimit,
+                           let page = await currentPage() {
+                            fileEventIDs.formIntersection(page.events.map(\.eventID))
                         }
 
                         if remainder.count > maximumBufferedLineBytes {
@@ -182,9 +219,15 @@ final class RemoteTranscriptTailer {
                        let line = String(data: remainder, encoding: .utf8) {
                         remainder.removeAll(keepingCapacity: true)
                         let observations = parser.parseLine(line)
+                        if pageCache != nil { Self.rememberFileEvents(observations, provider: provider, in: &fileEventIDs) }
                         if observations.isEmpty == false {
                             await onEvent(conversationID, Self.observationsEvent(observations))
                         }
+                    }
+                    if let pageCache, offset >= size, remainder.isEmpty, !Task.isCancelled,
+                       var page = await currentPage() {
+                        page.events.removeAll { !fileEventIDs.contains($0.eventID) }
+                        pageCache.save(page, for: handle, path: fileURL.path, provider: provider, length: offset, digest: digest)
                     }
                 } else if size > offset, initialReadCompleted == false, initialReadUnavailable == false {
                     initialReadUnavailable = true
@@ -197,6 +240,18 @@ final class RemoteTranscriptTailer {
                     await onEvent(conversationID, .initialReadComplete)
                 }
                 try? await Task.sleep(nanoseconds: pollInterval)
+            }
+        }
+    }
+
+    nonisolated private static func rememberFileEvents(
+        _ observations: [ProviderTranscriptObservation], provider: AgentKind, in ids: inout Set<String>
+    ) {
+        for observation in observations {
+            switch observation.payload {
+            case .transcript, .interactionPresented:
+                ids.insert(ConversationProjector.eventID(provider: provider, fingerprint: observation.fingerprint))
+            default: continue
             }
         }
     }

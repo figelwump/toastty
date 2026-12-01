@@ -73,7 +73,7 @@ struct CoordinatorDeviceNoticeTests {
         )
         conversations.service.attachDirectSession(session)
         fixture.chat.show(panelID: fixture.panelID)
-        let macNotice = CoordinatorChatModel.Notice.turnCutOff(message: "Summarize the open pull requests")
+        let macNotice = CoordinatorChatModel.Notice.turnCutOff(message: "Summarize the open pull requests", agent: .claude)
         try await fixture.waitUntil("the Mac's notice") { fixture.chat.notice == macNotice }
         let conversationID = try await fixture.waitFor("the live conversation") {
             conversations.conversationID(ofPanel: fixture.panelID)
@@ -82,7 +82,9 @@ struct CoordinatorDeviceNoticeTests {
 
         let queue = try #require(try conversations.gatewayCoordinatorQueue(credential: credential).queue)
         #expect(queue.conversationID == conversationID)
-        #expect(queue.cutOffTurn == RemoteCoordinatorCutOffTurn(id: "uuid-taken", message: "Summarize the open pull requests"))
+        #expect(queue.cutOffTurn == RemoteCoordinatorCutOffTurn(
+            id: "uuid-taken", message: "Summarize the open pull requests", agentName: "Claude Code"
+        ))
         #expect(queue.endedAgent == nil)
         #expect(queue.entries.map(\.text) == ["Only the ones of this week"])
         #expect(queue.entries.allSatisfy { $0.isHeld && $0.quitBeforeTaken && $0.typingWasInterrupted == false })
@@ -250,6 +252,66 @@ struct CoordinatorDeviceNoticeTests {
             conversationID: conversationID, action: .coordinatorResumeAgent
         ), credential: credential)
         #expect(again.result == .unchanged)
+    }
+
+    /// Claude Code ended because it lost its Claude plan sign-in. The Mac
+    /// offers Sign In and no Resume: a start without the sign-in fails
+    /// again. A device reads the reason with no conversation to resume,
+    /// and its Resume changes nothing, also with a saved conversation.
+    @MainActor
+    @Test func aLostSignInIsNotADevicesToResume() async throws {
+        let fixture = try CoordinatorChatFixture(
+            pairsNativeDevice: true, savesWorkspaceRecord: true, agent: .claude,
+            initialUserMessages: ["Check the open pull requests"]
+        )
+        defer { fixture.tearDown() }
+        let conversations = fixture.conversations
+        conversations.enableGateway()
+        try CoordinatorWorkspaceRecord(
+            workspaceID: try #require(fixture.store.state.coordinatorWorkspaceID),
+            panelID: fixture.panelID,
+            directSession: .init(
+                nativeSessionID: "native-direct",
+                transcriptPath: conversations.resumeRecord.sessionFilePath,
+                scopedWorkspaceIDs: nil
+            )
+        ).save(to: try #require(fixture.workspaceFileURL))
+        fixture.relaunch()
+        conversations.service.installCoordinatorQueue(from: fixture.controller)
+        fixture.chat.show(panelID: fixture.panelID)
+        let conversationID = try await fixture.waitFor("the live conversation") {
+            conversations.conversationID(ofPanel: fixture.panelID)
+        }
+        let session = DirectSessionStandIn(
+            panelID: fixture.panelID, sessionID: conversations.sessionID, service: conversations.service
+        )
+        conversations.service.attachDirectSession(session)
+        conversations.sessionRuntimeStore.markDirectSession(sessionID: conversations.sessionID)
+        session.agentWrites(Self.start)
+
+        let reason = "Claude Code lost its Claude plan sign-in. Sign in with `claude auth login`, then start the coordinator again."
+        #expect(conversations.store.send(.updateTerminalPanelResumeRecord(panelID: fixture.panelID, resumeRecord: nil)))
+        fixture.controller.noteDirectSessionEndedForTesting(reason: reason, needsSignIn: true)
+        conversations.service.detachDirectSession(session)
+        conversations.sessionRuntimeStore.stopSession(sessionID: conversations.sessionID, at: Date())
+        try await fixture.waitUntil("the agent's end") { fixture.controller.status?.agentState == .notRunning }
+        // The Mac has the conversation, and offers Sign In in place of Resume.
+        #expect(fixture.controller.canResumeEndedAgent)
+        #expect(fixture.controller.status?.startFailureNeedsSignIn == true)
+
+        let credential = conversations.nativeCredential
+        let ended = try await fixture.waitFor("the queue without a live conversation") {
+            (try? conversations.gatewayCoordinatorQueue(credential: credential).queue).flatMap {
+                $0.conversationID == nil ? $0 : nil
+            }
+        }
+        #expect(ended.endedAgent == RemoteCoordinatorEndedAgent(reason: reason, resumableConversationID: nil))
+        let resume = try conversations.gatewayQueueUpdate(RemoteConversationQueueUpdateRequest(
+            conversationID: conversationID, action: .coordinatorResumeAgent
+        ), credential: credential)
+        #expect(resume.result == .unchanged)
+        #expect(fixture.controller.status?.agentState == .notRunning)
+        #expect(fixture.controller.endedDirectSessionReason == reason)
     }
 
     /// The agent of a coordinator in a terminal ends by itself. The Mac's
@@ -457,7 +519,7 @@ struct CoordinatorDeviceNoticeTests {
         var marked = old
         marked.entries[0].quitBeforeTaken = true
         marked.entries[0].originalID = "phone-1"
-        marked.cutOffTurn = RemoteCoordinatorCutOffTurn(id: "uuid-1", message: "Summarize")
+        marked.cutOffTurn = RemoteCoordinatorCutOffTurn(id: "uuid-1", message: "Summarize", agentName: "Codex")
         marked.endedAgent = RemoteCoordinatorEndedAgent(
             reason: "Claude Code ended (status 9).", resumableConversationID: RemoteConversationID(rawValue: UUID())
         )
@@ -469,6 +531,9 @@ struct CoordinatorDeviceNoticeTests {
             var entries: [Entry]
         }
         #expect(try decoder.decode(OlderQueue.self, from: body).entries.map(\.id) == ["a"])
+        // A turn from a Mac that names no agent: the phone names Claude Code.
+        let unnamed = try encoder.encode(RemoteCoordinatorCutOffTurn(id: "uuid-1", message: "Summarize"))
+        #expect(String(decoding: unnamed, as: UTF8.self).contains("agentName") == false)
         // An agent that only a restart helps names no conversation.
         let restartOnly = try encoder.encode(RemoteCoordinatorEndedAgent(reason: "Claude Code ended (status 9)."))
         #expect(String(decoding: restartOnly, as: UTF8.self).contains("resumableConversationID") == false)

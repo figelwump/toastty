@@ -2,26 +2,41 @@ import CoreState
 import Foundation
 import RemoteProtocol
 
-/// Whether the coordinator's Claude Code agent runs as a process of
-/// Toastty's own, with no terminal between them (`ClaudeDirectSession`).
-/// Off unless the user turns it on: a prototype for the user's own use.
+/// Whether the coordinator's agent runs as a process of Toastty's own, with
+/// no terminal between them (`AgentDirectSession`). Each agent that can run
+/// so has a setting of its own. Each is off unless the user turns it on: a
+/// prototype for the user's own use.
 ///
-/// Turn it on with
-/// `defaults write com.GiantThings.toastty toastty.coordinator.claudeDirectSession -bool YES`,
-/// or for one run with `TOASTTY_COORDINATOR_CLAUDE_DIRECT_SESSION=1`. The
-/// next start of the coordinator uses it.
+/// Turn one on with
+/// `defaults write com.GiantThings.toastty toastty.coordinator.claudeDirectSession -bool YES`
+/// (or `…codexDirectSession`), or for one run with
+/// `TOASTTY_COORDINATOR_CLAUDE_DIRECT_SESSION=1` (or
+/// `TOASTTY_COORDINATOR_CODEX_DIRECT_SESSION=1`). The next start of the
+/// coordinator uses it.
 enum CoordinatorDirectSessionSetting {
-    static let defaultsKey = "toastty.coordinator.claudeDirectSession"
-    static let environmentKey = "TOASTTY_COORDINATOR_CLAUDE_DIRECT_SESSION"
+    /// The settings of an agent, or `nil` for an agent that runs in a
+    /// terminal only.
+    static func keys(for agent: AgentKind) -> (defaultsKey: String, environmentKey: String)? {
+        switch agent {
+        case .claude:
+            ("toastty.coordinator.claudeDirectSession", "TOASTTY_COORDINATOR_CLAUDE_DIRECT_SESSION")
+        case .codex:
+            ("toastty.coordinator.codexDirectSession", "TOASTTY_COORDINATOR_CODEX_DIRECT_SESSION")
+        default:
+            nil
+        }
+    }
 
     static func isOn(
+        for agent: AgentKind,
         defaults: UserDefaults?,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        if let value = environment[environmentKey] {
+        guard let keys = keys(for: agent) else { return false }
+        if let value = environment[keys.environmentKey] {
             return value == "1"
         }
-        return defaults?.bool(forKey: defaultsKey) ?? false
+        return defaults?.bool(forKey: keys.defaultsKey) ?? false
     }
 }
 
@@ -35,37 +50,56 @@ protocol DirectConversationSessionHost: AnyObject {
         _ observations: [ProviderTranscriptObservation],
         from session: any DirectConversationSession
     )
+    /// Takes the text that the session's agent writes now
+    /// (`DirectSessionPartialText`), or `nil` when it has none. A
+    /// text that went to the conversation comes here before the
+    /// observations that carry it, so the host can name the text's rows to
+    /// a remote reader before that reader gets the rows.
+    func noteDirectSessionPartialText(
+        _ text: DirectSessionPartialText?,
+        from session: any DirectConversationSession
+    )
 }
 
 extension RemoteAccessService: DirectConversationSessionHost {}
 
-/// One Claude Code process that Toastty runs for a conversation and talks to
-/// in stream-json. `ClaudeStreamSession` holds the conversation's state and
-/// makes the lines. `ClaudeStreamProcess` runs the process. This class
-/// joins them to the app: observations go to `host`, and the owner hears of
-/// each turn's end and of the session's end.
+/// One agent process that Toastty runs for a conversation and exchanges
+/// lines of JSON with: Claude Code in stream-json mode, or the Codex
+/// app-server. A `DirectSessionDriver` holds the conversation's state and
+/// makes the lines (`ClaudeStreamSession`, `CodexAppServerSession`).
+/// `AgentLineProcess` runs the process. This class joins them to the app:
+/// observations go to `host`, and the owner hears of each turn's start and
+/// end and of the session's end.
 @MainActor
-final class ClaudeDirectSession: DirectConversationSession {
+final class AgentDirectSession: DirectConversationSession {
     let panelID: UUID
     /// Toastty's ID of the managed session, as in the session registry.
     let sessionID: String
+    let agent: AgentKind
 
-    private var model: ClaudeStreamSession
-    private var process: ClaudeStreamProcess?
+    private var model: any DirectSessionDriver
+    private var process: AgentLineProcess?
     private weak var host: (any DirectConversationSessionHost)?
-    private let onTurnEnd: @MainActor (ClaudeStreamSession.TurnEnd) -> Void
+    /// Called when the agent's process names its conversation. Claude Code
+    /// reports its conversation through its hooks, and not here.
+    private let onConversation: @MainActor (DirectSessionConversation) -> Void
+    /// Called when a turn begins, by a driver that reports it. Claude
+    /// Code's hooks report its turns.
+    private let onTurnStart: @MainActor () -> Void
+    private let onTurnEnd: @MainActor (DirectSessionTurnEnd) -> Void
     /// Called when the request that waits for the user's answer changes:
     /// with the request when one starts to wait, and with `nil` when the
-    /// last one has its answer or Claude withdrew it.
-    private let onWaitingRequestChange: @MainActor (ClaudeStreamSession.WaitingRequest?) -> Void
-    private var reportedWaitingRequest: ClaudeStreamSession.WaitingRequest?
-    /// Called when the text that Claude writes changes
-    /// (`ClaudeStreamSession.PartialText`): once for each line of the
+    /// last one has its answer or the agent withdrew it.
+    private let onWaitingRequestChange: @MainActor (DirectSessionWaitingRequest?) -> Void
+    private var reportedWaitingRequest: DirectSessionWaitingRequest?
+    /// Called when the text that the agent writes changes
+    /// (`DirectSessionPartialText`): once for each line of the
     /// stream that changed it, so the receiver sets the pace at which a
     /// view draws it. `nil` when there is no such text, and when the
     /// session stops or ends.
-    private let onPartialTextChange: @MainActor (ClaudeStreamSession.PartialText?) -> Void
+    private let onPartialTextChange: @MainActor (DirectSessionPartialText?) -> Void
     private var reportedPartialTextRevision = 0
+    private var hostPartialTextRevision = 0
     /// Called once when the session ends by itself, with the reason. Not
     /// called after `stop`.
     private let onEnd: @MainActor (String) -> Void
@@ -80,21 +114,26 @@ final class ClaudeDirectSession: DirectConversationSession {
     private var isAdmitted = false
     /// Why the session ended by itself, once it did.
     private(set) var endReason: String?
+    /// What the agent's process reported about itself when its start
+    /// checks passed, such as its plan.
+    private(set) var startDetails: [String: String] = [:]
 
     /// A message that the process got and whose turn has not ended.
     struct MessageInTurn: Equatable {
         var clientRequestID: String
-        /// The `uuid` of the message's line. The message's record in
-        /// Claude's transcript file has it once Claude took the message.
+        /// Toastty's ID of the message's line; see
+        /// `DirectSessionDriver.messageLine`. For Claude Code it is the
+        /// line's `uuid`: the message's record in Claude's transcript file
+        /// has it once Claude took the message.
         var messageID: String
         var text: String
-        /// Claude took the message: its receipt came.
+        /// The agent took the message: its receipt came.
         var isTaken = false
     }
 
     /// The messages that the process got and whose turn has not ended, in
     /// the order they were written. A message leaves the list at the end
-    /// of the turn that took it. One that Claude has not taken at a
+    /// of the turn that took it. One that the agent has not taken at a
     /// turn's end stays: Claude holds it for the next turn. If Toastty
     /// quits now, these are the messages that the quit cut off.
     private(set) var messagesInTurn: [MessageInTurn] = [] {
@@ -106,20 +145,26 @@ final class ClaudeDirectSession: DirectConversationSession {
     init(
         panelID: UUID,
         sessionID: String,
-        requirements: ClaudeStreamSession.Requirements,
+        agent: AgentKind,
+        driver: any DirectSessionDriver,
         host: (any DirectConversationSessionHost)?,
         now: @escaping () -> Date = Date.init,
-        onTurnEnd: @escaping @MainActor (ClaudeStreamSession.TurnEnd) -> Void,
-        onWaitingRequestChange: @escaping @MainActor (ClaudeStreamSession.WaitingRequest?) -> Void = { _ in },
+        onConversation: @escaping @MainActor (DirectSessionConversation) -> Void = { _ in },
+        onTurnStart: @escaping @MainActor () -> Void = {},
+        onTurnEnd: @escaping @MainActor (DirectSessionTurnEnd) -> Void,
+        onWaitingRequestChange: @escaping @MainActor (DirectSessionWaitingRequest?) -> Void = { _ in },
         onMessagesInTurnChange: @escaping @MainActor ([MessageInTurn]) -> Void = { _ in },
-        onPartialTextChange: @escaping @MainActor (ClaudeStreamSession.PartialText?) -> Void = { _ in },
+        onPartialTextChange: @escaping @MainActor (DirectSessionPartialText?) -> Void = { _ in },
         onEnd: @escaping @MainActor (String) -> Void
     ) {
         self.panelID = panelID
         self.sessionID = sessionID
-        self.model = ClaudeStreamSession(requirements: requirements, at: now())
+        self.agent = agent
+        self.model = driver
         self.host = host
         self.now = now
+        self.onConversation = onConversation
+        self.onTurnStart = onTurnStart
         self.onTurnEnd = onTurnEnd
         self.onWaitingRequestChange = onWaitingRequestChange
         self.onMessagesInTurnChange = onMessagesInTurnChange
@@ -128,7 +173,7 @@ final class ClaudeDirectSession: DirectConversationSession {
     }
 
     /// The processes that run, so that quitting the app can end them.
-    private static var runningProcesses: [ObjectIdentifier: ClaudeStreamProcess] = [:]
+    private static var runningProcesses: [ObjectIdentifier: AgentLineProcess] = [:]
 
     /// Ends every direct session's process, for app quit. A process that
     /// outlived the app would go on with its turn with nobody to read it.
@@ -140,8 +185,30 @@ final class ClaudeDirectSession: DirectConversationSession {
         runningProcesses.removeAll()
     }
 
-    var phase: ClaudeStreamSession.Phase { model.phase }
-    var account: ClaudeStreamSession.Account? { model.account }
+    var phase: DirectSessionPhase { model.phase }
+    /// The session failed because Claude Code has no Claude plan sign-in.
+    /// Only Claude Code's driver reports it.
+    var failedForMissingSignIn: Bool { (model as? ClaudeStreamSession)?.failedForMissingSignIn == true }
+
+    /// Claude Code is at its open prompt as far as its process told: no
+    /// turn runs, no request waits and it does not compact. Always `false`
+    /// for another agent: only Claude Code's session can continue in a
+    /// terminal.
+    var isAtOpenPrompt: Bool {
+        guard acceptsInput, let claude = model as? ClaudeStreamSession else { return false }
+        return claude.isTurnRunning == false && claude.isCompacting == false && claude.pendingResponseIDs.isEmpty
+    }
+
+    /// The process still runs, also after `stop`: it ends a moment later.
+    var processIsRunning: Bool { process?.processIdentifier != nil }
+
+    /// Ends, at once, a process that `stop` did not end: Claude Code can
+    /// stay after its input closed, for example while a background command
+    /// of its own runs. Its conversation must have no second writer.
+    func killProcess() {
+        guard isStopped, let pid = process?.processIdentifier else { return }
+        kill(pid, SIGKILL)
+    }
 
     var acceptsInput: Bool {
         isAdmitted && isStopped == false && didEnd == false && model.phase == .ready
@@ -158,10 +225,10 @@ final class ClaudeDirectSession: DirectConversationSession {
         host?.attachDirectSession(self)
     }
 
-    /// Starts the process and asks it for its account and commands. The
+    /// Starts the process and writes the driver's start requests. The
     /// session takes messages once `phase` is `ready`.
-    func start(launch: ClaudeStreamLaunch) throws {
-        let process = ClaudeStreamProcess(launch: launch) { [weak self] event in
+    func start(launch: AgentProcessLaunch) throws {
+        let process = AgentLineProcess(launch: launch) { [weak self] event in
             // In the order of the output: the main queue keeps it.
             DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated { self?.receive(event) }
@@ -170,12 +237,14 @@ final class ClaudeDirectSession: DirectConversationSession {
         try process.start()
         self.process = process
         Self.runningProcesses[ObjectIdentifier(self)] = process
-        process.write(line: model.startRequestLine())
-        ToasttyLog.info("Started a Claude Code process for a direct session", category: .tasks, metadata: [
+        for line in model.startLines() {
+            process.write(line: line)
+        }
+        ToasttyLog.info("Started an agent process for a direct session", category: .tasks, metadata: [
             "session_id": sessionID,
+            "agent": agent.rawValue,
             "panel_id": panelID.uuidString,
             "pid": process.processIdentifier.map(String.init) ?? "none",
-            "resumes": launch.arguments.contains("--resume") ? "true" : "false",
         ])
     }
 
@@ -187,6 +256,7 @@ final class ClaudeDirectSession: DirectConversationSession {
         process?.terminate()
         // No line of the process is read from here on.
         onPartialTextChange(nil)
+        host?.noteDirectSessionPartialText(nil, from: self)
     }
 
     /// Ends the session for a reason that the owner must show.
@@ -197,6 +267,7 @@ final class ClaudeDirectSession: DirectConversationSession {
         Self.runningProcesses.removeValue(forKey: ObjectIdentifier(self))
         process?.terminate()
         onPartialTextChange(nil)
+        host?.noteDirectSessionPartialText(nil, from: self)
         ToasttyLog.warning("A direct session ended", category: .tasks, metadata: [
             "session_id": sessionID,
             "reason": reason,
@@ -209,7 +280,7 @@ final class ClaudeDirectSession: DirectConversationSession {
     func send(text: String, clientRequestID: String, deliveryMode: RemoteMessageDeliveryMode) -> TerminalInputDeliveryResult {
         let messageID = UUID().uuidString.lowercased()
         guard acceptsInput, let process,
-              let line = model.userMessageLine(
+              let line = model.messageLine(
                 text: text, clientRequestID: clientRequestID, deliveryMode: deliveryMode, messageID: messageID
               ) else {
             return .unavailable
@@ -282,14 +353,24 @@ final class ClaudeDirectSession: DirectConversationSession {
         onPartialTextChange(isAdmitted ? model.partialText : nil)
     }
 
+    /// Before the observations of the same line go to the host; see
+    /// `DirectConversationSessionHost.noteDirectSessionPartialText`.
+    private func reportPartialTextToHost() {
+        guard model.partialTextRevision != hostPartialTextRevision else { return }
+        hostPartialTextRevision = model.partialTextRevision
+        host?.noteDirectSessionPartialText(isAdmitted ? model.partialText : nil, from: self)
+    }
+
     // MARK: - The process
 
-    private func receive(_ event: ClaudeStreamProcess.Event) {
+    private func receive(_ event: AgentLineProcess.Event) {
         guard didEnd == false else { return }
         switch event {
         case .line(let line):
             guard isStopped == false else { return }
-            for output in model.receive(line: line, at: now()) {
+            let outputs = model.receive(line: line, at: now())
+            reportPartialTextToHost()
+            for output in outputs {
                 switch output {
                 case .observations(let observations):
                     noteReceipts(in: observations)
@@ -298,13 +379,17 @@ final class ClaudeDirectSession: DirectConversationSession {
                     if isAdmitted {
                         host?.ingestDirectSessionObservations(observations, from: self)
                     }
-                case .ready(let account):
-                    ToasttyLog.info("A direct session takes messages", category: .tasks, metadata: [
-                        "session_id": sessionID,
-                        "plan": account.subscriptionType ?? "none",
-                        "claude_code_version": account.claudeCodeVersion ?? "unknown",
-                        "permission_mode": account.permissionMode ?? "unknown",
-                    ])
+                case .ready(let details):
+                    startDetails = details
+                    ToasttyLog.info(
+                        "A direct session takes messages",
+                        category: .tasks,
+                        metadata: details.merging(["session_id": sessionID, "agent": agent.rawValue]) { _, new in new }
+                    )
+                case .conversation(let conversation):
+                    onConversation(conversation)
+                case .turnStarted:
+                    onTurnStart()
                 case .turnEnded(let end):
                     messagesInTurn.removeAll { $0.isTaken || end.clientRequestIDs.contains($0.clientRequestID) }
                     onTurnEnd(end)
@@ -323,9 +408,10 @@ final class ClaudeDirectSession: DirectConversationSession {
             didEnd = true
             // Text that Claude Code wrote as no message is in no transcript.
             onPartialTextChange(nil)
+            host?.noteDirectSessionPartialText(nil, from: self)
             let detail = errorOutput.trimmingCharacters(in: .whitespacesAndNewlines)
                 .split(separator: "\n").suffix(3).joined(separator: " ")
-            let reason = "Claude Code ended (status \(status))" + (detail.isEmpty ? "." : ": \(detail)")
+            let reason = "\(agent.displayName) ended (status \(status))" + (detail.isEmpty ? "." : ": \(detail)")
             endReason = reason
             ToasttyLog.warning("A direct session's process ended", category: .tasks, metadata: [
                 "session_id": sessionID,

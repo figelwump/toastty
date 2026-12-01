@@ -9,6 +9,8 @@ struct ToasttyCoordinatorCutOffNotice: Equatable {
     var id: String
     /// The first line of the turn's message, as the Mac quotes it.
     var message: String
+    /// The direct session's agent, as the Mac names it.
+    var agentName: String = CoordinatorCutOffText.defaultAgentName
     /// This phone may send the message again or dismiss the notice.
     var canAct: Bool
     /// An action of this phone is on its way to the Mac.
@@ -16,7 +18,7 @@ struct ToasttyCoordinatorCutOffNotice: Equatable {
     /// Why the last action did not work.
     var failure: String?
 
-    var text: String { CoordinatorCutOffText.turnCutOff(message: message) }
+    var text: String { CoordinatorCutOffText.turnCutOff(message: message, agentName: agentName) }
 }
 
 enum ToasttyCoordinatorCutOffAction: Equatable {

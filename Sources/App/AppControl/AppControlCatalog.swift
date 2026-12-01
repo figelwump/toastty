@@ -572,7 +572,7 @@ enum AppControlActionID: String, CaseIterable, Sendable {
             return .init(
                 id: rawValue,
                 kind: .action,
-                summary: "The coordinator requests one recovery of a stopped Fable task on Opus 5.5 at high effort.",
+                summary: "The coordinator requests one recovery of a stopped Fable task on Opus 5.5 at high effort. The response confirms acceptance. Read agentState.modelRecovery in task.get for the resume result.",
                 selectors: [],
                 parameters: [
                     .taskID(required: true),
@@ -1068,7 +1068,7 @@ enum AppControlQueryID: String, CaseIterable, Sendable {
             return .init(
                 id: rawValue,
                 kind: .query,
-                summary: "Return the coordinator: exists, and when it does its windowID, workspaceID, the panelID of its terminal, agentState (notRunning, starting or running), the agent session's sessionID, agent and status while one runs, startFailure after a start that did not work, queuedCount for messages from coordinator.send that wait, and hold, the reason the first one waits. wake describes what Toastty will type on its own: pendingTaskCount, the tasks whose stage changes or alerts wait for the next digest, also a change that wakes nothing on its own, such as a task that started running or is Done, or an alert that cleared; nextWakeAt, the time that coordinator.wake set for the next timer wake (null when no time is set, and then no timer runs); lastWakeAt, when Toastty last typed a digest, or when it started to follow tasks for this coordinator; and watchedTaskIDs and watchedProjectRoots, what coordinator.watch watches. openQuestion, while the agent shows a question card that coordinator.answer-question can answer (one card, one question): its card ID, header, question and the labels of its options.",
+                summary: "Return the coordinator: exists, and when it does its windowID, workspaceID, the panelID of its terminal, agentState (notRunning, starting or running), the agent session's sessionID, agent and status while one runs, startFailure after a start that did not work, queuedCount for messages from coordinator.send that wait, and hold, the reason the first one waits. wake describes what Toastty will type on its own: pendingTaskCount, the tasks whose stage changes or alerts wait for the next digest, also a change that wakes nothing on its own, such as a task that started running or is Done, or an alert that cleared; nextWakeAt, the time that coordinator.wake set for the next timer wake (null when no time is set, and then no timer runs); lastWakeAt, when Toastty last typed a digest, or when it started to follow tasks for this coordinator; and watchedTaskIDs and watchedProjectRoots, what coordinator.watch watches. openQuestion, while the agent shows a question card that coordinator.answer-question can answer (one card, one question): its card ID, header, question and the labels of its options. policyPath, also when exists is false: the path of policy.md in this Toastty instance's coordinator folder, which a task reads for the Agents section; null when that file does not exist.",
                 selectors: []
             )
         case .coordinatorReplies:

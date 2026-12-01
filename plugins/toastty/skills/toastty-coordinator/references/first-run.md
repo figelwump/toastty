@@ -104,11 +104,15 @@ choices in one line.
    is, with an agent, a model and an effort. Take the suggestion from the
    first of these that has one:
    - a rule for choosing the model and effort of handed-off work in the
-     user's instruction files that your agent program loaded. Name the file
-     and say that the policy will hold a copy with resolved IDs. Use Model
-     IDs under New tasks with the history you already read. For any
-     unresolved row, say which name still needs a lookup before you save
-     the table. Let the user give an ID if they know it;
+     user's instruction files that your agent program loaded. Name the file,
+     and suggest an Agents section that points to it, not a copy of its
+     table: a change in the file then reaches every agent, also the
+     subagents and child tasks of your tasks. The section keeps only what
+     the file leaves open, such as which agent does which kind of work, and
+     rules for your own tasks alone. Use Model IDs under New tasks with the
+     history you already read. For a model name in the file that does not
+     resolve, say that it still needs a lookup. Let the user give an ID if
+     they know it;
    - the task history: which agent, model and effort the user chose for which
      kind of work;
    - a starter table with three rows: a small, clear change; a feature with
@@ -174,7 +178,8 @@ The open part is the first part on the `asked first-run` line. Write to
   names left open in the suggestion or added in the answer. If a choice
   is still unclear, ask once for the ID or permission to use the default.
   Keep the row and question on the `asked first-run` line until the user
-  settles it.
+  settles it. An accepted pointer to the user's file needs no IDs: save it,
+  and resolve the file's model names when you create a task.
 - **Write the answer at once.** Write each part that the answer settles in
   its section. Where that is the default of your instructions, write the line
   `- The coordinator's defaults.`, so that you do not ask again. Improving

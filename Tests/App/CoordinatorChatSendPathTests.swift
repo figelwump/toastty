@@ -65,6 +65,86 @@ struct CoordinatorChatSendPathTests {
         #expect(fixture.chat.presentation.rows == rows)
     }
 
+    enum RelaunchChange: CaseIterable, Sendable {
+        case append, replace, rewrite, truncate, corruptCache
+    }
+
+    @MainActor
+    @Test(arguments: RelaunchChange.allCases)
+    func relaunchPreviewsOnlyVerifiedHistoryAndHandsOffToLivePaging(change: RelaunchChange) async throws {
+        let history = (0 ..< 1_000).map { "Old message \($0)" }
+        let fixture = try CoordinatorChatFixture(initialUserMessages: history)
+        defer { fixture.tearDown() }
+        fixture.chat.show(panelID: fixture.panelID)
+        try await fixture.waitUntil("the first full replay") {
+            fixture.chat.presentation.rows.last?.content == .userMessage(text: "Old message 999", origin: .unknown, deliveryMode: nil)
+        }
+
+        fixture.chat.hide()
+        fixture.controller.conversationAccess = nil
+        try #require(!fixture.isReadingConversations)
+        let file = URL(filePath: fixture.conversations.resumeRecord.sessionFilePath)
+        let newest: String
+        switch change {
+        case .append:
+            try fixture.recordUserMessage("Arrived while closed")
+            newest = "Arrived while closed"
+        case .corruptCache:
+            let cache = URL(filePath: fixture.conversations.runtimeHome).appendingPathComponent("coordinator-transcript-page.json")
+            try Data("partial".utf8).write(to: cache)
+            newest = "Old message 999"
+        case .truncate:
+            let changed = try CoordinatorChatFixture.userMessagesTranscript(Array(history.prefix(600)))
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.truncate(atOffset: UInt64(changed.count))
+            try handle.close()
+            newest = "Old message 599"
+        case .replace, .rewrite:
+            let changed = try CoordinatorChatFixture.userMessagesTranscript(history.map { $0.replacingOccurrences(of: "Old", with: "New") })
+            if change == .replace {
+                try changed.write(to: file, options: .atomic)
+            } else {
+                let handle = try FileHandle(forWritingTo: file)
+                try handle.write(contentsOf: changed)
+                try handle.close()
+            }
+            newest = "New message 999"
+        }
+
+        fixture.relaunch()
+        let subscription = fixture.conversations.service.subscribeToConversation(inPanel: fixture.panelID)
+        defer { subscription.cancel() }
+        var previews: [[ToasttyTranscriptRow]] = []
+        let observer = fixture.chat.$presentation.sink {
+            if subscription.isReadingInitialTranscript, !$0.rows.isEmpty { previews.append($0.rows) }
+        }
+        defer { observer.cancel() }
+        fixture.chat.show(panelID: fixture.panelID)
+        try await fixture.waitUntil("the authoritative newest page") {
+            !subscription.isReadingInitialTranscript && fixture.chat.presentation.hasOlder
+                && fixture.chat.presentation.rows.last?.content == .userMessage(text: newest, origin: .unknown, deliveryMode: nil)
+        }
+        if change == .append {
+            let preview = try #require(previews.first)
+            #expect(preview.last?.content == .userMessage(text: "Old message 999", origin: .unknown, deliveryMode: nil))
+            #expect(preview.count <= CoordinatorChatModel.pageSize)
+        } else {
+            #expect(previews.isEmpty)
+        }
+        let page = fixture.chat.presentation.rows
+        fixture.chat.loadOlder()
+        #expect(fixture.chat.presentation.rows.count > page.count)
+        #expect(fixture.chat.presentation.rows.suffix(page.count) == page[...])
+        // The fixture's append handle must follow a replaced file, too.
+        let live = try FileHandle(forWritingTo: file)
+        try live.seekToEnd()
+        try live.write(contentsOf: CoordinatorChatFixture.userMessagesTranscript(["After replay"]))
+        try live.close()
+        try await fixture.waitUntil("one live row") {
+            fixture.chat.presentation.rows.filter { $0.content == .userMessage(text: "After replay", origin: .unknown, deliveryMode: nil) }.count == 1
+        }
+    }
+
     @MainActor
     @Test func aMissingTranscriptDoesNotHideTheSessionAndItsLaterHistoryLoadsAsOnePage() async throws {
         let fixture = try CoordinatorChatFixture()

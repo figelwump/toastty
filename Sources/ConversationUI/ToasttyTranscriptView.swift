@@ -2588,6 +2588,7 @@ private struct ToasttyTranscriptRowView: View {
             let interaction = presentation.interaction
             ToasttyInteractionCard(
                 presentation: presentation,
+                agent: row.provider,
                 interactionAnswerState: interactionAnswerStates[interaction.id],
                 answerFeedback: interactionAnswerFeedback,
                 onEdit: { editInteractionAnswer(interaction.id, $0) },

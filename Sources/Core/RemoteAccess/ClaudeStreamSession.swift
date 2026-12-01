@@ -29,7 +29,7 @@ import RemoteProtocol
 /// the history and this stream for what happens now, in any order. The
 /// turn's start and end and each request are separate observations that
 /// only this value makes.
-public struct ClaudeStreamSession: Sendable {
+public struct ClaudeStreamSession: DirectSessionDriver {
     /// What must hold before the first message goes to the process.
     public struct Requirements: Equatable, Sendable {
         /// The process must use the user's Claude plan sign-in. Without
@@ -55,91 +55,29 @@ public struct ClaudeStreamSession: Sendable {
         public var apiProvider: String?
         public var claudeCodeVersion: String?
         public var permissionMode: String?
-    }
 
-    public enum Phase: Equatable, Sendable {
-        /// The process runs. Its answer to the start request has not come.
-        case starting
-        /// It takes messages.
-        case ready
-        /// It must get no message. The host stops the process.
-        case failed(String)
-    }
-
-    /// The end of one turn, from Claude's `result`.
-    public struct TurnEnd: Equatable, Sendable {
-        /// The host's IDs of the messages that this turn answered.
-        public var clientRequestIDs: [String]
-        /// The turn ended with an error, and no interrupt caused it.
-        public var failed: Bool
-        /// An interrupt or a denied request ended the turn.
-        public var interrupted: Bool
-        /// Messages that Claude already holds for turns that follow. Each
-        /// starts its turn without a new message from the host.
-        public var queuedTurnCount: Int
-    }
-
-    public enum Output: Equatable, Sendable {
-        case observations([ProviderTranscriptObservation])
-        /// The start request was answered and the requirements hold.
-        case ready(Account)
-        case turnEnded(TurnEnd)
-        /// A line that the host must write to the process now.
-        case write(String)
-        /// The session must stop; see `Phase.failed`.
-        case failed(String)
-    }
-
-    /// Text of Claude's answer while Claude writes it, from the partial
-    /// messages of the stream (`--include-partial-messages`). It is live
-    /// state for a view and no part of the conversation: the conversation
-    /// gets the text as today, in a transcript row, when Claude Code
-    /// writes the finished message.
-    public struct PartialText: Equatable, Sendable {
-        /// Names one text of one session. More of the same text keeps its
-        /// ID. A later process of the same conversation is another session
-        /// and counts its texts from 1 again.
-        public struct ID: Hashable, Sendable {
-            public var session: String
-            public var serial: Int
-
-            public init(session: String, serial: Int) {
-                self.session = session
-                self.serial = serial
-            }
+        /// What the log says about the start.
+        public var details: [String: String] {
+            [
+                "plan": subscriptionType ?? "none",
+                "claude_code_version": claudeCodeVersion ?? "unknown",
+                "permission_mode": permissionMode ?? "unknown",
+            ]
         }
-
-        public var id: ID
-        /// The text so far. Claude Code gives it in order and whole, so it
-        /// is the start of the finished message's text.
-        public var text: String
-        /// The fingerprints of the transcript observations that carry this
-        /// text, from the moment the session gave them to the
-        /// conversation. Empty while Claude still writes, and while the
-        /// session holds the finished text (`flushHeldText`). A view shows
-        /// the text until a row with one of these fingerprints takes its
-        /// place.
-        public var transcriptFingerprints: [String]
-
-        public init(id: ID, text: String, transcriptFingerprints: [String]) {
-            self.id = id
-            self.text = text
-            self.transcriptFingerprints = transcriptFingerprints
-        }
-
-        public var isInTranscript: Bool { transcriptFingerprints.isEmpty == false }
     }
 
-    public enum AnswerOutcome: Equatable, Sendable {
-        /// Write `line`, then ingest `observations`.
-        case submitted(line: String, observations: [ProviderTranscriptObservation])
-        /// No request with this ID waits: it was answered or withdrawn.
-        case notPending
-        /// The answers do not fit the request.
-        case invalid
-    }
+    public typealias Phase = DirectSessionPhase
+    public typealias TurnEnd = DirectSessionTurnEnd
+    public typealias Output = DirectSessionOutput
+    public typealias AnswerOutcome = DirectSessionAnswerOutcome
+    public typealias WaitingRequest = DirectSessionWaitingRequest
+    public typealias PartialText = DirectSessionPartialText
 
     public private(set) var phase: Phase = .starting
+    /// The process failed because it has no Claude plan sign-in: at its
+    /// start, or later, when a request of a turn was refused for it. The
+    /// host can offer the sign-in for this failure, and for no other.
+    public private(set) var failedForMissingSignIn = false
     public private(set) var account: Account?
     /// Claude's own ID of the conversation, from its first turn.
     public private(set) var nativeSessionID: String?
@@ -215,14 +153,6 @@ public struct ClaudeStreamSession: Sendable {
         pendingRequests.map(\.requestID)
     }
 
-    /// A request that waits for the user's answer, as the session's status
-    /// names it.
-    public struct WaitingRequest: Equatable, Sendable {
-        public var requestID: String
-        /// What a permission request asks for. `nil` for a question.
-        public var permissionSummary: String?
-    }
-
     /// The oldest request that waits for an answer, or `nil` when none
     /// waits. The session knows the moment a request starts to wait and
     /// the moment it has its answer; no hook reports the second.
@@ -238,6 +168,10 @@ public struct ClaudeStreamSession: Sendable {
     }
 
     // MARK: - Lines the host writes
+
+    public mutating func startLines() -> [String] {
+        [startRequestLine()]
+    }
 
     /// The first line the host writes. The process answers with its account
     /// and its commands before it gets any message, so the requirements are
@@ -258,7 +192,7 @@ public struct ClaudeStreamSession: Sendable {
     /// running turn; Claude reads it after the tool call that runs.
     /// `messageID` is the line's `uuid`: the record of the message in
     /// Claude's transcript file has it once Claude took the message.
-    public mutating func userMessageLine(
+    public mutating func messageLine(
         text: String,
         clientRequestID: String,
         deliveryMode: RemoteMessageDeliveryMode = .prompt,
@@ -421,6 +355,7 @@ public struct ClaudeStreamSession: Sendable {
         )
         self.account = account
         if requirements.requiresPlanSignIn, account.subscriptionType == nil {
+            failedForMissingSignIn = true
             return fail(
                 "Claude Code started without a Claude plan sign-in, so its work would be billed another way or would fail. "
                     + "Toastty sent it no message. Sign in with `claude auth login`, then start the coordinator again."
@@ -438,7 +373,7 @@ public struct ClaudeStreamSession: Sendable {
         }
         phase = .ready
         return [
-            .ready(account),
+            .ready(details: account.details),
             .observations([lifecycleObservation(.turnEnded(turnID: nil, reason: .completed), label: "prompt_open", at: date)]),
         ]
     }
@@ -484,6 +419,27 @@ public struct ClaudeStreamSession: Sendable {
         let recordedAt = ClaudeTranscriptParser.streamTimestamp(object["timestamp"]) ?? date
         if isRootMessage, recordedAt >= startedAt {
             outputs += turnStartedOutputs(at: date)
+        }
+        // Claude Code writes this answer itself when a request had no
+        // valid sign-in, for example after a sign-out in another Claude
+        // Code. No later turn can work, and `/login` is refused here.
+        if isRootMessage, object["type"] as? String == "assistant",
+           requirements.requiresPlanSignIn, object["error"] as? String == "authentication_failed" {
+            failedForMissingSignIn = true
+            // The turn failed. Its sender hears that first: a digest that
+            // started it is told again after the sign-in.
+            let answeredIDs = (object["user_message_uuids"] as? [String]) ?? []
+            isTurnRunning = false
+            outputs.append(.turnEnded(TurnEnd(
+                clientRequestIDs: answeredIDs.compactMap { sentMessages[$0]?.clientRequestID },
+                failed: true,
+                interrupted: false,
+                queuedTurnCount: 0
+            )))
+            return outputs + fail(
+                "Claude Code lost its Claude plan sign-in: it refused a message of the coordinator's turn, "
+                    + "which has no answer. Toastty stopped it. Sign in with `claude auth login`, then start the coordinator again."
+            )
         }
         let message = object["message"] as? [String: Any]
         let messageID = message?["id"] as? String

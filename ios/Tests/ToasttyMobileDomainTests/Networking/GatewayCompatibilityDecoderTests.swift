@@ -155,6 +155,67 @@ final class GatewayCompatibilityDecoderTests: XCTestCase {
         XCTAssertEqual(page.continuationCursor?.afterSequence, 3)
     }
 
+    func testStreamLiveTextDecodesWhileWrittenInConversationAndEnded() throws {
+        func decode(_ liveText: String) throws -> CompatibleGatewayStreamMessage {
+            try decoder.decodeStreamMessage(Data(
+                #"{"protocolVersion":"1.0","type":"conversation_live_text","liveText":\#(liveText)}"#.utf8
+            ))
+        }
+        let conversationID = RemoteConversationID(rawValue: UUID(uuidString: "11111111-1111-1111-1111-111111111111")!)
+        let id = RemoteConversationLiveText.ID(session: "process-1", serial: 3)
+
+        // While the agent writes: no rows yet. A field of a later Mac is
+        // ignored.
+        XCTAssertEqual(
+            try decode(#"{"conversationID":"11111111-1111-1111-1111-111111111111","id":{"session":"process-1","serial":3},"text":"The sky","futureField":{"a":1}}"#),
+            .conversationLiveText(.init(conversationID: conversationID, text: .init(id: id, text: "The sky")))
+        )
+        // The text went to the conversation, and it is over one frame's
+        // limit.
+        XCTAssertEqual(
+            try decode(#"{"conversationID":"11111111-1111-1111-1111-111111111111","id":{"session":"process-1","serial":3},"text":"The sky is blue.","rowEventIDs":["claude:answer-1"],"truncated":true}"#),
+            .conversationLiveText(.init(conversationID: conversationID, text: .init(
+                id: id, text: "The sky is blue.", rowEventIDs: ["claude:answer-1"], isTruncated: true
+            )))
+        )
+        // The ended form: the conversation has no live text now.
+        XCTAssertEqual(
+            try decode(#"{"conversationID":"11111111-1111-1111-1111-111111111111"}"#),
+            .conversationLiveText(.init(conversationID: conversationID, text: nil))
+        )
+        // The canonical fixtures of the Mac's encoder.
+        let fixtures = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "v1", withExtension: nil))
+        for name in ["stream-conversation-live-text", "stream-conversation-live-text-ended"] {
+            let message = try decoder.decodeStreamMessage(
+                Data(contentsOf: fixtures.appending(path: "\(name).json", directoryHint: .notDirectory))
+            )
+            guard case .conversationLiveText = message else { return XCTFail("Expected live text in \(name)") }
+        }
+    }
+
+    func testStreamLiveTextThatCannotBeReadIsIgnoredAndKeepsTheConnection() throws {
+        // Live text is presentation: a body that this app cannot read
+        // must not throw, because a throw ends the connection attempt.
+        for body in [
+            #""liveText":{"id":{"session":"process-1","serial":3},"text":"No conversation"}"#,
+            // Half a text is not the ended form: it must not take a text away.
+            #""liveText":{"conversationID":"11111111-1111-1111-1111-111111111111","text":"No ID"}"#,
+            #""liveText":{"conversationID":"11111111-1111-1111-1111-111111111111","id":{"session":"s","serial":1}}"#,
+            #""liveText":{"conversationID":"not-a-uuid","text":"x","id":{"session":"s","serial":1}}"#,
+            #""liveText":{"conversationID":"11111111-1111-1111-1111-111111111111","id":"future-shape","text":"x"}"#,
+            #""liveText":"future-shape""#,
+            #""page":{}"#,
+        ] {
+            XCTAssertEqual(
+                try decoder.decodeStreamMessage(Data(
+                    #"{"protocolVersion":"1.0","type":"conversation_live_text",\#(body)}"#.utf8
+                )),
+                .ignoredUnknown(type: "conversation_live_text"),
+                body
+            )
+        }
+    }
+
     /// A resolution keeps its answers whether the host names who gave them,
     /// names nobody (an older host), or names them in a shape that this app
     /// does not know (a newer host).

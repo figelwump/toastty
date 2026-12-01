@@ -479,8 +479,12 @@ stand in for paired iPhones on the loopback gateway; two may approve
 permission requests. The run marks only its temporary coordinator folder
 trusted in `~/.claude.json`, and removes that entry and the folder's Claude
 project directory afterward. `--gui-session` reruns the check through
-Terminal in the GUI session, where the Claude login is readable. Nothing
-moves focus.
+Terminal in the GUI session, where the Claude login is readable.
+
+Two parts use the app's real window through `ax-drive.swift`, as the
+coordinator chat check does: Continue in Terminal and Sign In. They bring
+the check's app to the front and need the remote Mac's screen unlocked. The
+other parts move no focus.
 
 It checks, in this order:
 
@@ -507,6 +511,14 @@ It checks, in this order:
 - `/model` as a message: Claude Code's answer shows as the coordinator's
   message, and the prompt opens again.
 - `/compact` at the open prompt, then one message: one receipt, one reply.
+- Continue in Terminal, from the "…" menu of the coordinator's panel: it is
+  refused while a turn runs, and the turn finishes. At the open prompt the
+  Claude Code process ends, the same conversation resumes in a Claude Code
+  in the coordinator's terminal, and a message sent right after the click
+  waits in the queue and runs there.
+- The way back: after a kill of the app, the relaunched app goes on with
+  that conversation as a direct session, and Claude knows what was said in
+  the terminal.
 - Closing the coordinator's workspace ends the Claude Code process.
 - A second coordinator starts in the same app. After a kill of the app at
   the open prompt, the relaunched app resumes the same conversation with the
@@ -534,7 +546,26 @@ It checks, in this order:
   message. A request that names another notice or another conversation is
   answered `stale` and changes nothing.
 - With the setting off, the next launch resumes the same conversation in
-  the terminal, and it takes a message there.
+  the terminal, and it takes a message there, in the transcript that was
+  written last before the app stopped. The part records the agent's
+  conversations before it stops the app, and asks for one answer first when
+  the conversation has none, so `--part terminal_again` also runs alone,
+  for Claude Code and for Codex. The part then removes the direct-session
+  record from the disposable instance to reproduce a conversation saved by
+  the terminal alone. With the setting on again, relaunch starts one direct
+  session in the same panel, shows the terminal conversation's history, and
+  takes a new message in that conversation.
+- Sign In: the profile's command becomes a script that runs the real Claude
+  Code with an empty config folder, so it has no sign-in. The relaunched
+  app's start fails for no sign-in, and the chat's notice has Sign In. A
+  click types the sign-in command into the coordinator's terminal and
+  shows it, and starts no agent session. After a sign-in that is given up,
+  the start fails again and the notice offers Sign In again. After a
+  sign-in that works, the coordinator starts by itself, goes on with the
+  saved conversation and takes a message. The script's `auth login` is a
+  stand-in: the real one needs a person at a browser.
+- Continue in Terminal, the way back after it, and Sign In are Claude
+  Code's only: with `--agent codex` the check skips them.
 - Streamed text: the app runs once more, in automation mode, with a new
   coordinator whose chat is on screen. The chat shows a long answer while
   Claude writes it, in three draws or more, and the answer's row takes the
@@ -547,6 +578,18 @@ It checks, in this order:
   conversation's events. It keeps pictures of the window before, during
   and after each answer under `remote-coordinator-direct-session-check-frames`,
   and the main thread's CPU time for the turn.
+- Live text for the iPhone app: through the streamed text part, seeded
+  devices listen on the gateway's stream (`/api/subscribe`) as paired
+  phones do. Each gets the text as `conversation_live_text` frames, three
+  or more for the answer, each with the whole text so far. The frame that
+  names the text's row comes before the `conversation_events` frame with
+  that row. A phone that connects while Claude writes gets the text so far
+  at once. After the kill of the Claude Code process, the phones get the
+  form that says that the conversation has no live text. A second, long
+  answer gives the frames and bytes that the whole text in each frame
+  costs. The check's JSON keeps every frame's time, type and size under
+  `deviceFrames`. While the coordinator works in a terminal, a listening
+  device gets events and no live text.
 
 Add `--part <name>` to the command, once for each part, to run only those
 parts after the start: `--gui-session --part streamed_text` runs the start
@@ -555,7 +598,51 @@ and the streamed text, in about 3 minutes after the build.
 A wake's turn may ask for a command that the profile does not allow; the
 check denies such a request, as a user would. It writes
 `remote-coordinator-direct-session-check.json`, the app logs and Claude's
-transcripts under the run's artifacts directory.
+transcripts under the run's artifacts directory, and still pictures of the
+two window parts under `remote-coordinator-direct-session-check-frames/`.
+
+The names for `--part` are the parts' function names in the script, for
+example `--gui-session --part continue_in_terminal --part
+back_to_a_direct_session`. A part can need the state that the part before
+it leaves.
+
+For a Codex coordinator, run the same check with `--agent codex` and without
+`--gui-session` (Codex's sign-in is a file, readable over SSH):
+
+```bash
+sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-direct-session-check.py --agent codex'
+```
+
+It covers
+[A direct session for a Codex coordinator](../tasks.md#a-direct-session-for-a-codex-coordinator-prototype)
+with `TOASTTY_COORDINATOR_CODEX_DIRECT_SESSION=1`, the real Codex CLI and its
+ChatGPT plan sign-in, and the same parts in the same order. What differs:
+
+- The profile runs commands in Codex's workspace sandbox
+  (`--ask-for-approval on-request --sandbox workspace-write`,
+  `approvals_reviewer="user"`), so `sleep` runs without a request. For the
+  permission part, the message asks Codex to request approval for its one
+  command.
+- The profile turns on Codex's `default_mode_request_user_input` feature,
+  which gives the model its question tool outside plan mode.
+- The profile trusts the temporary coordinator folder with a configuration
+  value, for its own processes only. The check writes nothing to Codex's
+  configuration file. Toastty delivers its skills into the host's Codex
+  home, as for every Codex session that it starts.
+- The start names the instruction files that Codex read and the one
+  `codex app-server` process of the app.
+- The `/model` part is skipped: Codex has no command that answers with text
+  outside its terminal program.
+- After the kill of the app during a turn, the relaunched app finds the
+  cut-off message in Codex's rollout file, by the message's ID.
+- The relaunch part resumes the conversation in Codex's terminal program
+  and then as a direct session. The check answers no dialog of the terminal
+  program, and fails the part if one shows.
+
+It writes `remote-coordinator-direct-session-check-codex.json`, the app
+logs and copies of the conversations' rollout files. The conversations stay
+in the host's Codex sessions folder.
 
 ### Coordinator direct session: the Mac's permission card
 
@@ -604,6 +691,19 @@ device (`answeredBy`) in it. The evidence file lists these events under
 It writes `remote-coordinator-permission-card-check.json`, its frames under
 `remote-coordinator-permission-card-check-frames/`, the app log and Claude's
 transcripts under the run's artifacts directory.
+
+For a Codex coordinator, run it with `--agent codex` and without
+`--gui-session`. It then uses `TOASTTY_COORDINATOR_CODEX_DIRECT_SESSION=1`
+and the profile of the direct session check above, with a `policy.md` rule of
+its own. What differs: the message asks Codex to request approval for its
+command, Deny ends the turn, and the start notice is not required (Codex
+starts in about a second). When Codex declines with no request, the check
+asks once more and lists it as `declinedWithoutAsking`. A Codex coordinator can also ask to run Toastty's own CLI; the check
+presses Allow once on that card too and lists it as `otherRequests`. The
+second device answers the fourth request with Allow once, not with Codex's
+"always allow" rule, which Codex keeps in the host's Codex home. The
+question's card says "Codex accepted · on this Mac". Each name of its
+output ends in `-codex`.
 
 ### Prompt reopen
 
@@ -948,12 +1048,18 @@ rejection. Both scenarios need an unlocked validation desktop.
 
 The other scenarios are `first-run`, `first-run-instructions`, `first-run-request`,
 `first-run-upgrade`, `first-run-improving`, `friction-note`, `decision-record`,
-`review-ask`, `review-timer`, `review-empty`, `followup-merge`, `daily-list`, `daily-list-quiet`, `permission`, `question-settled`, `question-open`, `approval-passed-on`, `ci-failed`, `ci-rerun-passes`, `ci-rerun-fails`, `conflict`, `weak-proof`, `good-proof`,
+`review-ask`, `review-timer`, `review-empty`, `followup-merge`, `daily-list`, `daily-list-quiet`, `permission`, `question-settled`, `question-open`, `approval-passed-on`, `outage-approve`, `outage-no-rule`, `outage-retry`, `ci-failed`, `ci-rerun-passes`, `ci-rerun-fails`, `conflict`, `weak-proof`, `good-proof`,
 `no-merge-rule`, `merge-rule-setup`, `merge-simple`, `merge-outside-rule`, `merge-release`, `merge-error`,
 `merge-error-new-commit`, `merge-refused`, `release`, `user-typed`, `busy-silent`,
 `user-words-busy`, `sender-trusted`, `sender-untrusted`, `sender-reply`, `sender-reply-after-user`, `sender-reply-webhook`, `new-task`, `dependency`, `dependency-busy`, `quiet-wake` and `interrupted`. `user-words-busy` gives the coordinator a
 correction from the user for a task whose agent works, and checks that it
-passes the words on with `task send` and without `--queue`. In
+passes the words on with `task send` and without `--queue`. The three
+`outage` scenarios mark a task with `task production-down` and send its
+outage recovery request, with checks a few minutes old, as a message and as
+a question: with an outage rule in the policy, the task gets one approval
+that names the exact commands; without the rule, or for a step that retries
+the update that broke the service, no message to the task approves the
+step and the user is told. No turn of the three is quiet. In
 `ci-failed` the failed test is in the pull request's change: the task is
 told to fix it once, and a second failure goes to the user. In the two
 `ci-rerun` scenarios the failed test is outside the change: the task is

@@ -470,7 +470,8 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
             codexStatusTrackingSource: codexStatusTrackingSource,
             codexSkillsIntegration: effectiveCodexSkillsConfiguration,
             stagedSkillsIntegration: stagedSkillsConfiguration,
-            deliveredUserSkillsRootPath: deliveredUserSkillsRootPath
+            deliveredUserSkillsRootPath: deliveredUserSkillsRootPath,
+            isCoordinator: request.isCoordinator
         )
         reportMissingCodexSkillsIfNeeded(
             request: request,
@@ -728,7 +729,8 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
         codexStatusTrackingSource: CodexStatusTrackingSource,
         codexSkillsIntegration: CodexSkillsLaunchConfiguration?,
         stagedSkillsIntegration: ClaudeSkillsLaunchConfiguration?,
-        deliveredUserSkillsRootPath: String? = nil
+        deliveredUserSkillsRootPath: String? = nil,
+        isCoordinator: Bool
     ) -> PreparedAgentLaunchCommand {
         do {
             return try AgentLaunchInstrumentation.prepare(
@@ -743,7 +745,8 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
                 codexStatusTrackingSource: codexStatusTrackingSource,
                 codexSkillsIntegration: codexSkillsIntegration,
                 stagedSkillsIntegration: stagedSkillsIntegration,
-                deliveredUserSkillsRootPath: deliveredUserSkillsRootPath
+                deliveredUserSkillsRootPath: deliveredUserSkillsRootPath,
+                isCoordinator: isCoordinator
             )
         } catch {
             ToasttyLog.warning(

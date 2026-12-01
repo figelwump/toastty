@@ -64,9 +64,13 @@ struct CoordinatorWakeStateTests {
         let nativeID = UUID()
         state.fableFallback = .init(nativeSessionID: nativeID, returnAt: at(600), preferredEffort: "xhigh")
         state.setRequestedWake(at(60))
-        let loaded = try JSONDecoder().decode(CoordinatorWakeState.self, from: JSONEncoder().encode(state))
+        state.fableRecoveryTarget = .init(panelID: UUID(), nativeSessionID: nativeID, model: ClaudeFableQuota.fallbackModel)
+        var loaded = try JSONDecoder().decode(CoordinatorWakeState.self, from: JSONEncoder().encode(state))
         #expect(loaded.fableFallback == state.fableFallback)
-        #expect(loaded.digest(now: at(60)) == state.digest(now: at(60)))
+        #expect(loaded.fableRecoveryTarget == state.fableRecoveryTarget)
+        #expect(loaded.digest(now: at(60)) == nil)
+        loaded.fableRecoveryTarget = nil
+        #expect(loaded.digest(now: at(60))?.contains("Scheduled check") == true)
     }
 
     @Test func fableWakeWithUnknownOutcomeAsksTheCoordinatorToReconcile() throws {

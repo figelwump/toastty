@@ -213,7 +213,9 @@ struct CoordinatorAppControlTests {
         let actionIDs = Set(executor.listActionDescriptors().map(\.id))
         #expect(actionIDs.isSuperset(of: ["coordinator.open", "coordinator.restart", "coordinator.send", "coordinator.wake"]))
         #expect(executor.listQueryDescriptors().map(\.id).contains("coordinator.get"))
-        #expect(try executor.runQuery(id: "coordinator.get", args: [:]) == ["exists": .bool(false), "queuedCount": .int(0)])
+        #expect(try executor.runQuery(id: "coordinator.get", args: [:]) == [
+            "exists": .bool(false), "queuedCount": .int(0), "policyPath": .null,
+        ])
 
         // Open creates the coordinator and starts its agent, here without
         // taking the selection.
@@ -230,6 +232,7 @@ struct CoordinatorAppControlTests {
         #expect(string(opened.result, "agentState") == "running")
         #expect(string(opened.result, "sessionID") == firstSessionID)
         #expect(string(opened.result, "agent") == "claude")
+        #expect(string(opened.result, "policyPath") == fixture.directory.appendingPathComponent("policy.md").path)
         #expect(fixture.store.selectedWorkspaceID(in: location.windowID) == fixture.tasks.workspaceID)
 
         // A second open selects it and starts nothing.
@@ -278,6 +281,25 @@ struct CoordinatorAppControlTests {
         await expectInvalidPayload(containing: "app_control.run_action") {
             _ = try executor.runAction(id: "coordinator.open", args: [:], context: context())
         }
+    }
+
+    @Test func getGivesThePolicyPathWhileTheFileIsThere() async throws {
+        let fixture = try Fixture()
+        let executor = executor(fixture)
+        let policyPath = fixture.directory.appendingPathComponent("policy.md").path
+        try await fixture.openAtPrompt()
+        #expect(string(try executor.runQuery(id: "coordinator.get", args: [:]), "policyPath") == policyPath)
+
+        // The folder outlives the coordinator's workspace, and so does the
+        // user's policy.
+        let coordinatorID = try #require(fixture.store.state.coordinatorWorkspaceID)
+        #expect(fixture.store.send(.closeWorkspace(workspaceID: coordinatorID)))
+        let closed = try executor.runQuery(id: "coordinator.get", args: [:])
+        #expect(closed["exists"] == .bool(false))
+        #expect(string(closed, "policyPath") == policyPath)
+
+        try FileManager.default.removeItem(atPath: policyPath)
+        #expect(try executor.runQuery(id: "coordinator.get", args: [:])["policyPath"] == .null)
     }
 
     @Test func aFailedStartComesBackAsAnErrorAndGetReportsIt() async throws {

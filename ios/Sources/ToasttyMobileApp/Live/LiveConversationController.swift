@@ -126,6 +126,35 @@ final class LiveConversationController {
     /// The answers in the conversation alone, as of the last change of its
     /// events.
     private var conversationOfferAnswers = ToasttyOfferAnswers()
+    /// The coordinator's answer while its agent writes it, for a
+    /// coordinator that the Mac runs as a direct session. The transcript's
+    /// last row draws and observes its text, so a piece of the text does
+    /// not update the chat's screen.
+    var liveMessage: ToasttyLiveMessage { livePresenter.message }
+    /// Whether the transcript draws `liveMessage`. It changes when an
+    /// answer's text starts and when the transcript's row takes its place,
+    /// not with the text.
+    private(set) var showsLiveMessage = false
+    /// The newest text from the Mac, or `nil` when the agent writes none.
+    @ObservationIgnored
+    private var liveText: RemoteConversationLiveText.Text?
+    /// The presenter has a text to show or to hide.
+    @ObservationIgnored
+    private var presentsLiveText = false
+    /// Shows that text with the Mac chat's rules: the pace of the draws,
+    /// and the switch to the row in one pass with no text compared.
+    @ObservationIgnored
+    private lazy var livePresenter = ToasttyLiveMessagePresenter(
+        canShow: { [weak self] in self?.canShowLiveMessage == true },
+        hasRow: { [weak self] eventIDs in
+            self?.events.reversed().contains { event in
+                guard case .known(let known) = event else { return false }
+                return eventIDs.contains(known.eventID)
+            } == true
+        },
+        onShowsMessageChange: { [weak self] shows in self?.showsLiveMessage = shows },
+        onEnd: { ToasttyDiagnosticLogger.liveMessageEnded($0) }
+    )
     /// The app is active. The chat is on screen while this controller
     /// exists: it closes when another screen covers it.
     private var isSceneActive = true
@@ -342,6 +371,7 @@ final class LiveConversationController {
         return ToasttyCoordinatorCutOffNotice(
             id: turn.id,
             message: turn.message,
+            agentName: turn.agentName ?? CoordinatorCutOffText.defaultAgentName,
             canAct: mayChangeCoordinatorQueue,
             isActing: cutOffActionInFlight == turn.id,
             failure: cutOffActionFailure?.id == turn.id ? cutOffActionFailure?.message : nil
@@ -460,6 +490,7 @@ final class LiveConversationController {
         self.isCoordinatorChat = isCoordinatorChat
         change = .rebuild
         refreshTranscriptPresentation(contentChanged: true)
+        updateLiveMessage()
     }
 
     /// Whether the Mac shares the coordinator chat's read point, and the
@@ -622,7 +653,7 @@ final class LiveConversationController {
               current.status == .submitting else { return }
         switch result {
         case .success(.submitted), .success(.duplicate):
-            current.status = .awaitingClaude
+            current.status = .awaitingAgent
             current.lastSubmission = .next(after: current.lastSubmission, .success)
         case .success(.rejected(let reason)):
             current.retryRequest = nil
@@ -658,6 +689,7 @@ final class LiveConversationController {
         }
         resolvePhase()
         refreshTranscriptPresentation()
+        updateLiveMessage()
         reconcileInteractionAnswerStates()
     }
 
@@ -684,6 +716,17 @@ final class LiveConversationController {
                 || state.phase != runtimePhase
         )
         let didChangeComposerAuthority = composerAuthority != state.composerAuthority
+
+        let didChangeLiveText = liveText != state.liveText
+        liveText = state.liveText
+        if hasConsumedState, didChangeLiveText, didChangeRuntime == false, didChangeComposerAuthority == false,
+           state.hasOlder == hasOlder {
+            // Only the text that the agent writes changed. The transcript
+            // and the composer stay as they are: a piece of the answer
+            // draws its own row and nothing else.
+            updateLiveMessage()
+            return
+        }
 
         if didChangeRuntime || didChangeComposerAuthority {
             runtimeRevision &+= 1
@@ -724,6 +767,9 @@ final class LiveConversationController {
             }
         }
         refreshTranscriptPresentation(contentChanged: contentChanged)
+        // In the same pass: the row of the answer that the agent wrote
+        // takes the live text's place.
+        updateLiveMessage()
         reconcileInteractionAnswerStates()
     }
 
@@ -738,6 +784,28 @@ final class LiveConversationController {
             let clientRequestID = record.clientRequestID
             Task { [dismissSendReceiptAction] in await dismissSendReceiptAction(clientRequestID) }
         }
+    }
+
+    // MARK: - The answer as the agent writes it
+
+    /// Only the coordinator's chat has live text, and only a transcript
+    /// that is connected shows it: a text does not outlive its connection.
+    private var canShowLiveMessage: Bool {
+        guard isCoordinatorChat else { return false }
+        switch phase {
+        case .live, .resynchronizing: return true
+        case .idle, .loading, .stale, .failed: return false
+        }
+    }
+
+    /// Shows, changes or hides the live text; see
+    /// `ToasttyLiveMessagePresenter.update`.
+    private func updateLiveMessage() {
+        // Most chats never get a text: they make no presenter.
+        guard liveText != nil || presentsLiveText else { return }
+        presentsLiveText = liveText != nil
+        livePresenter.text = liveText
+        livePresenter.update()
     }
 
     func consumeSendReconciliation(_ state: SendReconciliationState) {

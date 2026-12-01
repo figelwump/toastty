@@ -122,6 +122,8 @@ final class TerminalRuntimeRegistry: ObservableObject {
     private var exitedTerminalPanelIDs: Set<UUID> = []
     private var loggedLaunchEnvironmentPanelIDs: Set<UUID> = []
     private var baseLaunchEnvironmentProvider: (@Sendable (UUID) -> [String: String])?
+    /// The coordinator's folder (`setCoordinatorDirectory`).
+    private var coordinatorDirectoryURL: URL?
     /// Added to the resume command of the coordinator's agent only.
     private var coordinatorLaunchEnvironment: [String: String] = [:]
     @Published private(set) var searchStateByPanelID: [UUID: TerminalSearchState] = [:]
@@ -328,12 +330,14 @@ final class TerminalRuntimeRegistry: ObservableObject {
         baseLaunchEnvironmentProvider = provider
     }
 
-    /// The coordinator's agent resumes after a relaunch in its restored
-    /// terminal, through no start of the coordinator's own. The command
-    /// that resumes it sets this environment, as a start's command does; a
-    /// value the shell's startup files set cannot replace it.
-    func setCoordinatorLaunchEnvironment(_ environment: [String: String]) {
-        coordinatorLaunchEnvironment = environment
+    /// The coordinator's folder. The coordinator's agent resumes after a
+    /// relaunch in its restored terminal, through no start of the
+    /// coordinator's own. The command that resumes it sets the folder's git
+    /// environment, as a start's command does; a value the shell's startup
+    /// files set cannot replace it.
+    func setCoordinatorDirectory(_ directoryURL: URL) {
+        coordinatorDirectoryURL = directoryURL
+        coordinatorLaunchEnvironment = CoordinatorFolder.gitEnvironment(for: directoryURL)
     }
 
     private func logSurfaceLaunchEnvironmentIfNeeded(
@@ -1911,6 +1915,10 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
         consumeSplitSource(for: panelID)
     }
 
+    func hasPendingManagedAgentRestore(for panelID: UUID) -> Bool {
+        managedAgentRestoreState(panelID: panelID) == .pending
+    }
+
     func surfaceLaunchConfiguration(for panelID: UUID) -> TerminalSurfaceLaunchConfiguration {
         let baseEnvironmentVariables = launchContextEnvironment(for: panelID)
         logSurfaceLaunchEnvironmentIfNeeded(panelID: panelID, environment: baseEnvironmentVariables)
@@ -2102,11 +2110,28 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
             return nil
         }
         let isCoordinator = store?.state.coordinator?.panelID == panelID
+        // Only a conversation that runs in the coordinator's folder gets the
+        // user's policy and the coordinator's outage approval. Another agent
+        // that someone started in the coordinator's terminal, in another
+        // folder, does not.
+        let coordinatorFolder = isCoordinator
+            ? coordinatorDirectoryURL.flatMap { directoryURL in
+                CoordinatorFolder.isSameDirectory(record.cwd, directoryURL) ? CoordinatorFolder(directoryURL: directoryURL) : nil
+            }
+            : nil
         if isCoordinator {
             // A resumed Codex coordinator reads all of its instructions, as
             // at its first start.
             argv = AgentLaunchArgumentOverrideAdapter.applying(
                 codexProjectDocMaxBytes: CoordinatorFolder.codexProjectDocMaxBytes,
+                to: argv,
+                agent: record.agent,
+                profileID: record.agent.rawValue
+            )
+        }
+        if let coordinatorFolder, record.agent == .codex {
+            argv = AgentLaunchArgumentOverrideAdapter.applying(
+                codexDeveloperInstructions: coordinatorFolder.codexDeveloperInstructions(),
                 to: argv,
                 agent: record.agent,
                 profileID: record.agent.rawValue
@@ -2120,7 +2145,8 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
                     agent: record.agent,
                     panelID: panelID,
                     argv: argv,
-                    cwd: record.cwd
+                    cwd: record.cwd,
+                    isCoordinator: coordinatorFolder != nil
                 ),
                 inheritedScopedWorkspaceIDs: restoredScopedWorkspaceIDs
             )
