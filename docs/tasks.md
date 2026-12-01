@@ -3175,9 +3175,11 @@ merge from the button's arrow menu or with `Option+Shift+M`.
    again and tries again after 1, 5, 15 and 30 minutes, before it moves the
    task to Needs you with **Cleanup stopped**. A cleanup that stops for a
    cause that needs you, such as uncommitted files in the worktree, moves
-   there at once. A prompt to the agent after the merge clears
-   the task space's done mark, which cancels the wait: the task space stays
-   until you close it. When you close the task space of a merged task
+   there at once. A prompt to the agent after the merge, or a message that
+   Toastty sends it, clears the task space's done mark, which cancels the
+   wait: the task space stays until you close it. Turns that the agent starts
+   on its own, such as when a background command of the merge skill
+   finishes, keep the mark and the wait. When you close the task space of a merged task
    yourself, Toastty removes the worktree and the local branch, with Archive's
    checks: uncommitted files or commits on no remote branch stop it with
    **Merged · clean up?**. The branch on GitHub stays in that case. In a
@@ -3209,8 +3211,8 @@ dependencies before it asks Toastty to merge that commit.
 
 A pull request merged on GitHub counts as your acceptance too. Toastty cleans up
 its task space after the same 24-hour wait, also when the agent was working
-when GitHub merged it: the cleanup waits for its turn to end, and a new turn
-or a link to another pull request keeps the task space open. The worktree
+when GitHub merged it: the cleanup waits for its turn to end, and a prompt
+to the agent or a link to another pull request keeps the task space open. The worktree
 must be clean at the merged commit. Otherwise the task shows **Merged · clean up?** in Needs you;
 **Clean Up** tries again and **Keep As Is** leaves everything where it is.
 

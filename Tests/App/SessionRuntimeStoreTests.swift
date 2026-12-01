@@ -777,6 +777,82 @@ struct SessionRuntimeStoreTests {
         #expect(persistedResumeRecord(panelID: panelID, in: appStore.state)?.scopedWorkspaceIDs == nil)
     }
 
+    /// After a merge, the merging agent can start turns of its own, such
+    /// as when a background command it started finishes: those keep the
+    /// done mark, and the cleanup that waits on it. A turn after new input,
+    /// typed or sent to its panel, is new work and clears it.
+    @Test
+    func onlyATurnAfterNewInputClearsTheDoneMark() throws {
+        let appStore = AppStore(state: .bootstrap(), persistTerminalFontPreference: false)
+        let selection = try #require(appStore.state.selectedWorkspaceSelection())
+        let existingWorkspaceIDs = Set(appStore.state.workspacesByID.keys)
+        appStore.send(.createWorkspace(windowID: selection.windowID, title: "task-space", activate: false))
+        let taskSpaceID = try #require(Set(appStore.state.workspacesByID.keys).subtracting(existingWorkspaceIDs).first)
+        appStore.send(.setWorkspaceParent(workspaceID: taskSpaceID, parentWorkspaceID: selection.workspaceID, spawningSessionID: nil))
+        let panelID = try #require(appStore.state.workspacesByID[taskSpaceID]?.focusedPanelID)
+
+        let sessionStore = SessionRuntimeStore(sendSessionStatusNotification: { _, _, _, _, _ in })
+        sessionStore.bind(store: appStore)
+        sessionStore.startSession(
+            sessionID: "agent", agent: .claude, panelID: panelID, windowID: selection.windowID,
+            workspaceID: taskSpaceID, codexStatusTrackingSource: .externallyReported,
+            cwd: "/repo", repoRoot: "/repo", at: Date()
+        )
+        func report(_ kind: SessionStatusKind) {
+            sessionStore.updateStatus(sessionID: "agent", status: SessionStatus(kind: kind, summary: kind.rawValue), at: Date())
+        }
+        var isDone: Bool { appStore.state.workspacesByID[taskSpaceID]?.doneAt != nil }
+
+        // The merge turn marks the task space done, and its end keeps it.
+        report(.working)
+        #expect(appStore.send(.setWorkspaceDone(workspaceID: taskSpaceID, doneAt: Date())))
+        report(.ready)
+        #expect(isDone)
+
+        // The agent wakes itself, for its deploy step.
+        report(.working)
+        report(.ready)
+        #expect(isDone)
+
+        // Toastty sends it a message: new work.
+        sessionStore.noteLocalInputForActiveSession(panelID: panelID)
+        report(.working)
+        #expect(isDone == false)
+
+        // A prompt the user typed during a turn, which the agent queued for
+        // its next turn, is new work too.
+        report(.ready)
+        #expect(appStore.send(.setWorkspaceDone(workspaceID: taskSpaceID, doneAt: Date())))
+        report(.working)
+        #expect(isDone)
+        sessionStore.noteUserInput(panelID: panelID)
+        report(.ready)
+        report(.working)
+        #expect(isDone == false)
+    }
+
+    @Test
+    func aTurnStartFollowsNewInputOnlyAfterInputSinceThePreviousTurn() {
+        let ended = Date(timeIntervalSince1970: 1_800_000_000)
+        func follows(local: TimeInterval? = nil, prompt: TimeInterval? = nil, ended: Date? = ended) -> Bool {
+            SessionRuntimeStore.turnStartFollowsNewInput(
+                previousTurnEndedAt: ended,
+                previousTurnDuration: 60,
+                lastLocalInputAt: local.map { ended?.addingTimeInterval($0) ?? Date(timeIntervalSince1970: $0) },
+                lastPromptInputAt: prompt.map { ended?.addingTimeInterval($0) ?? Date(timeIntervalSince1970: $0) }
+            )
+        }
+        // A session without a finished turn in this run: new work, as before.
+        #expect(follows(ended: nil))
+        #expect(follows() == false)
+        #expect(follows(local: 1))
+        // Input during the previous turn, such as an approval answer.
+        #expect(follows(local: -1) == false)
+        // A prompt typed during the previous turn, but not before it.
+        #expect(follows(prompt: -30))
+        #expect(follows(prompt: -61) == false)
+    }
+
     @Test
     func stoppingSessionClearsPersistedResumeRecordScope() throws {
         let appStore = AppStore(state: .bootstrap(), persistTerminalFontPreference: false)

@@ -324,8 +324,9 @@ On GitHub:
   GitHub, Toastty closes this task space, removes the worktree and deletes
   the branch 24 hours after the merge, at the first check when no agent turn
   runs. `toastty task get` reports that time as `cleanup.taskSpaceClosesAt`.
-  A new turn in the task space after the merge, or a `github-pr` link to
-  another pull request, keeps the task space open. When the recorded worktree
+  A prompt or a message to the agent after the merge, or a `github-pr` link
+  to another pull request, keeps the task space open. Turns that you start
+  yourself, such as when a background command finishes, do not. When the recorded worktree
   is on a different branch, cleanup keeps the pull request's local branch and
   both remote branches. It keeps the local task branch if it cannot verify
   that its commits are on origin. When the recorded worktree has moved onto

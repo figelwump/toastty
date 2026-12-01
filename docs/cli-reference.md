@@ -350,7 +350,10 @@ when you merge or archive it, as the sidebar's box and Toastty Mobile already
 require. The sidebar shows a done task space with a check in place of its
 idle box and keeps its place; the box also toggles the mark by click. The mark
 clears itself when an agent in the workspace starts new work: a newly launched
-agent, or a turn that begins from idle, ready, or error. The rest of the turn
+agent, or a turn that begins from idle, ready, or error after new input reached
+the agent's terminal, typed, pasted, or sent by Toastty or Toastty Mobile. A
+turn that the agent starts on its own, such as when a background command it
+started finishes, does not count. The rest of the turn
 that set the mark, including its end, keeps it, and restored sessions and
 process watches do not count. While a merge waits for checks, new work keeps
 the mark, because the merge is of the commit that was accepted. `workspace.list` and `workspace.snapshot` report
