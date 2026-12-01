@@ -1301,6 +1301,20 @@ final class CoordinatorController: ObservableObject {
         )
     }
 
+    /// A stopped card's Show Terminal: the terminal that waits, in its own
+    /// window and task space, with the keyboard, and the chat beside it in
+    /// the dock. One navigation to the panel itself, so no other unread
+    /// panel of the task space is opened and marked read on the way.
+    @discardableResult
+    func showTaskTerminalFromChat(panelID: UUID) -> Bool {
+        if let location {
+            _ = store.send(.setCoordinatorDockVisible(windowID: location.windowID, visible: true))
+        }
+        guard store.focusPanel(containing: panelID) else { return false }
+        terminals?.takeKeyboardFocus(panelID: panelID)
+        return true
+    }
+
     // MARK: - Open and restart
 
     /// Creates the coordinator's workspace on first use, selects it when

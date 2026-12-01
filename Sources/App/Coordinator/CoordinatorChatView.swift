@@ -114,6 +114,9 @@ struct CoordinatorChatView: View {
             openTaskSpace: { [controller, windowID] workspaceID in
                 // The chat stays beside the task, in the dock.
                 controller.openTaskSpaceFromChat(workspaceID: workspaceID, fallbackWindowID: windowID)
+            },
+            showTerminalPanel: { [controller] panelID in
+                controller.showTaskTerminalFromChat(panelID: panelID)
             }
         ))
         .environment(\.conversationTextScale, model.textScale)

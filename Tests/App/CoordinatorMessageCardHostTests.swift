@@ -211,7 +211,10 @@ struct CoordinatorMessageCardHostTests {
     @Test func showTerminalFocusesTheSessionThatStopped() {
         let idle = UUID(), asking = UUID(), failed = UUID(), late = UUID()
         func status(_ id: String, _ panel: UUID, _ kind: SessionStatusKind) -> WorkspaceSessionStatus {
-            WorkspaceSessionStatus(sessionID: id, panelID: panel, agent: .claude, status: SessionStatus(kind: kind, summary: "\(kind)"))
+            WorkspaceSessionStatus(
+                sessionID: id, panelID: panel, agent: .claude, status: SessionStatus(kind: kind, summary: "\(kind)"),
+                cwd: nil, updatedAt: Date(timeIntervalSince1970: 0), isActive: true
+            )
         }
         let statuses = [
             status("recorded", idle, .idle), status("asking", asking, .needsApproval),

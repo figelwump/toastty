@@ -21,7 +21,8 @@ enum CoordinatorMessageCardHost {
         board: TaskBoardStore,
         store: AppStore,
         sessionRuntimeStore: SessionRuntimeStore,
-        openTaskSpace: @escaping @MainActor (UUID) -> Void
+        openTaskSpace: @escaping @MainActor (UUID) -> Void,
+        showTerminalPanel: @escaping @MainActor (UUID) -> Bool
     ) -> ToasttyMessageCards {
         let context = projectionContext(board: board, store: store, sessionRuntimeStore: sessionRuntimeStore)
         var tasks: [UUID: RemoteTaskSummary] = [:]
@@ -42,22 +43,24 @@ enum CoordinatorMessageCardHost {
                 showTerminal: { [weak board, weak store, weak sessionRuntimeStore] shown in
                     guard let board, let store, let sessionRuntimeStore else { return }
                     showTerminal(of: shown, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore,
-                                 openTaskSpace: openTaskSpace)
+                                 openTaskSpace: openTaskSpace, showTerminalPanel: showTerminalPanel)
                 }
             )
         )
     }
 
-    /// A stopped card's Show Terminal: the task's space opens beside the
-    /// chat, as a click on its chip does. While the task's record, read
-    /// again now, still waits in a terminal, the terminal of the session
-    /// that made it stop takes the focus.
+    /// A stopped card's Show Terminal. While the task's record, read again
+    /// now, still waits in a terminal, the terminal of the session that
+    /// made it stop opens with the keyboard (`showTerminalPanel`), beside
+    /// the chat. Otherwise the task's space opens, as a click on its chip
+    /// does.
     static func showTerminal(
         of shown: RemoteTaskSummary,
         board: TaskBoardStore,
         store: AppStore,
         sessionRuntimeStore: SessionRuntimeStore,
-        openTaskSpace: (UUID) -> Void
+        openTaskSpace: (UUID) -> Void,
+        showTerminalPanel: (UUID) -> Bool
     ) {
         guard let current = currentSummary(of: shown.id, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore),
               let workspaceID = current.taskSpaceWorkspaceID,
@@ -66,14 +69,16 @@ enum CoordinatorMessageCardHost {
             "task_id": shown.id.uuidString,
             "attention": current.attention?.rawValue ?? "none",
         ])
+        if current.group == .needsYou, let attention = current.attention, attention.waitsInTerminal,
+           let panelID = stoppedPanel(
+               attention,
+               statuses: sessionRuntimeStore.workspaceStatuses(for: workspaceID),
+               unstartedSessionIDs: sessionRuntimeStore.sessionIDsWithUnstartedFirstPrompt
+           ),
+           showTerminalPanel(panelID) {
+            return
+        }
         openTaskSpace(workspaceID)
-        guard current.group == .needsYou, let attention = current.attention, attention.waitsInTerminal,
-              let panelID = stoppedPanel(
-                  attention,
-                  statuses: sessionRuntimeStore.workspaceStatuses(for: workspaceID),
-                  unstartedSessionIDs: sessionRuntimeStore.sessionIDsWithUnstartedFirstPrompt
-              ) else { return }
-        _ = store.send(.focusPanel(workspaceID: workspaceID, panelID: panelID))
     }
 
     /// The terminal of the task space's session that made the task stop, as
