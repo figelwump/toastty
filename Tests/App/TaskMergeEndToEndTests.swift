@@ -366,7 +366,7 @@ struct TaskMergeEndToEndTests: AutomationSocketServerTestSupport {
             scenario.reportAgent(.ready)
             try scenario.tasks.merge(taskID: scenario.taskID, expectedHead: scenario.head, caller: scenario.agentCaller)
             await scenario.waitUntil("the cleanup is held") { scenario.isHeld }
-            scenario.reportAgent(.working)
+            scenario.promptAgent()
             #expect(scenario.merges.request(workspaceID: scenario.taskSpaceID) == nil)
             scenario.reportAgent(.ready)
             try await Task.sleep(for: .seconds(1.5))
@@ -381,6 +381,34 @@ struct TaskMergeEndToEndTests: AutomationSocketServerTestSupport {
             }
             #expect(FileManager.default.fileExists(atPath: scenario.worktree) == false)
             #expect(scenario.record?.cleanup?.problem == nil)
+        }
+    }
+
+    /// The merge skill's agent goes on after the merge, such as to deploy,
+    /// in turns it starts itself when a background command finishes. Those
+    /// turns are no new work: the done mark and the held cleanup stay, and
+    /// the cleanup runs once the hold ends and the agent is at rest.
+    @Test
+    func turnsTheAgentStartsItselfAfterTheMergeKeepTheHeldCleanup() async throws {
+        try await withScenario(cleanupHold: 1.0) { scenario in
+            // The window shows another workspace, so a held cleanup can run.
+            #expect(scenario.store.send(.createWorkspace(windowID: scenario.windowID, title: "other", activate: true)))
+            scenario.reportAgent(.working)
+            try scenario.tasks.merge(taskID: scenario.taskID, expectedHead: scenario.head, caller: scenario.agentCaller)
+            await scenario.waitUntil("the merge is recorded") { scenario.record?.mergedAt != nil }
+            // The skill waits for the deploy in the background, ending its turn.
+            scenario.reportAgent(.ready)
+            await scenario.waitUntil("the cleanup is held") { scenario.isHeld }
+
+            // The deploy finishes, and the agent reports it.
+            scenario.reportAgent(.working)
+            #expect(scenario.isHeld)
+            #expect(scenario.store.state.workspacesByID[scenario.taskSpaceID]?.doneAt != nil)
+            scenario.reportAgent(.ready)
+
+            await scenario.waitUntil("the cleanup finishes") { scenario.record?.cleanup?.finishedAt != nil }
+            #expect(scenario.store.state.workspacesByID[scenario.taskSpaceID] == nil)
+            #expect(FileManager.default.fileExists(atPath: scenario.worktree) == false)
         }
     }
 
@@ -407,7 +435,7 @@ struct TaskMergeEndToEndTests: AutomationSocketServerTestSupport {
             try #require(FileManager.default.fileExists(atPath: scenario.mergedMarker))
             try #require(scenario.record?.cleanup == nil)
 
-            scenario.reportAgent(.working)
+            scenario.promptAgent()
             try #require(scenario.merges.request(workspaceID: scenario.taskSpaceID) == nil)
             try #require(scenario.store.state.workspacesByID[scenario.taskSpaceID]?.doneAt == nil)
             let savedRecord = TaskRecordStore(fileURL: scenario.taskRecordsURL).record(id: scenario.taskID)
@@ -1267,8 +1295,8 @@ struct TaskMergeEndToEndTests: AutomationSocketServerTestSupport {
 
     /// A merge on GitHub while the agent works is the user's acceptance too.
     /// Its cleanup waits for the agent's turn, as after a merge Toastty
-    /// ran, and does not ask the user. Work the agent starts afterwards, or
-    /// a new pull request in the task space, ends the cleanup quietly.
+    /// ran, and does not ask the user. A prompt afterwards, or a new pull
+    /// request in the task space, ends the cleanup quietly.
     @Test(arguments: ["turnEnds", "newTurn", "newPullRequest"])
     func aMergeOnGitHubWhileTheAgentWorksWaitsForItsTurn(after: String) async throws {
         try await withScenario { scenario in
@@ -1297,7 +1325,7 @@ struct TaskMergeEndToEndTests: AutomationSocketServerTestSupport {
                 #expect(FileManager.default.fileExists(atPath: scenario.worktree) == false)
             case "newTurn":
                 scenario.reportAgent(.ready)
-                scenario.reportAgent(.working)
+                scenario.promptAgent()
                 await scenario.waitUntil("the cleanup ends") { scenario.record?.cleanup?.finishedAt != nil }
                 #expect(scenario.record?.cleanup?.stepsDone == ["left the task space open"])
                 #expect(scenario.store.state.workspacesByID[scenario.taskSpaceID] != nil)
@@ -1628,6 +1656,13 @@ struct TaskMergeEndToEndTests: AutomationSocketServerTestSupport {
                 )
             }
             sessionRuntimeStore.updateStatus(sessionID: "agent", status: SessionStatus(kind: kind, summary: kind.rawValue), at: Date())
+        }
+
+        /// The user prompts the agent: input reaches its panel, then its
+        /// turn starts. Only a turn after new input is new work.
+        func promptAgent() {
+            sessionRuntimeStore.noteLocalInputForActiveSession(panelID: taskPanelID)
+            reportAgent(.working)
         }
 
         func waitUntil(_ description: String, timeout: Duration = .seconds(30), _ condition: () -> Bool) async {
