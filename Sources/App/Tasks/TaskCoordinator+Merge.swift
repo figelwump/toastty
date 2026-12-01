@@ -355,7 +355,7 @@ extension TaskCoordinator {
             throw TaskError("No task has ID \(taskID.uuidString).")
         }
         let question = fleetChecks?.question ?? question.flatMap(taskNonEmpty)
-        let origin: TaskReplyRequest.Origin?
+        var origin: TaskReplyRequest.Origin?
         if approval {
             guard let question, question.utf8.count <= 2_048 else {
                 throw TaskError("An approval question needs a question of at most 2,048 bytes.")
@@ -367,15 +367,20 @@ extension TaskCoordinator {
                 throw TaskError("The task's agent must be running to ask a checked approval question.")
             }
             origin = .init(sessionID: session.sessionID, conversationID: session.nativeConversationID, provider: session.agent.rawValue)
-        } else {
-            origin = nil
+        } else if let session = liveAgentSession(of: record, ownAgentOnly: true) {
+            // A question card's answer goes only to the conversation that
+            // asked.
+            origin = .init(sessionID: session.sessionID, conversationID: session.nativeConversationID, provider: session.agent.rawValue)
         }
+        let at = now()
         let request = TaskReplyRequest(
-            askedAt: now(), question: question, approvalID: approval ? UUID() : nil,
+            id: UUID(), askedAt: at, question: question, approvalID: approval ? UUID() : nil,
             fleetChecks: fleetChecks, approvalOrigin: origin
         )
+        let endsQuestion = noteQuestionEnds(record, at: at)
         try saveMergeState(taskID: taskID) { saved in
             if saved.lastApprovalAnswer?.delivery == .queued { saved.lastApprovalAnswer?.delivery = .cancelled }
+            endsQuestion?(&saved)
             saved.replyRequest = request
         }
         return records.record(id: taskID)!
@@ -391,8 +396,10 @@ extension TaskCoordinator {
         guard let record = records.record(taskSpaceWorkspaceID: workspaceID),
               record.replyRequest != nil || record.waiting?.wokenAt != nil,
               liveAgentSession(of: record)?.sessionID == sessionID else { return }
+        let endsQuestion = noteQuestionEnds(record, at: now())
         saveOrDefer(taskID: record.id) {
             if $0.lastApprovalAnswer?.delivery == .queued { $0.lastApprovalAnswer?.delivery = .cancelled }
+            endsQuestion?(&$0)
             $0.replyRequest = nil
             if $0.waiting?.wokenAt != nil { $0.waiting = nil }
         }

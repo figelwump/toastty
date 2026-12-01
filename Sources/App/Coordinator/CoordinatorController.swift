@@ -458,7 +458,7 @@ final class CoordinatorController: ObservableObject {
             guard byUser else { return false }
             switch CoordinatorMessageHeader.kind(of: text) {
             case .plain, .reply, .answers: return true
-            case .digest, .fromSender, .quickEntry: return false
+            case .digest, .fromSender, .quickEntry, .cardAnswerSent: return false
             }
         }
     }

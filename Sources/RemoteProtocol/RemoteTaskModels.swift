@@ -263,6 +263,14 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
     /// has the production-down mark. Absent otherwise, and from older
     /// hosts. An older client ignores it and reads the group as before.
     public var critical: TaskCritical?
+    /// The task's open question that a coordinator's question card can
+    /// answer (`RemoteTaskQuestion`). Absent otherwise, and from older
+    /// hosts.
+    public var question: RemoteTaskQuestion?
+    /// How the task's latest questions ended, newest last, for the cards
+    /// that answered them (`RemoteTaskQuestionAnswer`). Empty from older
+    /// hosts.
+    public var questionAnswers: [RemoteTaskQuestionAnswer]
 
     public init(
         id: UUID,
@@ -287,7 +295,9 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
         parentTaskTitle: String? = nil,
         childProgress: RemoteTaskChildProgress? = nil,
         macStep: String? = nil,
-        critical: TaskCritical? = nil
+        critical: TaskCritical? = nil,
+        question: RemoteTaskQuestion? = nil,
+        questionAnswers: [RemoteTaskQuestionAnswer] = []
     ) {
         self.id = id
         self.hasRecord = hasRecord
@@ -314,12 +324,15 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
         self.critical = critical.map {
             TaskCritical(reason: $0.reason, service: Self.bounded($0.service), since: $0.since)
         }
+        self.question = question
+        self.questionAnswers = Array(questionAnswers.suffix(RemoteTaskQuestionAnswer.maximumCount))
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, hasRecord, title, group, mark, showsAgentActivity, statusLine, rowSummary, stageTitle, stageReason
         case projectWorkspaceID, projectTitle, taskSpaceWorkspaceID, pullRequest, activityAt, mergeControl, actions
         case releaseAfterMergeRequestedAt, parentTaskID, parentTaskTitle, childProgress, macStep, critical
+        case question, questionAnswers
     }
 
     public init(from decoder: any Decoder) throws {
@@ -347,6 +360,10 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
         childProgress = try container.decodeIfPresent(RemoteTaskChildProgress.self, forKey: .childProgress)
         macStep = try container.decodeIfPresent(String.self, forKey: .macStep)
         critical = try container.decodeIfPresent(TaskCritical.self, forKey: .critical)
+        // A question or an answer this client cannot read leaves the task
+        // as it is: its cards then draw closed or plain.
+        question = (try? container.decodeIfPresent(RemoteTaskQuestion.self, forKey: .question)) ?? nil
+        questionAnswers = (try? container.decodeIfPresent([RemoteTaskQuestionAnswer].self, forKey: .questionAnswers)) ?? []
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -374,6 +391,8 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
         try container.encodeIfPresent(childProgress, forKey: .childProgress)
         try container.encodeIfPresent(macStep, forKey: .macStep)
         try container.encodeIfPresent(critical, forKey: .critical)
+        try container.encodeIfPresent(question, forKey: .question)
+        if questionAnswers.isEmpty == false { try container.encode(questionAnswers, forKey: .questionAnswers) }
     }
 
     /// What the task does now, in the words a critical row and bar use;

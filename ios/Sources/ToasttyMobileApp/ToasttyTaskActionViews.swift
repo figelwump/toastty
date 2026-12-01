@@ -10,6 +10,9 @@ import ToasttyMobileDomain
 /// no presenter is installed, and views then show no actions.
 struct ToasttyTaskActionRunner: Sendable {
     let run: @MainActor @Sendable (RemoteTaskActionItem, RemoteTaskSummary) -> Void
+    /// Sends a question card's answers to the task that asked. A tap on
+    /// Send answers is the user's choice: it asks nothing first.
+    var answer: @MainActor @Sendable (ToasttyQuestionCardAnswerRequest) -> Void = { _ in }
 }
 
 private struct ToasttyTaskActionRunnerKey: EnvironmentKey {
@@ -70,7 +73,7 @@ struct ToasttyTaskActionConfirmation: Identifiable {
                 confirmTitle: "Delete Task",
                 isDestructive: true
             )
-        case .archive, .cancelMerge, .cleanUp, .keepAsIs, .retry:
+        case .archive, .cancelMerge, .cleanUp, .keepAsIs, .retry, .answerQuestion:
             return nil
         }
     }
@@ -112,6 +115,19 @@ final class ToasttyTaskActionPresentation {
             if let failure { self?.failure = failure }
         }
     }
+
+    func answer(_ request: ToasttyQuestionCardAnswerRequest, controller: HomeScreenController) {
+        Task { @MainActor [weak self] in
+            let failure = await controller.performTaskAction(
+                HomeScreenController.answerQuestionItem,
+                on: request.task,
+                question: RemoteTaskQuestionAnswerRequest(
+                    requestID: request.requestID, cardID: request.cardID, answers: request.answers
+                )
+            )
+            if let failure { self?.failure = failure }
+        }
+    }
 }
 
 /// Installs a task action runner for the views inside, and presents what
@@ -127,6 +143,9 @@ struct ToasttyTaskActionPresenterModifier: ViewModifier {
             .environment(\.toasttyTaskActionRunner, ToasttyTaskActionRunner(
                 run: { [presentation, controller] item, task in
                     presentation.request(item, task: task, controller: controller)
+                },
+                answer: { [presentation, controller] request in
+                    presentation.answer(request, controller: controller)
                 }
             ))
             .alert(
@@ -184,10 +203,13 @@ struct ToasttyCoordinatorMessageCardsModifier: ViewModifier {
         content.toasttyMessageCards(ToasttyMessageCards(
             tasks: Self.tasks(board: controller.snapshot.taskBoard, finished: controller.finishedTasks),
             canActOnTasks: runner != nil && controller.canActOnTasks,
-            actions: ToasttyMessageCardActions(run: { [runner] item, task in
-                guard let offered = ToasttyMessageCards.mainAction(for: task), offered.action == item.action else { return }
-                runner?.run(offered, task)
-            })
+            actions: ToasttyMessageCardActions(
+                run: { [runner] item, task in
+                    guard let offered = ToasttyMessageCards.mainAction(for: task), offered.action == item.action else { return }
+                    runner?.run(offered, task)
+                },
+                answer: { [runner] request in runner?.answer(request) }
+            )
         ))
     }
 
@@ -469,6 +491,7 @@ enum ToasttyTaskActionStyle {
         case .keepAsIs: "hand.raised"
         case .retry: "arrow.clockwise"
         case .delete: "trash"
+        case .answerQuestion: "arrowshape.turn.up.right"
         }
     }
 

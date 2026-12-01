@@ -174,6 +174,17 @@ final class ToasttyOfferSelections {
     /// The closed cards that show the coordinator's note.
     var closedCardsShowingNote: Set<CardKey> = []
 
+    /// One question of a coordinator's question card.
+    struct QuestionKey: Hashable {
+        var card: CardKey
+        var question: Int
+    }
+
+    /// The choices that the user picked on question cards and did not send
+    /// yet, by question. A question without one has the coordinator's
+    /// suggestion.
+    var questionChoices: [QuestionKey: Int] = [:]
+
     /// A click on Yes or Skip chooses it. A click on the chosen one takes
     /// the choice back.
     func choose(_ choice: CoordinatorOfferAnswer.Choice, for key: Key) {

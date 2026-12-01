@@ -13,9 +13,17 @@ public struct ToasttyMessageCardActions: Sendable {
     /// and runs nothing when the record no longer offers that action, or
     /// when its pull request is another one.
     public var run: @MainActor (_ item: RemoteTaskActionItem, _ task: RemoteTaskSummary) -> Void
+    /// Sends a question card's answers to the task that asked
+    /// (`ToasttyQuestionCards.swift`). The host checks again that the task
+    /// waits for the card's question.
+    public var answer: @MainActor (_ answer: ToasttyQuestionCardAnswerRequest) -> Void
 
-    public init(run: @escaping @MainActor (_ item: RemoteTaskActionItem, _ task: RemoteTaskSummary) -> Void) {
+    public init(
+        run: @escaping @MainActor (_ item: RemoteTaskActionItem, _ task: RemoteTaskSummary) -> Void,
+        answer: @escaping @MainActor (_ answer: ToasttyQuestionCardAnswerRequest) -> Void = { _ in }
+    ) {
         self.run = run
+        self.answer = answer
     }
 }
 
@@ -107,6 +115,8 @@ extension View {
 enum ToasttyMessageCardPresentation: Equatable {
     /// A review that waits for the user.
     case review(ToasttyReviewCard)
+    /// A task's question with choices, open or answered.
+    case question(ToasttyQuestionCard)
     /// The card's ask is over: the pull request merged, or the task is
     /// done or archived. The card is one line, so that color in the chat
     /// means that something waits.
@@ -121,6 +131,9 @@ enum ToasttyMessageCardPresentation: Equatable {
         // A task space that Toastty only watches has no record: it is not
         // a task.
         guard let task, task.hasRecord, task.id == card.taskID else { return .plain(task: nil) }
+        if card.kind == .question {
+            return ToasttyQuestionCard(card, task: task, canActOnTasks: canActOnTasks).map(Self.question) ?? .plain(task: task)
+        }
         guard card.kind == .review else { return .plain(task: task) }
         if let closed = ToasttyClosedCard(task: task) { return .closed(closed) }
         return .review(ToasttyReviewCard(task: task, canActOnTasks: canActOnTasks))
@@ -332,6 +345,7 @@ struct ToasttyMessageCardView: View {
     private var buttonsUnderCard: ToasttyMessageCardEndButtons? {
         guard let endButtons, endButtons.copies || endButtons.replies else { return nil }
         if case .review = presentation { return nil }
+        if case .question(let question) = presentation, question.isOpen { return nil }
         return endButtons
     }
 
@@ -357,6 +371,12 @@ struct ToasttyMessageCardView: View {
                         if selections.closedCardsShowingNote.remove(key) == nil { selections.closedCardsShowingNote.insert(key) }
                     }
                 )
+            case .question(let question):
+                ToasttyQuestionCardView(
+                    card: card, question: question, actions: actions, row: row,
+                    selections: selections, key: key,
+                    copiesMessage: endButtons?.copies == true
+                )
             case .plain(let task):
                 ToasttyPlainCardView(card: card, task: task)
             }
@@ -372,7 +392,7 @@ struct ToasttyMessageCardView: View {
 
 // MARK: - Sizes
 
-private enum CardMetrics {
+enum CardMetrics {
     #if os(macOS)
     static let detailStyle: Font.TextStyle = .callout
     static let labelStyle: Font.TextStyle = .caption
@@ -649,7 +669,7 @@ private struct ToasttyPlainCardView: View {
 
 /// The coordinator's words on a card: Markdown, with its links and task
 /// chips. A text of several blocks shows its first block and "Show all".
-private struct ToasttyMessageCardText: View {
+struct ToasttyMessageCardText: View {
     let cardID: String
     let text: String
     var showsAll = true
@@ -686,7 +706,7 @@ private struct ToasttyMessageCardText: View {
 /// and its title. A click opens the task as a click on its link does. On
 /// the Mac it lights up under the pointer and shows a chevron, since it is
 /// the card's way to the task.
-private struct ToasttyMessageCardTaskChip: View {
+struct ToasttyMessageCardTaskChip: View {
     let task: RemoteTaskSummary
     let cardID: String
     @Environment(\.conversationLinkPresenter) private var linkPresenter
@@ -744,7 +764,7 @@ private struct ToasttyMessageCardTaskChip: View {
 }
 
 /// The task's title in a closed card's line. A click opens the task.
-private struct ToasttyMessageCardTaskTitle: View {
+struct ToasttyMessageCardTaskTitle: View {
     let task: RemoteTaskSummary
     let cardID: String
     @Environment(\.openURL) private var openURL
@@ -767,7 +787,7 @@ private struct ToasttyMessageCardTaskTitle: View {
 }
 
 /// A card's button: the main one in the app's amber, or a bordered one.
-private struct ToasttyMessageCardButton: View {
+struct ToasttyMessageCardButton: View {
     enum Style {
         case primary
         case secondary

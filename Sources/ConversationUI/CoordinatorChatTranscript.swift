@@ -336,10 +336,21 @@ public enum CoordinatorChatTranscript {
                 text: body,
                 style: .sender(name: sender, timeText: timeText)
             )
+        case .cardAnswerSent:
+            // The card already shows the answer: its note is one line.
+            return ToasttyHostMessagePresentation(
+                summary: "\(cardAnswerSentTitle) · \(timeText)",
+                title: cardAnswerSentTitle,
+                text: text
+            )
         case .reply, .quickEntry, .answers, .plain:
             return nil
         }
     }
+
+    /// The line of Toastty's note that it typed a card's answer into the
+    /// task.
+    static let cardAnswerSentTitle = "Toastty · card answer sent to the task"
 
     static func userMessage(
         _ payload: ConversationUserMessagePayload,

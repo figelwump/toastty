@@ -1623,7 +1623,10 @@ public final class RemoteGatewayRequestHandler {
         guard device.canActOnTasks else { return reject(.permissionDenied) }
         guard RemoteTaskActionPolicy.isValidClientRequestID(actionRequest.clientRequestID),
               actionRequest.expectedPullRequestNumber.map({ $0 > 0 }) ?? true,
-              actionRequest.closePullRequest == false || actionRequest.action == .archive else {
+              actionRequest.closePullRequest == false || actionRequest.action == .archive,
+              // A question card's answers come only with its action.
+              (actionRequest.action == .answerQuestion) == (actionRequest.question != nil),
+              actionRequest.question?.isValid ?? true else {
             return reject(.invalidRequest)
         }
         return .deferredTaskAction(deviceID: device.id, request: actionRequest)

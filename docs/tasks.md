@@ -1480,6 +1480,36 @@ relaunch resumes does not show it.
   block that is not valid shows as its text. A paired iPhone shows the same
   cards, and asks before it merges or completes a task, as its task bar
   does.
+- <a id="question-cards"></a>**Question cards.** When a task asks you to
+  choose, such as "A, B or C?" or a yes or no that approves nothing, the
+  coordinator can pass the question on as a card with an amber band. The
+  card shows the task's own question from its record ("The task asks: …"),
+  the coordinator's words, and the choices as rows, with the coordinator's
+  suggestion marked and chosen first. A small two-way question, such as Yes
+  or No, shows as two buttons on its line. **Send answers** sends your
+  choices straight to the task's agent, not through the coordinator, and
+  **Reply** replies to the message. Toastty types one message into the
+  task whose first line, `[Toastty] Card answer from the user: …`, is its
+  own: the task's agent reads it as your answer to that question only, not
+  as an approval of anything else. The message repeats the task's question
+  and gives each answer with the choice's words as the card showed them.
+  The answer waits for the agent's open prompt, and it is dropped when the
+  task stops waiting for that question first. When the answer is typed,
+  Toastty tells the coordinator in a message of its own, which the chat
+  shows as one line ("card answer sent to the task"), so that it does not
+  ask you again. Each question that a task asks with `task needs-reply` has
+  an ID (`replyRequest.id` in `task get --json`), and a card names it: the
+  card takes an answer only while its task waits for that question. After
+  that it closes to one line: "You answered …" (with "waits for the task's
+  prompt" or "not sent" when the answer did not reach the task), "Answered
+  in the task" when you typed in the task since the question, "The task
+  asked a newer question", or "No longer waits for this answer". The line
+  stays after a relaunch. A second click, or the same answer from the
+  iPhone, sends nothing more. An approval question keeps its approval card;
+  a question card for it shows as a plain box. The block's fields are in
+  `plugins/toastty/skills/toastty-coordinator/SKILL.md` (Question cards).
+  A paired iPhone shows the same cards and sends the answers through the
+  Mac, which checks the task's question again.
 - **Terminal.** The **Terminal** button in the full view's panel header
   shows the terminal in place of the chat, and **Chat** switches back. Use the
   terminal for logins, folder trust, permissions, and unsupported questions.

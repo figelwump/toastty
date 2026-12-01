@@ -524,6 +524,7 @@ extension TaskCoordinator {
         // message starts would clear the question. A `task send` message
         // was meant for the agent's turn, so it goes before a watch's line.
         deliverApprovalAnswers(at: at)
+        deliverQuestionAnswers(at: at)
         deliverQueuedMessages(at: at, steer: true, releasingDraft: releasingDraft)
         // Building the board walks every task, so only a pass with a pending
         // watch that needs it does so, and only once. Archived is read from

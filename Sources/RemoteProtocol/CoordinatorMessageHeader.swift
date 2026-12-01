@@ -17,6 +17,9 @@ import Foundation
 ///   one of the coordinator's messages, with that message quoted.
 /// - `[Toastty] Answers …`: the user's answers to the coordinator's offers,
 ///   from the cards of the chat (`CoordinatorOffers.swift`).
+/// - `[Toastty] Card answer sent …`: Toastty's note that it typed the
+///   user's answer from a question card into the task
+///   (`CoordinatorQuestionCards.swift`).
 public enum CoordinatorMessageHeader {
     /// Who ran `coordinator send`, as far as Toastty can tell.
     public enum Sender: Equatable, Sendable {
@@ -220,7 +223,7 @@ public enum CoordinatorMessageHeader {
     /// so such text cannot become a reply.
     public static func hasOtherHeader(_ text: String) -> Bool {
         switch kind(of: text) {
-        case .digest, .fromSender, .quickEntry, .answers: true
+        case .digest, .fromSender, .quickEntry, .answers, .cardAnswerSent: true
         case .reply, .plain: false
         }
     }
@@ -315,6 +318,9 @@ public enum CoordinatorMessageHeader {
         /// The user's answers to the coordinator's offers, from the cards
         /// of the chat.
         case answers([CoordinatorOfferAnswer])
+        /// Toastty's note that the user's answer from a question card went
+        /// to the task.
+        case cardAnswerSent
         case plain
     }
 
@@ -323,6 +329,9 @@ public enum CoordinatorMessageHeader {
             return .digest(updateCount: updateCount)
         }
         let (first, rest) = splitFirstLine(message)
+        if first.hasPrefix(cardAnswerSentPrefix + ":") {
+            return .cardAnswerSent
+        }
         if first.hasPrefix(senderPrefix) {
             return .fromSender(sender: senderName(inLine: first))
         }
@@ -370,7 +379,7 @@ public enum CoordinatorMessageHeader {
             let (text, fileNames) = splitAttachments(message)
             guard fileNames.isEmpty == false else { return message }
             return [text, fileNames.joined(separator: ", ")].filter { $0.isEmpty == false }.joined(separator: "\n\n")
-        case .digest, .fromSender:
+        case .digest, .fromSender, .cardAnswerSent:
             return message
         }
     }
@@ -396,7 +405,7 @@ public enum CoordinatorMessageHeader {
         case .plain:
             guard let (text, paths) = attachedFiles(in: message) else { return (message, []) }
             return (text, paths)
-        case .digest, .fromSender:
+        case .digest, .fromSender, .cardAnswerSent:
             return (message, [])
         }
     }
