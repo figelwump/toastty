@@ -154,6 +154,12 @@ struct CoordinatorFolder: Sendable {
         "AGENTS.md", "CLAUDE.md", "ledger.md", "friction.md", "decisions.md", ".claude/", "references/",
     ]
 
+    /// Whether `path` names `directoryURL`, after symbolic links resolve.
+    static func isSameDirectory(_ path: String, _ directoryURL: URL) -> Bool {
+        URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath().path
+            == directoryURL.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
     /// The environment of the coordinator's agent. Without its own `.git`,
     /// the folder would use the first repository git finds in a folder
     /// above it, such as a home folder kept in git for dotfiles, and a
