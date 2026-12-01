@@ -316,7 +316,7 @@ def run_fake(check):
         # opened later is not told about earlier changes.
         early_id, _ = create('Before the coordinator')
         time.sleep(SETTLE + 3)
-        require(status() == dict(exists=False, queuedCount=0), f'A new instance has a coordinator: {status()}')
+        require(status() == dict(exists=False, queuedCount=0, policyPath=None), f'A new instance has a coordinator: {status()}')
         outbox = read_outbox(runtime_home)
         require(outbox is None or 'coordinator' not in outbox, f'Changes were saved for a coordinator that does not exist: {outbox}')
         refused = run_cli('coordinator', 'wake', '--in', '20m')

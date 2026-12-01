@@ -969,6 +969,16 @@ final class CoordinatorController: ObservableObject {
         instructionsLimitCheck = (record.sessionID, argv)
     }
 
+    /// `policy.md` in this Toastty instance's coordinator folder, under its
+    /// runtime home, or `nil` when no file is there. The folder outlives
+    /// the coordinator's workspace, so the policy can be there while no
+    /// coordinator is open. Tasks read its Agents section to choose models
+    /// for their own child tasks and subagents.
+    var policyFileURL: URL? {
+        let url = folder.directoryURL.appending(path: CoordinatorFolder.policyFileName, directoryHint: .notDirectory)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
     /// `nil` when there is no coordinator.
     var status: Status? {
         guard let location else { return nil }
@@ -1734,19 +1744,27 @@ final class CoordinatorController: ObservableObject {
 
     // MARK: - Direct session
 
-    /// The panel whose saved agent Toastty resumes as a direct session
-    /// after a relaunch. The terminal of that panel starts no agent.
-    ///
-    /// Only while the panel's saved agent is that direct session's
-    /// conversation. A terminal agent that ran in the panel since, with the
-    /// setting off, saved its own conversation there: that one is newer,
-    /// and the terminal resumes it.
+    /// The coordinator's terminal starts no agent when the controller
+    /// will resume its saved conversation as a direct session.
     func resumesAsDirectSession(panelID: UUID) -> Bool {
-        guard let saved = savedWorkspaceRecord, saved.panelID == panelID,
-              let direct = saved.directSession, directSessionEnabled(direct.agentKind),
-              case .terminal(let terminal)? = store.state.workspacesByID[saved.workspaceID]?.panelState(for: panelID),
-              let resumeRecord = terminal.resumeRecord else { return false }
-        return resumeRecord.agent == direct.agentKind && resumeRecord.nativeSessionID == direct.nativeSessionID
+        directSessionRestoreAgent(panelID: panelID) != nil
+    }
+
+    /// The layout names the conversation to resume, including one that
+    /// has only run in the terminal. The setting of that agent chooses how
+    /// it resumes. A previous direct session may start over when its
+    /// transcript is missing. Terminal restore handles other invalid records.
+    private func directSessionRestoreAgent(panelID: UUID) -> AgentKind? {
+        guard let location, location.panelID == panelID,
+              let record = Self.resumeRecord(in: store.state, workspaceID: location.workspaceID, panelID: panelID),
+              directSessionEnabled(record.agent),
+              CoordinatorFolder.isSameDirectory(record.cwd, folder.directoryURL) else { return nil }
+        if let saved = savedWorkspaceRecord, saved.panelID == panelID, let direct = saved.directSession,
+           direct.agentKind == record.agent, direct.nativeSessionID == record.nativeSessionID {
+            return record.agent
+        }
+        guard FileManager.default.fileExists(atPath: record.sessionFilePath) else { return nil }
+        return record.agent
     }
 
     /// The conversation that `open` goes on with as a direct session: the
@@ -2321,21 +2339,16 @@ final class CoordinatorController: ObservableObject {
         saveDirectSessionTurnState()
     }
 
-    /// After a relaunch: goes on with the conversation of the direct
-    /// session that Toastty quit with. The terminal started no agent for it
-    /// (`resumesAsDirectSession`).
+    /// After a relaunch, goes on with the saved conversation as a direct
+    /// session. The terminal starts no agent for it (`resumesAsDirectSession`).
     private func resumeDirectSessionAfterRelaunch() {
-        guard directSessionHost != nil, directSession == nil, isStarting == false, failedStart == nil,
-              let location, let panelID = location.panelID,
-              resumesAsDirectSession(panelID: panelID),
-              session == nil else { return }
-        // The agent of the saved conversation, which can be another one
-        // than the configured agent: a restart can name its agent.
-        let agent = savedWorkspaceRecord?.directSession?.agentKind.rawValue
+        guard directSessionHost != nil, let panelID = location?.panelID else { return }
         Task { @MainActor [weak self] in
             guard let self, let location = self.location, location.panelID == panelID,
-                  self.session == nil, self.isStarting == false else { return }
-            _ = try? await self.startAgent(location, replacingBusyTerminal: false, agent: agent)
+                  self.directSessionHost != nil, self.directSession == nil, self.session == nil,
+                  self.isStarting == false, self.failedStart == nil,
+                  let agent = self.directSessionRestoreAgent(panelID: panelID) else { return }
+            _ = try? await self.startAgent(location, replacingBusyTerminal: false, agent: agent.rawValue)
         }
     }
 

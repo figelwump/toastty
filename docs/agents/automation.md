@@ -519,7 +519,11 @@ It checks, in this order:
   written last before the app stopped. The part records the agent's
   conversations before it stops the app, and asks for one answer first when
   the conversation has none, so `--part terminal_again` also runs alone,
-  for Claude Code and for Codex.
+  for Claude Code and for Codex. The part then removes the direct-session
+  record from the disposable instance to reproduce a conversation saved by
+  the terminal alone. With the setting on again, relaunch starts one direct
+  session in the same panel, shows the terminal conversation's history, and
+  takes a new message in that conversation.
 - Streamed text: the app runs once more, in automation mode, with a new
   coordinator whose chat is on screen. The chat shows a long answer while
   Claude writes it, in three draws or more, and the answer's row takes the
@@ -584,8 +588,9 @@ ChatGPT plan sign-in, and the same parts in the same order. What differs:
   outside its terminal program.
 - After the kill of the app during a turn, the relaunched app finds the
   cut-off message in Codex's rollout file, by the message's ID.
-- The last part resumes the conversation in Codex's terminal program. The
-  check answers no dialog of that program, and fails the part if one shows.
+- The relaunch part resumes the conversation in Codex's terminal program
+  and then as a direct session. The check answers no dialog of the terminal
+  program, and fails the part if one shows.
 
 It writes `remote-coordinator-direct-session-check-codex.json`, the app
 logs and copies of the conversations' rollout files. The conversations stay

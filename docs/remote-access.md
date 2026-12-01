@@ -190,6 +190,8 @@ suppressed while you use the Mac is discarded. Walking away later does not
 resend it, including a request that still needs approval. There is no new setting
 or Mac permission prompt. If presence data is unavailable, delivery continues;
 if lock detection is unavailable, the two-minute idle rule still applies.
+A production-down alert is the one exception: it goes out also while you use the
+Mac; see [Production-down alerts](#production-down-alerts).
 
 Toastty reuses an existing notification registration when the Apple token and
 pairing still match. It checks the registration when the app returns to the
@@ -833,7 +835,8 @@ The alert text leaves the Mac: the task's title, the agent's question, and the
 pull request number. Error text from a failed setup, merge or cleanup stays on
 the Mac; the task's detail on the phone shows it. Task alerts follow the same rules as session alerts: the Mac sends them
 only while you are away from it, and drops a held Ready alert when you come back
-during the hold.
+during the hold. A task with the production-down mark is different; see
+[Production-down alerts](#production-down-alerts).
 
 Compatibility:
 
@@ -841,6 +844,46 @@ Compatibility:
   refuses them, and the Mac sends the session's Ready alert instead, as before.
 - A phone that predates task alerts shows their text, but tapping one only
   opens the app. In the foreground, it does not show them.
+
+#### Production-down alerts
+
+While a task has the production-down mark (see
+[Production outage](tasks.md#production-outage-the-critical-level)), its
+alerts tell you that production is down. They go out at once, also while you
+use the Mac, and at the iOS Time Sensitive level: a Focus that allows Time
+Sensitive notifications shows them, and they skip the Scheduled Summary.
+
+| When | Alert |
+| --- | --- |
+| The mark is set, or names another service | **Production down: <service>**, the task, then **The task is working on it.** (or what it does now) |
+| The critical task starts to wait for you | **Production down: <service>**, the task, then **Asks you:** and the question, or **Waits for you.** This alert takes the place of the task's normal alert. |
+| 10 minutes after the last one, while the task still waits for you | The same, starting **Still down after N min.** At most 3 times for each outage. |
+| The mark clears while the task goes on | **Back up: <service>**, the task, then **Back up after N min.** At the normal level. |
+
+The repeats stop when the task stops waiting for you (you answer, or the
+coordinator's approval starts the recovery), when the mark clears, and when the
+task is Done or archived. Reading the task on the Mac does not stop them. A
+task that is Done or archived sends no **Back up**: that says nothing about the
+service. **Back up** goes out only for an outage that sent an alert. After a
+relaunch, a critical task that still waits for you sends a new alert, and its
+repeats start over. The alerts of one task group together on the phone.
+
+iOS shows a Time Sensitive alert through a Focus only when that Focus allows
+Time Sensitive notifications (Settings › Focus › the Focus › Apps), and only
+while Time Sensitive is on for Toastty (Settings › Notifications › Toastty).
+When it is off for Toastty, the phone's Settings says so and links to iOS
+Settings. A Time Sensitive alert does not ring through the silent switch.
+
+The service name leaves the Mac with the alert, as task titles and questions do.
+
+Compatibility:
+
+- The notification service needs a version with production alerts. An older
+  one refuses them, and the Mac sends the task's normal alert in place of one,
+  also while you use the Mac. The mark alone, while the task works, then sends
+  nothing.
+- A phone build without the Time Sensitive entitlement shows the alert text at
+  the normal level, so a Focus can hold it.
 
 ### The Coordinator tab
 
@@ -1559,6 +1602,9 @@ tasks; an older Mac means Toastty 0.9.x.
 
 Task alerts also need a notification service version that accepts them. An
 older one refuses them, and the Mac sends the session's Ready alert instead.
+Production-down alerts need a newer notification service and, for the Time
+Sensitive level, a phone build with that entitlement; see
+[Production-down alerts](#production-down-alerts).
 
 ## Privacy and security
 

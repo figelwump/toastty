@@ -182,6 +182,7 @@ case "$file:$key" in
   *appstore-profile.plist:Entitlements:application-identifier) printf '%s.com.giantthings.toastty.mobile\\n' "$TOASTTY_IOS_DEVELOPMENT_TEAM" ;;
   *appstore-profile.plist:Entitlements:get-task-allow) printf 'false\\n' ;;
   *appstore-profile.plist:Entitlements:aps-environment) printf '%s\\n' "\${STUB_INPUT_PROFILE_ENVIRONMENT-production}" ;;
+  *appstore-profile.plist:Entitlements:com.apple.developer.usernotifications.time-sensitive) printf '%s\\n' "\${STUB_INPUT_PROFILE_TIME_SENSITIVE-true}" ;;
   *appstore-profile.plist:Entitlements:com.apple.security.application-groups:0) printf '%s\\n' "\${STUB_INPUT_PROFILE_GROUP-group.com.giantthings.toastty.mobile}" ;;
   *appstore-profile.plist:Entitlements:com.apple.security.application-groups:1) if [ -n "$STUB_INPUT_PROFILE_GROUP_1" ]; then printf '%s\\n' "$STUB_INPUT_PROFILE_GROUP_1"; else exit 1; fi ;;
   *appstore-profile.plist:Entitlements:ProvisionedDevices|*appstore-profile.plist:Entitlements:ProvisionsAllDevices) exit 1 ;;
@@ -195,6 +196,7 @@ case "$file:$key" in
   *signed-entitlements.plist:com.apple.developer.team-identifier) printf '%s\\n' "\${STUB_SIGNED_TEAM-$TOASTTY_IOS_DEVELOPMENT_TEAM}" ;;
   *signed-entitlements.plist:get-task-allow) printf '%s\\n' "\${STUB_SIGNED_GET_TASK_ALLOW-false}" ;;
   *signed-entitlements.plist:aps-environment) printf '%s\\n' "\${STUB_SIGNED_ENVIRONMENT-production}" ;;
+  *signed-entitlements.plist:com.apple.developer.usernotifications.time-sensitive) printf '%s\\n' "\${STUB_SIGNED_TIME_SENSITIVE-true}" ;;
   *signed-entitlements.plist:com.apple.security.application-groups:0) printf '%s\\n' "\${STUB_SIGNED_GROUP-group.com.giantthings.toastty.mobile}" ;;
   *ExportOptions.plist:method) printf 'app-store-connect\\n' ;;
   *ExportOptions.plist:signingStyle) printf 'manual\\n' ;;
@@ -472,6 +474,7 @@ esac
     // App Group before the Keychain or any build tool changes.
     const invalidInputProfiles = [
       ["app-profile-without-group", { STUB_INPUT_PROFILE_GROUP: "" }, /IOS_APPSTORE_PROVISIONING_PROFILE_BASE64 must include the App Group/],
+      ["app-profile-without-time-sensitive", { STUB_INPUT_PROFILE_TIME_SENSITIVE: "" }, /must enable com\.apple\.developer\.usernotifications\.time-sensitive/],
       ["share-profile-wrong-app", { STUB_SHARE_PROFILE_APP_ID: "TEAM123.com.giantthings.toastty.mobile" }, /SHARE_EXTENSION_PROVISIONING_PROFILE_BASE64 application identifier/],
       ["share-profile-without-group", { STUB_SHARE_PROFILE_GROUP: "group.other" }, /SHARE_EXTENSION_PROVISIONING_PROFILE_BASE64 must include the App Group/],
       ["same-profile-names", { STUB_SHARE_PROFILE_NAME: "Toastty App Store" }, /different names/],
@@ -510,6 +513,7 @@ esac
       ["wrong-build", { STUB_EXPORTED_BUILD: "122.1" }, /CFBundleVersion mismatch/],
       ["missing-entitlement", { STUB_SIGNED_ENVIRONMENT: "" }, /aps-environment mismatch/],
       ["sandbox-entitlement", { STUB_SIGNED_ENVIRONMENT: "development" }, /aps-environment mismatch/],
+      ["missing-time-sensitive", { STUB_SIGNED_TIME_SENSITIVE: "" }, /time-sensitive mismatch/],
       ["wrong-signed-team", { STUB_SIGNED_TEAM: "OTHERTEAM" }, /com.apple.developer.team-identifier mismatch/],
       ["wrong-signed-app", { STUB_SIGNED_APP_ID: "TEAM123.other.app" }, /application-identifier mismatch/],
       ["debuggable-signature", { STUB_SIGNED_GET_TASK_ALLOW: "true" }, /get-task-allow mismatch/],

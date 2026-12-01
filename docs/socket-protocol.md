@@ -868,7 +868,9 @@ time that `coordinator.wake` set, or `null`), `lastWakeAt`, `watchedTaskIDs`
 and `watchedProjectRoots`. While the agent shows a question card that
 `coordinator.answer-question` can answer (one card with one question), it
 also returns `openQuestion` with the card's `card` ID, `header`, `question`
-and `options` (the choice labels).
+and `options` (the choice labels). It always returns `policyPath`, also when
+`exists` is false: the path of `policy.md` in this instance's coordinator
+folder, or `null` when that file does not exist.
 `coordinator.open` (optional `windowID` and
 `select`) and `coordinator.restart` (optional `windowID`) return the same
 fields with `createdWorkspace` and `startedAgent`, after the start attempt.

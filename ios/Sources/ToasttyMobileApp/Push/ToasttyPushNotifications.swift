@@ -13,6 +13,13 @@ protocol ToasttyPushNotificationClient: AnyObject {
     func register()
     func deliveredPayloads() async -> [RemotePushPayload]
     func removeVerificationNotifications(registrationIDs: Set<UUID>) async
+    /// Whether iOS has Time Sensitive alerts turned off for Toastty. A
+    /// production-down alert then waits behind a Focus like any other.
+    func timeSensitiveAlertsOff() async -> Bool
+}
+
+extension ToasttyPushNotificationClient {
+    func timeSensitiveAlertsOff() async -> Bool { false }
 }
 
 /// APNs callbacks can arrive before SwiftUI creates the paired session.
@@ -126,6 +133,10 @@ final class ToasttySystemPushNotificationClient: ToasttyPushNotificationClient {
             return notification.request.identifier
         }
         center.removeDeliveredNotifications(withIdentifiers: ids)
+    }
+    func timeSensitiveAlertsOff() async -> Bool {
+        // A build without the entitlement reports `.notSupported`.
+        await UNUserNotificationCenter.current().notificationSettings().timeSensitiveSetting == .disabled
     }
 }
 

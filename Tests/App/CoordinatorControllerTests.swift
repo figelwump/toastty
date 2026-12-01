@@ -59,6 +59,7 @@ struct CoordinatorControllerTests {
         /// coordinator's folder is trusted.
         init(
             readinessTimeout: Duration = .seconds(3),
+            directSessionEnabled: @escaping (AgentKind) -> Bool = { _ in false },
             trustFolder: @escaping @MainActor (_ profileID: String, _ directory: String) async -> Void = { _, _ in }
         ) throws {
             let tasks = try TaskCoordinatorTests.Fixture()
@@ -94,7 +95,8 @@ struct CoordinatorControllerTests {
                     return true
                 },
                 terminalReadinessTimeout: readinessTimeout,
-                defaults: defaults
+                defaults: defaults,
+                directSessionEnabled: directSessionEnabled
             )
             tasks.coordinator.coordinatorController = controller
             terminals.setAutomationSendTextHandlerForTesting { [unowned self] text, submit, panelID, _ in
@@ -406,6 +408,40 @@ struct CoordinatorControllerTests {
         let result = try await fixture.controller.open(select: false)
         #expect(result.startedAgent)
         #expect(fixture.store.selectedWorkspaceID(in: result.location.windowID) == fixture.tasks.workspaceID)
+    }
+
+    @Test func directRestoreUsesTheSavedAgentSettingAndOnlyTheCoordinatorFolder() throws {
+        let fixture = try Fixture(directSessionEnabled: { $0 == .claude })
+        let windowID = try #require(fixture.store.state.windows.first?.id)
+        let workspaceID = UUID()
+        let panelID = UUID()
+        try #require(fixture.store.send(.createCoordinatorWorkspace(
+            windowID: windowID, workspaceID: workspaceID, panelID: panelID, terminalCWD: fixture.directory.path
+        )))
+        let transcript = fixture.tasks.root.appendingPathComponent("conversation.jsonl")
+        try Data().write(to: transcript)
+        var record = ManagedAgentResumeRecord(
+            agent: .claude, nativeSessionID: UUID().uuidString, sessionFilePath: transcript.path,
+            cwd: fixture.directory.path, capturedAt: Date()
+        )
+
+        #expect(fixture.controller.resumesAsDirectSession(panelID: panelID) == false)
+        try #require(fixture.store.send(.updateTerminalPanelResumeRecord(panelID: panelID, resumeRecord: record)))
+        #expect(fixture.controller.resumesAsDirectSession(panelID: panelID))
+
+        record.agent = .codex
+        try #require(fixture.store.send(.updateTerminalPanelResumeRecord(panelID: panelID, resumeRecord: record)))
+        #expect(fixture.controller.resumesAsDirectSession(panelID: panelID) == false)
+
+        record.agent = .claude
+        record.cwd = fixture.tasks.root.path
+        try #require(fixture.store.send(.updateTerminalPanelResumeRecord(panelID: panelID, resumeRecord: record)))
+        #expect(fixture.controller.resumesAsDirectSession(panelID: panelID) == false)
+
+        record.cwd = fixture.directory.path
+        record.sessionFilePath = fixture.tasks.root.appendingPathComponent("missing.jsonl").path
+        try #require(fixture.store.send(.updateTerminalPanelResumeRecord(panelID: panelID, resumeRecord: record)))
+        #expect(fixture.controller.resumesAsDirectSession(panelID: panelID) == false)
     }
 
     @Test func theAgentModelAndEffortComeFromTheCoordinatorTable() async throws {

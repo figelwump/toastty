@@ -193,6 +193,9 @@ final class CoordinatorChatModel: ObservableObject {
     private var events: [ConversationEvent] = []
     private var loaded: LoadedPage?
     private var loadedTranscriptReadID: UUID?
+    /// The file read whose verified page is on screen. Its old sequence
+    /// numbers must never be used to fetch history or acknowledge a read.
+    private var previewReadID: UUID?
     private var pendingSends: [PendingSend] = []
     private var lastJumpRequest: UInt64 = 0
     /// How long the agent's process may run without a report of its session
@@ -398,13 +401,10 @@ final class CoordinatorChatModel: ObservableObject {
         // Wait for the reader's boundary instead of guessing from a pause;
         // a long transcript can take seconds and have gaps between batches.
         guard subscription.isReadingInitialTranscript == false else {
-            if presentation.rows.isEmpty, presentation.phase != .loading {
-                presentation = ToasttyConversationPresentationState(
-                    rows: [], sendItems: sendItems(), phase: .loading, revision: .initial, historyTruncated: false
-                )
-            }
+            showVerifiedPage(from: subscription)
             return
         }
+        previewReadID = nil
         guard let summary = snapshot?.summary else {
             // The coordinator's agent ended by itself: the chat keeps that
             // conversation's rows until the next start, so the user sees
@@ -433,6 +433,31 @@ final class CoordinatorChatModel: ObservableObject {
             appendNewEvents(from: subscription, loaded: loaded)
         } else {
             loadNewestPage(from: subscription)
+        }
+    }
+
+    private func showVerifiedPage(from subscription: any LocalConversationSubscription) {
+        if let readID = subscription.transcriptReadID, let page = subscription.verifiedInitialPage,
+           !page.events.isEmpty, page.conversationID == subscription.conversationID {
+            guard previewReadID != readID else { return }
+            previewReadID = readID
+            events = []
+            loaded = nil
+            conversationOfferAnswers = ToasttyOfferAnswers(events: page.events)
+            updateOfferAnswers()
+            presentation = ToasttyConversationPresentationState(
+                rows: rows(for: page.events, runID: page.projectionRunID, generation: page.projectionGeneration),
+                sendItems: sendItems(), phase: .live, revision: .initial, historyTruncated: false
+            )
+        } else if presentation.phase != .loading || !presentation.rows.isEmpty {
+            previewReadID = nil
+            events = []
+            loaded = nil
+            conversationOfferAnswers = ToasttyOfferAnswers()
+            updateOfferAnswers()
+            presentation = ToasttyConversationPresentationState(
+                rows: [], sendItems: sendItems(), phase: .loading, revision: .initial, historyTruncated: false
+            )
         }
     }
 
@@ -594,20 +619,19 @@ final class CoordinatorChatModel: ObservableObject {
 
     // MARK: - Publishing
 
+    private func rows(
+        for events: [ConversationEvent], runID: RemoteProjectionRunID, generation: UInt64
+    ) -> [ToasttyTranscriptRow] {
+        CoordinatorChatTranscript.rows(
+            from: events, projectionRunID: runID, projectionGeneration: generation,
+            isSentFromThisMac: { [weak controller] id in controller?.didType(messageID: id) ?? false },
+            isQuietDigest: { [weak controller] text in controller?.isQuietDigest(text) ?? false },
+            timeText: Self.timeText
+        )
+    }
+
     private func publishRows(revision: ToasttyTranscriptRevision, prependAnchorID: ToasttyTranscriptRowID? = nil) {
-        let rows: [ToasttyTranscriptRow]
-        if let loaded {
-            rows = CoordinatorChatTranscript.rows(
-                from: events,
-                projectionRunID: loaded.projectionRunID,
-                projectionGeneration: loaded.projectionGeneration,
-                isSentFromThisMac: { [weak controller] id in controller?.didType(messageID: id) ?? false },
-                isQuietDigest: { [weak controller] text in controller?.isQuietDigest(text) ?? false },
-                timeText: Self.timeText
-            )
-        } else {
-            rows = []
-        }
+        let rows = loaded.map { self.rows(for: events, runID: $0.projectionRunID, generation: $0.projectionGeneration) } ?? []
         conversationOfferAnswers = ToasttyOfferAnswers(events: loaded == nil ? [] : events)
         updateOfferAnswers()
         presentation = ToasttyConversationPresentationState(

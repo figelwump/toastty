@@ -19,15 +19,17 @@ Before the first CI run, create or confirm:
 
 - An active Apple Developer Program membership and accepted agreements for the
   Giant Things team.
-- Explicit App ID `com.giantthings.toastty.mobile` with Push Notifications enabled
-  in Certificates, Identifiers & Profiles.
+- Explicit App ID `com.giantthings.toastty.mobile` with Push Notifications and
+  Time Sensitive Notifications enabled in Certificates, Identifiers & Profiles.
+  A production-down alert goes out at the Time Sensitive level.
 - An iOS App Store Connect app record named Toastty using that bundle ID.
 - An App Store Connect API key that can validate and upload builds.
 - An Apple Distribution certificate exported as a password-protected `.p12`.
 - An App Store distribution provisioning profile for
   `com.giantthings.toastty.mobile` using that certificate and containing
-  `aps-environment=production`. Regenerate the profile after enabling Push
-  Notifications on the App ID.
+  `aps-environment=production` and
+  `com.apple.developer.usernotifications.time-sensitive`. Regenerate the profile
+  after enabling Push Notifications or Time Sensitive Notifications on the App ID.
 - An APNs key that can send production notifications for this App ID. Install it
   only in the separate production relay with the correct key ID and team ID.
 - An internal TestFlight group scoped to the Toastty app.
@@ -182,8 +184,8 @@ The release script fails before upload unless it can prove:
 - the app and share extension profiles belong to the configured team and their
   exact bundle IDs, and both include the shared App Group;
 - both profiles are App Store distribution rather than Development, Ad Hoc, or
-  Enterprise, and the app profile enables `aps-environment=production`, before
-  the script changes the signing Keychain;
+  Enterprise, and the app profile enables `aps-environment=production` and the
+  time-sensitive entitlement, before the script changes the signing Keychain;
 - all three production push inputs are present and valid for both signed
   validation and upload;
 - only the app and share extension targets receive provisioning profiles and

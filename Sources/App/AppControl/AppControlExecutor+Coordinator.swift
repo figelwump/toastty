@@ -426,8 +426,9 @@ extension AppControlExecutor {
     }
 
     static func coordinatorSnapshot(_ controller: CoordinatorController) -> [String: AutomationJSONValue] {
+        let policyPath: AutomationJSONValue = controller.policyFileURL.map { .string($0.path) } ?? .null
         guard let status = controller.status else {
-            return ["exists": .bool(false), "queuedCount": .int(0)]
+            return ["exists": .bool(false), "queuedCount": .int(0), "policyPath": policyPath]
         }
         var snapshot: [String: AutomationJSONValue] = [
             "exists": .bool(true),
@@ -435,6 +436,7 @@ extension AppControlExecutor {
             "workspaceID": .string(status.location.workspaceID.uuidString),
             "agentState": .string(status.agentState.rawValue),
             "queuedCount": .int(status.queuedCount),
+            "policyPath": policyPath,
         ]
         if let panelID = status.location.panelID { snapshot["panelID"] = .string(panelID.uuidString) }
         if let session = status.session {

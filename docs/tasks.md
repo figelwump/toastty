@@ -626,6 +626,14 @@ Setup makes the worktree before the task space, so the task space's terminal
 and the agent both start in it. The agent's first message names the worktree
 and branch, then gives the prompt and the task text.
 
+The creating agent chooses the agent, model and effort of each new task, and
+of its own subagents, from the first of these that gives them: your choice,
+in its task or its brief; a rule for choosing models in your own instruction
+files, such as a global `AGENTS.md`; and the Agents section of the
+coordinator's `policy.md`, whose path `toastty coordinator status` gives as
+`policyPath`. With none of them, it chooses from the work, and `[defaults]`
+in `tasks.toml` fills what it leaves out of `task create`.
+
 A task created from another task's agent records that task as its parent. A
 parent that has no pull request and no worktree of its own finishes when its
 child tasks finish: once each child is To ship, Done or Archived and at least
@@ -1547,7 +1555,7 @@ work as before. This is a prototype for your own use. The terminal stays the
 default. Codex has a setting of its own, described below, and the other
 agents always use the terminal.
 
-Turn it on, then restart the coordinator:
+Set this default and relaunch Toastty to keep the same conversation.
 
 ```bash
 defaults write com.GiantThings.toastty toastty.coordinator.claudeDirectSession -bool YES
@@ -1659,7 +1667,7 @@ runs in the coordinator's terminal, and the chat, quick entry,
 applies when the coordinator's agent is `codex` (`[coordinator]` in
 `tasks.toml`). The shapes of the messages are those of Codex 0.172.0.
 
-Turn it on, then restart the coordinator:
+Set this default and relaunch Toastty to keep the same conversation.
 
 ```bash
 defaults write com.GiantThings.toastty toastty.coordinator.codexDirectSession -bool YES
@@ -2283,9 +2291,18 @@ text.
   table. It suggests a rule for choosing a model that your own agent
   instruction files hold, such as a global `AGENTS.md`, then the history of
   your tasks, then a starter table that keeps the agent's default model.
-  It checks task history for the IDs of models named in imported rules or
-  chat. In a user turn it can also check official provider documentation
-  with its agent's web tool before it asks which model to use.
+  For a rule in your instruction files, it suggests that the Agents section
+  point to that file, not copy it. Your tasks choose the models of their own
+  subagents and child tasks from that file, so one change there reaches
+  every agent. The Agents section then keeps only rules for the
+  coordinator's own tasks, which win over the file for those tasks, and the
+  coordinator makes a task to change the file when you change how models
+  are chosen. With no such rule in your files, your tasks read the Agents
+  section itself for their subagents and child tasks; see
+  [Split work into new tasks](#split-work-into-new-tasks). It checks task history for the IDs of models named in
+  imported rules or chat. In a user turn it can also check official
+  provider documentation with its agent's web tool before it asks which
+  model to use.
 - **Projects:** which work goes to which project, drafted from the history
   and your open projects. It asks only when that is unclear.
 - **Talking:** whether it answers questions itself or makes a task for each
@@ -2807,6 +2824,11 @@ toastty task production-down --clear   # two checks pass again
   its top with each critical task and **Open task**. A paired iPhone shows
   the same rows first on Home and the same bar on the Coordinator tab; see
   [Remote access](remote-access.md).
+- A paired iPhone gets **Production down: <service>** at once, also while
+  you use the Mac, at the iOS Time Sensitive level, and again every 10
+  minutes while the task waits for you, at most 3 times. **Back up** follows
+  when the mark clears; see [Production-down
+  alerts](remote-access.md#production-down-alerts).
 - Setting the mark wakes the coordinator at once, and its digest line shows
   the level; see [When Toastty wakes the
   coordinator](#when-toastty-wakes-the-coordinator). Every

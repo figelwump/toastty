@@ -1484,8 +1484,8 @@ struct ToasttyApp: App {
                 terminalRuntimeRegistry?.baseLaunchEnvironment(panelID: panelID) ?? [:]
             }
         )
-        // A coordinator that ran as a direct session comes back as one, so
-        // its terminal starts no agent of its own after a relaunch.
+        // When the coordinator resumes as a direct session, its terminal
+        // starts no agent of its own after a relaunch.
         terminalRuntimeRegistry.managedAgentRestoreVeto = { [weak taskCoordinator] panelID in
             taskCoordinator?.coordinatorController?.resumesAsDirectSession(panelID: panelID) ?? false
         }

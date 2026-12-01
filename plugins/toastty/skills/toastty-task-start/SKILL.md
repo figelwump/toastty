@@ -488,8 +488,8 @@ toastty task create "<one-line summary>" --start-work \
   [--branch-prefix <prefix>] [--base <branch>] [--workspace <id>]
 ```
 
-- Choose the agent, model and effort for the part. You know the work, so Toastty
-  does not need to choose them.
+- Choose the agent, model and effort for the part, as
+  [Choose models for new agents](#choose-models-for-new-agents) says.
 - Put everything the new agent needs in the prompt file: the goal, decisions
   already made, where to start, what done means, and the authorization the user
   gave, such as publishing a pull request. In the brief, name tasks by their
@@ -512,6 +512,25 @@ first; in a top-level workspace, move the work into a task first with
 [Move this task into a worktree](#move-this-task-into-a-worktree)). If the
 user does not want that, the new tasks have no parent and no report step:
 check them with `toastty task get <task-id>`.
+
+## Choose models for new agents
+
+When you choose the agent, model and effort for a child task or for a
+subagent of your own, take them from the first of these that gives them:
+
+1. The user's choice, in this task or in its brief.
+2. A rule for choosing models in the user's instruction files, such as a
+   global `AGENTS.md`.
+3. The Agents section of the coordinator's policy. Run
+   `toastty coordinator status --json` and read the file at
+   `result.policyPath`. Read only its Agents section, and a file that it
+   points to: the other sections are rules for the coordinator, not for
+   tasks. Skip a rule that holds only for the coordinator's own tasks.
+
+When none gives them, as when `policyPath` is `null` or the command fails or
+is refused, choose from the work, and leave out what you have no reason to
+set: for a child task, `[defaults]` in `tasks.toml` fills it. Depart from a
+rule only for a reason specific to the work, and say why in the brief.
 
 ## Wait for other tasks
 

@@ -800,6 +800,7 @@ final class RemoteAccessService: ObservableObject {
         PendingSendConfirmationKey: PendingSendConfirmationWork
     ] = [:]
 
+    private let coordinatorPageCacheURL: URL
     private var tailersByConversationID: [RemoteConversationID: RemoteTranscriptTailer] = [:]
     /// Conversations whose replay from the start changed the projection
     /// without broadcasting it; each gets one resnapshot when it catches up.
@@ -914,6 +915,7 @@ final class RemoteAccessService: ObservableObject {
         let attachmentStoreDirectoryURL = runtimePaths.remoteAccessDirectoryURL.appendingPathComponent("attachments", isDirectory: true)
         self.attachmentStoreDirectoryURL = attachmentStoreDirectoryURL
         self.attachmentStore = RemoteMessageAttachmentStore(root: attachmentStoreDirectoryURL)
+        coordinatorPageCacheURL = runtimePaths.configDirectoryURL.appendingPathComponent("coordinator-transcript-page.json")
         self.previewScratchpadDirectory = runtimePaths.scratchpadDocumentsDirectoryURL
         self.store = store
         self.annotationStyleStore = annotationStyleStore
@@ -1764,6 +1766,17 @@ final class RemoteAccessService: ObservableObject {
         case .registrationUnavailable:
             clearPushRegistration(registration)
         case .unsupportedAlert:
+            // A relay deployed before production alerts refuses them
+            // without sending anything. Send the task's normal alert in
+            // place of one, also while the Mac is in use.
+            if let fallback = alert.fallback {
+                ToasttyLog.info("Notification relay refused a production alert; sending the task alert", category: .automation)
+                await deliverTaskAlert(
+                    RemoteTaskAlerts.TaskAlert(notification: fallback, replaced: alert.replaced),
+                    to: registration, configuration: configuration
+                )
+                return
+            }
             // A relay deployed before task alerts refuses them without
             // sending anything. Send the session alerts this one replaced,
             // as the Mac did before task alerts.
@@ -1825,9 +1838,12 @@ final class RemoteAccessService: ObservableObject {
             conversationID: { [weak self] item in self?.taskConversationID(item) }
         )
         // As for session alerts: drop alerts while the Mac is in use. A held
-        // alert whose user came back to the Mac during the hold goes too.
-        guard deliveries.isEmpty == false, pushMacPresence().allowsPush else { return }
-        for delivery in deliveries {
+        // alert whose user came back to the Mac during the hold goes too. A
+        // production alert goes out also while the Mac is in use: an outage
+        // must reach the phone at once.
+        guard deliveries.isEmpty == false else { return }
+        let allowsPush = pushMacPresence().allowsPush
+        for delivery in deliveries where allowsPush || delivery.goesOutWhileMacInUse {
             switch delivery {
             case .session(let notification):
                 startPushDelivery(eventID: notification.eventID, configuration: pushConfiguration) { [weak self] registration in
@@ -3717,6 +3733,16 @@ final class RemoteAccessService: ObservableObject {
         return true
     }
 
+    private func coordinatorPageCache(
+        for conversationID: RemoteConversationID, path: String, provider: AgentKind
+    ) -> CoordinatorTranscriptPageCache? {
+        guard let coordinator = store.state.coordinator, let panel = coordinator.panelID,
+              case .terminal(let terminal)? = store.state.workspacesByID[coordinator.workspaceID]?.panelState(for: panel),
+              terminal.remoteConversationID == conversationID, let record = terminal.resumeRecord,
+              record.sessionFilePath == path, record.agent == provider else { return nil }
+        return CoordinatorTranscriptPageCache(url: coordinatorPageCacheURL, nativeSessionID: record.nativeSessionID)
+    }
+
     private func startTailer(for conversationID: RemoteConversationID, provider: AgentKind, path: String) {
         guard ProviderTranscriptSupport.hasFileTranscript(provider) else { return }
         // Every fresh tailer replays from byte zero. Discard correlation before
@@ -3724,6 +3750,7 @@ final class RemoteAccessService: ObservableObject {
         // accepted against the previous file/tailer lifetime.
         discardPendingSendCorrelation(for: conversationID)
         let generation = conversationTrackingGeneration
+        let pageCache = coordinatorPageCache(for: conversationID, path: path, provider: provider)
         let tailer = RemoteTranscriptTailer(
             conversationID: conversationID,
             fileURL: URL(filePath: path),
@@ -3733,6 +3760,14 @@ final class RemoteAccessService: ObservableObject {
                     preconditionFailure("file transcript provider is missing a parser")
                 }
                 return parser
+            },
+            pageCache: pageCache,
+            currentPage: { [weak self] in
+                guard let self,
+                      case .page(let page) = self.projectionStore.conversationEvents(
+                          for: conversationID, before: nil, limit: CoordinatorChatModel.pageSize
+                      ) else { return nil }
+                return page
             }
         ) { [weak self] conversationID, event in
             self?.handleTailerEvent(conversationID, event, generation: generation)
@@ -3777,7 +3812,7 @@ final class RemoteAccessService: ObservableObject {
             publishTailerEvents(emitted, for: conversationID, sessionListChanged: profileChanged)
             drainSendQueue(for: conversationID)
 
-        case .initialReadStarted, .initialReadUnavailable:
+        case .verifiedPageAvailable, .initialReadStarted, .initialReadUnavailable:
             notifyLocalSubscribers(of: conversationID)
 
         case .initialReadComplete:
@@ -5683,6 +5718,11 @@ extension RemoteAccessService: LocalConversationAccess {
         return tailersByConversationID[conversationID]?.id
     }
 
+    fileprivate func verifiedPage(subscriptionID: UUID) -> ConversationEventPage? {
+        guard let id = localConversationID(subscriptionID: subscriptionID) else { return nil }
+        return tailersByConversationID[id]?.verifiedPage
+    }
+
     fileprivate func isReadingInitialTranscript(subscriptionID: UUID) -> Bool {
         guard let conversationID = localConversationID(subscriptionID: subscriptionID) else { return false }
         return tailersByConversationID[conversationID]?.isReadingInitialContent ?? false
@@ -5842,6 +5882,8 @@ private final class ServiceConversationSubscription: LocalConversationSubscripti
     var transcriptReadID: UUID? {
         service?.transcriptReadID(subscriptionID: id)
     }
+
+    var verifiedInitialPage: ConversationEventPage? { service?.verifiedPage(subscriptionID: id) }
 
     var isReadingInitialTranscript: Bool {
         service?.isReadingInitialTranscript(subscriptionID: id) ?? false

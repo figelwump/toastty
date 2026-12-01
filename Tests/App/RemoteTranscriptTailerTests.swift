@@ -1,4 +1,5 @@
 import CoreState
+import CryptoKit
 import Foundation
 import RemoteProtocol
 import Testing
@@ -38,6 +39,35 @@ struct RemoteTranscriptTailerTests {
         }
     }
 
+    @Test func cachedPageAcceptsAppendsButRejectsARewrittenPrefix() throws {
+        let fileURL = try Self.makeTemporaryFile()
+        defer { try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent()) }
+        let prefix = Data(CodexRolloutFixtures.basicSession.utf8)
+        try prefix.write(to: fileURL)
+        let handle = try FileHandle(forUpdating: fileURL)
+        defer { try? handle.close() }
+        let cache = CoordinatorTranscriptPageCache(
+            url: fileURL.deletingLastPathComponent().appendingPathComponent("page.json"),
+            nativeSessionID: "session"
+        )
+        let page = ConversationEventPage(
+            conversationID: Self.conversationID, projectionRunID: RemoteProjectionRunID(),
+            projectionGeneration: 1, events: [], latestSequence: 0
+        )
+        var digest = SHA256()
+        digest.update(data: prefix)
+        cache.save(page, for: handle, path: fileURL.path, provider: .codex, length: UInt64(prefix.count), digest: digest)
+
+        let end = try handle.seekToEnd()
+        try handle.write(contentsOf: Data("\n".utf8))
+        #expect(cache.read(from: handle, path: fileURL.path, conversationID: Self.conversationID, provider: .codex) == page)
+        #expect(try handle.offset() == end + 1)
+
+        try handle.seek(toOffset: 0)
+        try handle.write(contentsOf: Data("!".utf8))
+        #expect(cache.read(from: handle, path: fileURL.path, conversationID: Self.conversationID, provider: .codex) == nil)
+    }
+
     @Test(arguments: [0, 1_400])
     func initialReadCompletesAfterEveryBatchAndOnlyOnce(messageCount: Int) async throws {
         let fileURL = try Self.makeTemporaryFile()
@@ -59,7 +89,7 @@ struct RemoteTranscriptTailerTests {
             switch event {
             case .observations(let observations, _): received += observations.count
             case .initialReadComplete: countsAtCompletion.append(received)
-            case .initialReadStarted: break
+            case .verifiedPageAvailable, .initialReadStarted: break
             case .initialReadUnavailable: Issue.record("The file is readable")
             case .fileReplaced: Issue.record("The file was not replaced")
             }
@@ -93,7 +123,7 @@ struct RemoteTranscriptTailerTests {
             case .initialReadUnavailable: unavailable = true
             case .initialReadComplete: completed = true
             case .observations(let observations, _): received += observations.count
-            case .initialReadStarted: break
+            case .verifiedPageAvailable, .initialReadStarted: break
             case .fileReplaced: Issue.record("No file had been read yet")
             }
         }
@@ -129,7 +159,7 @@ struct RemoteTranscriptTailerTests {
                 collector.observationBatches.append(observations)
             case .initialReadComplete:
                 collector.caughtUpAfterBatchCounts.append(collector.observationBatches.count)
-            case .initialReadStarted, .initialReadUnavailable:
+            case .verifiedPageAvailable, .initialReadStarted, .initialReadUnavailable:
                 break
             case .fileReplaced:
                 collector.fileReplacedCount += 1
@@ -249,7 +279,7 @@ struct RemoteTranscriptTailerTests {
                 collector.observationBatches.append(observations)
             case .initialReadComplete:
                 collector.caughtUpAfterBatchCounts.append(collector.observationBatches.count)
-            case .initialReadStarted, .initialReadUnavailable:
+            case .verifiedPageAvailable, .initialReadStarted, .initialReadUnavailable:
                 break
             case .fileReplaced:
                 collector.fileReplacedCount += 1
