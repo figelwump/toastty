@@ -773,6 +773,18 @@ final class LiveConversationController {
         reconcileInteractionAnswerStates()
     }
 
+    /// The sends that the Mac brought back under new IDs, as every read of
+    /// the coordinator's queue named them, also while this chat was closed:
+    /// a row that left the queue before the chat opened still has its
+    /// message in the transcript under the new ID.
+    func consumeRecoveredSendIDs(_ ids: Set<String>) {
+        guard ids.isSubset(of: recoveredSendIDs) == false else { return }
+        recoveredSendIDs.formUnion(ids)
+        dismissRecoveredSendReceipts()
+        change = .metadataOnly
+        refreshTranscriptPresentation()
+    }
+
     /// Dismisses the receipt of each send that the Mac brought back under a
     /// new ID, once the receipt is final: the Mac's row is the message now.
     /// Without this, the receipt would show again when the row leaves the

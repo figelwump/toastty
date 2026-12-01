@@ -493,6 +493,20 @@ struct CoordinatorDeviceNoticeTests {
         #expect(fixture.controller.pausedEntries.map(\.id) == ["recovered-uuid-phone-steer", "phone-1"])
         #expect(fixture.controller.pausedEntries.map(\.originalID) == ["phone-steer", nil])
         #expect(fixture.controller.pausedEntries.allSatisfy { $0.quitBeforeTaken })
+
+        // The recovered steer went to the process again under its new ID,
+        // and a third quit came before Claude took it. The phone still
+        // knows it by its own ID.
+        var again = try #require(CoordinatorWorkspaceRecord.load(from: recordFile))
+        again.directSession?.messagesInTurn = [.init(
+            id: "recovered-uuid-phone-steer", messageID: "uuid-steer-2", text: "Only this week", byUser: true,
+            originalID: "phone-steer"
+        )]
+        try again.save(to: recordFile)
+        fixture.relaunch()
+        fixture.controller.recoverDirectTurnForTesting(resumes: true)
+        #expect(fixture.controller.pausedEntries.map(\.id) == ["recovered-uuid-steer-2", "phone-1"])
+        #expect(fixture.controller.pausedEntries.map(\.originalID) == ["phone-steer", nil])
     }
 
     // MARK: - Older devices and Macs

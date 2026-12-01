@@ -980,6 +980,26 @@ final class LiveConversationControllerTests: XCTestCase {
             revision: "r2", conversationID: conversationID
         ), mayChange: true)
         XCTAssertEqual(shownIDs(), ["other"])
+
+        // A chat that opens after the row left the queue learns the
+        // recovered send from the earlier reads of the queue.
+        let reopenedRecorder = ReceiptDismissRecorder()
+        let reopened = LiveConversationController(
+            conversationID: conversationID.rawValue,
+            runtime: ConversationRuntime(conversationID: conversationID),
+            dismissSendReceipt: { await reopenedRecorder.dismiss($0) }
+        )
+        reopened.consume(state(runID: runID(1), events: [event(1)], phase: .live))
+        reopened.consumeIsCoordinatorChat(true)
+        reopened.consumeSendReconciliation(.init(records: [sendRecord("phone-steer", .deliveryUnconfirmed)]))
+        XCTAssertEqual(reopened.transcriptPresentation.sendItems.map(\.clientRequestID), ["phone-steer"])
+        reopened.consumeRecoveredSendIDs(["phone-steer"])
+        XCTAssertTrue(reopened.transcriptPresentation.sendItems.isEmpty)
+        for _ in 0..<50 where await reopenedRecorder.requestIDs().isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let reopenedDismissed = await reopenedRecorder.requestIDs()
+        XCTAssertEqual(reopenedDismissed, ["phone-steer"])
     }
 
     func testDismissReceiptDelegatesOnlyTheSelectedRequestID() async {

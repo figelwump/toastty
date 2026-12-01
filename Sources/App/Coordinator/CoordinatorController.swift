@@ -2356,7 +2356,8 @@ final class CoordinatorController: ObservableObject {
                 messageID: message.messageID,
                 text: message.text,
                 byUser: entry?.byUser ?? true,
-                attachmentFolders: entry?.attachmentFolders
+                attachmentFolders: entry?.attachmentFolders,
+                originalID: entry?.originalID
             )
         }
         saveDirectSessionTurnState()
@@ -2435,8 +2436,9 @@ final class CoordinatorController: ObservableObject {
                 typingWasInterrupted: notTaken == false,
                 quitBeforeTaken: notTaken,
                 attachmentFolders: (earlier?.attachmentFolders ?? message.attachmentFolders ?? []) + [message.id],
-                // A phone that sent it knows it by this ID.
-                originalID: message.id
+                // A phone that sent it knows it by this ID, also after a
+                // second recovery.
+                originalID: message.originalID ?? message.id
             ))
         }
         paused.insert(contentsOf: front, at: 0)
