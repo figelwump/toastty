@@ -120,7 +120,9 @@ private final class ReopenFixtureActivation: NSObject {
 }
 
 private struct ReopenFixtureMac: GatewayClientProtocol, EventStreamClientProtocol {
-    private static let coordinatorID = RemoteConversationID(rawValue: ToasttyMobileFixture.coordinatorConversationID)
+    // The static screen fixture intercepts its own conversation ID in Debug.
+    // A distinct identity takes the same live transcript path as a real Mac.
+    private static let coordinatorID = RemoteConversationID(rawValue: UUID(uuidString: "B2000000-0000-0000-0000-000000000090")!)
     private static let coordinatorWorkspaceID = ToasttyMobileFixture.coordinatorWorkspaceID
     private static let projectWorkspaceID = ToasttyMobileFixture.previewWorkspaceID
     private static let projectID = RemoteConversationID(rawValue: UUID(uuidString: "B1000000-0000-0000-0000-000000000001")!)

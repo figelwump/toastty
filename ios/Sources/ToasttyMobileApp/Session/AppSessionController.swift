@@ -449,11 +449,7 @@ final class AppSessionController {
                 emit(.gatewayRequestSucceeded)
                 return
             }
-            if !response.device.scopes.contains(.read) || response.device.id != pairedDevice.device.id
-                || response.credentialCreatedAt != pairedDevice.credentialCreatedAt {
-                await coordinatorPreview.invalidatePairing()
-                guard deviceRefreshRequestID == requestID, await credentialVault.currentGeneration() == generation else { return }
-            }
+            coordinatorPreview.confirmCurrentDevice(response, gatewayURL: pairedDevice.gatewayURL)
             self.pairedDevice = PairedDevicePresentation(
                 gatewayURL: pairedDevice.gatewayURL,
                 device: response.device,

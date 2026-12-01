@@ -58,7 +58,7 @@ final class CoordinatorPreviewCache {
     /// The vault restored the current record. The local read can run in
     /// parallel with connecting to the Mac.
     func restore(credential: StoredMobileCredential) {
-        let scope = Self.scope(for: credential)
+        let scope = Self.scope(gatewayURL: credential.gatewayURL, device: credential.device, installedDate: credential.credentialCreatedAt)
         if pairingScope != scope {
             expiryTask?.cancel()
             saveTask?.cancel()
@@ -107,13 +107,17 @@ final class CoordinatorPreviewCache {
     @discardableResult
     func install(credential: StoredMobileCredential) -> Bool {
         guard beginInvalidatingPairing() else { return false }
-        // The vault just encoded this date. Use the value that its decoder
-        // will return on relaunch, including its fractional-second precision.
-        guard let encoded = try? ConversationEventCoding.makeEncoder().encode(credential.credentialCreatedAt),
-              let installedDate = try? ConversationEventCoding.makeDecoder().decode(Date.self, from: encoded)
-        else { return false }
-        pairingScope = Self.scope(for: credential, installedDate: installedDate)
+        pairingScope = Self.scopeFromMac(
+            gatewayURL: credential.gatewayURL, device: credential.device, issuedAt: credential.credentialCreatedAt
+        )
         return true
+    }
+
+    func confirmCurrentDevice(_ response: RemoteGatewayCurrentDeviceResponse, gatewayURL: URL) {
+        guard let pairingScope else { return }
+        if Self.scopeFromMac(gatewayURL: gatewayURL, device: response.device, issuedAt: response.credentialCreatedAt) != pairingScope {
+            beginInvalidatingPairing()
+        }
     }
 
     @discardableResult
@@ -234,13 +238,18 @@ final class CoordinatorPreviewCache {
         let credentialCreatedAt: Date
     }
 
-    private static func scope(for credential: StoredMobileCredential, installedDate: Date? = nil) -> String? {
-        guard credential.device.scopes.contains(.read) else { return nil }
-        let tuple = PairingTuple(
-            gatewayURL: credential.gatewayURL.absoluteString,
-            deviceID: credential.device.id,
-            credentialCreatedAt: installedDate ?? credential.credentialCreatedAt
-        )
+    // Both pairing and current-device responses use the Mac's issue time.
+    // Compare that time as it will be decoded from the existing vault record.
+    private static func scopeFromMac(gatewayURL: URL, device: RemoteGatewayDeviceSummary, issuedAt: Date) -> String? {
+        guard let encoded = try? ConversationEventCoding.makeEncoder().encode(issuedAt),
+              let installedDate = try? ConversationEventCoding.makeDecoder().decode(Date.self, from: encoded)
+        else { return nil }
+        return scope(gatewayURL: gatewayURL, device: device, installedDate: installedDate)
+    }
+
+    private static func scope(gatewayURL: URL, device: RemoteGatewayDeviceSummary, installedDate: Date) -> String? {
+        guard device.scopes.contains(.read) else { return nil }
+        let tuple = PairingTuple(gatewayURL: gatewayURL.absoluteString, deviceID: device.id, credentialCreatedAt: installedDate)
         // Both paths now have the exact date decoded from the installed
         // representation. Formatting it as ISO 8601 again can truncate it.
         let encoder = JSONEncoder()

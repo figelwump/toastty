@@ -141,6 +141,38 @@ final class CoordinatorPreviewCacheTests: XCTestCase {
         XCTAssertNil(disabled)
     }
 
+    func testCurrentDeviceRefreshKeepsTheInstalledPairingAndWithdrawsChangedOrDeniedAccess() async throws {
+        for losesRead in [false, true] {
+            let fixture = try Fixture()
+            defer { fixture.cleanup() }
+            let installed = try fixture.restoredCredential()
+            let cache = fixture.cache()
+            await cache.setEnabled(true)
+            XCTAssertTrue(cache.install(credential: fixture.credential))
+            fixture.save([fixture.userEvent(1, text: "Confirmed message")], to: cache)
+            await cache.flushPendingSave()
+
+            let reopened = fixture.cache()
+            reopened.restore(credential: installed)
+            await reopened.flushPendingRestore()
+            var response = RemoteGatewayCurrentDeviceResponse(
+                device: installed.device, credentialCreatedAt: fixture.credential.credentialCreatedAt
+            )
+            reopened.confirmCurrentDevice(response, gatewayURL: installed.gatewayURL)
+            XCTAssertEqual(reopened.page?.rows.first?.text, "Confirmed message")
+
+            if losesRead {
+                response.device.scopes = [.send]
+            } else {
+                response.credentialCreatedAt.addTimeInterval(1)
+            }
+            reopened.confirmCurrentDevice(response, gatewayURL: installed.gatewayURL)
+            XCTAssertNil(reopened.page)
+            let nextLaunch = await fixture.restorePage(credential: installed)
+            XCTAssertNil(nextLaunch)
+        }
+    }
+
     func testAppliesCompleteProtectionToInitialAndReplacementFiles() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
