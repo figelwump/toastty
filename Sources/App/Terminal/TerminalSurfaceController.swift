@@ -82,6 +82,7 @@ final class TerminalSurfaceController: PanelHostLifecycleControlling {
     private var lastPresentationSignature: SurfacePresentationSignature?
     private weak var latestViewportSourceContainer: NSView?
     private var latestViewportUpdate: PendingViewportUpdate?
+    private var managedRestoreTask: Task<Void, Never>?
     private var viewportResumeTask: Task<Void, Never>?
     private var closeTransitionViewportDeferralArmed = false
     private var closeTransitionViewportUpdatePending = false
@@ -771,6 +772,8 @@ final class TerminalSurfaceController: PanelHostLifecycleControlling {
         lastPresentationSignature = nil
         latestViewportSourceContainer = nil
         latestViewportUpdate = nil
+        managedRestoreTask?.cancel()
+        managedRestoreTask = nil
         viewportResumeTask?.cancel()
         viewportResumeTask = nil
         closeTransitionViewportReplayTask?.cancel()
@@ -1254,7 +1257,11 @@ final class TerminalSurfaceController: PanelHostLifecycleControlling {
     #endif
 
     #if TOASTTY_HAS_GHOSTTY_KIT
-    private func ensureGhosttySurface(hostState: TerminalPanelHostState, fontPoints: Double) {
+    private func ensureGhosttySurface(
+        hostState: TerminalPanelHostState,
+        fontPoints: Double,
+        isPreparingManagedRestore: Bool = false
+    ) {
         guard ghosttySurface == nil else { return }
         guard let delegate else { return }
 
@@ -1319,6 +1326,13 @@ final class TerminalSurfaceController: PanelHostLifecycleControlling {
             )
         }
 
+        if isPreparingManagedRestore == false {
+            guard managedRestoreTask == nil else { return }
+            if delegate.hasPendingManagedAgentRestore(for: panelID) {
+                scheduleManagedRestore()
+                return
+            }
+        }
         let launchConfiguration = delegate.surfaceLaunchConfiguration(for: panelID)
 
         // Launch the shell from a separate seed instead of the live cwd field.
@@ -1435,6 +1449,36 @@ final class TerminalSurfaceController: PanelHostLifecycleControlling {
             source: "surface_create_process"
         )
         delegate.markInitialSurfaceLaunchCompleted(for: panelID)
+    }
+
+    private func scheduleManagedRestore() {
+        // Restoring starts a tracked session and publishes its initial status.
+        // Wait for AppKit and SwiftUI to return from layout before doing that.
+        managedRestoreTask = Task { @MainActor [weak self] in
+            guard Task.isCancelled == false, let self else { return }
+            defer { self.managedRestoreTask = nil }
+            guard let update = self.latestViewportUpdate,
+                  let container = self.latestViewportSourceContainer,
+                  update.attachment == self.activeAttachment,
+                  update.attachment != self.pendingDetachAttachment,
+                  container === self.activeSourceContainer,
+                  self.hostedView.superview === container else { return }
+            self.ensureGhosttySurface(
+                hostState: update.hostState,
+                fontPoints: update.fontPoints,
+                isPreparingManagedRestore: true
+            )
+            guard self.ghosttySurface != nil else { return }
+            self.update(
+                hostState: update.hostState,
+                focused: update.focused,
+                fontPoints: update.fontPoints,
+                viewportSize: container.bounds.size,
+                backingScaleFactor: update.backingScaleFactor,
+                sourceContainer: container,
+                attachment: update.attachment
+            )
+        }
     }
 
     private enum SurfaceCreationReadiness {

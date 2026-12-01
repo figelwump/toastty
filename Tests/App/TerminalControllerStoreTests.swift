@@ -130,6 +130,53 @@ final class TerminalControllerStoreTests: XCTestCase {
         XCTAssertTrue(controller.isCloseTransitionViewportDeferralArmed)
     }
 
+    func testRestoredSurfaceWaitsForLayoutAndUsesTheCurrentAttachment() async throws {
+        let delegate = TestTerminalSurfaceControllerDelegate()
+        delegate.hasManagedRestore = true
+        let controller = TerminalControllerStore().controller(for: UUID(), delegate: delegate)
+        defer { controller.invalidate() }
+
+        let frame = CGRect(x: 0, y: 0, width: 600, height: 400)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        let state = TerminalPanelHostState(cwd: "", launchWorkingDirectory: NSTemporaryDirectory())
+        func mount() -> PanelHostAttachmentToken {
+            let container = NSView(frame: frame)
+            window.contentView = container
+            let attachment = PanelHostAttachmentToken.next()
+            controller.attachHost(to: container, attachment: attachment)
+            container.layoutSubtreeIfNeeded()
+            for _ in 0..<3 {
+                controller.update(
+                    hostState: state,
+                    focused: false,
+                    fontPoints: 12,
+                    viewportSize: frame.size,
+                    backingScaleFactor: 1,
+                    sourceContainer: container,
+                    attachment: attachment
+                )
+            }
+            return attachment
+        }
+
+        controller.detachHost(attachment: mount())
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(delegate.surfaceLaunchCount, 0)
+
+        let retiringAttachment = mount()
+        controller.detachHost(attachment: retiringAttachment)
+        _ = mount()
+        XCTAssertEqual(delegate.surfaceLaunchCount, 0, "Layout must not prepare the restored session")
+
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(2)
+        while controller.currentGhosttySurface() == nil, clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNotNil(controller.currentGhosttySurface())
+        XCTAssertEqual(delegate.surfaceLaunchCount, 1)
+    }
+
     func testBackgroundTerminalAcceptsInputAfterViewportReturnsToItsLastSize() async throws {
         let store = TerminalControllerStore()
         let delegate = TestTerminalSurfaceControllerDelegate()
@@ -183,6 +230,8 @@ final class TerminalControllerStoreTests: XCTestCase {
 
 @MainActor
 private final class TestTerminalSurfaceControllerDelegate: TerminalSurfaceControllerDelegate {
+    var hasManagedRestore = false
+    private(set) var surfaceLaunchCount = 0
     func prepareFileDrop(from urls: [URL], targetPanelID: UUID) -> PreparedFileDrop? {
         _ = urls
         _ = targetPanelID
@@ -210,8 +259,12 @@ private final class TestTerminalSurfaceControllerDelegate: TerminalSurfaceContro
         _ = panelID
     }
 
+    func hasPendingManagedAgentRestore(for panelID: UUID) -> Bool {
+        hasManagedRestore
+    }
+
     func surfaceLaunchConfiguration(for panelID: UUID) -> TerminalSurfaceLaunchConfiguration {
-        _ = panelID
+        surfaceLaunchCount += 1
         return .empty
     }
 
