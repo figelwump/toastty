@@ -371,7 +371,7 @@ struct CoordinatorChatView: View {
         case .directDeliveryNotConfirmed(let agent):
             "\(agent.displayName) did not confirm that it took your message. Check the conversation before you send it again."
         case .turnCutOff(let message, let agent):
-            "The turn for “\(message)” was cut off: Toastty or \(agent.displayName) quit during it. Its reply may be missing or incomplete. Nothing was sent again."
+            CoordinatorCutOffText.turnCutOff(message: message, agentName: agent.displayName)
         case .instructionsMayBeCut:
             "Codex may read only the first 32 KiB of the coordinator's instructions: Toastty cannot add project_doc_max_bytes to the arguments of your codex profile. "
                 + "Use a codex profile in ~/.toastty/agents.toml that runs codex itself, or set project_doc_max_bytes = \(CoordinatorFolder.codexProjectDocMaxBytes) in Codex's config.toml, then restart the coordinator."

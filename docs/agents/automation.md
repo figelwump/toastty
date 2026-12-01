@@ -529,6 +529,22 @@ It checks, in this order:
   Claude's transcript (its log line "Read the direct session's unfinished
   turn against its transcript" has `taken=1`), sends nothing again, the
   cut-off turn does not finish, and the next message runs.
+- What a paired phone reads and does after a quit (`phone_after_a_quit`).
+  A message that a phone queued waits through a kill of the app: after the
+  relaunch the phone reads it in `/api/coordinator.queue` as a held entry
+  with `quitBeforeTaken`, under its own ID, and nothing is sent again. A
+  steer from the phone that Claude had not taken at the kill comes back the
+  same way under a new ID, with `originalID` set to the phone's ID (if
+  Claude took it in that moment, the check records that instead). The
+  phone reads the cut-off turn (`cutOffTurn`), dismisses its notice, and
+  lets the held message go, which then runs once. After a kill of only the
+  Claude Code process during a turn, the phone reads `endedAgent` with the
+  conversation to resume, and its `coordinator_resume_agent` starts the
+  agent again: the session list shows the same conversation ID, and Claude
+  goes on in the same transcript. The phone's
+  `coordinator_send_cut_off_again` then runs the cut-off message as a new
+  message. A request that names another notice or another conversation is
+  answered `stale` and changes nothing.
 - With the setting off, the next launch resumes the same conversation in
   the terminal, and it takes a message there, in the transcript that was
   written last before the app stopped. The part records the agent's

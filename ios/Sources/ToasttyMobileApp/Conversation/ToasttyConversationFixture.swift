@@ -655,9 +655,13 @@ enum ToasttyConversationFixture {
     /// as long as the Mac sends. With `hasInterruptedMessage`, Toastty on
     /// the Mac quit while it typed the quick entry message: after the
     /// relaunch it waits, held and marked, and the others wait behind it.
+    /// With `hasNotTakenMessage`, Toastty or Claude Code quit before the
+    /// coordinator took that message: it waits the same way under its own
+    /// mark.
     static func coordinatorOwnQueue(
         hasLongMessage: Bool,
-        hasInterruptedMessage: Bool = false
+        hasInterruptedMessage: Bool = false,
+        hasNotTakenMessage: Bool = false
     ) -> [RemoteCoordinatorQueueEntry] {
         let long = String(repeating: "Look at the flaky upload test and the retry budget. ", count: 60)
         let quickEntry: String = hasLongMessage
@@ -669,8 +673,9 @@ enum ToasttyConversationFixture {
                 text: quickEntry,
                 isTextShortened: hasLongMessage,
                 fileNames: ["notes.txt", "sketch.png"],
-                isHeld: hasInterruptedMessage,
-                typingWasInterrupted: hasInterruptedMessage
+                isHeld: hasInterruptedMessage || hasNotTakenMessage,
+                typingWasInterrupted: hasInterruptedMessage,
+                quitBeforeTaken: hasNotTakenMessage
             ),
             RemoteCoordinatorQueueEntry(
                 id: "fixture-own-2",

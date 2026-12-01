@@ -702,7 +702,11 @@ final class RemoteAccessService: ObservableObject {
     private var coordinatorQueueObserver: AnyCancellable?
     private var coordinator = RemoteInputCoordinator()
     /// Messages held for the next open prompt, per conversation.
-    private var sendQueue = RemoteSendQueue()
+    private var sendQueue = RemoteSendQueue() {
+        didSet { noteCoordinatorDeviceQueue() }
+    }
+    /// What `noteCoordinatorDeviceQueue` last gave the coordinator.
+    private var reportedCoordinatorDeviceMessages: [CoordinatorController.DeviceQueuedMessage] = []
     /// Staged attachment directories owned by queued entries, so a removed or
     /// expired entry can release its files.
     private var stagedAttachmentsByQueuedRequestID: [String: RemoteMessageAttachmentStore.Staged] = [:]
@@ -2430,12 +2434,12 @@ final class RemoteAccessService: ObservableObject {
         // `@Published` sends before the change; the broadcast reads the
         // settled queue a turn later. It goes also while the Mac's chat is
         // closed.
-        coordinatorQueueObserver = Publishers.Merge3(
-            controller.$queuedEntries.map { _ in () },
-            controller.$pausedEntries.map { _ in () },
-            controller.$heldSetToken.map { _ in () }
+        coordinatorQueueObserver = Publishers.Merge4(
+            controller.$queuedEntries.dropFirst().map { _ in () },
+            controller.$pausedEntries.dropFirst().map { _ in () },
+            controller.$heldSetToken.dropFirst().map { _ in () },
+            controller.deviceNoticeChanges
         )
-        .dropFirst(3)
         .sink { [weak self] in
             guard let self, self.isEnabled else { return }
             self.scheduleSessionListBroadcast()
@@ -2451,6 +2455,28 @@ final class RemoteAccessService: ObservableObject {
         return conversationID
     }
 
+    /// Gives the coordinator the messages that paired devices queued for
+    /// its conversation, at each change of them. This queue is in memory:
+    /// the coordinator saves its copy, so that a quit of Toastty does not
+    /// lose a device's message (`CoordinatorController.noteDeviceQueuedMessages`).
+    /// By the conversation of the coordinator's panel now. After a Restart
+    /// moved the coordinator to another panel, the messages that waited for
+    /// the old conversation are not this one's: the list is then empty, and
+    /// the coordinator's copy of them goes when the old queue is emptied.
+    private func noteCoordinatorDeviceQueue() {
+        guard let controller = coordinatorQueueController else { return }
+        let conversationID = store.state.coordinator?.panelID.flatMap { conversationIDByPanelID[$0] }
+        let entries = conversationID.map { sendQueue.entries(for: $0) } ?? []
+        var messages: [CoordinatorController.DeviceQueuedMessage] = []
+        for entry in entries {
+            guard case .device = entry.origin else { continue }
+            messages.append(.init(id: entry.clientRequestID, text: entry.deliveredText ?? entry.request.text))
+        }
+        guard messages != reportedCoordinatorDeviceMessages else { return }
+        reportedCoordinatorDeviceMessages = messages
+        controller.noteDeviceQueuedMessages(messages)
+    }
+
     /// The coordinator's own queue now, for a device's read. The Stop's
     /// token goes with it only while that Stop holds messages, in either of
     /// the coordinator's queues.
@@ -2463,8 +2489,36 @@ final class RemoteAccessService: ObservableObject {
             held: controller.pausedEntries,
             waiting: controller.queuedEntries,
             conversationID: conversationID,
-            heldSetToken: exposedHeldSetToken(controller, conversationID: conversationID)
+            heldSetToken: exposedHeldSetToken(controller, conversationID: conversationID),
+            cutOffTurn: coordinatorCutOffTurn(controller, conversationID: conversationID),
+            endedAgent: coordinatorEndedAgent(controller)
         )
+    }
+
+    /// The cut-off turn of the coordinator's live conversation, while the
+    /// Mac's chat says so.
+    private func coordinatorCutOffTurn(
+        _ controller: CoordinatorController,
+        conversationID: RemoteConversationID?
+    ) -> RemoteCoordinatorCutOffTurn? {
+        guard conversationID != nil else { return nil }
+        return controller.cutOffMessage.map {
+            RemoteCoordinatorQueueProjection.cutOffTurn($0, agent: controller.directSessionAgent)
+        }
+    }
+
+    /// The coordinator's direct session that ended by itself, with the
+    /// conversation that Resume goes on with: the one of the coordinator's
+    /// terminal, which the resumed agent keeps.
+    private func coordinatorEndedAgent(_ controller: CoordinatorController) -> RemoteCoordinatorEndedAgent? {
+        guard let reason = controller.endedDirectSessionReason else { return nil }
+        var resumable: RemoteConversationID?
+        if controller.canResumeEndedDirectSession,
+           let coordinator = store.state.coordinator, let panelID = coordinator.panelID,
+           case .terminal(let terminal)? = store.state.workspacesByID[coordinator.workspaceID]?.panelState(for: panelID) {
+            resumable = terminal.remoteConversationID
+        }
+        return RemoteCoordinatorEndedAgent(reason: reason, resumableConversationID: resumable)
     }
 
     /// The revision that the coordinator's workspace carries, or `nil` on a
@@ -2476,7 +2530,9 @@ final class RemoteAccessService: ObservableObject {
             held: controller.pausedEntries,
             waiting: controller.queuedEntries,
             conversationID: conversationID,
-            heldSetToken: exposedHeldSetToken(controller, conversationID: conversationID)
+            heldSetToken: exposedHeldSetToken(controller, conversationID: conversationID),
+            cutOffTurn: coordinatorCutOffTurn(controller, conversationID: conversationID),
+            endedAgent: coordinatorEndedAgent(controller)
         )
     }
 
@@ -2526,9 +2582,42 @@ final class RemoteAccessService: ObservableObject {
             }
             controller.resumeQueue()
             return .updated
-        case .remove, .resume:
+        case .coordinatorSendCutOffAgain, .coordinatorDismissCutOff:
+            // As the two buttons of the Mac chat's notice. The request
+            // names the notice it saw: a later one is another message's.
+            guard let cutOff = controller.cutOffMessage else { return .unchanged }
+            guard request.clientRequestID == cutOff.messageID else { return .stale }
+            if request.action == .coordinatorDismissCutOff {
+                controller.dismissCutOffMessage()
+                return .updated
+            }
+            do {
+                try controller.sendCutOffMessageAgain()
+                return .updated
+            } catch {
+                return .failed
+            }
+        case .remove, .resume, .coordinatorResumeAgent:
             return .unchanged
         }
+    }
+
+    /// A paired device's Resume after the coordinator's direct session
+    /// ended by itself. No live session has the conversation then, so the
+    /// request names the conversation that Resume goes on with. The gateway
+    /// checked the device's send scope. Resume starts an agent on the Mac,
+    /// so the device also needs its start permission, as for a new session.
+    private func resumeCoordinatorAgent(
+        _ request: RemoteConversationQueueUpdateRequest,
+        device: RemoteDeviceRecord
+    ) -> RemoteConversationQueueUpdateResult {
+        guard let controller = coordinatorQueueController else { return .conversationNotFound }
+        guard device.canStartSessions else { return .startNotAllowed }
+        // An agent runs or starts already, or only a restart on the Mac helps.
+        guard let resumable = coordinatorEndedAgent(controller)?.resumableConversationID else { return .unchanged }
+        guard resumable == request.conversationID else { return .stale }
+        guard sessionWritePolicy.isEnabled(for: resumable) else { return .sessionWritesDisabled }
+        return controller.resumeEndedDirectSessionFromDevice() ? .updated : .unchanged
     }
 
     /// Serves paired devices the images attached to the messages of the
@@ -4486,15 +4575,19 @@ final class RemoteAccessService: ObservableObject {
 
     func performQueueUpdate(
         _ request: RemoteConversationQueueUpdateRequest,
-        device _: RemoteDeviceRecord
+        device: RemoteDeviceRecord
     ) -> RemoteConversationQueueUpdateResult {
         let conversationID = request.conversationID
-        guard isReady, panelIDByConversationID[conversationID] != nil else {
+        // No live session has the conversation that a Resume of the
+        // coordinator's ended agent names.
+        guard isReady, panelIDByConversationID[conversationID] != nil || request.action == .coordinatorResumeAgent else {
             return .conversationNotFound
         }
         let result: RemoteConversationQueueUpdateResult
         switch request.action {
-        case .coordinatorRemove, .coordinatorResume:
+        case .coordinatorResumeAgent:
+            result = resumeCoordinatorAgent(request, device: device)
+        case .coordinatorRemove, .coordinatorResume, .coordinatorSendCutOffAgain, .coordinatorDismissCutOff:
             result = performCoordinatorQueueUpdate(request)
         case .remove:
             if let clientRequestID = request.clientRequestID,
@@ -4854,13 +4947,24 @@ final class RemoteAccessService: ObservableObject {
         staged: RemoteMessageAttachmentStore.Staged? = nil,
         recordedDeliveryMode: RemoteMessageDeliveryMode = .prompt
     ) -> RemoteMessageSendResult {
-        performSend(
+        let result = performSend(
             request,
             origin: .device(device),
             deliveredText: deliveredText,
             staged: staged,
             recordedDeliveryMode: recordedDeliveryMode
         )
+        // The user goes on from a cut-off turn of the coordinator with a new
+        // message, as from the Mac's chat: its notice has done its work.
+        switch result {
+        case .accepted, .queued:
+            if request.conversationID == coordinatorLiveConversationID() {
+                coordinatorQueueController?.dismissCutOffMessage()
+            }
+        default:
+            break
+        }
+        return result
     }
 
     /// The one send path for a paired device and for the Mac. The origin

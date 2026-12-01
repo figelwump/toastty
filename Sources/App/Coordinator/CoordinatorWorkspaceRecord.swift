@@ -82,6 +82,10 @@ struct CoordinatorWorkspaceRecord: Codable, Equatable {
         /// The folders of attached files that the entry owned, when this
         /// Mac sent it (`CoordinatorController.QueuedEntry.attachmentFolders`).
         var attachmentFolders: [String]?
+        /// The ID that its sender first sent it under, when an earlier
+        /// recovery gave it a new one (`QueuedEntry.originalID`). `nil`
+        /// otherwise, and in a file of a build before it.
+        var originalID: String?
     }
 
     init(workspaceID: UUID, panelID: UUID?, directSession: DirectSession? = nil) {

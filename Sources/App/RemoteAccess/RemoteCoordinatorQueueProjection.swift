@@ -11,14 +11,36 @@ enum RemoteCoordinatorQueueProjection {
         held: [CoordinatorController.QueuedEntry],
         waiting: [CoordinatorController.QueuedEntry],
         conversationID: RemoteConversationID?,
-        heldSetToken: String?
+        heldSetToken: String?,
+        cutOffTurn: RemoteCoordinatorCutOffTurn? = nil,
+        endedAgent: RemoteCoordinatorEndedAgent? = nil
     ) -> RemoteCoordinatorQueue {
         let entries = held.map { entry($0, isHeld: true) } + waiting.map { entry($0, isHeld: false) }
         return RemoteCoordinatorQueue(
-            revision: revision(held: held, waiting: waiting, conversationID: conversationID, heldSetToken: heldSetToken),
+            revision: revision(
+                held: held, waiting: waiting, conversationID: conversationID, heldSetToken: heldSetToken,
+                cutOffTurn: cutOffTurn, endedAgent: endedAgent
+            ),
             conversationID: conversationID,
             heldSetToken: heldSetToken,
-            entries: entries
+            entries: entries,
+            cutOffTurn: cutOffTurn,
+            endedAgent: endedAgent
+        )
+    }
+
+    /// The turn that a quit cut off, as a device's chat says it: named by
+    /// the `uuid` of the message's line, with the excerpt that the Mac's
+    /// notice quotes.
+    @MainActor
+    static func cutOffTurn(
+        _ message: CoordinatorWorkspaceRecord.UnfinishedMessage,
+        agent: AgentKind?
+    ) -> RemoteCoordinatorCutOffTurn {
+        RemoteCoordinatorCutOffTurn(
+            id: message.messageID,
+            message: CoordinatorChatModel.excerpt(of: message.text),
+            agentName: (agent ?? .claude).displayName
         )
     }
 
@@ -57,7 +79,9 @@ enum RemoteCoordinatorQueueProjection {
             quoteTime: quoteTime,
             fileNames: fileNames(of: entry.text),
             isHeld: isHeld,
-            typingWasInterrupted: entry.typingWasInterrupted
+            typingWasInterrupted: entry.typingWasInterrupted,
+            quitBeforeTaken: entry.quitBeforeTaken,
+            originalID: entry.originalID
         )
     }
 
@@ -70,20 +94,30 @@ enum RemoteCoordinatorQueueProjection {
     }
 
     /// The first 16 hex digits of the SHA-256 of what a device shows and
-    /// acts on: the conversation, the Stop's token, and each entry's ID,
-    /// hold and interrupted mark. An entry's text never changes under its
-    /// ID. Each session list carries it, so it reads only IDs and marks.
+    /// acts on: the conversation, the Stop's token, each entry's ID, hold
+    /// and marks, the cut-off turn and the ended agent. An entry's text
+    /// never changes under its ID. Each session list carries it, so it
+    /// reads only IDs and marks. A queue without a mark that a newer Mac
+    /// added has the revision that an older Mac gave it.
     static func revision(
         held: [CoordinatorController.QueuedEntry],
         waiting: [CoordinatorController.QueuedEntry],
         conversationID: RemoteConversationID?,
-        heldSetToken: String?
+        heldSetToken: String?,
+        cutOffTurn: RemoteCoordinatorCutOffTurn? = nil,
+        endedAgent: RemoteCoordinatorEndedAgent? = nil
     ) -> String {
         func line(_ state: String, _ entry: CoordinatorController.QueuedEntry) -> String {
-            entry.typingWasInterrupted ? "\(state) \(entry.id) interrupted" : "\(state) \(entry.id)"
+            var line = entry.typingWasInterrupted ? "\(state) \(entry.id) interrupted" : "\(state) \(entry.id)"
+            if entry.quitBeforeTaken { line += " not-taken" }
+            return line
         }
         var lines = [conversationID?.rawValue.uuidString ?? "-", heldSetToken ?? "-"]
         lines += held.map { line("held", $0) } + waiting.map { line("waiting", $0) }
+        if let cutOffTurn { lines.append("cut-off \(cutOffTurn.id)") }
+        if let endedAgent {
+            lines.append("ended \(endedAgent.resumableConversationID?.rawValue.uuidString ?? "-") \(endedAgent.reason)")
+        }
         let digest = SHA256.hash(data: Data(lines.joined(separator: "\n").utf8))
         return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
     }

@@ -803,8 +803,7 @@ final class CoordinatorChatModel: ObservableObject {
 
     /// On a paused message that a direct session's process got before
     /// Toastty quit, and that Claude's transcript does not have.
-    static let quitBeforeTakenWarning = "Not sent: Toastty or Claude Code quit before the coordinator took this message, "
-        + "so the conversation does not have it. Send it, edit it, or remove it."
+    static let quitBeforeTakenWarning = CoordinatorCutOffText.notSent + " Send it, edit it, or remove it."
 
     /// The files that a waiting message names, as Toastty wrote them.
     static func attachmentCount(of text: String) -> Int {

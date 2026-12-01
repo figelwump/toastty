@@ -40,6 +40,10 @@ struct ToasttyMobileRootView: View {
     /// The fixture's entries whose Remove the Mac refused
     /// (`TOASTTY_MOBILE_FIXTURE_COORDINATOR_QUEUE_REMOVE_FAILS`).
     @State private var fixtureCoordinatorRemoveFailures: Set<String> = []
+    /// The fixture coordinator chat's cut-off turn
+    /// (`TOASTTY_MOBILE_FIXTURE_COORDINATOR_CUT_OFF`), until an action on
+    /// its notice.
+    @State private var fixtureCoordinatorCutOff: ToasttyCoordinatorCutOffNotice?
     @State private var fixtureLocalDraftReleaseAttempts = 0
 #if DEBUG
     @State private var fixtureEntryLoadStep = 0
@@ -134,14 +138,25 @@ struct ToasttyMobileRootView: View {
             if Self.fixtureCoordinatorQueueMode == .shared {
                 let environment = ProcessInfo.processInfo.environment
                 let isInterrupted = environment["TOASTTY_MOBILE_FIXTURE_COORDINATOR_QUEUE_INTERRUPTED"] == "1"
+                let isNotTaken = environment["TOASTTY_MOBILE_FIXTURE_COORDINATOR_QUEUE_NOT_TAKEN"] == "1"
                 _fixtureCoordinatorQueueEntries = State(initialValue: ToasttyConversationFixture.coordinatorOwnQueue(
                     hasLongMessage: environment["TOASTTY_MOBILE_FIXTURE_COORDINATOR_QUEUE_LONG"] == "1",
-                    hasInterruptedMessage: isInterrupted
+                    hasInterruptedMessage: isInterrupted,
+                    hasNotTakenMessage: isNotTaken
                 ))
-                // As after a relaunch of the Mac: the interrupted message
-                // waits, held, under a new token.
-                _fixtureCoordinatorHeldSetToken = State(initialValue: isInterrupted ? UUID().uuidString : nil)
+                // As after a relaunch of the Mac: the interrupted or
+                // untaken message waits, held, under a new token.
+                _fixtureCoordinatorHeldSetToken = State(
+                    initialValue: isInterrupted || isNotTaken ? UUID().uuidString : nil
+                )
             }
+        }
+        if configuration.fixtureScenario == .home,
+           let cutOff = ProcessInfo.processInfo.environment["TOASTTY_MOBILE_FIXTURE_COORDINATOR_CUT_OFF"] {
+            // `1`: this phone may act on the notice. `read-only`: it may not.
+            _fixtureCoordinatorCutOff = State(initialValue: ToasttyCoordinatorCutOffNotice(
+                id: "fixture-cut-off", message: "Summarize the open pull requests", canAct: cutOff != "read-only"
+            ))
         }
 #endif
         deepLinkParser = configuration.urlScheme.flatMap(DeepLinkParser.init(scheme:))
@@ -481,7 +496,11 @@ struct ToasttyMobileRootView: View {
         if let coordinatorConversationID {
             conversationScreen(for: coordinatorConversationID, isCoordinatorRoot: true)
         } else {
-            ToasttyCoordinatorUnavailableView(isLive: sessionController.homeController.freshness == .live)
+            ToasttyCoordinatorUnavailableView(
+                isLive: sessionController.homeController.freshness == .live,
+                endedAgent: sessionController.homeController.coordinatorEndedAgent,
+                resume: { await sessionController.homeController.resumeCoordinatorAgent() }
+            )
         }
     }
 
@@ -828,6 +847,8 @@ struct ToasttyMobileRootView: View {
             onVisibleLiveEdge: conversationVisibleLiveEdgeAction(for: conversationID),
             openTaskSpace: openTaskSpaceInPlaceOfConversation,
             isCoordinatorRoot: isCoordinatorRoot,
+            coordinatorCutOff: isCoordinatorRoot ? conversationCutOff(for: conversationID) : nil,
+            coordinatorCutOffAction: conversationCutOffAction(for: conversationID),
             replyToMessage: { target in
                 guard composerDrafts.generation == generation else { return false }
                 return composerDrafts.update { $0.reply(to: target, for: conversationID) }
@@ -1333,6 +1354,35 @@ struct ToasttyMobileRootView: View {
         }
     }
 
+    /// The cut-off turn that the coordinator's chat says, from the Mac.
+    private func conversationCutOff(for conversationID: UUID) -> ToasttyCoordinatorCutOffNotice? {
+        if let controller = sessionController.liveController?.activeConversationController,
+           controller.conversationID == conversationID {
+            return controller.cutOffNotice
+        }
+#if DEBUG
+        if conversationID == ToasttyMobileFixture.coordinatorConversationID { return fixtureCoordinatorCutOff }
+#endif
+        return nil
+    }
+
+    private func conversationCutOffAction(
+        for conversationID: UUID
+    ) -> (ToasttyCoordinatorCutOffAction) -> Void {
+        { action in
+            guard let controller = sessionController.liveController?.activeConversationController,
+                  controller.conversationID == conversationID else {
+#if DEBUG
+                // Both actions end the notice, as the Mac's next queue does.
+                // The fixture has no Mac to send the message again.
+                fixtureCoordinatorCutOff = nil
+#endif
+                return
+            }
+            Task { await controller.actOnCutOffTurn(action) }
+        }
+    }
+
     /// Edit and Steer now first take the message out of the Mac's queue, and
     /// act on its text only when the Mac confirms it was still waiting. A
     /// message the Mac already typed is left alone.
@@ -1740,6 +1790,7 @@ struct ToasttyMobileRootView: View {
                 var entry = $0
                 entry.isHeld = false
                 entry.typingWasInterrupted = false
+                entry.quitBeforeTaken = false
                 return entry
             }
         }

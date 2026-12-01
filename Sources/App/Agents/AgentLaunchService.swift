@@ -457,15 +457,20 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         guard let argv = ManagedAgentResumeResolver.argv(preparation.request.argv, resuming: conversation) else {
             throw AgentLaunchError.launchOverrideUnsupported(parameter: "resume", profileID: profileID)
         }
+        var request = ManagedAgentLaunchRequest(
+            agent: preparation.request.agent,
+            panelID: preparation.request.panelID,
+            argv: argv,
+            cwd: preparation.request.cwd,
+            environment: preparation.request.environment,
+            isCoordinator: preparation.request.isCoordinator
+        )
+        // The caller resumes the conversation that it saved for this panel.
+        // The panel's own resume record can be gone by now: the end of the
+        // last agent's session clears it.
+        request.continuesPanelConversation = true
         return try managedLaunchPlanner.prepareRestoredManagedLaunch(
-            ManagedAgentLaunchRequest(
-                agent: preparation.request.agent,
-                panelID: preparation.request.panelID,
-                argv: argv,
-                cwd: preparation.request.cwd,
-                environment: preparation.request.environment,
-                isCoordinator: preparation.request.isCoordinator
-            ),
+            request,
             inheritedScopedWorkspaceIDs: scopedWorkspaceIDs
         )
     }

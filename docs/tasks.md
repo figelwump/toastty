@@ -1710,6 +1710,18 @@ for the end of the app and then stops Claude Code, so a turn does not go on
 with nobody to read it. The message of a turn that a crash cut off is not
 sent again.
 
+A paired iPhone says what the Mac's chat says after a quit. A notice over
+its Coordinator chat names a turn that was cut off, with Send Again and
+Dismiss; either device's choice ends the notice on both. A held message
+that the coordinator never took has the "Not sent" warning, with Resume and
+Remove. When Claude Code ended by itself, the Coordinator tab gives the
+reason and Resume, which goes on with the conversation as Resume in the
+Mac's chat does; the iPhone cannot restart the coordinator. A message that
+an iPhone queued while a turn ran also waits through a quit of Toastty:
+after the relaunch it is a held "Not sent" message on both devices, and
+Toastty does not send it by itself. The iPhone shows such a message once,
+as that row, also when the Mac brought it back under a new ID.
+
 Limits of the prototype:
 
 - Toastty denies a request that nobody could answer well, and tells
