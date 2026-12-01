@@ -9,6 +9,8 @@ case "$ID:$VERSION_ID" in
   *) echo "Unsupported hosted Linux image: $ID $VERSION_ID" >&2; exit 1 ;;
 esac
 test "$(uname -m)" = x86_64
+# Key the native Ghostty cache by the actual distro, not the moving runner label.
+printf 'image=ubuntu-%s\n' "$VERSION_ID" >>"${GITHUB_OUTPUT:?}"
 
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
