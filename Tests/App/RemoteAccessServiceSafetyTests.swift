@@ -2388,6 +2388,47 @@ struct RemoteAccessServiceSafetyTests {
         }
     }
 
+    @MainActor
+    @Test(arguments: [false, true])
+    func terminalResumeWaitsForTheFirstClaudePromptAndRechecksLocalInput(typesDraft: Bool) async throws {
+        let fixture = try RemoteBootstrapFixture(agent: .claude, claudePromptStabilizationDelay: .milliseconds(40))
+        defer { fixture.removeRuntimeFiles() }
+        fixture.sessionRuntimeStore.markFirstPromptForResumeStabilization(sessionID: fixture.sessionID)
+
+        try #require(fixture.confirmCurrentLaunchBinding())
+        #expect(fixture.summary.inputAvailability == .unavailable(reason: .unknownProviderState))
+        if typesDraft {
+            fixture.terminalRuntimeRegistry.handleLocalInput(for: fixture.panelID)
+        }
+
+        let settled = try await Self.waitForSummary(fixture) {
+            if case .localDraft = $0.inputAvailability { return typesDraft }
+            return $0.inputAvailability.allowsRemoteSend
+        }
+        if typesDraft {
+            guard case .localDraft = settled.inputAvailability else {
+                Issue.record("Expected terminal input during the wait to be protected as a draft")
+                return
+            }
+        }
+        #expect(settled.inputAvailability.allowsRemoteSend == !typesDraft)
+        #expect(fixture.sessionRuntimeStore.awaitsResumePromptStabilization(sessionID: fixture.sessionID) == false)
+    }
+
+    @MainActor
+    @Test func aClaudeResumeThatExitsDuringTheWaitDoesNotOpenItsPrompt() async throws {
+        let fixture = try RemoteBootstrapFixture(agent: .claude, claudePromptStabilizationDelay: .milliseconds(40))
+        defer { fixture.removeRuntimeFiles() }
+        fixture.sessionRuntimeStore.markFirstPromptForResumeStabilization(sessionID: fixture.sessionID)
+        try #require(fixture.confirmCurrentLaunchBinding())
+        #expect(fixture.summary.inputAvailability == .unavailable(reason: .unknownProviderState))
+
+        fixture.sessionRuntimeStore.stopSession(sessionID: fixture.sessionID, at: .now)
+        let ended = try await Self.waitForSummary(fixture) { $0.state == .offline }
+        #expect(ended.inputAvailability == .unavailable(reason: .offline))
+        #expect(fixture.sessionRuntimeStore.awaitsResumePromptStabilization(sessionID: fixture.sessionID) == false)
+    }
+
     /// Remote clients title a conversation the way the sidebar names its row,
     /// so a provider's generated name replaces the panel label.
     @MainActor

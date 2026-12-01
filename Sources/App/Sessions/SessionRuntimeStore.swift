@@ -165,6 +165,7 @@ final class SessionRuntimeStore: ObservableObject {
     ] = [:]
     private var nativeBindingIDBySessionID: [String: UUID] = [:]
     private var nativeBindingSessionIDsWithLocalInput: Set<String> = []
+    private var sessionsAwaitingResumePromptStabilization: Set<String> = []
     /// A launch command that Toastty typed into a shell and that the shell has
     /// not been seen to start. While one is pending for a session, a shell at
     /// its prompt does not mean that the session's agent has ended.
@@ -427,6 +428,7 @@ final class SessionRuntimeStore: ObservableObject {
         nativeBindingConfirmationBySessionID = [:]
         nativeBindingIDBySessionID = [:]
         nativeBindingSessionIDsWithLocalInput = []
+        sessionsAwaitingResumePromptStabilization = []
         pendingManagedLaunchCommandsBySessionID = [:]
         directSessionIDs = []
         sessionIDsWithStartReportFromHook = []
@@ -550,6 +552,20 @@ final class SessionRuntimeStore: ObservableObject {
         for managedSessionID: String
     ) -> ManagedNativeSessionBindingConfirmation? {
         nativeBindingConfirmationBySessionID[managedSessionID]
+    }
+
+    /// Set before Toastty types the launch command for an ended Claude Coordinator.
+    func markFirstPromptForResumeStabilization(sessionID: String) {
+        sessionsAwaitingResumePromptStabilization.insert(sessionID)
+    }
+
+    func awaitsResumePromptStabilization(sessionID: String) -> Bool {
+        sessionsAwaitingResumePromptStabilization.contains(sessionID)
+    }
+
+    func completeResumePromptStabilization(_ confirmation: ManagedNativeSessionBindingConfirmation) -> Bool {
+        guard isCurrentNativeSessionBinding(confirmation) else { return false }
+        return sessionsAwaitingResumePromptStabilization.remove(confirmation.managedSessionID) != nil
     }
 
     /// Records user- or automation-authored terminal input against the exact
@@ -848,6 +864,7 @@ final class SessionRuntimeStore: ObservableObject {
         nativeBindingConfirmationBySessionID.removeValue(forKey: sessionID)
         nativeBindingIDBySessionID[sessionID] = UUID()
         nativeBindingSessionIDsWithLocalInput.remove(sessionID)
+        sessionsAwaitingResumePromptStabilization.remove(sessionID)
         pendingManagedLaunchCommandsBySessionID.removeValue(forKey: sessionID)
         if providerConversationFeedsBySessionID.removeValue(forKey: sessionID) != nil {
             providerConversationRevision &+= 1
@@ -3461,6 +3478,7 @@ final class SessionRuntimeStore: ObservableObject {
         nativeBindingConfirmationBySessionID.removeValue(forKey: sessionID)
         nativeBindingIDBySessionID.removeValue(forKey: sessionID)
         nativeBindingSessionIDsWithLocalInput.remove(sessionID)
+        sessionsAwaitingResumePromptStabilization.remove(sessionID)
         pendingManagedLaunchCommandsBySessionID.removeValue(forKey: sessionID)
         directSessionIDs.remove(sessionID)
         sessionIDsWithStartReportFromHook.remove(sessionID)

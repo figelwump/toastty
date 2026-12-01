@@ -335,6 +335,7 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         codexDeveloperInstructions: String? = nil,
         isCoordinator: Bool = false,
         resume: ManagedAgentResumeRecord? = nil,
+        settleFirstPromptAfterResume: Bool = false,
         beforeDispatch: (@MainActor () throws -> Void)? = nil
     ) async throws -> AgentLaunchResult {
         let preparation = try makeLaunchPreparation(
@@ -387,6 +388,9 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
                 managedLaunchPlanner.discardManagedLaunch(sessionID: plan.sessionID)
                 throw error
             }
+        }
+        if settleFirstPromptAfterResume {
+            sessionRuntimeStore?.markFirstPromptForResumeStabilization(sessionID: plan.sessionID)
         }
         return try completeLaunch(preparation, plan: plan)
     }
