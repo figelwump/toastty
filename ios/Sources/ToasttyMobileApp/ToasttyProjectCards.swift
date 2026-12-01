@@ -262,13 +262,21 @@ extension VerticalAlignment {
 
 /// A bucket row, indented under the task that started it with a ↳. A row
 /// whose own state is calmer than its bucket's draws at full strength, as on
-/// the Mac sidebar: its status mark shows its own state.
+/// the Mac sidebar: its status mark shows its own state. A parent that the
+/// Needs you segment repeats only to group its child tasks draws dimmed, as
+/// on the Mac sidebar.
 private struct ToasttyBucketEntryStyle: ViewModifier {
     let entry: MobileHomeBucketEntry
 
     func body(content: Content) -> some View {
-        content
-            .toasttyLinkedChild(entry.isLinkedChild)
+        if entry.isGroupingParent {
+            content
+                .opacity(0.5)
+                .accessibilityHint("Shown for its child tasks below")
+        } else {
+            content
+                .toasttyLinkedChild(entry.isLinkedChild)
+        }
     }
 }
 

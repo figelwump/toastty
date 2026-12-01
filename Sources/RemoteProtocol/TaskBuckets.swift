@@ -67,8 +67,14 @@ public struct TaskBucketEntry<Key: Hashable, Payload>: Identifiable {
     /// its family together, or because it is selected and holds its place.
     /// The Mac sidebar and the iPhone draw it like any other row.
     public var isContext = false
-    /// Its parent task has a row, but the Needs you segment shows the row
-    /// without it, so the row names the parent.
+    /// The Needs you segment repeats a parent task here only to group its
+    /// child tasks in this bucket: the parent's own state lists it in the
+    /// other bucket or not at all. The Mac sidebar and the iPhone draw it
+    /// dimmed. Also `isContext`.
+    public var isGroupingParent = false
+    /// Its parent task has a row, but not among this card's rows as a
+    /// parent, so the row names the parent: the parent is on another card,
+    /// or it lists under a task of its own.
     public var listsApartFromParent = false
 
     public var id: Key { key }
@@ -79,6 +85,7 @@ public struct TaskBucketEntry<Key: Hashable, Payload>: Identifiable {
         ownBucket: TaskBucket,
         isLinkedChild: Bool = false,
         isContext: Bool = false,
+        isGroupingParent: Bool = false,
         listsApartFromParent: Bool = false
     ) {
         self.key = key
@@ -86,6 +93,7 @@ public struct TaskBucketEntry<Key: Hashable, Payload>: Identifiable {
         self.ownBucket = ownBucket
         self.isLinkedChild = isLinkedChild
         self.isContext = isContext
+        self.isGroupingParent = isGroupingParent
         self.listsApartFromParent = listsApartFromParent
     }
 }
@@ -144,32 +152,6 @@ public enum TaskBuckets<Key: Hashable> {
         _ candidates: [Candidate<Payload>],
         pin: Pin?
     ) -> Layout<Payload> {
-        place(candidates, pin: pin, marksRowsApartFromParent: false)
-    }
-
-    /// The Needs you segment: only the rows whose own state needs the user,
-    /// in Needs you and Ready to review, and the selected row while it
-    /// holds. A family lists in the more urgent of the two, as in All. A
-    /// child lists under its parent only when both list; otherwise it lists
-    /// alone and says so.
-    public static func needsYou<Payload>(
-        _ candidates: [Candidate<Payload>],
-        pin: Pin?
-    ) -> Layout<Payload> {
-        var heldKey: Key?
-        if let pin, let selected = candidates.first(where: { $0.key == pin.key }),
-           held(selected.bucket, pin: pin, selected: selected).isListedInNeedsYouSegment {
-            heldKey = selected.key
-        }
-        let listed = candidates.filter { $0.bucket.isListedInNeedsYouSegment || $0.key == heldKey }
-        return place(listed, pin: pin, marksRowsApartFromParent: true)
-    }
-
-    private static func place<Payload>(
-        _ candidates: [Candidate<Payload>],
-        pin: Pin?,
-        marksRowsApartFromParent: Bool
-    ) -> Layout<Payload> {
         var placed = families(candidates).map { (bucket: $0.bucket, family: $0) }
         var layout = Layout<Payload>()
         if let pin, let index = placed.firstIndex(where: { $0.family.contains(pin.key) }) {
@@ -180,13 +162,62 @@ public enum TaskBuckets<Key: Hashable> {
         }
         for bucket in TaskBucket.allCases {
             let entries = placed.filter { $0.bucket == bucket }.flatMap { placed in
-                let root = placed.family.root
-                return [entry(root, in: bucket, apartFromParent: marksRowsApartFromParent && root.parent != nil)]
+                [entry(placed.family.root, in: bucket)]
                     + placed.family.children.map { entry($0, in: bucket, isLinkedChild: true) }
             }
             guard entries.isEmpty == false else { continue }
             layout.entries[bucket] = entries
             for entry in entries {
+                layout.displayed[entry.key] = bucket
+            }
+        }
+        return layout
+    }
+
+    /// The Needs you segment: only the rows whose own state needs the user,
+    /// in Needs you and Ready to review, and the selected row while it
+    /// holds. Unlike All, each row lists in its own bucket, and a family
+    /// can split between the two. A child lists under its parent; where the
+    /// parent's own state does not put it in the child's bucket, the bucket
+    /// repeats the parent above the child as a grouping row. So a parent
+    /// does not come and go, and its children do not move, when only the
+    /// parent's own state changes.
+    public static func needsYou<Payload>(
+        _ candidates: [Candidate<Payload>],
+        pin: Pin?
+    ) -> Layout<Payload> {
+        var layout = Layout<Payload>()
+        var listed: [Key: TaskBucket] = [:]
+        for candidate in candidates where candidate.bucket.isListedInNeedsYouSegment {
+            listed[candidate.key] = candidate.bucket
+        }
+        if let pin, let selected = candidates.first(where: { $0.key == pin.key }) {
+            let bucket = held(selected.bucket, pin: pin, selected: selected)
+            if bucket.isListedInNeedsYouSegment {
+                listed[selected.key] = bucket
+                layout.pin = Pin(key: selected.key, bucket: bucket)
+            }
+        }
+        let allFamilies = families(candidates)
+        for bucket in TaskBucket.needsYouSegmentBuckets {
+            var entries: [Entry<Payload>] = []
+            for family in allFamilies {
+                let rootLists = listed[family.root.key] == bucket
+                let children = family.children.filter { listed[$0.key] == bucket }
+                guard rootLists || children.isEmpty == false else { continue }
+                var root = entry(family.root, in: bucket, apartFromParent: family.root.parent != nil)
+                if rootLists == false {
+                    root.isGroupingParent = true
+                    root.isContext = true
+                }
+                entries.append(root)
+                entries += children.map { entry($0, in: bucket, isLinkedChild: true) }
+            }
+            guard entries.isEmpty == false else { continue }
+            layout.entries[bucket] = entries
+            // A grouping parent is not where the row lists, so a pin never
+            // starts from it.
+            for entry in entries where entry.isGroupingParent == false {
                 layout.displayed[entry.key] = bucket
             }
         }

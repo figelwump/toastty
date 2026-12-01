@@ -2422,34 +2422,37 @@ final class SidebarViewTests: XCTestCase {
         try writeSidebarEvidence(root, name: "buckets-4-after-selection-moves")
         try attachSidebarRender(root, name: "buckets-4-after-selection-moves")
 
-        // Needs you lists only what needs the user, in two sections: the
-        // idle parent stays out, and its child that waits for review names
-        // it instead.
+        // Needs you lists only what needs the user, in two sections. The
+        // idle parent repeats, dimmed, above its child that waits for
+        // review, and does not count.
         _ = harness.store.send(.setSidebarSegment(windowID: windowID, segment: .needsYou))
-        XCTAssertEqual(try layout(), ["NEEDS YOU", "Hostname options", "READY TO REVIEW", "Private pages stay private"])
+        XCTAssertEqual(try layout(), [
+            "NEEDS YOU", "Hostname options", "READY TO REVIEW", "Public URL warning", "Private pages stay private",
+        ])
         textValues = renderedTextValues(in: root)
         XCTAssertTrue(textValues.contains("Only what needs you, 1, 1 ready for review"), "\(textValues)")
         XCTAssertTrue(textValues.contains("emptyos, 1 needs you, 1 ready for review"), "\(textValues)")
         // Rows take one line: the question moves to the row's hover card,
-        // and the child's tag is its pull request, not its parent. A
+        // and the child's tag is its pull request. A
         // two-line row would put the next header about 33 points below the
         // row's center; a one-line row puts it about 25 below.
         let questionRowInSegment = try semanticTextFrame(in: root, prefix: "Hostname options, task space")
         let reviewHeader = try semanticTextFrame(in: root, text: "Ready to review, 1", shape: "the Ready to review header")
         XCTAssertLessThan(abs(reviewHeader.midY - questionRowInSegment.midY), 29, "\(questionRowInSegment) \(reviewHeader)")
         XCTAssertTrue(textValues.contains("github-pr: PR #322"), "\(textValues)")
-        XCTAssertFalse(textValues.contains { $0.hasPrefix("Public URL warning, task space") }, "\(textValues)")
+        XCTAssertTrue(textValues.contains { $0.hasPrefix("Public URL warning, task space") }, "\(textValues)")
         XCTAssertFalse(textValues.contains { $0.hasPrefix("Thumbnail filenames, task space") }, "\(textValues)")
         XCTAssertTrue(textValues.contains { $0.hasPrefix("Hostname options, task space, waiting for your reply") }, "\(textValues)")
         let child = try XCTUnwrap(textValues.first { $0.hasPrefix("Private pages stay private, task space") }, "\(textValues)")
-        XCTAssertTrue(child.hasSuffix("started by Public URL warning"), child)
+        XCTAssertFalse(child.contains("started by"), child)
         try writeSidebarEvidence(root, name: "buckets-5-needs-you-segment")
         try attachSidebarRender(root, name: "buckets-5-needs-you-segment")
     }
 
-    /// A task space card offers the task that started it. In Needs you the
-    /// parent usually has no row, and the sidebar stays on Needs you: the
-    /// parent's task space opens without a row of its own. A parent whose
+    /// A task space card offers the task that started it. In Needs you an
+    /// idle parent lists only as a dimmed row above its child, and the
+    /// sidebar stays on Needs you when the parent's task space opens. A
+    /// parent whose
     /// task space closed opens in the Tasks view, and one in another window
     /// opens there.
     func testTaskSpaceCardParentButtonOpensTheParentAndKeepsNeedsYou() throws {
@@ -2543,7 +2546,7 @@ final class SidebarViewTests: XCTestCase {
         pumpMainRunLoop(duration: 0.6)
         root.layoutSubtreeIfNeeded()
         var textValues = renderedTextValues(in: root)
-        XCTAssertFalse(textValues.contains { $0.hasPrefix("Public URL warning, task space") }, "\(textValues)")
+        XCTAssertTrue(textValues.contains { $0.hasPrefix("Public URL warning, task space") }, "\(textValues)")
         XCTAssertTrue(textValues.contains { $0.hasPrefix("Private pages stay private, task space") }, "\(textValues)")
 
         var hasEntered = false
@@ -3182,10 +3185,11 @@ final class SidebarViewTests: XCTestCase {
     }
 
     /// Tasks without a task space under a card list by their own rows: in
-    /// their project's order, not by their latest activity; a child names its
-    /// parent when it lists alone; and a task space left at top level, such
-    /// as when its project closed, still shows its task's stage.
-    func testTaskRowsKeepTheirOrderAndNameTheirParent() throws {
+    /// their project's order, not by their latest activity; in Needs you a
+    /// child lists under its running parent's dimmed row, not alone; and a
+    /// task space left at top level, such as when its project closed, still
+    /// shows its task's stage.
+    func testTaskRowsKeepTheirOrderAndListUnderTheirParent() throws {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         let project = makeSinglePanelWorkspace(id: UUID(), title: "emptyos")
         var workspaces = [project]
@@ -3266,14 +3270,15 @@ final class SidebarViewTests: XCTestCase {
         try writeSidebarEvidence(root, name: "task-rows-all")
         try attachSidebarRender(root, name: "task-rows-all")
 
-        // Needs you: the child lists without its running parent and names it.
+        // Needs you: the child lists under a dimmed row for its running
+        // parent, so it does not name the parent.
         _ = harness.store.send(.setSidebarSegment(windowID: windowID, segment: .needsYou))
         pumpMainRunLoop(duration: 0.6)
         root.layoutSubtreeIfNeeded()
         textValues = renderedTextValues(in: root)
         let childRow = try XCTUnwrap(textValues.first { $0.hasPrefix("Child asks, ") }, "\(textValues)")
-        XCTAssertTrue(childRow.hasSuffix("started by Parent runs"), childRow)
-        XCTAssertFalse(textValues.contains { $0.hasPrefix("Parent runs, task space") }, "\(textValues)")
+        XCTAssertFalse(childRow.contains("started by"), childRow)
+        XCTAssertTrue(textValues.contains { $0.hasPrefix("Parent runs, task space") }, "\(textValues)")
         XCTAssertTrue(textValues.contains { $0.hasPrefix("Promoted question, task space, waiting for your reply") }, "\(textValues)")
         try writeSidebarEvidence(root, name: "task-rows-needs-you")
         try attachSidebarRender(root, name: "task-rows-needs-you")
