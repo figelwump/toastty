@@ -1719,7 +1719,8 @@ defaults write com.GiantThings.toastty toastty.coordinator.codexDirectSession -b
 `TOASTTY_COORDINATOR_CODEX_DIRECT_SESSION=1` in the app's environment does
 the same for one run, and `0` forces the terminal. To go back, turn the
 setting off and relaunch Toastty: the same conversation then resumes in the
-terminal (`codex resume`).
+terminal (`codex resume`). [Continue in Terminal](#continue-in-terminal) and
+[Sign In](#sign-in) are for Claude Code only.
 
 What Codex does as Claude does:
 
