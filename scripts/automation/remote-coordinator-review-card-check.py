@@ -61,6 +61,19 @@ CARD_ID = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
 UUID_FORM = re.compile(r'^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$')
 
 
+# The report of the task with no pull request: an assessment whose claims
+# each have a check, so that the coordinator's review finds good proof.
+ASSESSMENT_REPORT = '''<!doctype html><html><head><title>Assessment: export API</title></head><body>
+<h1>Assessment: the export API can reuse the task list query</h1>
+<p>No code change. Three options weighed; each claim was checked against the real database.{head}</p>
+<table><tr><th>Claim</th><th>Check</th><th>Observed</th></tr>
+<tr><td>Options weighed</td><td>New query, a view, or the task list query</td><td>The task list query already returns every exported field</td></tr>
+<tr><td>No new index needed</td><td>EXPLAIN QUERY PLAN on a copy of the database with 200,000 tasks</td><td>Uses the existing (project, updated_at) index; no table scan</td></tr>
+<tr><td>Page size of 500 rows</td><td>Timed pages of 100, 500 and 2,000 rows, 20 runs each</td><td>500 rows: 38 ms median, 2.1 MB; 2,000 rows: 160 ms, 8.4 MB</td></tr></table>
+<p>Nothing remains in this task.</p></body></html>
+'''
+
+
 def load(name, file):
     spec = importlib.util.spec_from_file_location(name, HERE / file)
     module = importlib.util.module_from_spec(spec)
@@ -264,7 +277,8 @@ def run_check(run):
     # 7. A task with no pull request comes as a review card too, and its
     # Complete Task does what the top bar's Complete Task does.
     answer = run.create_task('Assess the export API options', status='working')
-    run.reply(answer, skill.ASSESSMENT)
+    skill.publish_report(run, answer, '', text=ASSESSMENT_REPORT)
+    run.reply(answer, skill.ASSESSMENT + ' The assessment report is in the Scratchpad.')
     run.cli('task', 'ready-for-review', answer.id)
     run.status(answer, 'idle')
     run.wait_task(answer, 'ready for review', lambda t: t['stage'].get('attention') == 'readyForReview')
