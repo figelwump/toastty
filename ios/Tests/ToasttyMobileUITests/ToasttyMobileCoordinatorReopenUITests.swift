@@ -191,7 +191,7 @@ final class ToasttyMobileCoordinatorReopenUITests: XCTestCase {
         XCTAssertEqual(saveHistory.value as? String, "0")
         if captureSetting { attachScreenshot("00-settings-coordinator-history-default-off", app) }
         if enablePreview {
-            saveHistory.tap()
+            saveHistory.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
             let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == '1'"), object: saveHistory)
             XCTAssertEqual(XCTWaiter().wait(for: [enabled], timeout: 5), .completed)
         }

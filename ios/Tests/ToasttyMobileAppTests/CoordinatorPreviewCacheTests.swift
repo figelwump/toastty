@@ -93,7 +93,7 @@ final class CoordinatorPreviewCacheTests: XCTestCase {
         defer { fixture.cleanup() }
         let cache = fixture.cache()
         XCTAssertFalse(cache.enabled)
-        cache.restore(credential: fixture.credential)
+        XCTAssertTrue(cache.install(credential: fixture.credential))
         fixture.save([fixture.userEvent(1, text: "Hello")], to: cache)
         await cache.flushPendingSave()
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.directory.path))
@@ -101,10 +101,8 @@ final class CoordinatorPreviewCacheTests: XCTestCase {
         fixture.save([fixture.userEvent(1, text: "Hello")], to: cache)
         await cache.flushPendingSave()
 
-        let current = fixture.credential
-        let credentialData = try ConversationEventCoding.makeEncoder().encode(current)
-        let persistedCredential = try ConversationEventCoding.makeDecoder().decode(StoredMobileCredential.self, from: credentialData)
-        let persistedPage = await fixture.restorePage(credential: persistedCredential)
+        let current = try fixture.restoredCredential()
+        let persistedPage = await fixture.restorePage(credential: current)
         XCTAssertEqual(persistedPage?.rows.first?.text, "Hello")
 
         let variants = [
@@ -257,7 +255,7 @@ final class CoordinatorPreviewCacheTests: XCTestCase {
 
         fixture.save([fixture.userEvent(1, text: "A fresh Mac read")], to: cache)
         await cache.flushPendingSave()
-        let fresh = await fixture.restorePage()
+        let fresh = await fixture.restorePage(credential: try fixture.restoredCredential())
         XCTAssertEqual(fresh?.rows.first?.text, "A fresh Mac read")
     }
 
@@ -353,7 +351,7 @@ private struct Fixture {
         credential = try StoredMobileCredential(
             gatewayURL: XCTUnwrap(URL(string: "https://studio.preview-tests.ts.net")),
             device: .init(id: UUID(), name: "iPhone", scopes: [.read, .send]),
-            credentialCreatedAt: confirmedAt.addingTimeInterval(-10),
+            credentialCreatedAt: Date(timeIntervalSinceReferenceDate: 800_000_000.500_998),
             bearerToken: String(repeating: "A", count: 43)
         )
     }
@@ -387,6 +385,11 @@ private struct Fixture {
             conversationID: conversation.rawValue, projectionRunID: run,
             projectionGeneration: 4, confirmedAt: confirmedAt, events: events
         )
+    }
+
+    func restoredCredential() throws -> StoredMobileCredential {
+        let data = try ConversationEventCoding.makeEncoder().encode(credential)
+        return try ConversationEventCoding.makeDecoder().decode(StoredMobileCredential.self, from: data)
     }
 
     func restorePage(credential: StoredMobileCredential? = nil) async -> CoordinatorPreviewPage? {

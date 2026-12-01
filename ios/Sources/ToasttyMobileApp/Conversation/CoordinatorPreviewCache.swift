@@ -107,7 +107,12 @@ final class CoordinatorPreviewCache {
     @discardableResult
     func install(credential: StoredMobileCredential) -> Bool {
         guard beginInvalidatingPairing() else { return false }
-        pairingScope = Self.scope(for: credential)
+        // The vault just encoded this date. Use the value that its decoder
+        // will return on relaunch, including its fractional-second precision.
+        guard let encoded = try? ConversationEventCoding.makeEncoder().encode(credential.credentialCreatedAt),
+              let installedDate = try? ConversationEventCoding.makeDecoder().decode(Date.self, from: encoded)
+        else { return false }
+        pairingScope = Self.scope(for: credential, installedDate: installedDate)
         return true
     }
 
@@ -229,16 +234,18 @@ final class CoordinatorPreviewCache {
         let credentialCreatedAt: Date
     }
 
-    private static func scope(for credential: StoredMobileCredential) -> String? {
+    private static func scope(for credential: StoredMobileCredential, installedDate: Date? = nil) -> String? {
         guard credential.device.scopes.contains(.read) else { return nil }
         let tuple = PairingTuple(
             gatewayURL: credential.gatewayURL.absoluteString,
             deviceID: credential.device.id,
-            credentialCreatedAt: credential.credentialCreatedAt
+            credentialCreatedAt: installedDate ?? credential.credentialCreatedAt
         )
-        // Use the installed vault record's date precision on both sides of a
-        // process restart, including for a credential installed this visit.
-        guard let bytes = try? ConversationEventCoding.makeEncoder().encode(tuple) else { return nil }
+        // Both paths now have the exact date decoded from the installed
+        // representation. Formatting it as ISO 8601 again can truncate it.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let bytes = try? encoder.encode(tuple) else { return nil }
         return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
     }
 }
