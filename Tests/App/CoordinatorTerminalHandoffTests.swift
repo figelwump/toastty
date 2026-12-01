@@ -76,6 +76,8 @@ struct CoordinatorTerminalHandoffTests {
           printf '{"id":%s,"result":{"turn":{"id":"turn-1","items":[],"status":"inProgress","error":null}}}\n' "$id"
           printf '{"method":"turn/started","params":{"threadId":"%s","turn":{"id":"turn-1","items":[],"status":"inProgress","error":null}}}\n' "$thread"
           if [ ! -f "$directory/signed-in" ]; then
+            client=$(printf '%s' "$line" | sed -n 's/.*"clientUserMessageId":"\([^"]*\)".*/\1/p')
+            printf '{"method":"item/completed","params":{"threadId":"%s","turnId":"turn-1","item":{"type":"userMessage","id":"item-1","clientId":"%s","content":[{"type":"text","text":"refused","text_elements":[]}]}}}\n' "$thread" "$client"
             error='{"message":"Your access token could not be refreshed. Please log out and sign in again.","codexErrorInfo":"unauthorized","additionalDetails":null,"misalignment":null}'
             printf '{"method":"error","params":{"error":%s,"willRetry":false,"threadId":"%s","turnId":"turn-1"}}\n' "$error" "$thread"
             printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"turn-1","items":[],"status":"failed","error":%s}}}\n' "$thread" "$error"

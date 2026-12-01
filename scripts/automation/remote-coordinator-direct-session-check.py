@@ -1650,8 +1650,13 @@ for line in sys.stdin.buffer:
         thread, turn = request['params']['threadId'], 'revoked-turn-' + str(request['id'])
         error = dict(message='Your access token could not be refreshed. Please log out and sign in again.',
                      codexErrorInfo='unauthorized', additionalDetails=None, misalignment=None)
+        # Codex takes the message before the request that fails, so the message has its receipt.
+        item = dict(type='userMessage', id='revoked-item-' + str(request['id']),
+                    clientId=request['params'].get('clientUserMessageId'), content=request['params'].get('input', []))
         for answer in (dict(id=request['id'], result=dict(turn=dict(id=turn, items=[], status='inProgress', error=None))),
                        dict(method='turn/started', params=dict(threadId=thread, turn=dict(id=turn, items=[], status='inProgress', error=None))),
+                       dict(method='item/started', params=dict(threadId=thread, turnId=turn, item=item)),
+                       dict(method='item/completed', params=dict(threadId=thread, turnId=turn, item=item)),
                        dict(method='error', params=dict(error=error, willRetry=False, threadId=thread, turnId=turn)),
                        dict(method='turn/completed', params=dict(threadId=thread, turn=dict(id=turn, items=[], status='failed', error=error)))):
             write((json.dumps(answer) + '\\n').encode())
@@ -1757,6 +1762,10 @@ sys.exit(child.wait())
         started_direct(resumes=True)
         wait_for('the chat to show again', lambda: ui.exists('coordinator.chat.composer'), timeout=30)
         ask(word('AFTER-SECOND-SIGN-IN-OK'), 'AFTER-SECOND-SIGN-IN-OK', 'after-second-sign-in')
+        # Codex took the refused message, as the Mac and the phone show: nothing waits or holds it.
+        after = queue()
+        require(not after.get('entries') and 'cutOffTurn' not in after and 'NEVER-ANSWERED' in json.dumps(events()),
+                f'The refused message waits, or is not in the conversation: {after}')
         require(agent.conversations() == files, f'The start after the sign-in began another conversation: {agent.conversations()}')
         require(conversation()['conversationID'] == conversation_id,
                 f'The conversation has a new ID after the sign-in: {conversation_id} became {conversation()}')
