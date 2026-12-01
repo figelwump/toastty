@@ -56,7 +56,6 @@ struct ToasttyCoordinatorPreviewView: View {
             footer
         }
         .background(ToasttyDesignTokens.background.ignoresSafeArea())
-        .accessibilityIdentifier("toastty-mobile-coordinator-preview")
     }
 
     private var header: some View {

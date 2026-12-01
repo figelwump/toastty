@@ -218,7 +218,14 @@ final class ToasttyMobileCoordinatorReopenUITests: XCTestCase {
     }
 
     private func assertReadOnlyPreview(in app: XCUIApplication) {
-        XCTAssertTrue(previewStatus(in: app).waitForExistence(timeout: 8))
+        guard previewStatus(in: app).waitForExistence(timeout: 8) else {
+            let tree = XCTAttachment(string: app.debugDescription)
+            tree.name = "Accessibility tree on saved page lookup"
+            add(tree)
+            attachScreenshot("missing-saved-status", app)
+            XCTFail("The saved Coordinator status was unavailable")
+            return
+        }
         XCTAssertEqual(
             app.staticTexts["toastty-mobile-coordinator-preview-read-only"].label,
             "Read-only until your Mac confirms this chat"
