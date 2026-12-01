@@ -60,6 +60,7 @@ final class CoordinatorPreviewCache {
     func restore(credential: StoredMobileCredential) {
         let scope = Self.scope(for: credential)
         if pairingScope != scope {
+            expiryTask?.cancel()
             saveTask?.cancel()
             saveTask = nil
             _ = disk.advanceRevision()
@@ -77,21 +78,23 @@ final class CoordinatorPreviewCache {
             guard let self, !Task.isCancelled, restoreAttempt == attempt,
                   returnToken == token, let preview, preview.isFresh(at: Date()) else { return }
             page = preview
-            let untilExpiry = preview.expiresAt.timeIntervalSinceNow
-            expiryTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(untilExpiry))
-                guard let self, !Task.isCancelled, restoreAttempt == attempt else { return }
-                hidePageForProtection()
-            }
+            scheduleExpiry(at: preview.expiresAt)
+        }
+    }
+
+    private func scheduleExpiry(at deadline: Date) {
+        expiryTask?.cancel()
+        let delay = max(0, deadline.timeIntervalSinceNow)
+        expiryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            self?.beginLeavingRoot()
         }
     }
 
     func hidePageForProtection() {
         restoreAttempt = UUID()
         restoreTask?.cancel()
-        expiryTask?.cancel()
         restoreTask = nil
-        expiryTask = nil
         page = nil
     }
 
@@ -157,6 +160,8 @@ final class CoordinatorPreviewCache {
 
     private func fenceCurrentVisit() {
         cancelRestore()
+        expiryTask?.cancel()
+        expiryTask = nil
         saveTask?.cancel()
         saveTask = nil
         _ = disk.advanceRevision()
@@ -196,7 +201,11 @@ final class CoordinatorPreviewCache {
             switch outcome {
             case .saved(let token):
                 defaults.set(token.uuidString, forKey: Self.returnHintKey)
-                if !defaults.synchronize() || returnToken != token { beginLeavingRoot() }
+                if defaults.synchronize() && returnToken == token {
+                    scheduleExpiry(at: confirmedAt.addingTimeInterval(CoordinatorPreviewPage.lifetime))
+                } else {
+                    beginLeavingRoot()
+                }
             case .noPage:
                 beginLeavingRoot()
             case .failed:
@@ -345,7 +354,15 @@ private final class CoordinatorPreviewDisk: Sendable {
         guard let data = try? file.read(upToCount: CoordinatorPreviewPage.maximumFileBytes + 1),
               data.count <= CoordinatorPreviewPage.maximumFileBytes,
               let record = try? JSONDecoder().decode(CoordinatorPreviewRecord.self, from: data) else { return nil }
-        return record.page(scope: scope, token: token, at: Date())
+        let now = Date()
+        if record.scope == scope, record.token == token,
+           record.confirmedAt.addingTimeInterval(CoordinatorPreviewPage.lifetime) <= now {
+            // The process may have been suspended at the deadline. Remove
+            // the expired bytes on the same queue that publishes replacements.
+            try? FileManager.default.removeItem(at: fileURL(scope: scope))
+            return nil
+        }
+        return record.page(scope: scope, token: token, at: now)
     }
 
     private func savePage(

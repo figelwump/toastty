@@ -195,6 +195,7 @@ struct ToasttyMobileRootView: View {
                     onRetry: sessionController.refreshLiveSessions)
                     .opacity(canShowText ? 1 : 0)
                     .accessibilityHidden(!canShowText)
+                    .allowsHitTesting(canShowText)
                     .background(ToasttyDesignTokens.background.ignoresSafeArea())
             } else if let loadingPhase {
                 AppSessionLoadingView(phase: loadingPhase)
@@ -236,8 +237,8 @@ struct ToasttyMobileRootView: View {
             protectedDataAvailable = true
             if sessionController.state == .keychainLocked {
                 Task { await sessionController.retryRestoration() }
-            } else {
-                if sessionController.coordinatorPreview.page == nil { sessionController.coordinatorPreview.retryRestore() }
+            } else if sessionController.coordinatorPreview.page == nil {
+                sessionController.coordinatorPreview.retryRestore()
             }
         }
         .animation(reduceMotion || sessionController.coordinatorPreview.enabled ? nil : .easeInOut(duration: 0.3), value: loadingPhase == nil)
@@ -275,7 +276,7 @@ struct ToasttyMobileRootView: View {
             }
         }
         .onChange(of: sessionController.homeController.isShowingNewSessionForm) { _, isShowing in
-            if isShowing == false { routePendingDeepLinkIfAvailable() }
+            if isShowing { forgetCoordinatorVisit() } else { routePendingDeepLinkIfAvailable() }
         }
         .onChange(of: sessionController.homeController.snapshot) { _, newSnapshot in
             pruneComposerState(to: newSnapshot)
@@ -330,6 +331,8 @@ struct ToasttyMobileRootView: View {
 
     private var hasExplicitDestination: Bool {
         pendingDeepLinkDestination != nil || routedDestinationSinceActivation
+            || presentedSheet != nil || !navigationPath.isEmpty || tabs.selected == .tasks
+            || sessionController.homeController.isShowingNewSessionForm
             || sessionController.pushController?.hasWaitingTap == true
     }
 
@@ -663,7 +666,10 @@ struct ToasttyMobileRootView: View {
         ToasttyHomeView(
             controller: sessionController.homeController,
             refresh: sessionController.refreshLiveSessions,
-            onSettings: { presentedSheet = .settings },
+            onSettings: {
+                forgetCoordinatorVisit()
+                presentedSheet = .settings
+            },
             openWorkspace: openWorkspace,
             // Reinstall advice outlasts the relay cooldown error that usually follows it.
             notificationError: sessionController.pushController?.configuration == nil
@@ -698,7 +704,10 @@ struct ToasttyMobileRootView: View {
     /// conversation all act on it.
     private var navigationPath: [ToasttyMobileRoute] {
         get { tabs.selectedPath }
-        nonmutating set { tabs.selectedPath = newValue }
+        nonmutating set {
+            if !newValue.isEmpty, newValue != tabs.selectedPath { forgetCoordinatorVisit() }
+            tabs.selectedPath = newValue
+        }
     }
 
     /// Shows a tab with its stack as the user left it. The open conversation
@@ -707,6 +716,7 @@ struct ToasttyMobileRootView: View {
     /// that tab shows again.
     private func selectTab(_ tab: ToasttyMobileTab) {
         guard tabs.selected != tab else { return }
+        forgetCoordinatorVisit()
         tabs.selected = tab
         openScreenConversation()
     }

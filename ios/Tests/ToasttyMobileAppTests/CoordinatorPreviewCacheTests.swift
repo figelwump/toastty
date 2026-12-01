@@ -184,6 +184,7 @@ final class CoordinatorPreviewCacheTests: XCTestCase {
             try JSONSerialization.data(withJSONObject: record).write(to: file, options: [.atomic, .completeFileProtection])
             let page = await fixture.restorePage()
             XCTAssertNil(page)
+            if time < fixture.confirmedAt { XCTAssertFalse(FileManager.default.fileExists(atPath: file.path)) }
         }
         var versionMismatch = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
         versionMismatch["version"] = 2
