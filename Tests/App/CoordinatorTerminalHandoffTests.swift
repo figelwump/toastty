@@ -53,6 +53,11 @@ struct CoordinatorTerminalHandoffTests {
             _ observations: [ProviderTranscriptObservation],
             from session: any DirectConversationSession
         ) {}
+
+        func noteDirectSessionPartialText(
+            _ text: DirectSessionPartialText?,
+            from session: any DirectConversationSession
+        ) {}
     }
 
     @MainActor
