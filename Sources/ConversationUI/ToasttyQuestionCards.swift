@@ -440,6 +440,35 @@ private struct ToasttyClosedQuestionCardView: View {
     let isOpen: Bool
     let toggle: () -> Void
 
+    private var closedText: some View {
+        Text(question.closedText)
+            .conversationFont(CardMetrics.detailStyle)
+            .foregroundStyle(ConversationDesignTokens.secondaryText)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .accessibilityIdentifier("toastty-card-\(card.id)-closed")
+    }
+
+    private var separator: some View {
+        Text("·")
+            .conversationFont(CardMetrics.detailStyle)
+            .foregroundStyle(ConversationDesignTokens.mutedText)
+            .accessibilityHidden(true)
+    }
+
+    /// "sent to" and the task, or the task alone.
+    private var place: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if question.wasSent {
+                Text("sent to")
+                    .conversationFont(CardMetrics.detailStyle)
+                    .foregroundStyle(ConversationDesignTokens.mutedText)
+                    .fixedSize()
+            }
+            ToasttyMessageCardTaskTitle(task: question.task, cardID: card.id)
+        }
+    }
+
     private var symbol: (name: String, color: Color) {
         switch question.state {
         case .answered(_, .cancelled?): ("xmark", ConversationDesignTokens.mutedText)
@@ -456,24 +485,20 @@ private struct ToasttyClosedQuestionCardView: View {
                     .conversationFont(size: 10, weight: .bold)
                     .foregroundStyle(symbol.color)
                     .accessibilityHidden(true)
-                Text(question.closedText)
-                    .conversationFont(CardMetrics.detailStyle)
-                    .foregroundStyle(ConversationDesignTokens.secondaryText)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .layoutPriority(1)
-                    .accessibilityIdentifier("toastty-card-\(card.id)-closed")
-                Text("·")
-                    .conversationFont(CardMetrics.detailStyle)
-                    .foregroundStyle(ConversationDesignTokens.mutedText)
-                    .accessibilityHidden(true)
-                if question.wasSent {
-                    Text("sent to")
-                        .conversationFont(CardMetrics.detailStyle)
-                        .foregroundStyle(ConversationDesignTokens.mutedText)
-                        .fixedSize()
+                // On one line when it fits; else the answer on its own
+                // line, cut short, and the task under it, so the task's
+                // title always shows.
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        closedText.fixedSize()
+                        separator
+                        place
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        closedText
+                        place
+                    }
                 }
-                ToasttyMessageCardTaskTitle(task: question.task, cardID: card.id)
                 Spacer(minLength: 4)
                 Button(action: toggle) {
                     Image(systemName: isOpen ? "chevron.down" : "chevron.right")
