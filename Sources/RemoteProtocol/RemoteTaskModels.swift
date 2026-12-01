@@ -136,6 +136,48 @@ public enum RemoteTaskMark: String, Codable, Equatable, Sendable {
     case waiting
 }
 
+/// Why a task stopped and waits for the user to fix something: the Needs you
+/// reasons that are not a question, a review or a finished turn. A client
+/// that does not know a reason reads it as none.
+public enum RemoteTaskStop: String, Codable, Equatable, Sendable, CaseIterable {
+    /// The agent stopped with an error.
+    case agentError = "agent_error"
+    case setupFailed = "setup_failed"
+    /// The move into a worktree failed.
+    case moveFailed = "move_failed"
+    /// Closing the task space or removing the worktree stopped, after a
+    /// merge, an archive or a release.
+    case cleanupStopped = "cleanup_stopped"
+    /// The agent never began its first prompt: it most likely waits for an
+    /// answer in its terminal, such as a login or a folder-trust question.
+    case startWaitsInTerminal = "start_waits_in_terminal"
+}
+
+/// What a release task's record holds about what it shipped: the tags that
+/// its agent reported with `task release-complete`, and the tasks that each
+/// tag ships. Before the report, `tags` is empty and `reportedAt` is `nil`.
+public struct RemoteTaskRelease: Codable, Equatable, Sendable {
+    public struct Tag: Codable, Equatable, Sendable {
+        /// The remote tag, such as `v0.10.1`.
+        public var tag: String
+        /// How many of the Mac's tasks the tag ships.
+        public var taskCount: Int
+
+        public init(tag: String, taskCount: Int) {
+            self.tag = RemoteTaskSummary.bounded(tag)
+            self.taskCount = max(0, taskCount)
+        }
+    }
+
+    public var tags: [Tag]
+    public var reportedAt: Date?
+
+    public init(tags: [Tag], reportedAt: Date?) {
+        self.tags = tags
+        self.reportedAt = reportedAt
+    }
+}
+
 public enum RemoteTaskPullRequestState: String, Codable, Equatable, Sendable {
     case open
     case draft
@@ -263,6 +305,11 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
     /// has the production-down mark. Absent otherwise, and from older
     /// hosts. An older client ignores it and reads the group as before.
     public var critical: TaskCritical?
+    /// Why the task stopped, while it waits for the user to fix that.
+    /// Absent otherwise, and from older hosts.
+    public var stop: RemoteTaskStop?
+    /// Present on a release task. Absent from older hosts.
+    public var release: RemoteTaskRelease?
 
     public init(
         id: UUID,
@@ -287,7 +334,9 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
         parentTaskTitle: String? = nil,
         childProgress: RemoteTaskChildProgress? = nil,
         macStep: String? = nil,
-        critical: TaskCritical? = nil
+        critical: TaskCritical? = nil,
+        stop: RemoteTaskStop? = nil,
+        release: RemoteTaskRelease? = nil
     ) {
         self.id = id
         self.hasRecord = hasRecord
@@ -314,12 +363,15 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
         self.critical = critical.map {
             TaskCritical(reason: $0.reason, service: Self.bounded($0.service), since: $0.since)
         }
+        self.stop = stop
+        self.release = release
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, hasRecord, title, group, mark, showsAgentActivity, statusLine, rowSummary, stageTitle, stageReason
         case projectWorkspaceID, projectTitle, taskSpaceWorkspaceID, pullRequest, activityAt, mergeControl, actions
         case releaseAfterMergeRequestedAt, parentTaskID, parentTaskTitle, childProgress, macStep, critical
+        case stop, release
     }
 
     public init(from decoder: any Decoder) throws {
@@ -347,6 +399,9 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
         childProgress = try container.decodeIfPresent(RemoteTaskChildProgress.self, forKey: .childProgress)
         macStep = try container.decodeIfPresent(String.self, forKey: .macStep)
         critical = try container.decodeIfPresent(TaskCritical.self, forKey: .critical)
+        // A reason or a release that this client cannot read reads as none.
+        stop = (try? container.decodeIfPresent(RemoteTaskStop.self, forKey: .stop)) ?? nil
+        release = (try? container.decodeIfPresent(RemoteTaskRelease.self, forKey: .release)) ?? nil
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -374,6 +429,8 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
         try container.encodeIfPresent(childProgress, forKey: .childProgress)
         try container.encodeIfPresent(macStep, forKey: .macStep)
         try container.encodeIfPresent(critical, forKey: .critical)
+        try container.encodeIfPresent(stop, forKey: .stop)
+        try container.encodeIfPresent(release, forKey: .release)
     }
 
     /// What the task does now, in the words a critical row and bar use;

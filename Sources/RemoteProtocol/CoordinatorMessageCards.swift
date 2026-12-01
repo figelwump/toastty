@@ -1,7 +1,8 @@
 import Foundation
 
 /// One card that the coordinator asks Toastty to draw in its chat: a thing
-/// that asks the user for something about one task.
+/// that asks the user for something about one task, or, for a note, one
+/// line that only tells.
 ///
 /// The coordinator writes its cards as one fenced code block with the
 /// language `toastty-cards` in a chat message, as it writes its offers. The
@@ -16,6 +17,15 @@ public struct CoordinatorMessageCard: Equatable, Sendable, Identifiable {
     public enum Kind: String, Equatable, Sendable {
         /// A pull request, or work without one, waits for the user's review.
         case review
+        /// One line that tells something about the task, such as a merge, a
+        /// new task or progress. It asks for nothing.
+        case note
+        /// The task stopped and waits for the user to fix it: an agent
+        /// error, a failed setup or move, a stopped cleanup, or a start that
+        /// waits in the terminal.
+        case stopped
+        /// A release task finished: what it shipped.
+        case released
     }
 
     /// The coordinator's name for the card, unique in its block.

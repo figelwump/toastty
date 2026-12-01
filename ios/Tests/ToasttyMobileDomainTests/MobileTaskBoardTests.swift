@@ -257,6 +257,43 @@ final class MobileTaskBoardTests: XCTestCase {
         XCTAssertEqual(board.doneCount, 2)
     }
 
+    /// Why a task stopped and what a release shipped, for the coordinator's
+    /// stopped and released cards. A stop that this phone does not know
+    /// reads as none, and a malformed tag is left out.
+    func testWhyATaskStoppedAndWhatAReleaseShippedReachThePhone() throws {
+        let stopped = UUID(), release = UUID(), newer = UUID()
+        func task(_ id: UUID, _ fields: [String: Any]) -> [String: Any] {
+            [
+                "id": id.uuidString, "hasRecord": true, "title": "Task", "group": "needs_you",
+                "statusLine": "Line", "stageTitle": "Stage", "stageReason": "Why",
+                "activityAt": "2026-11-06T12:00:00.000Z",
+            ].merging(fields) { _, new in new }
+        }
+        let data = try JSONSerialization.data(withJSONObject: ["protocolVersion": "1.0", "snapshot": [
+            "projectionRunID": UUID().uuidString, "conversations": [], "generatedAt": "2026-11-06T12:00:00.000Z",
+            "tasks": [
+                "tasks": [
+                    task(stopped, ["stop": "setup_failed"]),
+                    task(release, ["group": "running", "release": [
+                        "tags": [["tag": "v0.10.1", "taskCount": 3], ["taskCount": 1]],
+                        "reportedAt": "2026-11-06T12:30:00.000Z",
+                    ]]),
+                    task(newer, ["stop": "paused", "release": ["tags": []]]),
+                ],
+                "needsYou": [["taskID": stopped.uuidString], ["taskID": newer.uuidString]],
+                "running": [["taskID": release.uuidString]], "idle": [], "toShip": [], "doneCount": 0, "finishedByProject": [],
+            ],
+        ]])
+        let board = try XCTUnwrap(GatewayCompatibilityDecoder().decodeSessionListResponse(data).presentation().taskBoard)
+        XCTAssertEqual(board.task(id: stopped)?.stop, .setupFailed)
+        XCTAssertNil(board.task(id: stopped)?.release)
+        let shipped = try XCTUnwrap(board.task(id: release)?.release)
+        XCTAssertEqual(shipped.tags, [RemoteTaskRelease.Tag(tag: "v0.10.1", taskCount: 3)])
+        XCTAssertNotNil(shipped.reportedAt)
+        XCTAssertNil(board.task(id: newer)?.stop)
+        XCTAssertEqual(board.task(id: newer)?.release, RemoteTaskRelease(tags: [], reportedAt: nil))
+    }
+
     /// The Merge control and the actions come from the Mac. A newer Mac may
     /// add control kinds and actions: an unknown kind shows no control, and
     /// an unknown action is left out of its list and menu.

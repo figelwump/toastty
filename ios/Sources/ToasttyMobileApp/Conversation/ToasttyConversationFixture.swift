@@ -695,13 +695,14 @@ enum ToasttyConversationFixture {
         wakeTurns: Int = 0,
         offers: Bool = false,
         cards: Bool = false,
+        statusCards: Bool = false,
         responses: Int = 0
     ) -> ToasttyConversationPresentationState {
         ToasttyConversationPresentationAdapter.makeState(
             events: coordinatorEvents(
                 for: conversationID, hasLongMessage: hasLongMessage, quietTurns: quietTurns,
                 attachedImages: attachedImages != .none, wakeTurns: wakeTurns, offers: offers, cards: cards,
-                responses: responses
+                statusCards: statusCards, responses: responses
             )
                 .map(CompatibleConversationEvent.known),
             projectionRunID: RemoteProjectionRunID(rawValue: projectionRunID),
@@ -816,6 +817,41 @@ enum ToasttyConversationFixture {
         ```
         """
 
+    /// The wake for the coordinator's notes, stopped cards and released
+    /// card.
+    static let coordinatorStatusCardsDigest = """
+        \(CoordinatorMessageHeader.digestPrefix): this message is from Toastty, not from the user.
+        - [Composer blank line](toastty://task/\(ToasttyMobileFixture.setupFailedTaskID.uuidString)): needsYou (setupFailed) at 2026-08-11T16:10:00Z
+        Read `toastty task list` for details.
+        """
+
+    /// Notes, a review card, stopped cards and a released card, as the
+    /// coordinator's instructions tell it to write them. The review and the
+    /// two stopped tasks wait for the user; the notes and the release do
+    /// not.
+    static let coordinatorStatusCardsMessage = """
+        Overnight:
+
+        ```toastty-cards
+        {"cards": [
+          {"id": "note-259", "task": "\(ToasttyMobileFixture.shippedTaskID.uuidString)", "kind": "note",
+           "text": "PR 259 merged. It waits for the next release with two other tasks."},
+          {"id": "note-new", "task": "\(ToasttyMobileFixture.startingTaskID.uuidString)", "kind": "note",
+           "text": "New task: Split the parser, with Claude, Opus 5.5, high."},
+          {"id": "note-yes", "task": "\(ToasttyMobileFixture.otherProjectTaskID.uuidString)", "kind": "note",
+           "text": "Your yes went to the task. It ports the session list next."},
+          {"id": "review-hero-2", "task": "\(ToasttyMobileFixture.completeTaskID.uuidString)", "kind": "review",
+           "text": "The hero image loads at its new size."},
+          {"id": "stopped-setup", "task": "\(ToasttyMobileFixture.setupFailedTaskID.uuidString)", "kind": "stopped",
+           "text": "Its create_hook failed: `tuist install` could not reach the network. Retry once the Mac is online."},
+          {"id": "stopped-cleanup", "task": "\(ToasttyMobileFixture.cleanupStoppedTaskID.uuidString)", "kind": "stopped",
+           "text": "The merge left uncommitted changes in the worktree."},
+          {"id": "released-0101", "task": "\(ToasttyMobileFixture.finishedReleaseTaskID.uuidString)", "kind": "released",
+           "text": "[Release notes](https://github.com/example/toastty/releases/tag/v0.10.1)."}
+        ]}
+        ```
+        """
+
     /// The fixture coordinator chat's quiet wake turns.
     enum CoordinatorQuietTurns: Equatable {
         case none
@@ -869,6 +905,7 @@ enum ToasttyConversationFixture {
         wakeTurns: Int = 0,
         offers: Bool = false,
         cards: Bool = false,
+        statusCards: Bool = false,
         responses: Int = 0
     ) -> [ConversationEvent] {
         // Event `n` is `n - 1` times two minutes after the first.
@@ -974,6 +1011,10 @@ enum ToasttyConversationFixture {
         if cards {
             payloads.append(.userMessage(.init(text: coordinatorCardsDigest, origin: .remote)))
             payloads.append(.assistantMessage(.init(text: coordinatorCardsMessage, phase: .final)))
+        }
+        if statusCards {
+            payloads.append(.userMessage(.init(text: coordinatorStatusCardsDigest, origin: .remote)))
+            payloads.append(.assistantMessage(.init(text: coordinatorStatusCardsMessage, phase: .final)))
         }
         payloads += (0..<max(0, responses)).map { index -> ConversationEventPayload in
             .assistantMessage(.init(text: incomingResponseText(index + 1), phase: .final))

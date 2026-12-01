@@ -1015,6 +1015,17 @@ the end of Home's **All** says that the coordinator starts on the Mac, with
   last card's corner.
   The Mac shares the state of the pull request's checks with the task;
   an older Mac does not, and the card then shows no checks.
+- **Notes, stopped and released cards, and the count.** The phone draws
+  the coordinator's notes, stopped cards and released cards as the Mac does
+  (see [Notes, stopped and released cards](tasks.md#notes-stopped-released-cards)),
+  and the count of the cards that wait above the message field. The Mac
+  shares why a task stopped (`stop`) and what a release task shipped
+  (`release`) with the task, on the board and in the list of finished tasks.
+  A stopped card's **Retry** or **Clean Up** runs as the task's own action
+  does, and the Mac checks the task again. The phone has no task terminal: for a task that waits in its
+  terminal, the card says to answer on the Mac. With an older Mac, which
+  shares neither field, a stopped card closes to "No longer stopped" and a
+  released card shows as a plain box.
 - **Mention a task.** As in the Mac's coordinator chat, type `@` at the
   start of the field, or after a space, an opening bracket or a quote, or
   choose **Mention a Task** in the paperclip menu, and a list of your tasks

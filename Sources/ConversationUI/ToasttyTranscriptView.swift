@@ -477,6 +477,13 @@ public struct ToasttyTranscriptView: View {
                     guard key.isEligible else { return }
                     onVisibleLiveEdge()
                 }
+
+                // The coordinator's cards that still wait, above the
+                // message field. It reads the tasks' records itself, so the
+                // transcript does not draw again when a record changes.
+                ToasttyWaitingCardsBar(messages: state.preparedTranscript.cardMessages) { card in
+                    revealRow(card.rowID, chunkIndex: chunkIndex(of: card), using: proxy)
+                }
             }
             .background(ConversationDesignTokens.background)
             .environment(\.toasttyTranscriptOptions, options)
@@ -1195,8 +1202,21 @@ public struct ToasttyTranscriptView: View {
         followsLiveEdge = hasReachedPhysicalLiveEdge
     }
 
-    private func revealRow(_ rowID: ToasttyTranscriptRowID, using proxy: ScrollViewProxy) {
-        let blockID = ToasttyTranscriptBlockID(rowID: rowID)
+    /// The chunk of a long message that holds `card`, so that a move to it
+    /// shows the card and not only the message's start.
+    private func chunkIndex(of card: ToasttyWaitingCards.Card) -> Int {
+        let block = state.blocks.first { block in
+            guard block.id.rowID == card.rowID, case .messageChunk(let chunk) = block.content else { return false }
+            return chunk.blocks.contains { markdown in
+                guard case .cards(let group) = markdown.style else { return false }
+                return group.cards.contains { $0.id == card.cardID }
+            }
+        }
+        return block?.id.chunkIndex ?? 0
+    }
+
+    private func revealRow(_ rowID: ToasttyTranscriptRowID, chunkIndex: Int = 0, using proxy: ScrollViewProxy) {
+        let blockID = ToasttyTranscriptBlockID(rowID: rowID, chunkIndex: chunkIndex)
         guard state.blocks.contains(where: { $0.id == blockID }) else { return }
         followsLiveEdge = false
         entryScrollPosition.cancelForInteraction()

@@ -13,9 +13,17 @@ public struct ToasttyMessageCardActions: Sendable {
     /// and runs nothing when the record no longer offers that action, or
     /// when its pull request is another one.
     public var run: @MainActor (_ item: RemoteTaskActionItem, _ task: RemoteTaskSummary) -> Void
+    /// Shows the task's agent terminal, for a stopped card whose task waits
+    /// there. `nil` on a device that has no terminal to show: the card then
+    /// says where to answer.
+    public var openTerminal: (@MainActor (_ task: RemoteTaskSummary) -> Void)?
 
-    public init(run: @escaping @MainActor (_ item: RemoteTaskActionItem, _ task: RemoteTaskSummary) -> Void) {
+    public init(
+        run: @escaping @MainActor (_ item: RemoteTaskActionItem, _ task: RemoteTaskSummary) -> Void,
+        openTerminal: (@MainActor (_ task: RemoteTaskSummary) -> Void)? = nil
+    ) {
         self.run = run
+        self.openTerminal = openTerminal
     }
 }
 
@@ -117,13 +125,50 @@ enum ToasttyMessageCardPresentation: Equatable {
     /// button.
     case plain(task: RemoteTaskSummary?)
 
-    static func make(_ card: CoordinatorMessageCard, task: RemoteTaskSummary?, canActOnTasks: Bool) -> Self {
+    /// A stopped task, with the fix that its record offers now.
+    case stopped(ToasttyStoppedCard)
+    /// A release task and the tags that its record holds.
+    case released(ToasttyReleasedCard)
+    /// One line that tells. `task` is `nil` when the host does not know it.
+    case note(ToasttyNoteRow)
+
+    static func make(
+        _ card: CoordinatorMessageCard,
+        task: RemoteTaskSummary?,
+        canActOnTasks: Bool,
+        canOpenTerminal: Bool = false
+    ) -> Self {
         // A task space that Toastty only watches has no record: it is not
         // a task.
-        guard let task, task.hasRecord, task.id == card.taskID else { return .plain(task: nil) }
-        guard card.kind == .review else { return .plain(task: task) }
-        if let closed = ToasttyClosedCard(task: task) { return .closed(closed) }
-        return .review(ToasttyReviewCard(task: task, canActOnTasks: canActOnTasks))
+        guard let task, task.hasRecord, task.id == card.taskID else {
+            return card.kind == .note ? .note(ToasttyNoteRow(task: nil)) : .plain(task: nil)
+        }
+        switch card.kind {
+        case .review?:
+            if let closed = ToasttyClosedCard(task: task) { return .closed(closed) }
+            return .review(ToasttyReviewCard(task: task, canActOnTasks: canActOnTasks))
+        case .stopped?:
+            return ToasttyStoppedCard.presentation(task: task, canActOnTasks: canActOnTasks, canOpenTerminal: canOpenTerminal)
+        case .released?:
+            return ToasttyReleasedCard(task: task).map(Self.released) ?? .plain(task: task)
+        case .note?:
+            return .note(ToasttyNoteRow(task: task))
+        case nil:
+            return .plain(task: task)
+        }
+    }
+
+    /// Whether the card asks the user for something that the task's record
+    /// still waits for: the waiting count above the message field counts
+    /// it. A review counts while the task waits for review, and a stopped
+    /// card while its task is stopped. A closed card, a note, a release and
+    /// a plain card ask for nothing.
+    var waitsForUser: Bool {
+        switch self {
+        case .review(let review): review.task.group == .needsYou && review.task.mark == .review
+        case .stopped: true
+        case .closed, .plain, .released, .note: false
+        }
     }
 }
 
@@ -204,6 +249,8 @@ struct ToasttyClosedCard: Equatable {
         case merged
         case done
         case archived
+        /// A stopped card's task is no longer stopped and not finished.
+        case goesOn
     }
 
     var task: RemoteTaskSummary
@@ -229,6 +276,7 @@ struct ToasttyClosedCard: Equatable {
         case .merged: task.pullRequest.map { "PR #\($0.number) merged" } ?? "Merged"
         case .done: "Done"
         case .archived: "Archived"
+        case .goesOn: "No longer stopped"
         }
     }
 }
@@ -280,14 +328,25 @@ struct ToasttyMessageCardGroupView: View {
     var body: some View {
         if let cards, let row {
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(group.cards) { card in
-                    ToasttyMessageCardView(
-                        card: card,
-                        presentation: .make(card, task: cards.tasks[card.taskID], canActOnTasks: cards.canActOnTasks),
-                        actions: cards.actions,
-                        row: row,
-                        endButtons: endsMessage && card.id == group.cards.last?.id ? row.endButtons : nil
-                    )
+                ForEach(ToasttyMessageCardSegment.segments(group.cards)) { segment in
+                    let endButtons = endsMessage && segment.cards.last?.id == group.cards.last?.id ? row.endButtons : nil
+                    switch segment {
+                    case .card(let card):
+                        ToasttyMessageCardView(
+                            card: card,
+                            presentation: .make(
+                                card,
+                                task: cards.tasks[card.taskID],
+                                canActOnTasks: cards.canActOnTasks,
+                                canOpenTerminal: cards.actions.openTerminal != nil
+                            ),
+                            actions: cards.actions,
+                            row: row,
+                            endButtons: endButtons
+                        )
+                    case .notes(let notes):
+                        ToasttyNoteRowsView(notes: notes, tasks: cards.tasks, row: row, endButtons: endButtons)
+                    }
                 }
             }
         }
@@ -331,8 +390,10 @@ struct ToasttyMessageCardView: View {
     /// holds them itself.
     private var buttonsUnderCard: ToasttyMessageCardEndButtons? {
         guard let endButtons, endButtons.copies || endButtons.replies else { return nil }
-        if case .review = presentation { return nil }
-        return endButtons
+        switch presentation {
+        case .review, .stopped: return nil
+        case .closed, .plain, .released, .note: return endButtons
+        }
     }
 
     private func reply() {
@@ -359,6 +420,17 @@ struct ToasttyMessageCardView: View {
                 )
             case .plain(let task):
                 ToasttyPlainCardView(card: card, task: task)
+            case .stopped(let stopped):
+                ToasttyStoppedCardView(
+                    card: card, stopped: stopped, actions: actions, row: row,
+                    copiesMessage: endButtons?.copies == true
+                )
+            case .released(let released):
+                ToasttyReleasedCardView(card: card, released: released)
+            case .note(let note):
+                // A note alone in its block, as `ToasttyMessageCardGroupView`
+                // draws a run of them.
+                ToasttyNoteRowsView(notes: [card], tasks: note.task.map { [$0.id: $0] } ?? [:], row: row)
             }
         }
         .accessibilityElement(children: .contain)
@@ -372,14 +444,17 @@ struct ToasttyMessageCardView: View {
 
 // MARK: - Sizes
 
-private enum CardMetrics {
+enum CardMetrics {
     #if os(macOS)
     static let detailStyle: Font.TextStyle = .callout
     static let labelStyle: Font.TextStyle = .caption
+    /// A release's tag on its tile.
+    static let tileStyle: Font.TextStyle = .body
     static let buttonHeight: CGFloat = 26
     #else
     static let detailStyle: Font.TextStyle = .subheadline
     static let labelStyle: Font.TextStyle = .footnote
+    static let tileStyle: Font.TextStyle = .callout
     static let buttonHeight: CGFloat = 34
     #endif
     static let badgeSize: CGFloat = 18
@@ -553,7 +628,7 @@ private struct ToasttyReviewCardView: View {
 
 /// A card whose ask is over: one quiet line, which opens to the
 /// coordinator's text.
-private struct ToasttyClosedCardView: View {
+struct ToasttyClosedCardView: View {
     let card: CoordinatorMessageCard
     let closed: ToasttyClosedCard
     let isOpen: Bool
@@ -649,7 +724,7 @@ private struct ToasttyPlainCardView: View {
 
 /// The coordinator's words on a card: Markdown, with its links and task
 /// chips. A text of several blocks shows its first block and "Show all".
-private struct ToasttyMessageCardText: View {
+struct ToasttyMessageCardText: View {
     let cardID: String
     let text: String
     var showsAll = true
@@ -686,7 +761,7 @@ private struct ToasttyMessageCardText: View {
 /// and its title. A click opens the task as a click on its link does. On
 /// the Mac it lights up under the pointer and shows a chevron, since it is
 /// the card's way to the task.
-private struct ToasttyMessageCardTaskChip: View {
+struct ToasttyMessageCardTaskChip: View {
     let task: RemoteTaskSummary
     let cardID: String
     @Environment(\.conversationLinkPresenter) private var linkPresenter
@@ -767,7 +842,7 @@ private struct ToasttyMessageCardTaskTitle: View {
 }
 
 /// A card's button: the main one in the app's amber, or a bordered one.
-private struct ToasttyMessageCardButton: View {
+struct ToasttyMessageCardButton: View {
     enum Style {
         case primary
         case secondary

@@ -100,6 +100,97 @@ struct CoordinatorMessageCardHostTests {
             == .refuse("The task does not offer Complete Task now: Merging PR #506…"))
     }
 
+    private static let retry = RemoteTaskActionItem(action: .retry, title: "Retry Setup")
+    private static let cleanUp = RemoteTaskActionItem(action: .cleanUp, title: "Clean Up")
+
+    private static func stopped(_ stop: RemoteTaskStop?, actions: [RemoteTaskActionItem], pullRequest: Int? = nil) -> RemoteTaskSummary {
+        var task = Self.task(pullRequest: pullRequest, mergeControl: nil)
+        task.stop = stop
+        task.actions = actions
+        task.statusLine = "⚠ setup failed"
+        return task
+    }
+
+    /// A stopped card's Retry or Clean Up runs only while the task is still
+    /// stopped and its record offers that fix.
+    @Test func aStoppedCardsFixRunsWhileTheRecordOffersIt() {
+        let failed = Self.stopped(.setupFailed, actions: [Self.retry])
+        #expect(CoordinatorMessageCardHost.actionCheck(Self.retry, shown: failed, current: failed) == .retry(taskID: Self.taskID))
+        let cleanup = Self.stopped(.cleanupStopped, actions: [Self.cleanUp], pullRequest: 91)
+        #expect(CoordinatorMessageCardHost.actionCheck(Self.cleanUp, shown: cleanup, current: cleanup) == .cleanUp(taskID: Self.taskID))
+
+        let refusals: [(RemoteTaskSummary?, RemoteTaskActionItem, String)] = [
+            (nil, Self.retry, "Toastty no longer has this task."),
+            // Retried in the meantime: it runs again.
+            (Self.stopped(nil, actions: [Self.retry]), Self.retry, "The task does not offer Retry Setup now: ⚠ setup failed"),
+            (Self.stopped(.setupFailed, actions: []), Self.retry, "The task does not offer Retry Setup now: ⚠ setup failed"),
+            // A fix of another stop.
+            (Self.stopped(.setupFailed, actions: [Self.retry, Self.cleanUp]), Self.cleanUp, "The task does not offer Clean Up now: ⚠ setup failed"),
+            (Self.stopped(.cleanupStopped, actions: [Self.retry]), Self.retry, "The task does not offer Retry Setup now: ⚠ setup failed"),
+        ]
+        for (current, item, message) in refusals {
+            #expect(CoordinatorMessageCardHost.actionCheck(item, shown: failed, current: current) == .refuse(message))
+        }
+        // Delete is in a failed task's menu, and no card offers it.
+        let delete = RemoteTaskActionItem(action: .delete, title: "Delete Task")
+        #expect(CoordinatorMessageCardHost.actionCheck(delete, shown: failed, current: Self.stopped(.setupFailed, actions: [delete]))
+            == .refuse("A card does not run this action."))
+    }
+
+    /// Open Terminal focuses the session that made the task stop, also when
+    /// another agent shares the task space: the board reads an error or an
+    /// unstarted first prompt from any of its sessions.
+    @Test func openTerminalFocusesTheSessionThatStopped() {
+        let idle = UUID(), failed = UUID(), waiting = UUID()
+        let statuses = [
+            WorkspaceSessionStatus(sessionID: "recorded", panelID: idle, agent: .claude, status: SessionStatus(kind: .idle, summary: "Idle")),
+            WorkspaceSessionStatus(sessionID: "helper", panelID: failed, agent: .codex, status: SessionStatus(kind: .error, summary: "Error")),
+            WorkspaceSessionStatus(sessionID: "late", panelID: waiting, agent: .codex, status: SessionStatus(kind: .idle, summary: "Idle")),
+        ]
+        #expect(CoordinatorMessageCardHost.stoppedPanel(.agentError, statuses: statuses, unstartedSessionIDs: ["late"]) == failed)
+        #expect(CoordinatorMessageCardHost.stoppedPanel(.startWaitsInTerminal, statuses: statuses, unstartedSessionIDs: ["late"]) == waiting)
+        #expect(CoordinatorMessageCardHost.stoppedPanel(.startWaitsInTerminal, statuses: statuses, unstartedSessionIDs: []) == nil)
+        #expect(CoordinatorMessageCardHost.stoppedPanel(.setupFailed, statuses: statuses, unstartedSessionIDs: ["late"]) == nil)
+    }
+
+    /// Why a task stopped goes on the wire for the stops that a stopped
+    /// card is about, and nothing else.
+    @Test func theStopsOfAStoppedCard() {
+        #expect(RemoteTaskBoardProjection.stop(.needsYou(.agentError)) == .agentError)
+        #expect(RemoteTaskBoardProjection.stop(.needsYou(.setupFailed(reason: "x"))) == .setupFailed)
+        #expect(RemoteTaskBoardProjection.stop(.needsYou(.moveFailed(reason: "x"))) == .moveFailed)
+        #expect(RemoteTaskBoardProjection.stop(.needsYou(.cleanupStopped(reason: "x"))) == .cleanupStopped)
+        #expect(RemoteTaskBoardProjection.stop(.needsYou(.startWaitsInTerminal)) == .startWaitsInTerminal)
+        for stage: TaskStage in [
+            .needsYou(.review), .needsYou(.readyForReview), .needsYou(.awaitingReply), .needsYou(.agentNeedsInput),
+            .needsYou(.agentFinished), .needsYou(.taskSpaceClosed), .needsYou(.pickWorkspace(reason: "x")),
+            .starting, .running, .idle, .toShip, .done, .archived,
+        ] {
+            #expect(RemoteTaskBoardProjection.stop(stage) == nil, "\(stage)")
+        }
+    }
+
+    /// A release task's record gives its reported tags and the number of
+    /// tasks each ships; any other task gives none.
+    @Test func aReleaseGivesItsReportedTags() {
+        var record = TaskRecord(
+            createdAt: Date(timeIntervalSince1970: 0), text: "Release toastty", title: "Release toastty",
+            slug: "release-toastty", source: .cli, resolved: TaskFields(agent: "codex"), setup: .started
+        )
+        #expect(RemoteTaskBoardProjection.release(record) == nil)
+        #expect(RemoteTaskBoardProjection.release(nil) == nil)
+        record.release = TaskRelease(childTaskIDs: [UUID(), UUID()])
+        #expect(RemoteTaskBoardProjection.release(record) == RemoteTaskRelease(tags: [], reportedAt: nil))
+        let reportedAt = Date(timeIntervalSince1970: 100)
+        record.release?.completion = TaskRelease.Completion(reportedAt: reportedAt, tags: [
+            TaskRelease.Tag(tag: "v0.10.1", taskIDs: [UUID(), UUID(), UUID()]),
+            TaskRelease.Tag(tag: "ios-v0.1.0", taskIDs: []),
+        ])
+        #expect(RemoteTaskBoardProjection.release(record) == RemoteTaskRelease(
+            tags: [.init(tag: "v0.10.1", taskCount: 3), .init(tag: "ios-v0.1.0", taskCount: 0)], reportedAt: reportedAt
+        ))
+    }
+
     /// The card leaves out the checks' mark when the Merge control's
     /// blocker says the same; it compares the Mac's own words for them.
     @Test func theCardKnowsTheMacsWordsForBlockersOfTheChecks() {

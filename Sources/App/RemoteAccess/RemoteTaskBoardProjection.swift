@@ -128,7 +128,8 @@ enum RemoteTaskBoardProjection {
                 pullRequest: pullRequest(item),
                 // As the Mac's own mention list reads it
                 // (`CoordinatorMentionCandidate.candidates(from:)`).
-                doneAt: item.record?.doneAt ?? item.activityAt
+                doneAt: item.record?.doneAt ?? item.activityAt,
+                release: release(item.record)
             )
         }
     }
@@ -192,7 +193,36 @@ enum RemoteTaskBoardProjection {
             parentTaskTitle: parent?.title,
             childProgress: family.childProgress(of: item),
             macStep: macStep(item),
-            critical: item.critical
+            critical: item.critical,
+            stop: stop(item.stage),
+            release: release(item.record)
+        )
+    }
+
+    /// Why the task stopped, while it waits for the user to fix that: the
+    /// stops that a coordinator's stopped card is about. A question, a
+    /// review, a finished turn, a task space that closed and a workspace to
+    /// pick are not stops.
+    static func stop(_ stage: TaskStage) -> RemoteTaskStop? {
+        guard case .needsYou(let attention) = stage else { return nil }
+        switch attention {
+        case .agentError: return .agentError
+        case .setupFailed: return .setupFailed
+        case .moveFailed: return .moveFailed
+        case .cleanupStopped: return .cleanupStopped
+        case .startWaitsInTerminal: return .startWaitsInTerminal
+        case .pickWorkspace, .taskSpaceClosed, .agentNeedsInput, .awaitingReply, .review, .readyForReview, .agentFinished:
+            return nil
+        }
+    }
+
+    /// What a release task shipped, as its agent reported it: each tag with
+    /// the number of tasks it ships. `nil` for a task that is not a release.
+    static func release(_ record: TaskRecord?) -> RemoteTaskRelease? {
+        guard let release = record?.release else { return nil }
+        return RemoteTaskRelease(
+            tags: release.completion?.tags.map { RemoteTaskRelease.Tag(tag: $0.tag, taskCount: $0.taskIDs.count) } ?? [],
+            reportedAt: release.completion?.reportedAt
         )
     }
 

@@ -68,6 +68,51 @@ struct CoordinatorMessageCardsTests {
         }
     }
 
+    @Test func theKindsOfThisBuild() throws {
+        let json = "[" + [Self.card(id: "a", kind: "note"), Self.card(id: "b", kind: "Stopped"), Self.card(id: "c", kind: "released")]
+            .joined(separator: ", ") + "]"
+        #expect(try #require(CoordinatorMessageCardGroup(json: json)).cards.map(\.kind) == [.note, .stopped, .released])
+    }
+
+    // MARK: - A stop and a release on the wire
+
+    @Test func whyATaskStoppedAndWhatAReleaseShippedGoOnTheWire() throws {
+        let release = RemoteTaskRelease(tags: [.init(tag: "v0.10.1", taskCount: 3)], reportedAt: Date(timeIntervalSince1970: 100))
+        let summary = RemoteTaskSummary(
+            id: Self.taskID, title: "Gateway test flake", group: .needsYou, statusLine: "Merged · clean up?",
+            stageTitle: "Needs you", stageReason: "the worktree has changes", activityAt: Date(timeIntervalSince1970: 0),
+            stop: .cleanupStopped, release: release
+        )
+        let data = try JSONEncoder().encode(summary)
+        #expect(try JSONDecoder().decode(RemoteTaskSummary.self, from: data) == summary)
+
+        // A stop or a release that a newer Mac sends reads as none, and the
+        // task stays.
+        var object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object["stop"] = "paused"
+        object["release"] = ["tags": "v1"]
+        let newer = try JSONDecoder().decode(RemoteTaskSummary.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(newer.stop == nil)
+        #expect(newer.release == nil)
+        #expect(newer.title == "Gateway test flake")
+
+        // A task that did not stop and is no release writes neither, as an
+        // older Mac.
+        var plain = summary
+        plain.stop = nil
+        plain.release = nil
+        let written = try #require(String(data: try JSONEncoder().encode(plain), encoding: .utf8))
+        #expect(written.contains("\"stop\"") == false)
+        #expect(written.contains("\"release\"") == false)
+
+        // A finished release keeps its tags in the list of finished tasks.
+        let finished = RemoteFinishedTask(
+            id: Self.otherTaskID, title: "Release toastty", group: .done, stageTitle: "Done", stageReason: "released",
+            statusLine: "Done", release: release
+        )
+        #expect(try JSONDecoder().decode(RemoteFinishedTask.self, from: JSONEncoder().encode(finished)) == finished)
+    }
+
     // MARK: - Checks on the wire
 
     @Test func theChecksOfAPullRequestGoOnTheWire() throws {

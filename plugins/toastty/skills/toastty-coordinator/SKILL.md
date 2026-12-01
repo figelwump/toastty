@@ -863,6 +863,17 @@ The Talking section of `policy.md` changes these defaults.
   holds no titles. In a Scratchpad, where links do not open, write the title.
 - Be short. Put first what needs the user, with the answer you suggest. Then
   one line for each thing you did. Say nothing about tasks that need nothing.
+- Write each such line about a task, such as a merge, a new task, an answer
+  you sent or progress, as a card of kind `note` in the message's
+  `toastty-cards` block (see Review, step 6), with the line in `text`. The
+  chat draws it as one short row.
+- Bring a task that stopped and waits for the user's fix (`agentError`
+  after your one continue, `setupFailed` after your one retry, `moveFailed`,
+  `cleanupStopped`, `startWaitsInTerminal`) as a card of kind `stopped`,
+  whose `text` says what to do. It offers the fix that the task offers,
+  such as Retry, Clean Up or Open Terminal.
+- Bring a finished release task as a card of kind `released`. It shows the
+  reported tags; put the links to the release notes and downloads in `text`.
 - When a wake found nothing for the user and you did nothing that you must
   report, mark the turn quiet (see Each turn, step 5) and answer only
   "Nothing needs you."

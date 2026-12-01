@@ -1456,6 +1456,70 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["toastty-mobile-coordinator-title"].waitForExistence(timeout: 5))
     }
 
+    // MARK: - Notes, stopped and released cards
+
+    /// The coordinator's notes draw as one-line rows in one box, a stopped
+    /// card offers the fix its task offers, and a released card shows the
+    /// release's tags, as in the Mac's chat. The count above the message
+    /// field counts the review and the two stopped tasks, jumps to the
+    /// oldest, and follows a stopped task that the phone retries.
+    func testNotesStoppedAndReleasedCardsAndTheCountOfCardsThatWait() {
+        let app = launch(coordinator: "quiet", environment: ["TOASTTY_MOBILE_FIXTURE_COORDINATOR_STATUS_CARDS": "1"])
+        app.tabBars.buttons["Coordinator"].tap()
+        XCTAssertTrue(app.staticTexts["toastty-mobile-coordinator-title"].waitForExistence(timeout: 5))
+        let count = app.buttons["toastty-waiting-cards"]
+        XCTAssertTrue(count.waitForExistence(timeout: 5))
+        XCTAssertEqual(count.label, "3 cards wait for you")
+        XCTAssertFalse(textView(containing: "\"cards\"", in: app).exists, "The block shows as cards, not as its text")
+
+        // Three notes in one box, one line each; a tap opens one.
+        let note = app.descendants(matching: .any)["toastty-card-note-259-line"]
+        XCTAssertTrue(scrollIntoUncoveredTranscript(note, in: app))
+        XCTAssertTrue(app.descendants(matching: .any)["toastty-card-note-new-line"].exists)
+        XCTAssertTrue(app.buttons["toastty-card-note-yes-task"].exists, "A note has its task's chip")
+        attachScreenshot(named: "coordinator-notes", of: app)
+        app.buttons["toastty-card-note-yes-toggle"].tap()
+        XCTAssertTrue(textView(containing: "It ports the session list next.", in: app).waitForExistence(timeout: 5))
+        attachScreenshot(named: "coordinator-note-open", of: app)
+
+        // The stopped cards: Retry Setup and Clean Up, from the tasks.
+        let retry = app.buttons["toastty-card-stopped-setup-retry"]
+        XCTAssertTrue(scrollIntoUncoveredTranscript(retry, in: app))
+        XCTAssertEqual(retry.label, "Retry Setup")
+        XCTAssertEqual(app.staticTexts["toastty-card-stopped-setup-stop"].label, "setup failed")
+        XCTAssertTrue(app.buttons["toastty-card-stopped-setup-reply"].exists)
+        let cleanUp = app.buttons["toastty-card-stopped-cleanup-clean-up"]
+        XCTAssertTrue(scrollIntoUncoveredTranscript(cleanUp, in: app))
+        XCTAssertEqual(cleanUp.label, "Clean Up")
+        attachScreenshot(named: "coordinator-stopped-cards", of: app)
+
+        // The released card: one tile for each tag.
+        let tag = app.descendants(matching: .any)["toastty-card-released-0101-tag-v0.10.1"]
+        XCTAssertTrue(scrollIntoUncoveredTranscript(tag, in: app))
+        XCTAssertTrue(app.descendants(matching: .any)["toastty-card-released-0101-tag-ios-v0.1.0"].exists)
+        attachScreenshot(named: "coordinator-released-card", of: app)
+
+        // The count jumps to the oldest card that waits: the review.
+        XCTAssertTrue(count.isHittable)
+        count.tap()
+        let review = app.buttons["toastty-card-review-hero-2-complete"]
+        XCTAssertTrue(waitUntilHittable(review), "The count shows the oldest card that waits")
+        attachScreenshot(named: "coordinator-waiting-count-jump", of: app)
+
+        // Retry runs the task's retry. The task runs again, so its card
+        // closes and the count follows.
+        XCTAssertTrue(scrollIntoUncoveredTranscript(retry, in: app))
+        retry.tap()
+        let closed = app.staticTexts["toastty-card-stopped-setup-closed"]
+        XCTAssertTrue(closed.waitForExistence(timeout: 5))
+        XCTAssertEqual(closed.label, "No longer stopped")
+        XCTAssertFalse(retry.exists)
+        XCTAssertTrue(count.waitForExistence(timeout: 5))
+        let twoWait = NSPredicate(format: "label == %@", "2 cards wait for you")
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: twoWait, evaluatedWith: count)], timeout: 5), .completed, count.label)
+        attachScreenshot(named: "coordinator-stopped-card-retried", of: app)
+    }
+
     // MARK: - Offer cards
 
     /// The coordinator's offers show as cards, as in the Mac's chat. A card

@@ -213,7 +213,23 @@ public struct GatewayCompatibilityDecoder: Sendable {
             macStep: object.lossyString("macStep"),
             // Absent from older Macs and while the task is not critical. A
             // malformed value reads as not critical and keeps the task.
-            critical: object.lossyObject("critical").flatMap(decodeTaskCritical)
+            critical: object.lossyObject("critical").flatMap(decodeTaskCritical),
+            // Absent while the task is not stopped, and from older Macs. A
+            // reason this client does not know reads as none.
+            stop: object.lossyString("stop").flatMap(RemoteTaskStop.init(rawValue:)),
+            // Absent on a task that is not a release, and from older Macs.
+            release: object.lossyObject("release").map(decodeTaskRelease)
+        )
+    }
+
+    /// A tag without a name is left out; a release whose report time does
+    /// not read has not reported.
+    private func decodeTaskRelease(_ object: JSONObject) -> RemoteTaskRelease {
+        RemoteTaskRelease(
+            tags: ((try? object.requiredArray("tags")) ?? []).compactMap { tag in
+                tag.lossyString("tag").map { RemoteTaskRelease.Tag(tag: $0, taskCount: (try? tag.requiredInt("taskCount")) ?? 0) }
+            },
+            reportedAt: try? object.requiredDate("reportedAt")
         )
     }
 

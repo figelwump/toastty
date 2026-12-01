@@ -124,7 +124,9 @@ struct ToasttyFinishedTasks: Equatable {
             stageReason: task.stageReason,
             projectTitle: task.projectTitle,
             pullRequest: task.pullRequest,
-            activityAt: .distantPast
+            activityAt: .distantPast,
+            // A finished release's card shows its tags.
+            release: task.release
         )
     }
 }

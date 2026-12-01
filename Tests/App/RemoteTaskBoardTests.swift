@@ -52,6 +52,11 @@ struct RemoteTaskBoardTests {
         #expect(setupFailed.statusLine == "⚠ setup failed")
         #expect(setupFailed.rowSummary == "⚠ setup failed")
         #expect(setupFailed.stageReason == "The agent did not start: profile missing")
+        // Why it stopped, for a coordinator's stopped card; a review is no
+        // stop, and neither task is a release.
+        #expect(setupFailed.stop == .setupFailed)
+        #expect(watched.stop == nil)
+        #expect(setupFailed.release == nil)
         #expect(Set(board.needsYou.map(\.taskID)) == [untracked, failed.id])
         #expect(board.doneCount == 0)
 

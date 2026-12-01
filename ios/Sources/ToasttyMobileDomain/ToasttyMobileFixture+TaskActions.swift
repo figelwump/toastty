@@ -61,14 +61,14 @@ public extension ToasttyMobileFixture {
             _ id: UUID, _ title: String, group: RemoteTaskGroup, mark: RemoteTaskMark? = nil,
             status: String, stage: String, why: String, taskSpace: UUID,
             pullRequest: RemoteTaskPullRequest? = nil, control: RemoteTaskMergeControl, actions: [RemoteTaskActionItem],
-            parent: (id: UUID, title: String)? = nil
+            parent: (id: UUID, title: String)? = nil, stop: RemoteTaskStop? = nil
         ) -> RemoteTaskSummary {
             RemoteTaskSummary(
                 id: id, title: title, group: group, mark: mark, statusLine: status,
                 stageTitle: stage, stageReason: why,
                 projectWorkspaceID: emptyosWorkspaceID, projectTitle: "emptyos", taskSpaceWorkspaceID: taskSpace,
                 pullRequest: pullRequest, activityAt: now, mergeControl: control, actions: actions,
-                parentTaskID: parent?.id, parentTaskTitle: parent?.title
+                parentTaskID: parent?.id, parentTaskTitle: parent?.title, stop: stop
             )
         }
         return [
@@ -98,7 +98,8 @@ public extension ToasttyMobileFixture {
                     kind: .cleanupStopped, title: "Cleanup Stopped · PR #91",
                     detail: "The worktree has uncommitted changes.", menu: [cleanUpItem, keepAsIsItem]
                 ),
-                actions: [cleanUpItem, keepAsIsItem]
+                actions: [cleanUpItem, keepAsIsItem],
+                stop: .cleanupStopped
             ),
             task(
                 mergedDoneTaskID, "Thing sharing copy", group: .done, mark: .done, status: "Done",
@@ -302,6 +303,7 @@ public extension ToasttyMobileFixture {
             ), board, nil)
         case .keepAsIs:
             move(to: .done)
+            task.stop = nil
             task.mark = .done
             task.statusLine = "Done"
             task.stageTitle = "Done"
@@ -313,6 +315,7 @@ public extension ToasttyMobileFixture {
             next.doneCount += 1
         case .retry:
             move(to: .running)
+            task.stop = nil
             task.mark = .starting
             task.statusLine = "Setting up · making the worktree"
             task.rowSummary = task.statusLine

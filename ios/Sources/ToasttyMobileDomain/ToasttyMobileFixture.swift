@@ -255,12 +255,16 @@ public enum ToasttyMobileFixture {
     public static let finishedArchivedTaskID = UUID(uuidString: "D1000000-0000-0000-0000-000000000031")!
 
     public static let finishedOlderDoneTaskID = UUID(uuidString: "D1000000-0000-0000-0000-000000000032")!
+    /// A finished release, three weeks ago: older than the mention list's
+    /// two weeks, so it shows there only for a search.
+    public static let finishedReleaseTaskID = UUID(uuidString: "D1000000-0000-0000-0000-000000000033")!
 
     /// The fixture Mac's recent finished tasks, which leave its task board:
     /// a Done task whose task space closed two days ago, with its merged
     /// pull request; an archived one, which finished yesterday; and a Done
-    /// task that finished a month ago. The fixture chats link the first two.
-    /// The mention list shows only the first before a search.
+    /// task that finished a month ago; and a release that finished three
+    /// weeks ago, with the tags it shipped. The fixture chats link the first
+    /// two. The mention list shows only the first before a search.
     public static let finishedTasks: RemoteFinishedTasks = {
         let day: TimeInterval = 24 * 60 * 60
         let now = Date()
@@ -287,6 +291,15 @@ public enum ToasttyMobileFixture {
                         number: 158, url: URL(string: "https://github.com/example/toastty/pull/158")!, state: .merged
                     ),
                     doneAt: now.addingTimeInterval(-30 * day)
+                ),
+                RemoteFinishedTask(
+                    id: finishedReleaseTaskID, title: "Release toastty", group: .done, stageTitle: "Done",
+                    stageReason: "released", statusLine: "Done", projectTitle: "toastty",
+                    doneAt: now.addingTimeInterval(-21 * day),
+                    release: RemoteTaskRelease(
+                        tags: [.init(tag: "v0.10.1", taskCount: 3), .init(tag: "ios-v0.1.0", taskCount: 1)],
+                        reportedAt: now.addingTimeInterval(-21 * day)
+                    )
                 ),
             ]
         )
@@ -348,7 +361,8 @@ public enum ToasttyMobileFixture {
                     statusLine: "⚠ setup failed", rowSummary: "⚠ setup failed",
                     stageTitle: "Needs you", stageReason: "create_hook exited 1: tuist install failed",
                     projectWorkspaceID: toasttyID, projectTitle: "toastty", activityAt: now,
-                    actions: [RemoteTaskActionItem(action: .retry, title: "Retry Setup"), deleteItem]
+                    actions: [RemoteTaskActionItem(action: .retry, title: "Retry Setup"), deleteItem],
+                    stop: .setupFailed
                 ),
                 RemoteTaskSummary(
                     id: workingSubspaceID, hasRecord: false, title: "ios-subspaces", group: .running,

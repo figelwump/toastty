@@ -500,6 +500,9 @@ public final class ToasttyPreparedTranscript: Equatable, Sendable {
     /// The rows of quiet checks, before the running turn is left out
     /// (`ToasttyConversationPresentationState.quietCheckRuns`).
     let quietCheckRuns: [ToasttyQuietCheckRun]
+    /// The agent's messages with a block of the coordinator's cards, in
+    /// order, for the count of the cards that wait (`ToasttyWaitingCards`).
+    let cardMessages: [ToasttyCardMessage]
 
     public init(rows: [ToasttyTranscriptRow]) {
         self.rows = rows
@@ -507,6 +510,11 @@ public final class ToasttyPreparedTranscript: Equatable, Sendable {
         turns = ToasttyTranscriptTurn.turns(for: blocks)
         toolCallsByBlock = ToasttyToolCall.callsByBlock(blocks)
         quietCheckRuns = ToasttyQuietCheckRun.runs(in: blocks, turns: turns)
+        cardMessages = rows.compactMap { row in
+            guard case .assistantMessage(let text, _) = row.content,
+                  text.contains(CoordinatorMessageCardGroup.fenceMarker) else { return nil }
+            return ToasttyCardMessage(rowID: row.id, text: text)
+        }
     }
 
     public static func == (lhs: ToasttyPreparedTranscript, rhs: ToasttyPreparedTranscript) -> Bool {

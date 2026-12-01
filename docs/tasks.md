@@ -1480,6 +1480,33 @@ relaunch resumes does not show it.
   block that is not valid shows as its text. A paired iPhone shows the same
   cards, and asks before it merges or completes a task, as its task bar
   does.
+- <a id="notes-stopped-released-cards"></a>**Notes, stopped and released
+  cards.** A line that only tells, such as a merge, a new task or progress,
+  shows as one short row (`"kind": "note"`): an icon in the color of the
+  task's stage, the line cut to one line, and the task's chip. A click on
+  the line shows all of it. Notes that follow each other share one box with
+  no color. The icon follows the task's stage, so a note cannot show a
+  merge that the task's record does not have. A task that stopped and waits
+  for you (`"kind": "stopped"`) shows as a card with a red band and why it
+  stopped: "agent error", "setup failed", "worktree failed", "cleanup
+  stopped" or "did not start". Its main button is the fix that the task
+  offers now: **Retry Setup** or **Retry Move**, **Clean Up**, or, on the
+  Mac, **Open Terminal**, which opens the task's space with the agent's
+  terminal focused. A phone, which has no task terminal, says to answer in
+  the terminal on the Mac. When the task no longer stops, the card closes to
+  one line. A finished release task (`"kind": "released"`) shows as a card
+  with a violet band and one tile for each tag that its agent reported with
+  `task release-complete`, with the number of tasks that the tag ships.
+  Links, such as release notes, are in the coordinator's words. A released
+  card for a task that is not a release shows as a plain box.
+- <a id="waiting-cards"></a>**Cards that wait for you.** Above the message
+  field, "2 cards wait for you ↑" counts the tasks whose review or stopped
+  card still waits: while the task's record waits for review, or the task is
+  stopped. A task counts once. A click scrolls to the oldest. Scrolling past
+  a card does not change the count, and the count goes away when no card
+  waits. The count reads the part of the conversation that the chat has
+  loaded: the newest messages when it opens, and older ones as you scroll
+  up.
 - **Terminal.** The **Terminal** button in the full view's panel header
   shows the terminal in place of the chat, and **Chat** switches back. Use the
   terminal for logins, folder trust, permissions, and unsupported questions.
