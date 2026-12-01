@@ -8,9 +8,10 @@ import RemoteProtocol
 /// main button does.
 ///
 /// A card draws from the same task summary that a phone gets
-/// (`RemoteTaskBoardProjection.summary`), so its main button is the control
-/// of the task's top bar, Merge or Complete Task, and the Mac and the phone
-/// draw the same card.
+/// (`RemoteTaskBoardProjection.summary`), so its main button is the task's
+/// own: the top bar's Merge or Complete Task on a review card, and the
+/// task menu's Retry, Clean Up or Archive on a stopped card. The Mac and
+/// the phone draw the same card.
 @MainActor
 enum CoordinatorMessageCardHost {
     static func cards(
@@ -38,7 +39,7 @@ enum CoordinatorMessageCardHost {
         )
     }
 
-    /// The card's main button: the task's own control, after the task's
+    /// The card's main button: the task's own action, after the task's
     /// record, read again now, still offers that action for the pull
     /// request that the card showed. The card follows the record, so a
     /// refusal is rare: the record changed between the card's drawing and
@@ -70,13 +71,39 @@ enum CoordinatorMessageCardHost {
             TaskActions.perform("Unable to Complete Task") {
                 try TaskActions.run(.markDone, taskID: taskID, coordinator: coordinator)
             }
+        case .stopped(let action, let taskID):
+            guard let coordinator = board.coordinator else { return }
+            ToasttyLog.info("Running a task's action from a stopped card in the coordinator chat", category: .tasks, metadata: [
+                "task_id": taskID.uuidString,
+                "action": action.rawValue,
+            ])
+            switch action {
+            case .retry:
+                TaskActions.perform("Unable to Retry \(shown.title)") {
+                    try coordinator.retry(taskID: taskID)
+                }
+            case .cleanUp:
+                TaskActions.perform("Unable to Clean Up \(shown.title)") {
+                    try TaskActions.run(.cleanUp, taskID: taskID, coordinator: coordinator)
+                }
+            case .archive:
+                // As the task menu's Archive: it asks first.
+                TaskActions.archive(taskID: taskID, coordinator: coordinator)
+            default:
+                return
+            }
         case .refuse(let message):
-            WorkspaceMergeCoordinator.presentAlert(
-                title: item.action == .markDone
-                    ? "Unable to Complete Task"
-                    : shown.pullRequest.map { "Unable to Merge PR #\($0.number)" } ?? "Unable to Merge",
-                message: message
-            )
+            WorkspaceMergeCoordinator.presentAlert(title: refusalTitle(item, shown: shown), message: message)
+        }
+    }
+
+    private static func refusalTitle(_ item: RemoteTaskActionItem, shown: RemoteTaskSummary) -> String {
+        switch item.action {
+        case .markDone: "Unable to Complete Task"
+        case .retry: "Unable to Retry"
+        case .cleanUp: "Unable to Clean Up"
+        case .archive: "Unable to Archive"
+        default: shown.pullRequest.map { "Unable to Merge PR #\($0.number)" } ?? "Unable to Merge"
         }
     }
 
@@ -85,14 +112,18 @@ enum CoordinatorMessageCardHost {
         case merge(workspaceID: UUID)
         /// Run the task's Complete Task.
         case complete(taskID: UUID)
+        /// Run the task's own action for its stop: Retry, Clean Up or
+        /// Archive.
+        case stopped(RemoteTaskAction, taskID: UUID)
         case refuse(String)
     }
 
     /// Whether the card's main button may run, from the task as the card
     /// showed it and as its record is now: the card's own rule
-    /// (`ToasttyMessageCards.mainAction`) must offer the same action now,
-    /// for the same pull request, as for a phone's action
-    /// (`RemoteTaskActionRunner`).
+    /// (`ToasttyMessageCards.mainAction` for a review card,
+    /// `ToasttyMessageCards.stoppedAction` for a stopped card) must offer
+    /// the same action now, for the same pull request, as for a phone's
+    /// action (`RemoteTaskActionRunner`).
     static func actionCheck(
         _ item: RemoteTaskActionItem,
         shown: RemoteTaskSummary,
@@ -117,6 +148,12 @@ enum CoordinatorMessageCardHost {
                 return .refuse("The task does not offer Complete Task now: \(current.statusLine)")
             }
             return .complete(taskID: current.id)
+        case .retry, .cleanUp, .archive:
+            guard ToasttyMessageCards.stoppedAction(for: current)?.action == item.action else {
+                let name = item.title.trimmingCharacters(in: CharacterSet(charactersIn: "…"))
+                return .refuse("The task does not offer \(name) now: \(current.statusLine)")
+            }
+            return .stopped(item.action, taskID: current.id)
         default:
             return .refuse("A card does not run this action.")
         }

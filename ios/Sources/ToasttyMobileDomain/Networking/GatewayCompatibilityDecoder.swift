@@ -213,7 +213,13 @@ public struct GatewayCompatibilityDecoder: Sendable {
             macStep: object.lossyString("macStep"),
             // Absent from older Macs and while the task is not critical. A
             // malformed value reads as not critical and keeps the task.
-            critical: object.lossyObject("critical").flatMap(decodeTaskCritical)
+            critical: object.lossyObject("critical").flatMap(decodeTaskCritical),
+            // Absent from older Macs. An unknown reason reads as none.
+            attention: object.lossyString("attention").flatMap(RemoteTaskAttention.init(rawValue:)),
+            // Absent from older Macs and on tasks that are not releases.
+            release: object.lossyObject("release").map { release in
+                RemoteTaskRelease(tags: (try? release.requiredStringArray("tags")) ?? [])
+            }
         )
     }
 

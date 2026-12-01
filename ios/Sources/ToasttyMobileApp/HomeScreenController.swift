@@ -837,7 +837,11 @@ final class HomeScreenController {
             for index in finished.tasks.indices { finished.tasks[index].doneAt = nil }
             return ToasttyFinishedTasks(finished)
         default:
-            return ToasttyFinishedTasks(ToasttyMobileFixture.finishedTasks)
+            var finished = ToasttyMobileFixture.finishedTasks
+            if ToasttyMobileRootView.fixtureCoordinatorStoppedCards {
+                finished.tasks.append(ToasttyMobileFixture.releaseFinishedTask)
+            }
+            return ToasttyFinishedTasks(finished)
         }
 #else
         ToasttyFinishedTasks()

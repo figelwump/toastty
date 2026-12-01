@@ -61,14 +61,14 @@ public extension ToasttyMobileFixture {
             _ id: UUID, _ title: String, group: RemoteTaskGroup, mark: RemoteTaskMark? = nil,
             status: String, stage: String, why: String, taskSpace: UUID,
             pullRequest: RemoteTaskPullRequest? = nil, control: RemoteTaskMergeControl, actions: [RemoteTaskActionItem],
-            parent: (id: UUID, title: String)? = nil
+            parent: (id: UUID, title: String)? = nil, attention: RemoteTaskAttention? = nil
         ) -> RemoteTaskSummary {
             RemoteTaskSummary(
                 id: id, title: title, group: group, mark: mark, statusLine: status,
                 stageTitle: stage, stageReason: why,
                 projectWorkspaceID: emptyosWorkspaceID, projectTitle: "emptyos", taskSpaceWorkspaceID: taskSpace,
                 pullRequest: pullRequest, activityAt: now, mergeControl: control, actions: actions,
-                parentTaskID: parent?.id, parentTaskTitle: parent?.title
+                parentTaskID: parent?.id, parentTaskTitle: parent?.title, attention: attention
             )
         }
         return [
@@ -88,7 +88,8 @@ public extension ToasttyMobileFixture {
                 actions: [markDoneItem, archiveItem],
                 // Its parent is Done and off the board, so Needs you names
                 // it with ↖.
-                parent: (finishedParentTaskID, "Website refresh")
+                parent: (finishedParentTaskID, "Website refresh"),
+                attention: .readyForReview
             ),
             task(
                 cleanupStoppedTaskID, "Gateway test flake", group: .needsYou,
@@ -98,7 +99,8 @@ public extension ToasttyMobileFixture {
                     kind: .cleanupStopped, title: "Cleanup Stopped · PR #91",
                     detail: "The worktree has uncommitted changes.", menu: [cleanUpItem, keepAsIsItem]
                 ),
-                actions: [cleanUpItem, keepAsIsItem]
+                actions: [cleanUpItem, keepAsIsItem],
+                attention: .cleanupStopped
             ),
             task(
                 mergedDoneTaskID, "Thing sharing copy", group: .done, mark: .done, status: "Done",
@@ -256,6 +258,9 @@ public extension ToasttyMobileFixture {
             case .toShip, .done, .archived: break
             }
             task.group = group
+            // A task outside Needs you needs nothing; one that comes back
+            // says why.
+            if group != .needsYou { task.attention = nil }
         }
         func finish(as group: RemoteTaskGroup) {
             move(to: group)
@@ -279,6 +284,7 @@ public extension ToasttyMobileFixture {
             guard let number = task.pullRequest?.number else { break }
             move(to: .needsYou)
             task.mark = .review
+            task.attention = .review
             task.statusLine = "Ready for your review"
             task.stageTitle = "Review"
             task.stageReason = "PR open, agent idle"

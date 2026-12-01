@@ -461,6 +461,125 @@ final class ConversationUIRenderTests: XCTestCase {
         }
     }
 
+    // MARK: - Stopped and released cards, notes, and the count
+
+    private static let setupFailedTaskID = UUID(uuidString: "6A1C0A52-1F0E-4C55-9C3B-4B7E4B0D1A11")!
+    private static let terminalTaskID = UUID(uuidString: "6A1C0A52-1F0E-4C55-9C3B-4B7E4B0D1A12")!
+    private static let releaseTaskID = UUID(uuidString: "6A1C0A52-1F0E-4C55-9C3B-4B7E4B0D1A13")!
+    private static let newTaskID = UUID(uuidString: "6A1C0A52-1F0E-4C55-9C3B-4B7E4B0D1A14")!
+
+    /// The coordinator's notes and its stopped and released cards, as its
+    /// instructions tell it to write them.
+    static var stoppedCardsMessage: String {
+        """
+        [Share the Minecraft mods site](toastty://task/\(terminalTaskID.uuidString)) did not start: Codex waits in its terminal. [Composer blank line](toastty://task/\(setupFailedTaskID.uuidString)) stopped: its setup failed twice.
+
+        ```toastty-cards
+        {"cards": [
+          {"id": "note-498", "task": "\(mergedTaskID.uuidString)", "kind": "note",
+           "text": "You merged PR 498: [Coordinator terminal dead at compact dialog](toastty://task/\(mergedTaskID.uuidString))."},
+          {"id": "note-new", "task": "\(newTaskID.uuidString)", "kind": "note", "text": "New task: Claude, Opus 5.5, high."},
+          {"id": "note-yes", "task": "\(reviewTaskID.uuidString)", "kind": "note",
+           "text": "Your yes went to [Remote run build cache cleanup](toastty://task/\(reviewTaskID.uuidString)).\n\nIt keeps the cache for a passed run."},
+          {"id": "stopped-terminal", "task": "\(terminalTaskID.uuidString)", "kind": "stopped",
+           "text": "Codex asks in the task's terminal whether to trust the folder. Select \"Trust and continue\" there."},
+          {"id": "stopped-setup", "task": "\(setupFailedTaskID.uuidString)", "kind": "stopped",
+           "text": "Setup failed twice: `create_hook` exited 1 because `tuist install` failed. Retry once the network is back."},
+          {"id": "released-0101", "task": "\(releaseTaskID.uuidString)", "kind": "released",
+           "text": "Shipped [Coordinator terminal dead at compact dialog](toastty://task/\(mergedTaskID.uuidString)) and two more tasks."}
+        ]}
+        ```
+        """
+    }
+
+    static func stoppedCardTasks() -> [UUID: RemoteTaskSummary] {
+        var tasks = reviewCardTasks()
+        tasks[terminalTaskID] = RemoteTaskSummary(
+            id: terminalTaskID, title: "Share the Minecraft mods site", group: .needsYou,
+            statusLine: "Codex may be waiting in its terminal", stageTitle: "Needs you",
+            stageReason: "the agent has not started its first prompt", taskSpaceWorkspaceID: UUID(),
+            activityAt: Date(timeIntervalSince1970: 0),
+            mergeControl: RemoteTaskMergeControl(kind: .archive, title: "Archive Task…"),
+            actions: [RemoteTaskActionItem(action: .archive, title: "Archive…")], attention: .startWaitsInTerminal
+        )
+        tasks[setupFailedTaskID] = RemoteTaskSummary(
+            id: setupFailedTaskID, title: "Composer blank line", group: .needsYou, statusLine: "⚠ setup failed",
+            stageTitle: "Needs you", stageReason: "create_hook exited 1", activityAt: Date(timeIntervalSince1970: 0),
+            actions: [RemoteTaskActionItem(action: .retry, title: "Retry Setup")], attention: .setupFailed
+        )
+        tasks[releaseTaskID] = RemoteTaskSummary(
+            id: releaseTaskID, title: "Release toastty", group: .done, mark: .done, statusLine: "Done",
+            stageTitle: "Done", stageReason: "marked done", activityAt: Date(timeIntervalSince1970: 0),
+            release: RemoteTaskRelease(tags: ["v0.10.1", "ios-v0.1.0"])
+        )
+        tasks[newTaskID] = RemoteTaskSummary(
+            id: newTaskID, title: "Fix the Quick Entry snapshot test", group: .running, mark: .starting,
+            statusLine: "Setting up", stageTitle: "Starting", stageReason: "Setting up", activityAt: Date(timeIntervalSince1970: 0)
+        )
+        return tasks
+    }
+
+    /// The coordinator's notes, stopped cards and released card draw from
+    /// the tasks' records, and the count over the transcript's bottom
+    /// counts the cards that wait. The images are the evidence at the full
+    /// view's and the dock's widths.
+    func testTheCoordinatorsStoppedAndReleasedCardsAndNotesDraw() throws {
+        guard #available(macOS 15.0, *) else {
+            throw XCTSkip("The shared transcript uses scroll APIs from macOS 15.")
+        }
+        let rows = [
+            Self.row(1, .userMessage(text: "What waits for me?", origin: .local)),
+            Self.row(2, .assistantMessage(text: Self.reviewCardsMessage, phase: .final)),
+            Self.row(3, .assistantMessage(text: Self.stoppedCardsMessage, phase: .final)),
+        ]
+        let state = ToasttyConversationPresentationState(rows: rows, phase: .live, revision: .initial, historyTruncated: false)
+        let cards = ToasttyMessageCards(
+            tasks: Self.stoppedCardTasks(), canActOnTasks: true, actions: ToasttyMessageCardActions(run: { _, _ in })
+        )
+        // The review that can merge, the one with no pull request, the one
+        // that GitHub holds, and the two stops.
+        XCTAssertEqual(cards.waitingCards(in: state.preparedTranscript.cardBlocks)?.count, 5)
+
+        // The stage colors of the sidebar: review, stopped, to ship, done.
+        let chips = Self.stoppedCardTasks().mapValues { task in
+            let color = switch (task.group, task.attention?.isStop == true) {
+            case (.needsYou, true): ConversationChipColor(red: 229 / 255, green: 92 / 255, blue: 92 / 255)
+            case (.needsYou, false): ConversationChipColor(red: 110 / 255, green: 159 / 255, blue: 230 / 255)
+            case (.toShip, _): ConversationChipColor(red: 185 / 255, green: 140 / 255, blue: 224 / 255)
+            default: ConversationChipColor(red: 124 / 255, green: 196 / 255, blue: 127 / 255)
+            }
+            return ConversationLinkChip(markColor: color, title: ConversationLinkChip.taskTitle(task.title))
+        }
+        for (name, size) in [
+            ("conversation-ui-macos-stopped-cards", CGSize(width: 620, height: 1500)),
+            ("conversation-ui-macos-stopped-cards-dock", CGSize(width: 380, height: 1900)),
+        ] {
+            let (hostingView, window) = Self.host(
+                ToasttyTranscriptView(
+                    state: state,
+                    isSubmitting: false,
+                    readAcknowledgementEpoch: nil,
+                    jumpToLiveEdgeRequest: .constant(0),
+                    canAcknowledgeRead: false,
+                    options: Self.coordinatorOptions,
+                    replyToMessage: { _ in }
+                )
+                .toasttyMessageCards(cards)
+                .environment(\.conversationLinkPresenter, .taskChips(chips)),
+                size: size
+            )
+            defer { window.close() }
+            let shown = Self.descendants(of: hostingView, as: ToasttyTranscriptTextView.self).map(\.string).joined(separator: "\n")
+            XCTAssertTrue(shown.contains("Codex asks in the task's terminal whether to trust the folder."), shown)
+            XCTAssertTrue(shown.contains("Setup failed twice"), shown)
+            XCTAssertTrue(shown.contains("and two more tasks."), shown)
+            // A note is one line until it opens.
+            XCTAssertFalse(shown.contains("It keeps the cache for a passed run."), shown)
+            XCTAssertFalse(shown.contains("\"kind\": \"stopped\""), "The cards replace the block's text: \(shown)")
+            try keep(Self.snapshot(hostingView), name: name)
+        }
+    }
+
     /// The line of an answered card: the answer that the agent took, and
     /// where it was given, as the Mac and as an iPhone name it.
     func testAnAnsweredCardsLineNamesTheAnswerAndThePlace() {

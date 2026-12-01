@@ -256,6 +256,19 @@ public enum ToasttyMobileFixture {
 
     public static let finishedOlderDoneTaskID = UUID(uuidString: "D1000000-0000-0000-0000-000000000032")!
 
+    public static let releaseTaskID = UUID(uuidString: "D1000000-0000-0000-0000-000000000033")!
+
+    /// A release task that finished last month and reported its tags: the
+    /// coordinator's released card names it. Only the fixture that shows
+    /// that card shares it, so the other fixture chats' lists stay as they
+    /// are.
+    public static let releaseFinishedTask = RemoteFinishedTask(
+        id: releaseTaskID, title: "Release toastty 0.10.1", group: .done, stageTitle: "Done",
+        stageReason: "marked done", statusLine: "Done", projectTitle: "toastty",
+        doneAt: Date().addingTimeInterval(-31 * 24 * 60 * 60),
+        release: RemoteTaskRelease(tags: ["v0.10.1", "ios-v0.1.0"])
+    )
+
     /// The fixture Mac's recent finished tasks, which leave its task board:
     /// a Done task whose task space closed two days ago, with its merged
     /// pull request; an archived one, which finished yesterday; and a Done
@@ -323,7 +336,8 @@ public enum ToasttyMobileFixture {
                         menu: [RemoteTaskActionItem(action: .merge, title: "Merge PR #45"), archiveTaskItem]
                     ),
                     actions: [mergeItem, archiveItem],
-                    childProgress: RemoteTaskChildProgress(merged: 1, total: 2)
+                    childProgress: RemoteTaskChildProgress(merged: 1, total: 2),
+                    attention: .awaitingReply
                 ),
                 RemoteTaskSummary(
                     id: startingTaskID, title: "Split the parser", group: .running, mark: .starting,
@@ -341,14 +355,16 @@ public enum ToasttyMobileFixture {
                     taskSpaceWorkspaceID: needsApprovalSubspaceID, pullRequest: pullRequest(36, .open),
                     activityAt: now,
                     mergeControl: mergeControl(pullRequest: 36),
-                    actions: [mergeItem, archiveItem]
+                    actions: [mergeItem, archiveItem],
+                    attention: .agentNeedsInput
                 ),
                 RemoteTaskSummary(
                     id: setupFailedTaskID, title: "Composer blank line", group: .needsYou,
                     statusLine: "⚠ setup failed", rowSummary: "⚠ setup failed",
                     stageTitle: "Needs you", stageReason: "create_hook exited 1: tuist install failed",
                     projectWorkspaceID: toasttyID, projectTitle: "toastty", activityAt: now,
-                    actions: [RemoteTaskActionItem(action: .retry, title: "Retry Setup"), deleteItem]
+                    actions: [RemoteTaskActionItem(action: .retry, title: "Retry Setup"), deleteItem],
+                    attention: .setupFailed
                 ),
                 RemoteTaskSummary(
                     id: workingSubspaceID, hasRecord: false, title: "ios-subspaces", group: .running,

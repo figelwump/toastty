@@ -76,6 +76,8 @@ public struct RemoteFinishedTask: Codable, Equatable, Sendable, Identifiable {
     /// a Mac from before the field: its finished tasks show only for a
     /// search.
     public var doneAt: Date?
+    /// A release task's release. Absent on other tasks, and from older Macs.
+    public var release: RemoteTaskRelease?
 
     public init(
         id: UUID,
@@ -86,7 +88,8 @@ public struct RemoteFinishedTask: Codable, Equatable, Sendable, Identifiable {
         statusLine: String,
         projectTitle: String? = nil,
         pullRequest: RemoteTaskPullRequest? = nil,
-        doneAt: Date? = nil
+        doneAt: Date? = nil,
+        release: RemoteTaskRelease? = nil
     ) {
         self.id = id
         self.title = RemoteTaskSummary.bounded(title)
@@ -97,10 +100,12 @@ public struct RemoteFinishedTask: Codable, Equatable, Sendable, Identifiable {
         self.projectTitle = projectTitle.map(RemoteTaskSummary.bounded)
         self.pullRequest = pullRequest
         self.doneAt = doneAt
+        self.release = release
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, group, stageTitle, stageReason, statusLine, projectTitle, pullRequest, doneAt
+        case release
     }
 
     /// A pull request this client cannot read, such as one in a state added
@@ -117,6 +122,7 @@ public struct RemoteFinishedTask: Codable, Equatable, Sendable, Identifiable {
         projectTitle = try container.decodeIfPresent(String.self, forKey: .projectTitle)
         pullRequest = (try? container.decodeIfPresent(RemoteTaskPullRequest.self, forKey: .pullRequest)) ?? nil
         doneAt = (try? container.decodeIfPresent(Date.self, forKey: .doneAt)) ?? nil
+        release = (try? container.decodeIfPresent(RemoteTaskRelease.self, forKey: .release)) ?? nil
     }
 }
 

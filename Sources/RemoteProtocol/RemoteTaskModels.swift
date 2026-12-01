@@ -136,6 +136,75 @@ public enum RemoteTaskMark: String, Codable, Equatable, Sendable {
     case waiting
 }
 
+/// Why a task in Needs you needs the user, as `task get` names the reason
+/// of its stage. A reason that this build does not know reads as none.
+public enum RemoteTaskAttention: String, Codable, Equatable, Sendable {
+    /// Triage could not place the task; the user picks a workspace.
+    case pickWorkspace = "pick_workspace"
+    case setupFailed = "setup_failed"
+    /// The move into a worktree failed.
+    case moveFailed = "move_failed"
+    /// The task space closed before the task finished.
+    case taskSpaceClosed = "task_space_closed"
+    /// The agent waits at its prompt for an answer or an approval.
+    case agentNeedsInput = "agent_needs_input"
+    /// The agent never began the task's first prompt: it most likely waits
+    /// in its terminal, such as for a login or a folder-trust question.
+    case startWaitsInTerminal = "start_waits_in_terminal"
+    /// The agent asked a question and waits for the reply.
+    case awaitingReply = "awaiting_reply"
+    case agentError = "agent_error"
+    case review
+    case readyForReview = "ready_for_review"
+    /// The agent finished a turn that the user has not read yet.
+    case agentFinished = "agent_finished"
+    /// The cleanup after a merge, an archive or a release stopped.
+    case cleanupStopped = "cleanup_stopped"
+
+    /// The task stopped, and only the user can move it on: its setup, its
+    /// move, its agent or its cleanup. A question, a review and a turn
+    /// that the user has not read are not stops.
+    public var isStop: Bool {
+        switch self {
+        case .pickWorkspace, .setupFailed, .moveFailed, .taskSpaceClosed, .agentNeedsInput, .startWaitsInTerminal,
+             .agentError, .cleanupStopped: true
+        case .awaitingReply, .review, .readyForReview, .agentFinished: false
+        }
+    }
+
+    /// The user answers the stop in the task's terminal.
+    public var waitsInTerminal: Bool {
+        switch self {
+        case .agentNeedsInput, .startWaitsInTerminal, .agentError: true
+        case .pickWorkspace, .setupFailed, .moveFailed, .taskSpaceClosed, .awaitingReply, .review, .readyForReview,
+             .agentFinished, .cleanupStopped: false
+        }
+    }
+}
+
+/// A release task's release, as its record holds it.
+public struct RemoteTaskRelease: Codable, Equatable, Sendable {
+    /// A release holds at most this many tags.
+    public static let maximumTagCount = 20
+
+    /// The tags that the release agent reported and Toastty found on the
+    /// remote, in its order. Empty until it reports.
+    public var tags: [String]
+
+    public init(tags: [String]) {
+        self.tags = tags.prefix(Self.maximumTagCount).map(RemoteTaskSummary.bounded)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case tags
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(tags: try container.decodeIfPresent([String].self, forKey: .tags) ?? [])
+    }
+}
+
 public enum RemoteTaskPullRequestState: String, Codable, Equatable, Sendable {
     case open
     case draft
@@ -263,6 +332,12 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
     /// has the production-down mark. Absent otherwise, and from older
     /// hosts. An older client ignores it and reads the group as before.
     public var critical: TaskCritical?
+    /// Why the task needs the user, while it is in Needs you. Absent
+    /// otherwise, and from older hosts.
+    public var attention: RemoteTaskAttention?
+    /// A release task's release. Absent on other tasks, and from older
+    /// hosts.
+    public var release: RemoteTaskRelease?
 
     public init(
         id: UUID,
@@ -287,7 +362,9 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
         parentTaskTitle: String? = nil,
         childProgress: RemoteTaskChildProgress? = nil,
         macStep: String? = nil,
-        critical: TaskCritical? = nil
+        critical: TaskCritical? = nil,
+        attention: RemoteTaskAttention? = nil,
+        release: RemoteTaskRelease? = nil
     ) {
         self.id = id
         self.hasRecord = hasRecord
@@ -314,12 +391,16 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
         self.critical = critical.map {
             TaskCritical(reason: $0.reason, service: Self.bounded($0.service), since: $0.since)
         }
+        self.attention = attention
+        self.release = release
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, hasRecord, title, group, mark, showsAgentActivity, statusLine, rowSummary, stageTitle, stageReason
         case projectWorkspaceID, projectTitle, taskSpaceWorkspaceID, pullRequest, activityAt, mergeControl, actions
         case releaseAfterMergeRequestedAt, parentTaskID, parentTaskTitle, childProgress, macStep, critical
+        case attention
+        case release
     }
 
     public init(from decoder: any Decoder) throws {
@@ -347,6 +428,9 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
         childProgress = try container.decodeIfPresent(RemoteTaskChildProgress.self, forKey: .childProgress)
         macStep = try container.decodeIfPresent(String.self, forKey: .macStep)
         critical = try container.decodeIfPresent(TaskCritical.self, forKey: .critical)
+        // A reason or a release that this build cannot read reads as none.
+        attention = (try? container.decodeIfPresent(String.self, forKey: .attention)).flatMap(RemoteTaskAttention.init(rawValue:))
+        release = try? container.decodeIfPresent(RemoteTaskRelease.self, forKey: .release)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -374,6 +458,8 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
         try container.encodeIfPresent(childProgress, forKey: .childProgress)
         try container.encodeIfPresent(macStep, forKey: .macStep)
         try container.encodeIfPresent(critical, forKey: .critical)
+        try container.encodeIfPresent(attention, forKey: .attention)
+        try container.encodeIfPresent(release, forKey: .release)
     }
 
     /// What the task does now, in the words a critical row and bar use;

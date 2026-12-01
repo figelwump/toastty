@@ -16,6 +16,14 @@ public struct CoordinatorMessageCard: Equatable, Sendable, Identifiable {
     public enum Kind: String, Equatable, Sendable {
         /// A pull request, or work without one, waits for the user's review.
         case review
+        /// The task stopped, and only the user can move it on: its setup,
+        /// its agent, or its cleanup.
+        case stopped
+        /// A release task finished its release.
+        case released
+        /// Tells the user one thing about a task and asks nothing. It draws
+        /// as one line.
+        case note
     }
 
     /// The coordinator's name for the card, unique in its block.

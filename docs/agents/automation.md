@@ -857,6 +857,38 @@ events under `remote-coordinator-review-card-check` (or `…-direct`) in the
 run's artifacts. A build that can capture its window outside automation mode
 also writes PNG frames under `frames/`.
 
+### Coordinator stopped cards, notes and the count of cards that wait
+
+```bash
+sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-stopped-card-check.py --gui-session'
+sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-stopped-card-check.py --gui-session --direct-session'
+```
+
+This check mutates one disposable Toastty instance on the dedicated
+validation Mac, with a throwaway runtime home and user home, as the review
+card check above does, and uses the same real Claude coordinator, fake task
+agents and fake `gh`. It needs the remote Mac's screen unlocked, and takes
+about 15 minutes.
+
+A task whose agent never starts its first prompt, a task with an open pull
+request and good proof, and a task that the user asks for in the chat's
+composer. The check proves that the coordinator brings them as a `stopped`,
+a `review` and a `note` card (see
+[Stopped cards, released cards and notes](../tasks.md#stopped-and-released-cards)),
+and then, through the real UI with `ax-drive.swift`, that the stopped card
+says why and offers Show Terminal and no task action; the count says that two
+cards wait and its click shows the oldest; the note is one line that opens
+and stays after its task is done; Show Terminal opens the task's space with
+the chat in the dock; the task's start closes the stopped card to
+"Resolved" and the count to one; a relaunch draws the same; and the ready
+task's merge closes its card and hides the count. It writes `result.json`,
+the app log, Claude's transcripts and the task agents' events under
+`remote-coordinator-stopped-card-check` (or `…-direct`) in the run's
+artifacts, and PNG frames under `frames/` when the build can capture its
+window.
+
 ### Coordinator composer attachments
 
 ```bash

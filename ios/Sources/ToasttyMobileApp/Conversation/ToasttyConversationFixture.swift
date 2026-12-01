@@ -700,12 +700,14 @@ enum ToasttyConversationFixture {
         wakeTurns: Int = 0,
         offers: Bool = false,
         cards: Bool = false,
+        stoppedCards: Bool = false,
         responses: Int = 0
     ) -> ToasttyConversationPresentationState {
         ToasttyConversationPresentationAdapter.makeState(
             events: coordinatorEvents(
                 for: conversationID, hasLongMessage: hasLongMessage, quietTurns: quietTurns,
                 attachedImages: attachedImages != .none, wakeTurns: wakeTurns, offers: offers, cards: cards,
+                stoppedCards: stoppedCards,
                 responses: responses
             )
                 .map(CompatibleConversationEvent.known),
@@ -821,6 +823,42 @@ enum ToasttyConversationFixture {
         ```
         """
 
+    /// The wake for the tasks that the stopped cards name.
+    static let coordinatorStoppedCardsDigest = """
+        \(CoordinatorMessageHeader.digestPrefix): this message is from Toastty, not from the user.
+        - [Composer blank line](toastty://task/\(ToasttyMobileFixture.setupFailedTaskID.uuidString)): needsYou (setupFailed) at 2026-08-11T16:20:00Z
+        - [Gateway test flake](toastty://task/\(ToasttyMobileFixture.cleanupStoppedTaskID.uuidString)): needsYou (cleanupStopped) at 2026-08-11T16:21:00Z
+        Read `toastty task list` for details.
+        """
+
+    /// The coordinator's other kinds, as its instructions tell it to write
+    /// them: three notes, which share one box, the stopped cards of a
+    /// failed setup, a stopped cleanup and an agent that waits in its
+    /// terminal, and, last, a released card, which holds the message's
+    /// Copy.
+    static let coordinatorStoppedCardsMessage = """
+        [Composer blank line](toastty://task/\(ToasttyMobileFixture.setupFailedTaskID.uuidString)) stopped: its setup failed twice. [Gateway test flake](toastty://task/\(ToasttyMobileFixture.cleanupStoppedTaskID.uuidString)) merged, and its cleanup stopped. [compact-session-rows](toastty://task/\(ToasttyMobileFixture.reviewTaskID.uuidString)) waits in its terminal.
+
+        ```toastty-cards
+        {"cards": [
+          {"id": "note-259", "task": "\(ToasttyMobileFixture.shippedTaskID.uuidString)", "kind": "note",
+           "text": "PR 259 merged. [Parent task rollup](toastty://task/\(ToasttyMobileFixture.shippedTaskID.uuidString)) waits for a release."},
+          {"id": "note-parser", "task": "\(ToasttyMobileFixture.startingTaskID.uuidString)", "kind": "note",
+           "text": "New task: Claude, Opus 5.5, high."},
+          {"id": "note-yes", "task": "\(ToasttyMobileFixture.questionTaskID.uuidString)", "kind": "note",
+           "text": "Your yes went to [early-session-titles](toastty://task/\(ToasttyMobileFixture.questionTaskID.uuidString)).\\n\\nIt counts tasks, not sessions."},
+          {"id": "stopped-setup", "task": "\(ToasttyMobileFixture.setupFailedTaskID.uuidString)", "kind": "stopped",
+           "text": "Setup failed twice: `create_hook` exited 1 because `tuist install` failed. Retry once the network is back."},
+          {"id": "stopped-cleanup", "task": "\(ToasttyMobileFixture.cleanupStoppedTaskID.uuidString)", "kind": "stopped",
+           "text": "The cleanup after the merge stopped: the worktree has uncommitted changes."},
+          {"id": "stopped-terminal", "task": "\(ToasttyMobileFixture.reviewTaskID.uuidString)", "kind": "stopped",
+           "text": "Claude waits for your answer in its terminal."},
+          {"id": "released-0101", "task": "\(ToasttyMobileFixture.releaseTaskID.uuidString)", "kind": "released",
+           "text": "Shipped [Parent task rollup](toastty://task/\(ToasttyMobileFixture.shippedTaskID.uuidString)) and two more tasks."}
+        ]}
+        ```
+        """
+
     /// The fixture coordinator chat's quiet wake turns.
     enum CoordinatorQuietTurns: Equatable {
         case none
@@ -874,6 +912,7 @@ enum ToasttyConversationFixture {
         wakeTurns: Int = 0,
         offers: Bool = false,
         cards: Bool = false,
+        stoppedCards: Bool = false,
         responses: Int = 0
     ) -> [ConversationEvent] {
         // Event `n` is `n - 1` times two minutes after the first.
@@ -979,6 +1018,10 @@ enum ToasttyConversationFixture {
         if cards {
             payloads.append(.userMessage(.init(text: coordinatorCardsDigest, origin: .remote)))
             payloads.append(.assistantMessage(.init(text: coordinatorCardsMessage, phase: .final)))
+        }
+        if stoppedCards {
+            payloads.append(.userMessage(.init(text: coordinatorStoppedCardsDigest, origin: .remote)))
+            payloads.append(.assistantMessage(.init(text: coordinatorStoppedCardsMessage, phase: .final)))
         }
         payloads += (0..<max(0, responses)).map { index -> ConversationEventPayload in
             .assistantMessage(.init(text: incomingResponseText(index + 1), phase: .final))
