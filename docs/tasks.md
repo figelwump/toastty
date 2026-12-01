@@ -1668,6 +1668,11 @@ The notice has Sign In where the notice of a process that ended for
 another reason has Resume: a start with no sign-in would fail again, and
 the start after the sign-in goes on with the same conversation.
 
+A Claude access denial, such as HTTP 403, ends the direct session and
+offers Resume when Toastty has saved the conversation. Claude can report
+the same error code for a denial and for a missing sign-in. The Sign In
+button appears when Claude confirms that the sign-in is missing.
+
 #### Continue in Terminal
 
 **Continue in Terminal** is in the "…" menu of the coordinator's panel

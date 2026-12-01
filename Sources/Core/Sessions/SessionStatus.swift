@@ -46,8 +46,13 @@ public struct ClaudeFableQuota: Codable, Equatable, Sendable {
     }
 
     public static func resetDate(from text: String?, at reportedAt: Date) -> Date? {
-        guard let text, isRejection(text),
-              let reset = text.components(separatedBy: " · ").dropFirst().first,
+        guard let text, isRejection(text) else { return nil }
+        return resetDate(fromLimitNotice: text, at: reportedAt)
+    }
+
+    /// Only pass a notice already identified as a Claude CLI quota rejection.
+    static func resetDate(fromLimitNotice text: String, at reportedAt: Date) -> Date? {
+        guard let reset = text.components(separatedBy: " · ").dropFirst().first,
               reset.hasPrefix("resets ") else { return nil }
         let value = String(reset.dropFirst("resets ".count))
         if let date = ISO8601DateFormatter().date(from: value) {
