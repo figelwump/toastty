@@ -19,10 +19,8 @@ struct CoordinatorWorkspaceRecord: Codable, Equatable {
     var panelID: UUID?
     /// Set while the coordinator's agent is a direct session
     /// (`AgentDirectSession`): the agent's own ID of the conversation and
-    /// its transcript file. After a relaunch Toastty resumes that conversation
-    /// as a direct session again, and the terminal starts no agent. A
-    /// Toastty without direct sessions does not read this, and resumes the
-    /// conversation in the terminal.
+    /// its transcript file, with unfinished turn state for recovery. The
+    /// panel's resume record names the conversation to resume on relaunch.
     var directSession: DirectSession?
 
     struct DirectSession: Codable, Equatable {

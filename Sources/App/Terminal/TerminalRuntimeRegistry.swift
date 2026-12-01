@@ -2088,12 +2088,6 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
         restoredManagedLaunchPlanner?.discardManagedLaunch(sessionID: launch.sessionID)
     }
 
-    /// Whether `path` names `directoryURL`, after symbolic links resolve.
-    private static func isSameDirectory(_ path: String, _ directoryURL: URL) -> Bool {
-        URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath().path
-            == directoryURL.standardizedFileURL.resolvingSymlinksInPath().path
-    }
-
     private func restoredManagedLaunchConfiguration(
         panelID: UUID,
         terminalState: TerminalPanelState,
@@ -2118,7 +2112,7 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
         // folder, does not.
         let coordinatorFolder = isCoordinator
             ? coordinatorDirectoryURL.flatMap { directoryURL in
-                Self.isSameDirectory(record.cwd, directoryURL) ? CoordinatorFolder(directoryURL: directoryURL) : nil
+                CoordinatorFolder.isSameDirectory(record.cwd, directoryURL) ? CoordinatorFolder(directoryURL: directoryURL) : nil
             }
             : nil
         if isCoordinator {
