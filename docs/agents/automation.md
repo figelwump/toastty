@@ -616,12 +616,14 @@ example `--gui-session --part continue_in_terminal --part
 back_to_a_direct_session`. A part can need the state that the part before
 it leaves.
 
-For a Codex coordinator, run the same check with `--agent codex` and without
-`--gui-session` (Codex's sign-in is a file, readable over SSH):
+For a Codex coordinator, run the same check with `--agent codex`. Codex's
+sign-in is a file, readable over SSH, but the Sign In part presses controls
+in the real window, so keep `--gui-session`: it serves those presses from
+the SSH side, which Accessibility trusts.
 
 ```bash
 sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
-  --validation-command 'python3 scripts/automation/remote-coordinator-direct-session-check.py --agent codex'
+  --validation-command 'python3 scripts/automation/remote-coordinator-direct-session-check.py --agent codex --gui-session'
 ```
 
 It covers

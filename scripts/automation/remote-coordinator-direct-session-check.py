@@ -3,7 +3,7 @@
 
 Run through scripts/remote/validate.sh --require-remote --validation-command
 'python3 scripts/automation/remote-coordinator-direct-session-check.py --gui-session'
-for Claude Code, or with '--agent codex' in place of '--gui-session' for Codex.
+for Claude Code, or with '--agent codex --gui-session' for Codex.
 
 The check starts its own disposable Toastty instance from the wrapper's
 build, with a throwaway runtime home and user home, and with the agent's
@@ -41,8 +41,9 @@ session's keychain.
 Codex: the profile runs commands in Codex's workspace sandbox and asks the
 user for anything more. It trusts the temporary coordinator folder for its
 own processes only, with a configuration value, and writes nothing to
-Codex's configuration file. Codex's sign-in is a file, so the check runs
-over SSH as it is. Toastty delivers its skills into the host's Codex home, as
+Codex's configuration file. Codex's sign-in is a file, so the check can run
+over SSH as it is, but its Sign In part needs --gui-session for the real
+window. Toastty delivers its skills into the host's Codex home, as
 it does for every Codex session that it starts. The conversations stay in
 Codex's sessions folder; the check copies their rollout files to the
 evidence.
