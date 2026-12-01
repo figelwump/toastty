@@ -1544,7 +1544,7 @@ work as before. This is a prototype for your own use. The terminal stays the
 default. Codex has a setting of its own, described below, and the other
 agents always use the terminal.
 
-Turn it on, then restart the coordinator:
+Set this default and relaunch Toastty to keep the same conversation.
 
 ```bash
 defaults write com.GiantThings.toastty toastty.coordinator.claudeDirectSession -bool YES
@@ -1710,7 +1710,7 @@ runs in the coordinator's terminal, and the chat, quick entry,
 applies when the coordinator's agent is `codex` (`[coordinator]` in
 `tasks.toml`). The shapes of the messages are those of Codex 0.172.0.
 
-Turn it on, then restart the coordinator:
+Set this default and relaunch Toastty to keep the same conversation.
 
 ```bash
 defaults write com.GiantThings.toastty toastty.coordinator.codexDirectSession -bool YES

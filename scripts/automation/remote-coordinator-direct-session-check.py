@@ -536,7 +536,7 @@ def run(check, agent_type, frames, only=()):
     direct = check.environment('direct', runtime_home, user_home, real_home=True,
                                TOASTTY_TEST_TERMINAL_ANSWERS_AS_USER='1', **{agent.setting: '1'},
                                **(dict(TOASTTY_EVIDENCE_DIR=str(frame_directory)) if frames else {}))
-    terminal = {key: value for key, value in direct.items() if key != agent.setting}
+    terminal = {**direct, agent.setting: '0'}
     _, cli = check.cli_runner(direct)
     folder.mkdir(parents=True)
     agent.prepare(folder)
@@ -1303,6 +1303,36 @@ def run(check, agent_type, frames, only=()):
         capture('the-same-conversation-in-the-terminal')
         step('with the setting off the same conversation went on in the terminal', sent=sent, screen=screen()[-600:],
              conversations=files, deviceFrames=sorted({f['type'] for f in frames_seen}))
+
+        # A coordinator used only in the terminal has a layout resume record but no direct-session record.
+        # Seed that state with the real conversation the terminal just used.
+        terminal_panel = status()['panelID']
+        coordinator_check.wait_for_layout(runtime_home, '"isCoordinator"', '"resumeRecord"', active.stem[-36:])
+        kill_app(child_deadline=30)
+        record_path = runtime_home / 'coordinator-workspace.json'
+        record = json.loads(record_path.read_text())
+        record.pop('directSession', None)
+        record_path.write_text(json.dumps(record))
+
+        mark_log()
+        launch(direct)
+
+        def started_without_terminal():
+            terminal_restores = log_records('Launching restored pane with managed agent native resume and session sidebar tracking')
+            require(not any(r.get('panel_id', '').lower() == terminal_panel.lower() for r in terminal_restores),
+                    'Toastty restored the coordinator in the terminal with the direct-session setting on')
+            return log_records('Started an agent process for a direct session')
+
+        wait_for('the terminal conversation to start as a direct session', started_without_terminal, timeout=120)
+        resumed = started_direct(resumes=True)
+        require(resumed['status']['panelID'] == terminal_panel, 'The direct launch replaced the coordinator panel')
+        require(resumed['adopted']['native_session_id'] == active.stem[-36:],
+                f'The direct session did not resume the conversation in {active.name}: {resumed["adopted"]}')
+        require(any(e['kind'] == 'assistant_message' and 'TERMINAL-OK' in e['payload'].get('text', '') for e in events()),
+                'The direct session does not show the history from the terminal')
+        ask(word('DIRECT-AGAIN-OK'), 'DIRECT-AGAIN-OK', 'direct-again')
+        require(agent.conversations() == files, 'The direct session created another conversation')
+        step('with the setting on, a saved terminal conversation started as a direct session', **resumed)
 
     # Sign In. Claude Code has no sign-in at this launch: the profile's command is a script that runs the
     # real Claude Code with an empty config folder until the check "signs in". Its `auth login` is a
