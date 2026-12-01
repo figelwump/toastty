@@ -618,6 +618,10 @@ ChatGPT plan sign-in, and the same parts in the same order. What differs:
   `codex app-server` process of the app.
 - The `/model` part is skipped: Codex has no command that answers with text
   outside its terminal program.
+- The streamed-text part checks the same Mac and paired-device surfaces.
+  On Stop it checks Codex's completed item if one arrives and otherwise
+  checks that the live text disappears. It also checks that the story's
+  completed row has the same ID after rollout replay.
 - After the kill of the app during a turn, the relaunched app finds the
   cut-off message in Codex's rollout file, by the message's ID.
 - The relaunch part resumes the conversation in Codex's terminal program

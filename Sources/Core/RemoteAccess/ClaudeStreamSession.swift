@@ -660,7 +660,7 @@ public struct ClaudeStreamSession: DirectSessionDriver {
             // The text before is in the transcript: this is a new one.
             partialTextSerial += 1
             partialText = PartialText(
-                id: .init(session: identity, serial: partialTextSerial), text: "", transcriptFingerprints: []
+                provider: .claude, id: .init(session: identity, serial: partialTextSerial), text: "", transcriptFingerprints: []
             )
             partialTextNeedsBreak = false
         }

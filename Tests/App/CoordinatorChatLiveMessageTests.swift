@@ -14,6 +14,31 @@ import Testing
 @Suite(.serialized)
 struct CoordinatorChatLiveMessageTests {
     @MainActor
+    @Test func aCodexItemGoesFromLiveTextToItsCompletedRow() async throws {
+        let live = try await LiveChat(provider: .codex)
+        defer { live.fixture.tearDown() }
+        let chat = live.fixture.chat
+
+        live.agent.agentWrites(#"{"method":"turn/started","params":{"threadId":"thread-direct","turn":{"id":"turn-1"}}}"#)
+        live.agent.agentWrites(#"{"method":"item/started","params":{"threadId":"thread-direct","turnId":"turn-1","item":{"type":"agentMessage","id":"msg_1","text":"","phase":"final_answer"}}}"#)
+        live.agent.agentWrites(#"{"method":"item/agentMessage/delta","params":{"threadId":"thread-direct","turnId":"turn-1","itemId":"msg_1","delta":"The sky"}}"#)
+        #expect(chat.showsLiveMessage)
+        #expect(chat.liveMessage.text == "The sky")
+        #expect(live.answerRows("The sky is blue.") == 0)
+
+        live.agent.agentWrites(#"{"method":"item/completed","params":{"threadId":"thread-direct","turnId":"turn-1","item":{"type":"agentMessage","id":"msg_1","text":"The sky is blue.","phase":"final_answer"}}}"#)
+        var sawRow = false
+        for _ in 0 ..< 2_000 where !sawRow {
+            let rows = live.answerRows("The sky is blue.")
+            #expect(rows + (chat.showsLiveMessage ? 1 : 0) == 1)
+            sawRow = rows == 1
+            await Task.yield()
+        }
+        #expect(sawRow)
+        #expect(!chat.showsLiveMessage)
+    }
+
+    @MainActor
     @Test func theAnswersTextShowsWhileClaudeWritesItAndItsRowTakesItsPlace() async throws {
         let live = try await LiveChat()
         defer { live.fixture.tearDown() }
@@ -177,7 +202,7 @@ struct CoordinatorChatLiveMessageTests {
         // the conversation left that session.
         let lost = ClaudeStreamSession.PartialText.ID(session: "gone", serial: 1)
         chat.noteDirectSessionPartialText(
-            .init(id: lost, text: "Lost answer", transcriptFingerprints: ["no-such-observation"]),
+            .init(provider: .claude, id: lost, text: "Lost answer", transcriptFingerprints: ["no-such-observation"]),
             panelID: live.fixture.panelID
         )
         #expect(chat.liveMessage.text == "Lost answer")
@@ -189,7 +214,7 @@ struct CoordinatorChatLiveMessageTests {
         #expect(chat.showsLiveMessage == false)
         // More of the same text does not bring it back.
         chat.noteDirectSessionPartialText(
-            .init(id: lost, text: "Lost answer", transcriptFingerprints: ["no-such-observation"]),
+            .init(provider: .claude, id: lost, text: "Lost answer", transcriptFingerprints: ["no-such-observation"]),
             panelID: live.fixture.panelID
         )
         #expect(chat.showsLiveMessage == false)
@@ -197,7 +222,7 @@ struct CoordinatorChatLiveMessageTests {
         // The next process of the conversation counts its texts from 1
         // again. Its first text is a new one.
         chat.noteDirectSessionPartialText(
-            .init(id: .init(session: "next", serial: 1), text: "New answer", transcriptFingerprints: []),
+            .init(provider: .claude, id: .init(session: "next", serial: 1), text: "New answer", transcriptFingerprints: []),
             panelID: live.fixture.panelID
         )
         #expect(chat.liveMessage.text == "New answer")
@@ -229,15 +254,16 @@ struct CoordinatorChatLiveMessageTests {
         let fixture: CoordinatorChatFixture
         let agent: DirectSessionStandIn
 
-        init() async throws {
-            let fixture = try CoordinatorChatFixture(agent: .claude)
+        init(provider: AgentKind = .claude) async throws {
+            let fixture = try CoordinatorChatFixture(agent: provider)
             self.fixture = fixture
             fixture.chat.show(panelID: fixture.panelID)
             try await fixture.waitUntil("the open prompt") { fixture.controller.promptIsOpenForTesting }
             let conversations = fixture.conversations
             conversations.sessionRuntimeStore.markDirectSession(sessionID: conversations.sessionID)
             agent = DirectSessionStandIn(
-                panelID: fixture.panelID, sessionID: conversations.sessionID, service: conversations.service
+                panelID: fixture.panelID, sessionID: conversations.sessionID, service: conversations.service,
+                codex: provider == .codex
             )
             agent.onPartialTextChange = { [weak chat = fixture.chat, panelID = fixture.panelID] partial in
                 chat?.noteDirectSessionPartialText(partial, panelID: panelID)

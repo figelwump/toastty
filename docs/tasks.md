@@ -1731,6 +1731,10 @@ What Codex does as Claude does:
   so, which it does at once.
 - **A message during a turn goes into that turn.** If the turn ends before
   Codex reads the message, the message starts a turn of its own.
+- **Assistant text appears as Codex writes it.** The coordinator chat on
+  the Mac and paired iPhone shows the text until the completed item takes
+  its place. When a turn ends without a completed item, its unfinished
+  text goes away. Codex's rollout file provides the history on relaunch.
 - **A request for an approval or a question is a request with an ID.** It
   takes one answer: the first that fits, from the Mac or a paired iPhone.
   A command's request offers Allow once, Deny, and Codex's own rule when it

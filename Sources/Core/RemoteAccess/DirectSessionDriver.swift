@@ -161,11 +161,8 @@ public struct DirectSessionWaitingRequest: Equatable, Sendable {
     }
 }
 
-/// Text of the agent's answer while the agent writes it. Claude Code gives
-/// it in the partial messages of its stream (`--include-partial-messages`).
-/// It is live state for a view and no part of the conversation: the
-/// conversation gets the text as today, in a transcript row, when Claude
-/// Code writes the finished message.
+/// Text of the agent's answer while the agent writes it. This is live state.
+/// The conversation gets its transcript rows from the finished messages.
 public struct DirectSessionPartialText: Equatable, Sendable {
     /// Names one text of one session. More of the same text keeps its
     /// ID. A later process of the same conversation is another session
@@ -180,25 +177,27 @@ public struct DirectSessionPartialText: Equatable, Sendable {
         }
     }
 
+    public var provider: AgentKind
     public var id: ID
-    /// The text so far. Claude Code gives it in order and whole, so it
-    /// is the start of the finished message's text.
+    /// The text so far, in the order the agent wrote it.
     public var text: String
     /// The fingerprints of the transcript observations that carry this
     /// text, from the moment the session gave them to the
-    /// conversation. Empty while Claude still writes, and while the
-    /// session holds the finished text (`flushHeldText`). A view shows
-    /// the text until a row with one of these fingerprints takes its
-    /// place.
+    /// conversation. Empty while the session has given it no row.
     public var transcriptFingerprints: [String]
 
-    public init(id: ID, text: String, transcriptFingerprints: [String]) {
+    public init(provider: AgentKind, id: ID, text: String, transcriptFingerprints: [String]) {
+        self.provider = provider
         self.id = id
         self.text = text
         self.transcriptFingerprints = transcriptFingerprints
     }
 
     public var isInTranscript: Bool { transcriptFingerprints.isEmpty == false }
+
+    public var rowEventIDs: [String] {
+        transcriptFingerprints.map { ConversationProjector.eventID(provider: provider, fingerprint: $0) }
+    }
 }
 
 extension DirectSessionDriver {
