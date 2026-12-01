@@ -1094,15 +1094,14 @@ struct SidebarView: View {
             pruneTransientSidebarState()
             pruneSubspaceGroupState()
             pruneTransientWorkspaceDragState()
-            pruneSessionDrag()
-            pruneSidebarSessionRowDiagnostics()
         }
-        .onChange(of: sessionRuntimeStore.sessionRegistry) { _, registry in
-            pruneSessionDrag()
-            pruneSidebarSessionRowDiagnostics()
-            if let hoveredSpawnerSessionID, registry.activeSession(sessionID: hoveredSpawnerSessionID) == nil {
-                self.hoveredSpawnerSessionID = nil
-            }
+        .onChange(of: Set(currentSidebarSessionRowIDs())) { _, rows in
+            pruneSessionDrag(currentRows: rows)
+            pruneSidebarSessionRowDiagnostics(activePanelIDs: Set(rows.map(\.panelID)))
+        }
+        .onChange(of: inactiveHoveredSpawnerSessionID) { _, sessionID in
+            guard let sessionID, sessionID == hoveredSpawnerSessionID else { return }
+            hoveredSpawnerSessionID = nil
         }
         .onChange(of: store.pendingRenameWorkspaceRequest) { _, _ in
             guard let request = store.consumePendingWorkspaceRenameRequest(windowID: windowID),
@@ -3952,8 +3951,15 @@ struct SidebarView: View {
         sessionPointerRowID = nil
     }
 
-    private func pruneSessionDrag() {
-        let currentRows = Set(currentSidebarSessionRowIDs())
+    private var inactiveHoveredSpawnerSessionID: String? {
+        guard let hoveredSpawnerSessionID,
+              sessionRuntimeStore.sessionRegistry.activeSession(sessionID: hoveredSpawnerSessionID) == nil else {
+            return nil
+        }
+        return hoveredSpawnerSessionID
+    }
+
+    private func pruneSessionDrag(currentRows: Set<SidebarSessionPresentation.SidebarSessionRowID>) {
         scrollGeometry.sessionGroupFrames = scrollGeometry.sessionGroupFrames.filter { currentRows.contains($0.key) }
         if let rowID = sessionPointerRowID, currentRows.contains(rowID) == false {
             cancelSessionInteraction()
@@ -6085,18 +6091,10 @@ struct SidebarView: View {
         }
     }
 
-    private func pruneSidebarSessionRowDiagnostics() {
-        guard let window = store.window(id: windowID) else {
-            sidebarSessionRowDiagnosticsByPanelID = [:]
+    private func pruneSidebarSessionRowDiagnostics(activePanelIDs: Set<UUID>) {
+        guard sidebarSessionRowDiagnosticsByPanelID.keys.contains(where: { !activePanelIDs.contains($0) }) else {
             return
         }
-
-        let activePanelIDs = Set(
-            window.workspaceIDs.flatMap { workspaceID in
-                sidebarSessionStatuses(for: workspaceID)
-                    .map(\.panelID)
-            }
-        )
         sidebarSessionRowDiagnosticsByPanelID = sidebarSessionRowDiagnosticsByPanelID.filter {
             activePanelIDs.contains($0.key)
         }
