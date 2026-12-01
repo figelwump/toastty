@@ -11,6 +11,8 @@ import Foundation
 ///
 /// - a header with the workspace's title and folder, **Terminal** (its own
 ///   tabs) and **New Task**;
+/// - **About**: the synopsis an agent wrote, or one Toastty makes from the
+///   tasks;
 /// - **Recent**: the five most recently active tasks;
 /// - **Past Tasks**: the rest, with the same inline description and
 ///   continuation controls as Recent;
@@ -56,6 +58,7 @@ final class WorkspaceOverviewPage {
         var workspaceID: UUID
         var title: String
         var subtitle: String
+        var synopsis: WorkspaceOverviewModel.Synopsis
         var recent: [TaskRow]
         var past: [TaskRow]
         var scratchpads: [WorkspaceOverviewModel.Scratchpad]
@@ -253,6 +256,7 @@ final class WorkspaceOverviewPage {
             workspaceID: workspaceID,
             title: model.title,
             subtitle: Self.subtitle(model),
+            synopsis: model.synopsis,
             recent: model.recent.map { row($0.item) },
             past: model.pastItems.map(row),
             scratchpads: model.scratchpads,
@@ -263,7 +267,8 @@ final class WorkspaceOverviewPage {
         drawn = next
         Gtk.setLabel(titleLabel, next.title)
         Gtk.setLabel(subtitleLabel, next.subtitle)
-        if previous?.workspaceID != workspaceID || previous?.recent != next.recent || previous?.past != next.past {
+        if previous?.workspaceID != workspaceID || previous?.synopsis != next.synopsis
+            || previous?.recent != next.recent || previous?.past != next.past {
             rebuildMain(next)
         }
         rebuildScratchpads(next)
@@ -287,10 +292,35 @@ final class WorkspaceOverviewPage {
             $0.description == nil ? nil : $0.summary.subject
         })
         Gtk.removeAllChildren(mainBox)
+        Gtk.append(mainBox, makeAbout(drawn.synopsis))
         Gtk.append(mainBox, makeTaskSection(
             "Recent", name: "recent", rows: drawn.recent, empty: "No tasks yet. New Task starts one here."
         ))
         Gtk.append(mainBox, makeTaskSection("Past Tasks", name: "past", rows: drawn.past, empty: "No past tasks yet."))
+    }
+
+    /// The synopsis, with a caption that says who wrote it.
+    private func makeAbout(_ synopsis: WorkspaceOverviewModel.Synopsis) -> WidgetPtr {
+        let card = Gtk.vbox(classes: ["tasks-card", "workspace-overview-card", "workspace-overview-about"])
+        Gtk.setName(card, "workspace.overview.about")
+        Gtk.append(card, Gtk.label("ABOUT", classes: ["tasks-card-title"]))
+        Gtk.append(card, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL))
+        let body = Gtk.vbox(spacing: 6, classes: ["tasks-card-body"])
+        let text = Gtk.label(synopsis.text, classes: ["workspace-overview-synopsis"], ellipsize: false)
+        gtk_label_set_wrap(cast(text), 1)
+        gtk_label_set_wrap_mode(cast(text), PANGO_WRAP_WORD_CHAR)
+        gtk_label_set_selectable(cast(text), 1)
+        Gtk.setName(text, "workspace.overview.synopsis")
+        Gtk.append(body, text)
+        let caption = synopsis.isWritten
+            ? "Written by an agent" + (synopsis.updatedAt.map { " · \(TaskAge.label(since: $0, now: Date()))" } ?? "")
+            : "Made from the tasks. Ask an agent to describe this workspace and it writes one here."
+        let captionLabel = Gtk.label(caption, classes: ["tasks-why"], ellipsize: false)
+        gtk_label_set_wrap(cast(captionLabel), 1)
+        Gtk.setName(captionLabel, "workspace.overview.synopsis.caption")
+        Gtk.append(body, captionLabel)
+        Gtk.append(card, body)
+        return card
     }
 
     private func makeTaskSection(_ title: String, name: String, rows: [TaskRow], empty: String) -> WidgetPtr {
@@ -620,6 +650,9 @@ final class WorkspaceOverviewPage {
         }
         return [
             "overviewWorkspace": drawn.title.replacingOccurrences(of: " ", with: "_"),
+            "overviewSynopsis": drawn.synopsis.isWritten ? "agent" : "toastty",
+            "overviewSynopsisShown": Gtk.find(named: "workspace.overview.synopsis", in: mainBox)
+                .map { gtk_widget_get_mapped($0).bool ? "true" : "false" } ?? "false",
             "overviewRecent": String(drawn.recent.count),
             "overviewPast": String(drawn.past.count),
             "overviewContinuable": String((drawn.recent + drawn.past).filter { $0.continuesTaskID != nil }.count),

@@ -37,6 +37,12 @@ until the page closes.
 - **Header:** the workspace's title; its folder (with `~`), the task count,
   the open count and the Scratchpad count; **Terminal** (the workspace's own
   tabs) and **New Task** (quick entry, as the Tasks view's button).
+- **About:** the synopsis. An agent writes it with `workspace.synopsis.set`,
+  and the caption reads *Written by an agent · <age>*. Without one, Toastty
+  makes it from the tasks: *“<title> works in <folder>. It has had N tasks:
+  a open and b finished. Latest: “t1”, “t2”, “t3”.”*, with the caption *Made
+  from the tasks. Ask an agent to describe this workspace and it writes one
+  here.*
 - **Recent:** the five tasks with the latest activity, newest first.
 - **Past Tasks:** the rest of the workspace's tasks, also newest first.
   Both sections use the Tasks view's stage marks and status lines. A row's
@@ -104,8 +110,8 @@ after its link ended makes a new copy.
 
 **Synopsis.** One text per top-level workspace (at most 4,000 characters),
 with `updatedAt`, the writing session and `projectRoot` (for the same
-reopen rule). Empty text clears it. This remains available through
-`workspace.overview`, even though Linux no longer shows an About card.
+reopen rule). Empty text clears it. The page's About card shows it, and
+`workspace.overview` returns it.
 
 **Synopsis shape.** The `toastty-task-start` skill has each task's agent
 rewrite the synopsis when its task finishes (*Record what the task did*):

@@ -568,8 +568,8 @@ done
 pkill -f "$WORK/bin/claude" 2>/dev/null; rm -f $SOCK
 
 # Phase W: the workspace page (Linux-first). Keep a Scratchpad with the
-# right panel's pin, open the page from the card's title, query the synopsis
-# an agent sets, leave by Terminal and by a second title click, open the
+# right panel's pin, open the page from the card's title, read the synopsis
+# an agent sets in the About card, leave by Terminal and by a second title click, open the
 # kept Scratchpad in the right panel, then switch and delete tabs.
 cat > $WORK/workspace-page.script <<SCRIPT
 wait 800
@@ -582,12 +582,12 @@ wait 300
 expect keepButton=kept
 workspace-page card selected
 wait 500
-expect workspacePage=shown tasksView=hidden rightPanelOnScreen=false overviewScratchpads=1 overviewLiveScratchpads=1 tabs=1 tabBar=hidden
+expect workspacePage=shown tasksView=hidden rightPanelOnScreen=false overviewScratchpads=1 overviewLiveScratchpads=1 overviewSynopsis=toastty overviewSynopsisShown=true tabs=1 tabBar=hidden
 expect overviewScratchpadTabs=1 overviewSelectedScratchpad=0
 file-write $WORK/page-shown go
 wait-file $WORK/synopsis-set
 wait 500
-expect workspacePage=shown
+expect workspacePage=shown overviewSynopsis=agent overviewSynopsisShown=true
 screenshot $WORK/workspace-page.png
 click workspace.overview.terminal
 wait 300
