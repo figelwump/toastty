@@ -2125,11 +2125,11 @@ final class CoordinatorController: ObservableObject {
         let deadline = ContinuousClock.now + directSessionStartTimeout
         while true {
             if let reason = session.endReason {
-                throw CoordinatorError(reason, needsSignIn: session.failedForMissingSignIn)
+                throw CoordinatorError(reason, needsSignIn: session.stoppingClaudeFailure == .signedOut)
             }
             switch session.phase {
             case .failed(let reason):
-                throw CoordinatorError(reason, needsSignIn: session.failedForMissingSignIn)
+                throw CoordinatorError(reason, needsSignIn: session.stoppingClaudeFailure == .signedOut)
             case .ready where (session.agent != .claude
                                || sessionRuntimeStore.hasStartReportFromHook(sessionID: session.sessionID))
                 && sessionRuntimeStore.nativeSessionBindingConfirmation(for: session.sessionID) != nil:
@@ -2221,7 +2221,7 @@ final class CoordinatorController: ObservableObject {
         guard isStarting == false else { return }
         // Before the session leaves the conversation list, so that the
         // chat keeps its rows when it reads the change.
-        noteDirectSessionEnded(reason: reason, agent: session.agent, needsSignIn: session.failedForMissingSignIn)
+        noteDirectSessionEnded(reason: reason, agent: session.agent, needsSignIn: session.stoppingClaudeFailure == .signedOut)
         directSession = nil
         directSessionHost?.detachDirectSession(session)
         sessionRuntimeStore.stopSession(sessionID: sessionID, at: now())
@@ -2252,6 +2252,7 @@ final class CoordinatorController: ObservableObject {
     /// reported it. The turn names the messages that it answered, so the
     /// message that started it is known exactly.
     private func noteDirectTurnEnd(_ end: DirectSessionTurnEnd, sessionID: String) {
+        guard directSession?.sessionID == sessionID else { return }
         if end.interrupted {
             sessionRuntimeStore.noteDirectSessionTurnInterrupted(sessionID: sessionID, at: now())
         } else {
@@ -2262,13 +2263,25 @@ final class CoordinatorController: ObservableObject {
                 at: now()
             )
         }
+        if let failure = end.claudeFailure {
+            var metadata = ["session_id": sessionID, "failure": failure.kind]
+            switch failure {
+            case .accessDenied(let status), .transient(.some(let status)):
+                metadata["http_status"] = String(status)
+            case .quotaExhausted(.some(let resetsAt)):
+                metadata["resets_at"] = resetsAt.ISO8601Format()
+            default:
+                break
+            }
+            ToasttyLog.info("Claude reported a failed coordinator turn", category: .tasks, metadata: metadata)
+        }
         saveDirectSessionRecord(sessionID: sessionID)
-        var startedByKey: String?
-        if let index = promptsAwaitingTurnEnd.lastIndex(where: {
-            $0.sessionID == sessionID && end.clientRequestIDs.contains($0.messageID)
-        }) {
-            startedByKey = promptsAwaitingTurnEnd[index].key
-            promptsAwaitingTurnEnd.removeFirst(index + 1)
+        let answered = Set(end.clientRequestIDs)
+        let startedByKey = promptsAwaitingTurnEnd.last {
+            $0.sessionID == sessionID && answered.contains($0.messageID)
+        }?.key
+        promptsAwaitingTurnEnd.removeAll {
+            $0.sessionID == sessionID && answered.contains($0.messageID)
         }
         onTurnEnd?(TurnEnd(sessionID: sessionID, failed: end.failed, startedByKey: startedByKey))
     }
