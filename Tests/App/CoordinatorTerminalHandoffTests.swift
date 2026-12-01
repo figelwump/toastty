@@ -159,6 +159,29 @@ struct CoordinatorTerminalHandoffTests {
         }
     }
 
+    @Test func failedDirectRestoreReleasesItsPeersWithoutRetryingInTheTerminal() async throws {
+        let fixture = try Fixture()
+        let windowID = try #require(fixture.base.store.state.windows.first?.id)
+        let panelID = UUID()
+        try #require(fixture.base.store.send(.createCoordinatorWorkspace(
+            windowID: windowID, workspaceID: UUID(), panelID: panelID, terminalCWD: fixture.base.directory.path
+        )))
+        try Data("{}\n".utf8).write(to: fixture.transcript)
+        let record = ManagedAgentResumeRecord(
+            agent: .claude, nativeSessionID: fixture.nativeSessionID, sessionFilePath: fixture.transcript.path,
+            cwd: fixture.base.directory.path, capturedAt: Date()
+        )
+        try #require(fixture.base.store.send(.updateTerminalPanelResumeRecord(panelID: panelID, resumeRecord: record)))
+        var finished: [UUID] = []
+        fixture.controller.onDirectRestoreFinished = { finished.append($0) }
+        fixture.controller.directSessionHost = fixture.host
+        await fixture.base.waitUntil("failed automatic restore releases its peers") { !finished.isEmpty }
+        #expect(finished == [panelID])
+        #expect(try fixture.base.status().startFailureNeedsSignIn)
+        #expect(try fixture.starts().count == 1)
+        #expect(fixture.router.sentTextByPanelID[panelID] == nil)
+    }
+
     // MARK: - Sign In
 
     @Test func signInRunsInTheTerminalAndTheCoordinatorStartsWhenItEnds() async throws {

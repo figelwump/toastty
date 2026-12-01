@@ -1588,6 +1588,12 @@ struct ToasttyApp: App {
         // a paired phone uses, so one prompt check covers every sender.
         if let coordinatorController = taskCoordinator.coordinatorController {
             coordinatorController.conversationAccess = remoteAccessService
+            #if TOASTTY_HAS_GHOSTTY_KIT
+            terminalRuntimeRegistry.prioritizeRestoredCoordinator()
+            coordinatorController.onDirectRestoreFinished = { [weak terminalRuntimeRegistry] panelID in
+                terminalRuntimeRegistry?.finishCoordinatorRestorePriority(for: panelID, reason: "directRestoreFinished")
+            }
+            #endif
             coordinatorController.directSessionHost = remoteAccessService
             coordinatorController.chat = CoordinatorChatModel(
                 controller: coordinatorController,

@@ -355,6 +355,8 @@ final class CoordinatorController: ObservableObject {
         didSet { resumeDirectSessionAfterRelaunch() }
     }
 
+    var onDirectRestoreFinished: ((UUID) -> Void)?
+
     private struct FailedStart {
         var workspaceID: UUID
         var reason: String
@@ -2508,9 +2510,10 @@ final class CoordinatorController: ObservableObject {
         guard directSessionHost != nil, let panelID = location?.panelID else { return }
         Task { @MainActor [weak self] in
             guard let self, let location = self.location, location.panelID == panelID,
-                  self.directSessionHost != nil, self.directSession == nil, self.session == nil,
-                  self.isStarting == false, self.failedStart == nil,
                   let agent = self.directSessionRestoreAgent(panelID: panelID) else { return }
+            defer { self.onDirectRestoreFinished?(panelID) }
+            guard self.directSessionHost != nil, self.directSession == nil, self.session == nil,
+                  self.isStarting == false, self.failedStart == nil else { return }
             _ = try? await self.startAgent(location, replacingBusyTerminal: false, agent: agent.rawValue)
         }
     }

@@ -10,32 +10,9 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
     func testLargeRestorePrioritizesInteractivePanelsAndDrainsRemainingResumesOnce() async throws {
         let fixture = try makeRuntimeResumeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
-        let windowID = UUID()
-        let panels = (0..<13).map { _ in UUID() }
-        let workspaces = panels.map { _ in UUID() }
-        var state = AppState.bootstrap()
-        for (index, panelID) in panels.enumerated() {
-            let workspaceID = workspaces[index]
-            let record = ManagedAgentResumeRecord(
-                agent: .codex,
-                nativeSessionID: UUID().uuidString.lowercased(),
-                sessionFilePath: fixture.sessionFileURL.path,
-                cwd: fixture.cwdURL.path,
-                capturedAt: Date()
-            )
-            let single = makeRuntimeResumeState(
-                windowID: windowID, workspaceID: workspaceID, panelID: panelID,
-                resumeRecord: record, profileBinding: nil
-            )
-            if index == 0 {
-                state = single
-            } else {
-                state.windows[0].workspaceIDs.append(workspaceID)
-                state.workspacesByID[workspaceID] = single.workspacesByID[workspaceID]
-            }
-        }
-        state.workspacesByID[workspaces[1]]?.isCoordinator = true
-        state.workspacesByID[workspaces[1]]?.coordinatorPanelID = panels[1]
+        let (state, windowID, panels, workspaces) = makeCoordinatorRestoreGroup(
+            count: 13, cwdURL: fixture.cwdURL, sessionFileURL: fixture.sessionFileURL
+        )
         let store = AppStore(state: state, persistTerminalFontPreference: false)
         let registry = TerminalRuntimeRegistry()
         let sessions = SessionRuntimeStore()
@@ -79,6 +56,92 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
         XCTAssertEqual(submissions.last?.id, panels[10])
         let last = try XCTUnwrap(submissions.last)
         XCTAssertGreaterThanOrEqual(start.duration(to: last.time), .milliseconds(500))
+    }
+
+    func testPeerWaitsForTerminalHandoffAndResumesOnce() async throws {
+        try await checkCoordinatorHeadStart(.terminal)
+    }
+
+    func testPeerResumesWhenCoordinatorSurfaceNeverStarts() async throws {
+        try await checkCoordinatorHeadStart(.noSurface)
+    }
+
+    func testClosingCoordinatorReleasesWaitingPeer() async throws {
+        try await checkCoordinatorHeadStart(.closed)
+    }
+
+    func testMissingCoordinatorTranscriptLetsPeerResumeImmediately() async throws {
+        try await checkCoordinatorHeadStart(.missingTranscript)
+    }
+
+    func testFailedTerminalPlanReleasesWaitingPeer() async throws {
+        try await checkCoordinatorHeadStart(.failedPlan)
+    }
+
+    private enum RestoreCase { case terminal, noSurface, closed, missingTranscript, failedPlan }
+
+    private func checkCoordinatorHeadStart(_ scenario: RestoreCase) async throws {
+        let fixture = try makeRuntimeResumeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let (state, _, panels, workspaces) = makeCoordinatorRestoreGroup(
+            count: 2, cwdURL: fixture.cwdURL, sessionFileURL: fixture.sessionFileURL
+        )
+        let peer = panels[0], coordinator = panels[1]
+        let store = AppStore(state: state, persistTerminalFontPreference: false)
+        if scenario == .missingTranscript {
+            let missing = ManagedAgentResumeRecord(
+                agent: .claude, nativeSessionID: UUID().uuidString,
+                sessionFilePath: fixture.rootURL.appendingPathComponent("missing").path,
+                cwd: fixture.cwdURL.path, capturedAt: Date()
+            )
+            XCTAssertTrue(store.send(.updateTerminalPanelResumeRecord(panelID: coordinator, resumeRecord: missing)))
+        }
+        let registry = TerminalRuntimeRegistry()
+        let sessions = SessionRuntimeStore()
+        sessions.bind(store: store)
+        let profiles = makeRuntimeResumeProfileProvider()
+        var planner: ManagedAgentLaunchPlanner? = makeRestoredManagedLaunchPlanner(store: store, sessionRuntimeStore: sessions)
+        registry.setTerminalProfileProvider(profiles, restoredTerminalPanelIDs: Set(panels))
+        registry.setCoordinatorDirectory(fixture.cwdURL)
+        registry.bind(store: store)
+        registry.prioritizeRestoredCoordinator()
+        registry.setRestoredManagedLaunchPlanner(try XCTUnwrap(planner))
+        registry.setAutomationPromptStateHandlerForTesting { _ in .idleAtPrompt }
+        let peerSubmitted = expectation(description: "Peer command submitted")
+        var submissions: [UUID] = []
+        registry.setRestoredManagedLaunchSubmitterForTesting { _, panel in
+            submissions.append(panel)
+            if panel == peer { peerSubmitted.fulfill() }
+            return .delivered
+        }
+
+        _ = registry.surfaceLaunchConfiguration(for: peer)
+        registry.markInitialSurfaceLaunchCompleted(for: peer)
+        registry.markInitialSurfaceLaunchCompleted(for: peer)
+        if scenario != .missingTranscript {
+            // Let any immediately submitted peer run before its coordinator.
+            await Task { @MainActor in }.value
+            XCTAssertTrue(submissions.isEmpty)
+        }
+        switch scenario {
+        case .terminal:
+            _ = registry.surfaceLaunchConfiguration(for: coordinator)
+            registry.markInitialSurfaceLaunchCompleted(for: coordinator)
+            registry.markInitialSurfaceLaunchCompleted(for: coordinator)
+        case .failedPlan:
+            planner = nil
+            let configuration = registry.surfaceLaunchConfiguration(for: coordinator)
+            XCTAssertNil(configuration.initialInput)
+            XCTAssertNil(configuration.environmentVariables[TerminalRuntimeRegistry.restoredAgentCommandEnvironmentKey])
+            registry.markInitialSurfaceLaunchCompleted(for: coordinator)
+        case .closed:
+            XCTAssertTrue(store.send(.closeWorkspace(workspaceID: workspaces[1])))
+        case .noSurface, .missingTranscript:
+            break
+        }
+        await fulfillment(of: [peerSubmitted], timeout: scenario == .noSurface ? 3 : 0.8)
+        XCTAssertEqual(submissions, scenario == .terminal ? [coordinator, peer] : [peer])
+        withExtendedLifetime((profiles, planner)) {}
     }
 
     func testSurfaceLaunchConfigurationUsesValidManagedAgentResumeRecordForRestoredPanel() async throws {
@@ -836,6 +899,38 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
         XCTAssertEqual(configuration.environmentVariables["TOASTTY_TERMINAL_PROFILE_ID"], "zmx")
         XCTAssertEqual(configuration.environmentVariables["TOASTTY_RESTORE_NOTICE"], "Toastty: /repo/gone no longer exists.")
     }
+}
+
+private func makeCoordinatorRestoreGroup(
+    count: Int, cwdURL: URL, sessionFileURL: URL
+) -> (AppState, UUID, [UUID], [UUID]) {
+    let windowID = UUID()
+    let panels = (0..<count).map { _ in UUID() }
+    let workspaces = panels.map { _ in UUID() }
+    var state = AppState.bootstrap()
+    for (index, panelID) in panels.enumerated() {
+        let workspaceID = workspaces[index]
+        let record = ManagedAgentResumeRecord(
+            agent: .codex,
+            nativeSessionID: UUID().uuidString.lowercased(),
+            sessionFilePath: sessionFileURL.path,
+            cwd: cwdURL.path,
+            capturedAt: Date()
+        )
+        let single = makeRuntimeResumeState(
+            windowID: windowID, workspaceID: workspaceID, panelID: panelID,
+            resumeRecord: record, profileBinding: nil
+        )
+        if index == 0 {
+            state = single
+        } else {
+            state.windows[0].workspaceIDs.append(workspaceID)
+            state.workspacesByID[workspaceID] = single.workspacesByID[workspaceID]
+        }
+    }
+    state.workspacesByID[workspaces[1]]?.isCoordinator = true
+    state.workspacesByID[workspaces[1]]?.coordinatorPanelID = panels[1]
+    return (state, windowID, panels, workspaces)
 }
 
 private func makeRuntimeResumeState(

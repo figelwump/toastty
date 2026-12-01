@@ -62,6 +62,7 @@ private struct RestoredManagedLaunch {
     let configuration: TerminalSurfaceLaunchConfiguration
     var surfaceLaunchCompleted: Bool
     var commandSubmittedAt: Date?
+    var waitedForCoordinator = false
 }
 
 enum TerminalManagedAgentRestoreState {
@@ -118,6 +119,8 @@ final class TerminalRuntimeRegistry: ObservableObject {
     private static let restoreNoticeFinishWindow: TimeInterval = 30
     private var restoredManagedLaunchesByPanelID: [UUID: RestoredManagedLaunch] = [:]
     private var restoredManagedLaunchSubmitTasksByPanelID: [UUID: Task<Void, Never>] = [:]
+    private var priorityCoordinatorPanelID: UUID?
+    private var coordinatorHeadStartTimeout: Task<Void, Never>?
     private var batchesBackgroundRestores = false
     private var queuedBackgroundRestorePanelIDs: [UUID] = []
     private var backgroundRestoreBatchTask: Task<Void, Never>?
@@ -149,6 +152,7 @@ final class TerminalRuntimeRegistry: ObservableObject {
     #endif
 
     deinit {
+        coordinatorHeadStartTimeout?.cancel()
         backgroundRestoreBatchTask?.cancel()
         for task in searchDispatchTaskByPanelID.values {
             task.cancel()
@@ -530,8 +534,12 @@ final class TerminalRuntimeRegistry: ObservableObject {
         let livePanelIDs = liveTerminalPanelIDs(in: state)
         launchedProfiledPanelIDs = launchedProfiledPanelIDs.intersection(livePanelIDs)
         restoredTerminalPanelIDsAwaitingLaunch = restoredTerminalPanelIDsAwaitingLaunch.intersection(livePanelIDs)
-        if !queuedBackgroundRestorePanelIDs.isEmpty {
-            queuedBackgroundRestorePanelIDs.removeAll { !livePanelIDs.contains($0) }
+        #if TOASTTY_HAS_GHOSTTY_KIT
+        queuedBackgroundRestorePanelIDs.removeAll { !livePanelIDs.contains($0) }
+        if let panelID = priorityCoordinatorPanelID, state.coordinator?.panelID != panelID {
+            finishCoordinatorRestorePriority(for: panelID, reason: "coordinatorRemoved")
+        }
+        if priorityCoordinatorPanelID == nil, !queuedBackgroundRestorePanelIDs.isEmpty {
             let coordinatorPanelID = state.coordinator?.panelID
             let selectedPanelID = state.selectedWorkspaceSelection()?.workspace.focusedPanelID
             for case let panelID? in [coordinatorPanelID, selectedPanelID] {
@@ -541,6 +549,7 @@ final class TerminalRuntimeRegistry: ObservableObject {
                 }
             }
         }
+        #endif
         uncertainRestoredManagedLaunchPanelIDs.formIntersection(livePanelIDs)
         restoreNoticeQueuedAtByPanelID = restoreNoticeQueuedAtByPanelID.filter { livePanelIDs.contains($0.key) }
         for (panelID, launch) in restoredManagedLaunchesByPanelID where livePanelIDs.contains(panelID) == false {
@@ -2283,11 +2292,48 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
         profiledTerminalPanelIDsAwaitingStartupTitleCleanup.remove(panelID)
     }
 
+    /// Reserve the first native launch for the saved Coordinator. The owner
+    /// of its launch releases the peers. The deadline starts only when a
+    /// peer actually has a command ready to submit.
+    func prioritizeRestoredCoordinator() {
+        guard restoredTerminalPanelIDsAwaitingLaunch.count > 1,
+              let state = store?.state, let location = state.coordinator, let panelID = location.panelID,
+              restoredTerminalPanelIDsAwaitingLaunch.contains(panelID),
+              case .terminal(let terminal)? = state.workspacesByID[location.workspaceID]?.panelState(for: panelID),
+              let record = terminal.resumeRecord, let coordinatorDirectoryURL,
+              CoordinatorFolder.isSameDirectory(record.cwd, coordinatorDirectoryURL),
+              case .launch = ManagedAgentResumeResolver.resolve(
+                  panelID: panelID, terminalState: terminal, launchReason: .restore,
+                  agentCatalog: agentCatalogProvider?.catalog ?? .empty
+              ) else { return }
+        priorityCoordinatorPanelID = panelID
+    }
+
+    func finishCoordinatorRestorePriority(for panelID: UUID, reason: String) {
+        guard priorityCoordinatorPanelID == panelID else { return }
+        priorityCoordinatorPanelID = nil
+        coordinatorHeadStartTimeout?.cancel()
+        coordinatorHeadStartTimeout = nil
+        let peers = queuedBackgroundRestorePanelIDs
+        if !peers.isEmpty {
+            ToasttyLog.info("Released peer restores after Coordinator head start", category: .terminal, metadata: [
+                "panel_id": panelID.uuidString, "peer_count": String(peers.count), "reason": reason,
+            ])
+        }
+        queuedBackgroundRestorePanelIDs.removeAll()
+        for peer in peers {
+            scheduleRestoredManagedLaunchSubmission(for: peer)
+        }
+    }
+
     func markInitialSurfaceLaunchCompleted(for panelID: UUID) {
         restoredTerminalPanelIDsAwaitingLaunch.remove(panelID)
         if restoredManagedLaunchesByPanelID[panelID] != nil {
             restoredManagedLaunchesByPanelID[panelID]?.surfaceLaunchCompleted = true
             scheduleRestoredManagedLaunchSubmission(for: panelID)
+        } else if priorityCoordinatorPanelID == panelID, managedAgentRestoreVeto?(panelID) != true {
+            // A terminal restore could not prepare a launch for this record.
+            finishCoordinatorRestorePriority(for: panelID, reason: "terminalUnavailable")
         }
         guard let store,
               let workspaceID = workspaceID(containing: panelID, state: store.state),
@@ -2301,6 +2347,21 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
 
     private func scheduleRestoredManagedLaunchSubmission(for panelID: UUID) {
         let isCoordinator = store?.state.coordinator?.panelID == panelID
+        if let coordinator = priorityCoordinatorPanelID, panelID != coordinator {
+            if !queuedBackgroundRestorePanelIDs.contains(panelID) {
+                queuedBackgroundRestorePanelIDs.append(panelID)
+                restoredManagedLaunchesByPanelID[panelID]?.waitedForCoordinator = true
+            }
+            if coordinatorHeadStartTimeout == nil {
+                let deadline = ContinuousClock.now + .seconds(1)
+                coordinatorHeadStartTimeout = Task { @MainActor [weak self] in
+                    try? await Task.sleep(until: deadline, clock: .continuous)
+                    guard !Task.isCancelled else { return }
+                    self?.finishCoordinatorRestorePriority(for: coordinator, reason: "deadline")
+                }
+            }
+            return
+        }
         if batchesBackgroundRestores && !isCoordinator &&
             store?.state.selectedWorkspaceSelection()?.workspace.focusedPanelID != panelID {
             guard restoredManagedLaunchSubmitTasksByPanelID[panelID] == nil,
@@ -2406,6 +2467,7 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
                     "prompt_state": String(describing: currentPromptState),
                     "input_bytes": String(Self.restoredAgentInput.utf8.count),
                 ]
+                finishCoordinatorRestorePriority(for: panelID, reason: "terminalSubmitted")
                 if delivery == .uncertain {
                     // The pasted text may still be on the prompt. Stop
                     // retries and keep fresh launches out of this terminal
@@ -2445,7 +2507,7 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
         }
         // A delayed resume can arrive after the user has started typing.
         // Send it to its PTY without moving the keyboard to a background pane.
-        let isBackground = batchesBackgroundRestores &&
+        let isBackground = (batchesBackgroundRestores || restoredManagedLaunchesByPanelID[panelID]?.waitedForCoordinator == true) &&
             store?.state.selectedWorkspaceSelection()?.workspace.focusedPanelID != panelID
         return sendManagedAgentCommandResult(
             Self.restoredAgentInput,
