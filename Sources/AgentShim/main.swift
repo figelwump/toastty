@@ -258,7 +258,9 @@ private enum AgentCommandShim {
         let argv = [realBinaryPath] + arguments.dropFirst()
         // execve returns only when it fails.
         let failure = withCStringArray(argv) { argvPointer in
-            withCStringArray(environmentStrings(from: environment)) { environmentPointer in
+            withCStringArray(environmentStrings(from: environment)) { environmentPointer -> Int32 in
+                // Both arrays end with a nil entry, so neither is empty.
+                guard let argvPointer, let environmentPointer else { return EINVAL }
                 _ = execve(realBinaryPath, argvPointer, environmentPointer)
                 return errno
             }
