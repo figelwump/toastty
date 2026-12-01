@@ -155,8 +155,8 @@ It waits a few seconds for Toastty's first answer, then reports it:
 Report the pull request, the commit, and that answer. Then end your turn and
 run nothing else: Toastty cleans up later, after this turn ends. A merged
 task is finished: do not start more work in its worktree, make a new branch,
-or open another pull request from it. Toastty refuses both the `github-pr`
-link and `gh pr create`. Work that the user asks for later goes in a new
+or open another pull request from it. Toastty refuses a `github-pr` link
+to another pull request. Work that the user asks for later goes in a new
 task, as the `toastty-task-start` skill's "After the task finishes" section
 describes. If the user
 asks about the merge later, read `mergedAt`, `merge` and `mergeFailure` with

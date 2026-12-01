@@ -414,7 +414,7 @@ The task is finished once its pull request merged, or it is marked Done or
 archived. A finished task takes no new work in its own worktree: do not make
 a new branch there, commit, push, or open or link another pull request.
 Toastty refuses a `github-pr` link to another pull request on a finished
-task, and `gh pr create` from its agent session fails.
+task.
 
 When the user, or the coordinator for the user, asks a finished task for
 more work, put it in a new task:

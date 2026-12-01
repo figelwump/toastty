@@ -29,14 +29,6 @@ final class AgentCommandShimInstallerTests: XCTestCase {
             ),
             helperURL.path
         )
-        // Every installation also wraps `gh`, whatever agents it was given,
-        // so that a finished task's agent cannot open another pull request.
-        XCTAssertEqual(
-            try FileManager.default.destinationOfSymbolicLink(
-                atPath: instanceDirectoryURL.appendingPathComponent("gh").path
-            ),
-            helperURL.path
-        )
         XCTAssertFalse(
             FileManager.default.fileExists(
                 atPath: runtimePaths.agentShimDirectoryURL.appendingPathComponent("codex").path

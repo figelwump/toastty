@@ -3279,23 +3279,16 @@ archived.
 ## A finished task takes no new pull request
 
 Once a task's pull request merged, or the task is marked Done or archived,
-the task is finished, and new work goes in a new task. Toastty enforces this
-in two places:
+the task is finished, and new work goes in a new task.
+`workspace.set-annotation` refuses a `github-pr` link to another pull
+request in a finished task's space. Setting the same pull request again still
+works. A pull request that reaches the annotation another way does not
+replace the task's merged pull request on its record either.
 
-- `workspace.set-annotation` refuses a `github-pr` link to another pull
-  request in a finished task's space. Setting the same pull request again
-  still works. A pull request that reaches the annotation another way does
-  not replace the task's merged pull request on its record either.
-- `gh pr create`, and its alias `gh pr new`, from a finished task's agent
-  session fails before it reaches GitHub. Toastty puts a `gh` wrapper next to
-  its agent command shims; only `gh pr create` from an agent session asks
-  Toastty about the task, and every other `gh` command runs the real `gh`
-  unchanged. With `enable-agent-command-shims = false`, or when an agent runs
-  `gh` by its full path, only the annotation check applies.
-
-Both refusals tell the agent to start a new task for the work with
-`toastty task create "<one-line summary>" --start-work --prompt-file <brief.md>`,
-to report the new task, and not to do the work in the finished task. The new
+The refusal tells the agent not to do the work in the finished task. For
+work the user asked for, it starts a new task with
+`toastty task create "<one-line summary>" --start-work --prompt-file <brief.md>`
+and reports it; other work it reports with a suggested brief. The new
 task gets its own worktree, branch, pull request and Merge button. To give a
 task marked Done more work in its own pull request, clear its done mark
 first. A merged task stays finished. A release task is not covered: its

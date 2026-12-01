@@ -350,62 +350,6 @@ struct AgentShimExecutableTests {
     }
 }
 
-/// `gh` through the shim: a finished task's agent cannot open another
-/// pull request, and every other use runs the real `gh`.
-struct GitHubShimExecutableTests {
-    static let pullRequestURL = "https://github.com/example/gusset/pull/31"
-    static let finishedTask = #"{"kind":"response","ok":true,"result":{"doneAt":"2026-12-01T01:09:00Z","mergedAt":"2026-12-01T01:09:00Z","archivedAt":null,"pullRequestURL":"\#(pullRequestURL)"}}"#
-    static let openTask = #"{"kind":"response","ok":true,"result":{"doneAt":null,"mergedAt":null,"archivedAt":null,"pullRequestURL":null}}"#
-
-    @Test
-    func finishedTaskAgentCannotCreatePullRequest() throws {
-        let fixture = try AgentShimExecutableFixture.make(shimCommandName: "gh")
-        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
-
-        let result = try fixture.run(
-            preflightDecision: .runAnyway,
-            inheritedSessionID: "sess-finished",
-            managedShimBypass: true,
-            extraEnvironment: ["TOASTTY_FAKE_TASK_GET": Self.finishedTask],
-            arguments: ["pr", "create", "--fill"]
-        )
-
-        #expect(result.exitStatus == 1)
-        let refusal = TaskFinishedWork.createRefusal(.merged, pullRequestURL: Self.pullRequestURL)
-        #expect(result.stderr == "toastty: \(refusal)\n")
-        #expect(try fixture.cliLogContents() == "cli task get --json\n")
-        #expect(try fixture.agentLogContents().isEmpty)
-    }
-
-    @Test(arguments: [
-        (["pr", "view", "31"], "sess-finished", GitHubShimExecutableTests.finishedTask),
-        (["pr", "create", "--fill"], "sess-open", GitHubShimExecutableTests.openTask),
-        (["pr", "create", "--fill"], nil, GitHubShimExecutableTests.finishedTask),
-        (["pr", "create", "--fill"], "sess-not-a-task", nil),
-    ] as [([String], String?, String?)])
-    func otherGitHubCommandsRunTheRealBinary(arguments: [String], sessionID: String?, taskGet: String?) throws {
-        let fixture = try AgentShimExecutableFixture.make(shimCommandName: "gh")
-        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
-
-        let result = try fixture.run(
-            preflightDecision: .runAnyway,
-            inheritedSessionID: sessionID,
-            managedShimBypass: true,
-            extraEnvironment: taskGet.map { ["TOASTTY_FAKE_TASK_GET": $0] } ?? [:],
-            arguments: arguments
-        )
-
-        #expect(result.exitStatus == 7)
-        #expect(result.stderr.isEmpty)
-        let agentLog = try fixture.agentLogContents()
-        #expect(agentLog.hasPrefix("agent \(arguments.joined(separator: " "))\n"))
-        // Only `gh pr create` from an agent session asks Toastty; it starts
-        // no agent session of its own.
-        let asksToastty = arguments[1] == "create" && sessionID != nil
-        #expect(try fixture.cliLogContents() == (asksToastty ? "cli task get --json\n" : ""))
-    }
-}
-
 private struct AgentShimExecutableFixture {
     let rootURL: URL
     let panelID: UUID
@@ -507,12 +451,11 @@ private struct AgentShimExecutableFixture {
         inheritedSessionID: String? = nil,
         managedShimBypass: Bool = false,
         ownerRecordInInitialEnvironment: Bool = false,
-        extraEnvironment: [String: String] = [:],
-        arguments: [String] = ["--typed-in-terminal"]
+        extraEnvironment: [String: String] = [:]
     ) throws -> AgentShimRunResult {
         let process = Process()
         process.executableURL = shimLinkURL
-        process.arguments = arguments
+        process.arguments = ["--typed-in-terminal"]
 
         var environment = ProcessInfo.processInfo.environment
         var pathEntries = [
@@ -703,15 +646,6 @@ private struct AgentShimExecutableFixture {
             exit 0
           fi
           printf '{"kind":"%s"}\\n' "${TOASTTY_FAKE_PREFLIGHT_DECISION:-runAnyway}"
-          exit 0
-        fi
-
-        if [ "${1:-}" = "task" ] && [ "${2:-}" = "get" ]; then
-          if [ -z "${TOASTTY_FAKE_TASK_GET:-}" ]; then
-            printf 'not a task\\n' >&2
-            exit 1
-          fi
-          printf '%s\\n' "$TOASTTY_FAKE_TASK_GET"
           exit 0
         fi
 
