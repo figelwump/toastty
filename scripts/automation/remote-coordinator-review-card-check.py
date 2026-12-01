@@ -151,7 +151,10 @@ class Run(skill.Run):
         config = self.user_home / '.toastty/tasks.toml'
         text = config.read_text()
         for directory, marker in self.hooks.items():
-            hook = f'test -f {marker} || {{ echo "tuist install: the network is unreachable" >&2; exit 1; }}'
+            # A real hook takes a while: a stage that holds less than
+            # Toastty's settle time wakes nothing, so an instant failure of
+            # the coordinator's retry would never reach it.
+            hook = f'test -f {marker} || {{ sleep 6; echo "tuist install: the network is unreachable" >&2; exit 1; }}'
             text += f'\n[workspace.{json.dumps(str(directory))}]\ncreate_hook = {json.dumps(hook)}\n'
         config.write_text(text)
 
