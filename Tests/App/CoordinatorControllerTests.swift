@@ -102,7 +102,7 @@ struct CoordinatorControllerTests {
                 },
                 terminalReadinessTimeout: readinessTimeout,
                 defaults: defaults,
-                directSessionEnabled: { directSession },
+                directSessionEnabled: { _ in directSession },
                 directSessionStartTimeout: .seconds(10)
             )
             tasks.coordinator.coordinatorController = controller
