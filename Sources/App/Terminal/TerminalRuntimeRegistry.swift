@@ -1915,6 +1915,10 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
         consumeSplitSource(for: panelID)
     }
 
+    func hasPendingManagedAgentRestore(for panelID: UUID) -> Bool {
+        managedAgentRestoreState(panelID: panelID) == .pending
+    }
+
     func surfaceLaunchConfiguration(for panelID: UUID) -> TerminalSurfaceLaunchConfiguration {
         let baseEnvironmentVariables = launchContextEnvironment(for: panelID)
         logSurfaceLaunchEnvironmentIfNeeded(panelID: panelID, environment: baseEnvironmentVariables)
