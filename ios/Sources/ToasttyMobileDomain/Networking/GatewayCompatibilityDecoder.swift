@@ -216,10 +216,12 @@ public struct GatewayCompatibilityDecoder: Sendable {
             critical: object.lossyObject("critical").flatMap(decodeTaskCritical),
             // Absent from older Macs. An unknown reason reads as none.
             attention: object.lossyString("attention").flatMap(RemoteTaskAttention.init(rawValue:)),
-            // Absent from older Macs and on tasks that are not releases.
-            release: object.lossyObject("release").map { release in
-                RemoteTaskRelease(tags: (try? release.requiredStringArray("tags")) ?? [])
-            }
+            // Absent from older Macs, on tasks that are not releases, and
+            // before a release reports. A release without its tags reads
+            // as none.
+            release: object.lossyObject("release")
+                .flatMap { try? $0.requiredStringArray("tags") }
+                .map(RemoteTaskRelease.init(tags:))
         )
     }
 

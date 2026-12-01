@@ -337,10 +337,12 @@ enum RemoteTaskBoardProjection {
     }
 
     /// A release task's tags, once its agent reported them and Toastty
-    /// found them on the remote.
+    /// found them on the remote. A release that has not reported, such as
+    /// one that waits for "Publish now?", has none: its card cannot say
+    /// that it released.
     static func release(_ record: TaskRecord?) -> RemoteTaskRelease? {
-        guard let release = record?.release else { return nil }
-        return RemoteTaskRelease(tags: release.completion?.tags.map(\.tag) ?? [])
+        guard let completion = record?.release?.completion else { return nil }
+        return RemoteTaskRelease(tags: completion.tags.map(\.tag))
     }
 
     /// The part of the row status the stage decides, as

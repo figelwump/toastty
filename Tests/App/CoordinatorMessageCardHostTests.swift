@@ -18,7 +18,8 @@ import Testing
 /// request shown; a stopped card's Retry, Clean Up or Archive that runs
 /// for a task that no longer stops, no longer offers it, or stops for
 /// another reason, or that runs another card's action; a task's reason or
-/// a release's tags left out of the summary that cards and phones read.
+/// a release's tags left out of the summary that cards and phones read; a
+/// release that has not reported its tags drawn as released.
 @MainActor
 struct CoordinatorMessageCardHostTests {
     private static let taskID = UUID(uuidString: "DB714709-3A70-4557-9319-0A10D54A7FC6")!
@@ -213,7 +214,9 @@ struct CoordinatorMessageCardHostTests {
         }
         let stopped = RemoteTaskBoardProjection.summary(item(.needsYou(.startWaitsInTerminal), record: record), context: context)
         #expect(stopped.attention == .startWaitsInTerminal)
-        #expect(stopped.release == RemoteTaskRelease(tags: []))
+        // A release that has not reported, as one that waits for "Publish
+        // now?", is not released yet.
+        #expect(stopped.release == nil)
         #expect(RemoteTaskBoardProjection.summary(item(.needsYou(.cleanupStopped(reason: "busy")), record: record), context: context)
             .attention == .cleanupStopped)
         #expect(RemoteTaskBoardProjection.summary(item(.running, record: record), context: context).attention == nil)

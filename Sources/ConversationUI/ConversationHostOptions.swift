@@ -198,11 +198,12 @@ struct ToasttyMessageReplyAction {
 /// of a row, such as the block of cards that the count of waiting cards
 /// names in a long message.
 struct ToasttyRevealRowAction {
-    let revealBlock: @MainActor (ToasttyTranscriptBlockID) -> Void
+    /// Scrolls to the block, or, given one, to a card in it.
+    let revealBlock: @MainActor (ToasttyTranscriptBlockID, ToasttyMessageCardScrollID?) -> Void
 
     @MainActor
     func reveal(_ rowID: ToasttyTranscriptRowID) {
-        revealBlock(ToasttyTranscriptBlockID(rowID: rowID))
+        revealBlock(ToasttyTranscriptBlockID(rowID: rowID), nil)
     }
 }
 

@@ -493,9 +493,13 @@ final class ToasttyMessageCardsTests: XCTestCase {
         let parts = ToasttyMessageCardPart.parts([
             shown("a", note), shown("b", closed), shown("c", review), shown("d", note), shown("e", .plain(task: nil)),
         ])
-        XCTAssertEqual(parts.map(\.id), ["rows-a", "c", "rows-d", "e"])
+        XCTAssertEqual(parts.map(\.id), [.rows("a"), .card("c"), .rows("d"), .card("e")])
         guard case .rows(let rows) = parts.first else { return XCTFail("no box first") }
         XCTAssertEqual(rows.map(\.id), ["a", "b"])
+        // No card's ID passes for a box's, so only the last part holds the
+        // message's buttons.
+        let lookalike = ToasttyMessageCardPart.parts([shown("deploy", note), shown("rows-deploy", review)])
+        XCTAssertEqual(Set(lookalike.map(\.id)).count, 2)
     }
 
     // MARK: - The cards that wait
@@ -554,10 +558,11 @@ final class ToasttyMessageCardsTests: XCTestCase {
         let waiting = try XCTUnwrap(cards.waitingCards(in: transcript.cardBlocks))
         XCTAssertEqual(waiting.count, 2)
         XCTAssertEqual(waiting.title, "2 cards wait for you")
-        // The oldest is the stopped card: the review counts as its newest
-        // card, after it.
-        XCTAssertEqual(waiting.oldestCardID, "stopped-1")
-        XCTAssertEqual(waiting.oldestBlockID, ToasttyTranscriptBlockID(rowID: rows[3].id))
+        // The oldest is the first card that waits: the review in the first
+        // message. The note before it waits for nothing.
+        XCTAssertEqual(waiting.oldestCardID, "review-1")
+        XCTAssertEqual(waiting.oldestBlockID, ToasttyTranscriptBlockID(rowID: rows[1].id))
+        XCTAssertEqual(waiting.oldestScrollID, ToasttyMessageCardScrollID(rowID: rows[1].id, cardID: "review-1"))
 
         // When the stop is over, the review alone waits; when it merges too,
         // none does.
@@ -565,7 +570,11 @@ final class ToasttyMessageCardsTests: XCTestCase {
         moved.tasks[stoppedID]?.group = .running
         moved.tasks[stoppedID]?.attention = nil
         XCTAssertEqual(moved.waitingCards(in: transcript.cardBlocks)?.title, "1 card waits for you")
-        XCTAssertEqual(moved.waitingCards(in: transcript.cardBlocks)?.oldestCardID, "review-2")
+        XCTAssertEqual(moved.waitingCards(in: transcript.cardBlocks)?.oldestCardID, "review-1")
+        // With the first review gone from the loaded rows, its repeat is the
+        // oldest.
+        let later = ToasttyPreparedTranscript(rows: Array(rows.dropFirst(2)))
+        XCTAssertEqual(moved.waitingCards(in: later.cardBlocks)?.oldestCardID, "review-2")
         moved.tasks[reviewID] = Self.task(group: .done)
         XCTAssertNil(moved.waitingCards(in: transcript.cardBlocks))
     }

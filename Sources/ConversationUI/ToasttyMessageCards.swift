@@ -77,26 +77,27 @@ public struct ToasttyMessageCards: Equatable, Sendable {
     /// The cards in `blocks` that still ask the user for something, as
     /// their tasks' records are now: the count above the message field.
     /// Cards of one task and one kind show the same state, so they count
-    /// once, as the newest of them. `nil` when none waits.
+    /// once. The oldest is the first of them in the transcript. `nil` when
+    /// none waits.
     func waitingCards(in blocks: [ToasttyTranscriptCardBlock]) -> ToasttyWaitingCards? {
         struct Key: Hashable {
             var taskID: UUID
             var kind: String
         }
-        var newest: [Key: (position: Int, blockID: ToasttyTranscriptBlockID, cardID: String)] = [:]
-        var position = 0
+        var keys: Set<Key> = []
+        var oldest: (blockID: ToasttyTranscriptBlockID, cardID: String)?
         for block in blocks {
             for card in block.group.cards {
-                position += 1
                 let presentation = ToasttyMessageCardPresentation.make(
                     card, task: tasks[card.taskID], canActOnTasks: canActOnTasks
                 )
                 guard presentation.isWaiting else { continue }
-                newest[Key(taskID: card.taskID, kind: card.kindName)] = (position, block.blockID, card.id)
+                keys.insert(Key(taskID: card.taskID, kind: card.kindName))
+                if oldest == nil { oldest = (block.blockID, card.id) }
             }
         }
-        guard let oldest = newest.values.min(by: { $0.position < $1.position }) else { return nil }
-        return ToasttyWaitingCards(count: newest.count, oldestBlockID: oldest.blockID, oldestCardID: oldest.cardID)
+        guard let oldest else { return nil }
+        return ToasttyWaitingCards(count: keys.count, oldestBlockID: oldest.blockID, oldestCardID: oldest.cardID)
     }
 }
 
@@ -198,6 +199,11 @@ struct ToasttyWaitingCards: Equatable {
     var count: Int
     var oldestBlockID: ToasttyTranscriptBlockID
     var oldestCardID: String
+
+    /// Where the transcript scrolls to show the oldest card.
+    var oldestScrollID: ToasttyMessageCardScrollID {
+        ToasttyMessageCardScrollID(rowID: oldestBlockID.rowID, cardID: oldestCardID)
+    }
 
     /// "2 cards wait for you".
     var title: String {
@@ -526,6 +532,7 @@ struct ToasttyMessageCardGroupView: View {
                             card: shown.card, presentation: shown.presentation, actions: cards.actions,
                             row: row, endButtons: endButtons
                         )
+                        .id(ToasttyMessageCardScrollID(rowID: row.rowID, cardID: shown.card.id))
                     case .rows(let rows):
                         ToasttyMessageCardRowsView(rows: rows, row: row, endButtons: endButtons)
                     }
@@ -533,6 +540,13 @@ struct ToasttyMessageCardGroupView: View {
             }
         }
     }
+}
+
+/// The scroll target of one of the coordinator's cards: the card in its
+/// message's row.
+struct ToasttyMessageCardScrollID: Hashable {
+    var rowID: ToasttyTranscriptRowID
+    var cardID: String
 }
 
 /// A card with what it shows now.
@@ -547,10 +561,18 @@ enum ToasttyMessageCardPart: Equatable, Identifiable {
     case card(ToasttyShownCard)
     case rows([ToasttyShownCard])
 
-    var id: String {
+    /// A card's ID and a box's ID differ in kind, so that no card's ID can
+    /// pass for a box's.
+    enum ID: Hashable {
+        case card(String)
+        /// A box, by its first card.
+        case rows(String)
+    }
+
+    var id: ID {
         switch self {
-        case .card(let shown): shown.card.id
-        case .rows(let rows): "rows-" + (rows.first?.card.id ?? "")
+        case .card(let shown): .card(shown.card.id)
+        case .rows(let rows): .rows(rows.first?.card.id ?? "")
         }
     }
 
@@ -754,7 +776,7 @@ private struct ToasttyMessageCardFrame<Details: View, Content: View>: View {
             VStack(alignment: .leading, spacing: 5) {
                 kindLabel
                 taskChip
-                detailLine
+                detailColumn
             }
         }
         .padding(.horizontal, 11)
@@ -794,6 +816,16 @@ private struct ToasttyMessageCardFrame<Details: View, Content: View>: View {
         .conversationFont(CardMetrics.detailStyle)
         .lineLimit(1)
         .fixedSize()
+    }
+
+    /// The details one under the other, each wrapping to the band's width:
+    /// the band's last layout, for the narrowest card.
+    private var detailColumn: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            details
+        }
+        .conversationFont(CardMetrics.detailStyle)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -1068,6 +1100,7 @@ struct ToasttyMessageCardRowsView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("toastty-card-\(shown.card.id)")
+        .id(ToasttyMessageCardScrollID(rowID: row.rowID, cardID: shown.card.id))
     }
 }
 
@@ -1269,7 +1302,7 @@ struct ToasttyWaitingCardsPill: View {
     var body: some View {
         if let cards, let reveal, let waiting = cards.waitingCards(in: transcript.cardBlocks) {
             Button {
-                reveal.revealBlock(waiting.oldestBlockID)
+                reveal.revealBlock(waiting.oldestBlockID, waiting.oldestScrollID)
             } label: {
                 HStack(spacing: 5) {
                     Text(waiting.title)

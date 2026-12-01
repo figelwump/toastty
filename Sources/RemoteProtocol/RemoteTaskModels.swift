@@ -182,13 +182,14 @@ public enum RemoteTaskAttention: String, Codable, Equatable, Sendable {
     }
 }
 
-/// A release task's release, as its record holds it.
+/// A release task's finished release, as its record holds it: present only
+/// after the release agent reported it.
 public struct RemoteTaskRelease: Codable, Equatable, Sendable {
     /// A release holds at most this many tags.
     public static let maximumTagCount = 20
 
     /// The tags that the release agent reported and Toastty found on the
-    /// remote, in its order. Empty until it reports.
+    /// remote, in its order.
     public var tags: [String]
 
     public init(tags: [String]) {
@@ -201,7 +202,7 @@ public struct RemoteTaskRelease: Codable, Equatable, Sendable {
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(tags: try container.decodeIfPresent([String].self, forKey: .tags) ?? [])
+        self.init(tags: try container.decode([String].self, forKey: .tags))
     }
 }
 
@@ -335,8 +336,8 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
     /// Why the task needs the user, while it is in Needs you. Absent
     /// otherwise, and from older hosts.
     public var attention: RemoteTaskAttention?
-    /// A release task's release. Absent on other tasks, and from older
-    /// hosts.
+    /// A release task's finished release. Absent on other tasks, before the
+    /// release reported, and from older hosts.
     public var release: RemoteTaskRelease?
 
     public init(

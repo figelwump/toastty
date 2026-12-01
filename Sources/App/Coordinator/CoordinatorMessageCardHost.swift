@@ -21,7 +21,7 @@ enum CoordinatorMessageCardHost {
         store: AppStore,
         sessionRuntimeStore: SessionRuntimeStore
     ) -> ToasttyMessageCards {
-        let context = projectionContext(store: store, sessionRuntimeStore: sessionRuntimeStore)
+        let context = projectionContext(board: board, store: store, sessionRuntimeStore: sessionRuntimeStore)
         var tasks: [UUID: RemoteTaskSummary] = [:]
         if taskIDs.isEmpty == false {
             for item in items {
@@ -51,9 +51,7 @@ enum CoordinatorMessageCardHost {
         store: AppStore,
         sessionRuntimeStore: SessionRuntimeStore
     ) {
-        let current = board.items().first { $0.id == .task(shown.id) }.map {
-            RemoteTaskBoardProjection.summary($0, context: projectionContext(store: store, sessionRuntimeStore: sessionRuntimeStore))
-        }
+        let current = currentSummary(of: shown.id, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore)
         switch actionCheck(item, shown: shown, current: current) {
         case .merge(let workspaceID):
             ToasttyLog.info("Merging a task from a review card in the coordinator chat", category: .tasks, metadata: [
@@ -87,8 +85,17 @@ enum CoordinatorMessageCardHost {
                     try TaskActions.run(.cleanUp, taskID: taskID, coordinator: coordinator)
                 }
             case .archive:
-                // As the task menu's Archive: it asks first.
-                TaskActions.archive(taskID: taskID, coordinator: coordinator)
+                // As the task menu's Archive: it asks first. The task can
+                // move on while the question shows, so the archive checks
+                // the card's rule again before it changes anything, as it
+                // does for a phone's Archive.
+                TaskActions.archive(taskID: taskID, coordinator: coordinator) { [weak board, weak store, weak sessionRuntimeStore] in
+                    guard let board, let store, let sessionRuntimeStore else { throw TaskError("Toastty no longer has this task.") }
+                    let current = currentSummary(of: shown.id, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore)
+                    if case .refuse(let message) = actionCheck(item, shown: shown, current: current) {
+                        throw TaskError(message)
+                    }
+                }
             default:
                 return
             }
@@ -159,14 +166,31 @@ enum CoordinatorMessageCardHost {
         }
     }
 
-    /// As `RemoteAccessService` reads the Merge control for a phone.
+    /// The task as its record is now.
+    private static func currentSummary(
+        of taskID: UUID,
+        board: TaskBoardStore,
+        store: AppStore,
+        sessionRuntimeStore: SessionRuntimeStore
+    ) -> RemoteTaskSummary? {
+        board.items().first { $0.id == .task(taskID) }.map {
+            RemoteTaskBoardProjection.summary(
+                $0, context: projectionContext(board: board, store: store, sessionRuntimeStore: sessionRuntimeStore)
+            )
+        }
+    }
+
+    /// As `RemoteAccessService` reads the Merge control and the task's
+    /// actions for a phone.
     private static func projectionContext(
+        board: TaskBoardStore,
         store: AppStore,
         sessionRuntimeStore: SessionRuntimeStore
     ) -> RemoteTaskBoardProjection.Context {
         RemoteTaskBoardProjection.Context(
             state: store.state,
-            mergeRequest: { [weak sessionRuntimeStore] workspaceID in sessionRuntimeStore?.workspaceMergeRequests[workspaceID] }
+            mergeRequest: { [weak sessionRuntimeStore] workspaceID in sessionRuntimeStore?.workspaceMergeRequests[workspaceID] },
+            isTriageConfigured: { [weak coordinator = board.coordinator] in coordinator?.isTriageConfigured ?? false }
         )
     }
 }

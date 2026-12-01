@@ -490,8 +490,8 @@ public struct ToasttyTranscriptView: View {
             .environment(\.toasttyOfferCards, offers)
             .environment(\.toasttyDrawsOfferCards, offers != nil)
             .environment(offerSelections)
-            .environment(\.toasttyRevealRow, ToasttyRevealRowAction { blockID in
-                revealBlock(blockID, using: proxy)
+            .environment(\.toasttyRevealRow, ToasttyRevealRowAction { blockID, card in
+                revealBlock(blockID, card: card, using: proxy)
             })
             .onAppear { isVisible = true }
             .onDisappear { isVisible = false }
@@ -1205,11 +1205,16 @@ public struct ToasttyTranscriptView: View {
     }
 
     /// Scrolls to the start of a block: a row, for a click on a quote of
-    /// it, or the block of cards that the count of waiting cards names. A
-    /// block in a folded turn opens its turn first. The reader then owns the
-    /// position, as after a scroll by hand: the transcript stops following
-    /// the newest message, and Jump to latest shows.
-    private func revealBlock(_ blockID: ToasttyTranscriptBlockID, using proxy: ScrollViewProxy) {
+    /// it, or, given `card`, to the start of that card in the block, for a
+    /// click on the count of waiting cards. A block in a folded turn opens
+    /// its turn first. The reader then owns the position, as after a scroll
+    /// by hand: the transcript stops following the newest message, and Jump
+    /// to latest shows.
+    private func revealBlock(
+        _ blockID: ToasttyTranscriptBlockID,
+        card: ToasttyMessageCardScrollID? = nil,
+        using proxy: ScrollViewProxy
+    ) {
         guard state.blocks.contains(where: { $0.id == blockID }) else { return }
         followsLiveEdge = false
         entryScrollPosition.cancelForInteraction()
@@ -1224,19 +1229,29 @@ public struct ToasttyTranscriptView: View {
         if let foldedTurn {
             turnFold.toggle(foldedTurn.id)
         }
-        if closedRun != nil || foldedTurn != nil {
-            // The row is laid out on the next pass.
-            DispatchQueue.main.async {
-                markRowTopMove()
+        let move = {
+            markRowTopMove()
+            guard let card else {
                 withAnimation(reducesMotion ? nil : .easeOut(duration: 0.2)) {
                     proxy.scrollTo(target, anchor: .top)
                 }
+                return
             }
-            return
+            // The block first, so that a lazy stack lays it out; then the
+            // card in it, on the next pass.
+            scrollWithoutAnimation(to: target, anchor: .top, using: proxy)
+            DispatchQueue.main.async {
+                markRowTopMove()
+                withAnimation(reducesMotion ? nil : .easeOut(duration: 0.2)) {
+                    proxy.scrollTo(card, anchor: .top)
+                }
+            }
         }
-        markRowTopMove()
-        withAnimation(reducesMotion ? nil : .easeOut(duration: 0.2)) {
-            proxy.scrollTo(target, anchor: .top)
+        if closedRun != nil || foldedTurn != nil {
+            // The row is laid out on the next pass.
+            DispatchQueue.main.async(execute: move)
+        } else {
+            move()
         }
     }
 
