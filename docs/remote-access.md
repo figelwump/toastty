@@ -1020,7 +1020,8 @@ the end of Home's **All** says that the coordinator starts on the Mac, with
   [Stopped cards, released cards and notes](tasks.md#stopped-and-released-cards)).
   Retry and Clean Up run as in the task's menu; Archive opens the archive
   sheet. A stop that waits in the agent's terminal has no button on the
-  phone: it is answered on the Mac. The Mac shares why a task needs you (`attention`) and a release
+  phone; the card says "Answer in the task's terminal on your Mac." (or,
+  for an agent error, that the error is in that terminal). The Mac shares why a task needs you (`attention`) and a release
   task's tags (`release`) with each task; with an older Mac, a stopped card
   shows as one line and a released card as a plain box.
 - **Mention a task.** As in the Mac's coordinator chat, type `@` at the

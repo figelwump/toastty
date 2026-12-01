@@ -30,10 +30,20 @@ own Accessibility tree that:
   draws as one line that opens to its text; the line stays after the task
   is done;
 - Show Terminal opens the stopped task's space, with the chat in the dock,
-  which draws the same cards;
+  which draws the same cards, and the terminal of the agent that did not
+  start has the focus;
 - when the task's agent starts, the stopped card closes to one line,
   "Resolved", and the count says that one card waits;
-- after a relaunch, the chat draws the same lines and the same count;
+- a task whose setup fails (its create_hook fails until the "network" comes
+  back) gets one retry from the coordinator; after the second failure the
+  coordinator brings a stopped card with Retry Setup, and the count says
+  two; Retry Setup on the Mac passes the setup, closes the card and the
+  count says one again;
+- a release task reports its tag with `task release-complete`; the
+  coordinator brings a `released` card, which shows the tag and waits for
+  nothing;
+- after a relaunch, the chat draws the same lines, the released card and
+  the same count;
 - when the ready task's pull request merges, its card closes and the count
   goes away.
 
@@ -90,6 +100,48 @@ class Run(review.Run):
         self.captures = []
         self.steps = []
         self.ui = None
+        # Projects whose create_hook fails until its marker file exists.
+        self.hooks = {}
+
+    def write_config(self):
+        super().write_config()
+        if not self.hooks:
+            return
+        config = self.user_home / '.toastty/tasks.toml'
+        text = config.read_text()
+        for directory, marker in self.hooks.items():
+            # A real hook takes a while: a stage that holds less than
+            # Toastty's settle time (3 s) wakes nothing, so a retry that
+            # failed at once would never reach the coordinator.
+            hook = f'test -f {marker} || {{ sleep 6; echo "tuist install: the network is unreachable" >&2; exit 1; }}'
+            text += f'\n[workspace.{json.dumps(str(directory))}]\ncreate_hook = {json.dumps(hook)}\n'
+        config.write_text(text)
+
+    def failing_project(self, name):
+        """A project whose create_hook fails until the returned marker
+        exists, as a setup fails while the network is down."""
+        directory = self.project(name)
+        marker = self.root / f'{name}-network-up'
+        self.hooks[directory] = marker
+        self.write_config()
+        return directory, marker
+
+    def card_in_turns(self, task_id, kind, timeout=600):
+        """The coordinator's card of `kind` for the task, from its turns
+        until one has it: Toastty can wake it more than once for one
+        change."""
+        deadline = time.time() + timeout
+        seen = []
+        while time.time() < deadline:
+            try:
+                turns = self.new_turns(timeout=max(30, int(deadline - time.time())))
+            except AssertionError:
+                break
+            seen.extend(turns)
+            found = card_for(cards_in(self.said(turns)), task_id, kind)
+            if found:
+                return found[-1], seen
+        return None, seen
 
     def create_silent_task(self, title):
         """A task whose agent starts and never reports a status, as an agent
@@ -127,6 +179,10 @@ def valid(card, kind):
 
 def run_check(run):
     run.boot()
+    # A project that releases, apart from the tasks' project, and one whose
+    # setup fails until its network comes back.
+    run.project('shipping', release=True)
+    hooked, network_up = run.failing_project('hooked')
     run.seed_policy()
     run.open_coordinator()
     direct = run.direct_session_started()
@@ -251,6 +307,10 @@ def run_check(run):
     wait_for('the chat in the dock', lambda: ui.exists('coordinator.dock'), timeout=20)
     wait_for('the stopped card in the dock', lambda: ui.exists(f'{stopped_prefix}-terminal'), timeout=30)
     run.check('the dock draws the count too', ui.exists(WAITING), run.texts(WAITING))
+    agent_panel = run.get(stuck)['agentState'].get('panelID')
+    focused = run.instance.query('workspace.snapshot', workspaceID=stuck.space).get('focusedPanelID')
+    run.check('Show Terminal focuses the terminal of the agent that did not start',
+              agent_panel is not None and focused == agent_panel, dict(agentPanel=agent_panel, focused=focused))
     run.capture('stopped-card-dock')
     run.step('Show Terminal opened the task\'s space; the dock draws the card')
 
@@ -265,6 +325,83 @@ def run_check(run):
     run.capture('stopped-card-resolved')
     run.step('the task started; its card closed', closed=closed, stage=run.stage(stuck))
 
+    # 7b. A setup that fails twice: the coordinator retries once, then
+    # brings a stopped card with Retry Setup, which the user clicks.
+    run.cli('coordinator', 'open')
+    ui.activate()
+    created = run.cli('task', 'create', 'Composer blank line', '--root', str(hooked), '--start-work')
+    failing = skill.Task(run, dict(taskID=created['taskID'], title='Composer blank line',
+                                   setup=dict(taskSpaceWorkspaceID=None, sessionID=None)), 'hooked')
+    run.wait_task(failing, 'a failed setup', lambda t: t['stage'].get('attention') == 'setupFailed', timeout=120)
+    retry_card, turns = run.card_in_turns(failing.id, 'stopped')
+    commands = [command for turn in turns for command in turn['commands']]
+    run.check('the coordinator retries the failed setup once itself',
+              sum('task retry' in command for command in commands) == 1, commands[-20:], required=False)
+    run.check('after its one retry, the coordinator brings the failed setup as a stopped card',
+              retry_card is not None and valid(retry_card, 'stopped'), run.said(turns)[-2500:])
+    require(retry_card is not None, f'No stopped card for the failed setup: {run.said(turns)[-2500:]}')
+    retry_prefix = f'toastty-card-{retry_card["id"]}'
+    run.cli('coordinator', 'open')
+    ui.activate()
+    wait_for('the stopped card\'s Retry Setup', lambda: ui.exists(f'{retry_prefix}-retry'), timeout=60)
+    run.check('the stopped card says that the setup failed', 'Setup failed' in run.texts(f'{retry_prefix}-stop-reason'),
+              run.texts(retry_prefix)[:600])
+    wait_for('the count to say two', lambda: run.shows_label('2 cards wait for you'), timeout=30)
+    run.capture('stopped-card-retry-setup')
+    network_up.write_text('up\n')
+    ui.ax('press', f'{retry_prefix}-retry')
+    record = run.wait_task(failing, 'a setup that passes', lambda t: t['setup']['state'] == 'started', timeout=120)
+    run.check('Retry Setup on the card retries the task\'s setup, which passes', bool(record), run.stage(failing))
+    # Its fake agent reports no status: without one, Toastty would call it
+    # a start that waits in its terminal after 60 s.
+    wait_for('the retried task\'s agent', lambda: run.agent_start(run.session_of(failing)), timeout=60)
+    run.status(failing, 'idle')
+    wait_for('the retried card to close', lambda: ui.exists(f'{retry_prefix}-closed'), timeout=60)
+    run.check('the retried card closes to "Resolved"', 'Resolved' in run.texts(f'{retry_prefix}-closed'),
+              run.texts(retry_prefix))
+    wait_for('the count to say one again', lambda: run.shows_label('1 card waits for you'), timeout=30)
+    run.capture('stopped-card-retried')
+    run.step('Retry Setup passed the setup and closed the card', stage=run.stage(failing))
+
+    # 7c. A release reports its tag: a released card, which waits for
+    # nothing.
+    shipping_task = run.create_task('Prepare the release notes', project='shipping', done=True)
+    release = run.cli('task', 'release', '--workspace', run.get(shipping_task)['workspaceID'])
+
+    def release_started():
+        found = run.cli('task', 'get', release['taskID'])
+        return found if found['setup']['state'] == 'started' else None
+
+    release_task = skill.Task(run, wait_for('the release task to start', release_started, timeout=90), 'shipping')
+    run.tasks.append(release_task)
+    wait_for('the release agent', lambda: run.agent_start(release_task.session), timeout=30)
+    shipping = run.project('shipping')
+    subprocess.run(['git', '-C', str(shipping), 'tag', 'v0.10.1'], check=True, capture_output=True)
+    subprocess.run(['git', '-C', str(shipping), 'push', '-q', 'origin', 'v0.10.1'], check=True, capture_output=True)
+    report = run.root / 'release-report.json'
+    report.write_text(json.dumps(dict(tags=[dict(tag='v0.10.1', taskIDs=[])])))
+    agent = run.get(release_task)['agentState']
+    done = subprocess.run([str(run.cli_path), '--json', 'task', 'release-complete', '--text-file', str(report)],
+                          env=dict(run.environment, TOASTTY_SESSION_ID=agent['sessionID'], TOASTTY_PANEL_ID=agent['panelID']),
+                          capture_output=True, text=True, timeout=120)
+    require(done.returncode == 0, f'release-complete failed: {done.stdout} {done.stderr}')
+    run.status(release_task, 'idle')
+    run.cli('coordinator', 'open')
+    ui.activate()
+    turns = run.tell_in_chat('The release finished. What did it ship?')
+    released = card_for(cards_in(run.said(turns)), release_task.id, 'released')
+    run.check('the coordinator brings the finished release as a released card',
+              len(released) == 1 and valid(released[0], 'released'), run.said(turns)[-2000:])
+    release_prefix = f'toastty-card-{released[-1]["id"]}' if released else None
+    if release_prefix:
+        wait_for('the released card\'s tag', lambda: 'v0.10.1' in run.texts(f'{release_prefix}-tags'), timeout=90)
+        run.check('the released card shows the reported tag', 'v0.10.1' in run.texts(f'{release_prefix}-tags'),
+                  run.texts(release_prefix)[:600])
+        run.check('a release waits for nothing: the count still says one', run.shows_label('1 card waits for you'),
+                  run.texts(WAITING))
+        run.capture('released-card')
+        run.step('the released card shows the release\'s tag', card=run.texts(release_prefix)[:800])
+
     # 8. A relaunch draws the same lines and the same count.
     skill.coordinator_check.wait_for_layout(run.runtime_home, '"isCoordinator"')
     time.sleep(3)
@@ -272,6 +409,7 @@ def run_check(run):
     run.start_instance()
     wait_for('the coordinator after the relaunch', lambda: run.coordinator().get('sessionID'), timeout=120)
     run.status(stuck, 'working')
+    run.status(failing, 'idle')
     run.cli('coordinator', 'open')
     run.ui.activate()
     run.ui.dismiss_notice()
@@ -281,6 +419,12 @@ def run_check(run):
     if notes:
         run.check('after a relaunch the note is still a line', run.ui.exists(f'toastty-card-{notes[0]["id"]}-note'),
                   run.texts(f'toastty-card-{notes[0]["id"]}'))
+    if release_prefix:
+        wait_for('the released card after the relaunch', lambda: run.ui.exists(f'{release_prefix}-tags'), timeout=60)
+        run.check('after a relaunch the released card still shows its tag', 'v0.10.1' in run.texts(f'{release_prefix}-tags'),
+                  run.texts(release_prefix)[:600])
+    run.check('after a relaunch the retried card is still closed', 'Resolved' in run.texts(f'{retry_prefix}-closed'),
+              run.texts(retry_prefix)[:600])
     wait_for('the count after the relaunch', lambda: run.ui.exists(WAITING), timeout=30)
     run.check('after a relaunch the count still says one card waits', run.shows_label('1 card waits for you'), run.texts(WAITING))
     run.capture('relaunch')

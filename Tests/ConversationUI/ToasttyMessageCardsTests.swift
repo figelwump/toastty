@@ -353,6 +353,7 @@ final class ToasttyMessageCardsTests: XCTestCase {
         let setupFailed = try stopped(Self.stoppedTask(attention: .setupFailed, taskSpace: nil, actions: [Self.retry]))
         XCTAssertEqual(setupFailed.action, Self.retry)
         XCTAssertFalse(setupFailed.showsTerminal)
+        XCTAssertNil(setupFailed.hint, "A stop that a button fixes needs no hint")
         XCTAssertEqual(setupFailed.reason, "Setup failed")
 
         // A cleanup that stopped after the merge is a stop, not a merged
@@ -373,8 +374,13 @@ final class ToasttyMessageCardsTests: XCTestCase {
             XCTAssertNil(waiting.action, "\(attention)")
             #if os(macOS)
             XCTAssertTrue(waiting.showsTerminal, "\(attention)")
+            XCTAssertNil(waiting.hint, "\(attention)")
             #else
+            // The phone says where to answer instead.
             XCTAssertFalse(waiting.showsTerminal, "\(attention)")
+            XCTAssertEqual(waiting.hint, attention == .agentError
+                ? "The error is in the task's terminal on your Mac."
+                : "Answer in the task's terminal on your Mac.", "\(attention)")
             #endif
             // Without its task space there is no terminal to show.
             XCTAssertFalse(try stopped(Self.stoppedTask(attention: attention, taskSpace: nil)).showsTerminal)

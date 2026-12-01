@@ -1634,6 +1634,7 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertTrue(scrollIntoUncoveredTranscript(terminalReply, in: app))
         XCTAssertEqual(app.staticTexts["toastty-card-stopped-terminal-stop-reason"].label, "Waits for your input")
         XCTAssertFalse(app.buttons["toastty-card-stopped-terminal-terminal"].exists, "The phone has no terminal to show")
+        XCTAssertEqual(app.staticTexts["toastty-card-stopped-terminal-hint"].label, "Answer in the task's terminal on your Mac.")
         attachScreenshot(named: "coordinator-stopped-cards", of: app)
 
         // The notes share one box. A note that names its task in its text

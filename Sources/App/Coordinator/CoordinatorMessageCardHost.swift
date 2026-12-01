@@ -11,7 +11,8 @@ import RemoteProtocol
 /// (`RemoteTaskBoardProjection.summary`), so its main button is the task's
 /// own: the top bar's Merge or Complete Task on a review card, and the
 /// task menu's Retry, Clean Up or Archive on a stopped card. The Mac and
-/// the phone draw the same card.
+/// the phone draw the same card. Only the Mac shows a task's terminal: a
+/// stopped card's Show Terminal.
 @MainActor
 enum CoordinatorMessageCardHost {
     static func cards(
@@ -19,7 +20,8 @@ enum CoordinatorMessageCardHost {
         items: [TaskBoardItem],
         board: TaskBoardStore,
         store: AppStore,
-        sessionRuntimeStore: SessionRuntimeStore
+        sessionRuntimeStore: SessionRuntimeStore,
+        openTaskSpace: @escaping @MainActor (UUID) -> Void
     ) -> ToasttyMessageCards {
         let context = projectionContext(board: board, store: store, sessionRuntimeStore: sessionRuntimeStore)
         var tasks: [UUID: RemoteTaskSummary] = [:]
@@ -32,11 +34,64 @@ enum CoordinatorMessageCardHost {
         return ToasttyMessageCards(
             tasks: tasks,
             canActOnTasks: true,
-            actions: ToasttyMessageCardActions(run: { [weak board, weak store, weak sessionRuntimeStore] item, shown in
-                guard let board, let store, let sessionRuntimeStore else { return }
-                run(item, shown: shown, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore)
-            })
+            actions: ToasttyMessageCardActions(
+                run: { [weak board, weak store, weak sessionRuntimeStore] item, shown in
+                    guard let board, let store, let sessionRuntimeStore else { return }
+                    run(item, shown: shown, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore)
+                },
+                showTerminal: { [weak board, weak store, weak sessionRuntimeStore] shown in
+                    guard let board, let store, let sessionRuntimeStore else { return }
+                    showTerminal(of: shown, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore,
+                                 openTaskSpace: openTaskSpace)
+                }
+            )
         )
+    }
+
+    /// A stopped card's Show Terminal: the task's space opens beside the
+    /// chat, as a click on its chip does. While the task's record, read
+    /// again now, still waits in a terminal, the terminal of the session
+    /// that made it stop takes the focus.
+    static func showTerminal(
+        of shown: RemoteTaskSummary,
+        board: TaskBoardStore,
+        store: AppStore,
+        sessionRuntimeStore: SessionRuntimeStore,
+        openTaskSpace: (UUID) -> Void
+    ) {
+        guard let current = currentSummary(of: shown.id, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore),
+              let workspaceID = current.taskSpaceWorkspaceID,
+              store.state.workspacesByID[workspaceID] != nil else { return }
+        ToasttyLog.info("Showing a stopped task's terminal from a card in the coordinator chat", category: .tasks, metadata: [
+            "task_id": shown.id.uuidString,
+            "attention": current.attention?.rawValue ?? "none",
+        ])
+        openTaskSpace(workspaceID)
+        guard current.group == .needsYou, let attention = current.attention, attention.waitsInTerminal,
+              let panelID = stoppedPanel(
+                  attention,
+                  statuses: sessionRuntimeStore.workspaceStatuses(for: workspaceID),
+                  unstartedSessionIDs: sessionRuntimeStore.sessionIDsWithUnstartedFirstPrompt
+              ) else { return }
+        _ = store.send(.focusPanel(workspaceID: workspaceID, panelID: panelID))
+    }
+
+    /// The terminal of the task space's session that made the task stop, as
+    /// `TaskBoard` reads the stop from any of its sessions: one that waits
+    /// for an approval, one with an error, or one whose first prompt never
+    /// began.
+    static func stoppedPanel(
+        _ attention: RemoteTaskAttention,
+        statuses: [WorkspaceSessionStatus],
+        unstartedSessionIDs: Set<String>
+    ) -> UUID? {
+        switch attention {
+        case .agentNeedsInput: statuses.first { $0.status.kind == .needsApproval }?.panelID
+        case .agentError: statuses.first { $0.status.kind == .error }?.panelID
+        case .startWaitsInTerminal: statuses.first { unstartedSessionIDs.contains($0.sessionID) }?.panelID
+        case .pickWorkspace, .setupFailed, .moveFailed, .taskSpaceClosed, .awaitingReply, .review, .readyForReview,
+             .agentFinished, .cleanupStopped: nil
+        }
     }
 
     /// The card's main button: the task's own action, after the task's
