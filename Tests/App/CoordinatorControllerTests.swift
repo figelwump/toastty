@@ -515,6 +515,7 @@ struct CoordinatorControllerTests {
         let first = try await fixture.openAtPrompt()
         let panelID = try #require(first.location.panelID)
         let session = try fixture.session()
+        #expect(fixture.sessions.awaitsResumePromptStabilization(sessionID: session.sessionID) == false)
         let binding = try #require(fixture.sessions.nativeSessionBindingConfirmation(for: session.sessionID))
         try Data("{}\n".utf8).write(to: URL(filePath: binding.sessionFilePath))
         // A real agent's native session ID is a UUID: the launch keeps the
@@ -543,6 +544,8 @@ struct CoordinatorControllerTests {
         let resumed = try await fixture.controller.open()
         #expect(resumed.startedAgent)
         #expect(resumed.location == first.location)
+        let resumedSessionID = try #require(resumed.sessionID)
+        #expect(fixture.sessions.awaitsResumePromptStabilization(sessionID: resumedSessionID))
         let typed = try #require(fixture.tasks.router.sentTextByPanelID[panelID])
         let resumeArguments = session.agent == .codex ? "resume \(record.nativeSessionID)" : "--resume \(record.nativeSessionID)"
         #expect(typed.contains(resumeArguments), "\(typed)")

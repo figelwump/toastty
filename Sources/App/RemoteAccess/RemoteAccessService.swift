@@ -777,6 +777,10 @@ final class RemoteAccessService: ObservableObject {
         RemoteConversationID: PromptStabilizationWork
     ] = [:]
 
+    private var resumePromptStabilizationByConversationID: [
+        RemoteConversationID: (confirmation: ManagedNativeSessionBindingConfirmation, task: Task<Void, Never>)
+    ] = [:]
+
     private struct PendingSendConfirmationKey: Hashable {
         var conversationID: RemoteConversationID
         var clientRequestID: String
@@ -2902,6 +2906,7 @@ final class RemoteAccessService: ObservableObject {
                 bootstrappedPromptAuthorityByConversationID.removeValue(
                     forKey: candidate.conversationID
                 )
+                resumePromptStabilizationByConversationID.removeValue(forKey: candidate.conversationID)?.task.cancel()
             }
             if let activeSessionID = candidate.activeSessionID {
                 if previousActiveSessionID != activeSessionID {
@@ -3039,7 +3044,8 @@ final class RemoteAccessService: ObservableObject {
                let confirmation = candidate.nativeBindingConfirmation,
                candidate.registryState == .ready,
                confirmation.managedSessionID == activeSessionID,
-               opensAsLocalDraft || sessionRuntimeStore.isNativeSessionBindingInputClean(confirmation) {
+               opensAsLocalDraft || sessionRuntimeStore.isNativeSessionBindingInputClean(confirmation),
+               resumePromptHasSettled(for: candidate.conversationID, confirmation: confirmation) {
                 let emitted = projectionStore.bootstrapConfirmedOpenPrompt(
                     for: candidate.conversationID,
                     at: confirmation.confirmedAt
@@ -3154,6 +3160,40 @@ final class RemoteAccessService: ObservableObject {
             source: "provider_projection",
             previous: previous
         )
+    }
+
+    /// SessionStart identifies the resumed launch while its terminal composer
+    /// can still be starting. Wait before authorizing its first send. Keep
+    /// the wait tied to the launch even if its feed rebuilds the projection.
+    private func resumePromptHasSettled(
+        for conversationID: RemoteConversationID,
+        confirmation: ManagedNativeSessionBindingConfirmation
+    ) -> Bool {
+        guard sessionRuntimeStore.awaitsResumePromptStabilization(sessionID: confirmation.managedSessionID) else {
+            return true
+        }
+        if resumePromptStabilizationByConversationID[conversationID]?.confirmation == confirmation {
+            return false
+        }
+        resumePromptStabilizationByConversationID.removeValue(forKey: conversationID)?.task.cancel()
+        let delay = claudePromptStabilizationDelay
+        let task = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            guard let self, Task.isCancelled == false,
+                  self.resumePromptStabilizationByConversationID[conversationID]?.confirmation == confirmation else {
+                return
+            }
+            self.resumePromptStabilizationByConversationID.removeValue(forKey: conversationID)
+            guard self.sessionRuntimeStore.completeResumePromptStabilization(confirmation) else { return }
+            // Read the current runtime, prompt state and local input again.
+            self.syncConversations()
+        }
+        resumePromptStabilizationByConversationID[conversationID] = (confirmation, task)
+        return false
     }
 
     /// Claude's completion hook precedes the terminal composer's final reset.
@@ -3409,6 +3449,7 @@ final class RemoteAccessService: ObservableObject {
 
     private func removeConversationState(_ conversationID: RemoteConversationID) {
         promptStabilizationWorkByConversationID.removeValue(forKey: conversationID)?.task.cancel()
+        resumePromptStabilizationByConversationID.removeValue(forKey: conversationID)?.task.cancel()
         cancelPendingSendConfirmations(for: conversationID)
         if projectionStore.isConversationRegistered(conversationID) {
             publishResnapshotRequired(for: conversationID)

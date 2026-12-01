@@ -22,7 +22,8 @@ protocol CoordinatorAgentLaunching: AnyObject {
         environment: [String: String],
         model: String?,
         reasoningEffort: String?,
-        resume: ManagedAgentResumeRecord?
+        resume: ManagedAgentResumeRecord?,
+        settleFirstPromptAfterResume: Bool
     ) async throws -> AgentLaunchResult
 
     /// What the profile would run, resolved as a launch resolves it,
@@ -113,7 +114,8 @@ extension AgentLaunchService: CoordinatorAgentLaunching {
         environment: [String: String],
         model: String?,
         reasoningEffort: String?,
-        resume: ManagedAgentResumeRecord?
+        resume: ManagedAgentResumeRecord?,
+        settleFirstPromptAfterResume: Bool = false
     ) async throws -> AgentLaunchResult {
         try await launchAsync(
             profileID: profileID,
@@ -130,7 +132,8 @@ extension AgentLaunchService: CoordinatorAgentLaunching {
                 ? CoordinatorFolder(directoryURL: URL(fileURLWithPath: cwd, isDirectory: true)).codexDeveloperInstructions()
                 : nil,
             isCoordinator: true,
-            resume: resume
+            resume: resume,
+            settleFirstPromptAfterResume: settleFirstPromptAfterResume
         )
     }
 }
@@ -1700,7 +1703,8 @@ final class CoordinatorController: ObservableObject {
                     environment: CoordinatorFolder.gitEnvironment(for: folder.directoryURL),
                     model: config.model,
                     reasoningEffort: config.effort,
-                    resume: resume
+                    resume: resume,
+                    settleFirstPromptAfterResume: resume?.agent == .claude
                 )
             }
         } catch {
@@ -2665,7 +2669,8 @@ final class CoordinatorController: ObservableObject {
                     cwd: directory,
                     capturedAt: now(),
                     scopedWorkspaceIDs: scopedWorkspaceIDs
-                )
+                ),
+                settleFirstPromptAfterResume: false
             )
             ToasttyLog.info("Moved the coordinator's direct session to its terminal", category: .tasks, metadata: [
                 "session_id": result.sessionID,
