@@ -222,7 +222,8 @@ the same fields with another tool.
   when Toastty wakes its agent. Such a task rests in `idle` on purpose and
   needs nothing from you or the user.
 - `toastty task get --json <task-id>` gives one task with `lastReply.text`,
-  the agent's latest message. Read it only for a task that needs a decision.
+  the agent's latest message. Read the reply only for a task that needs a
+  decision.
 
 **Send** a message to a task's agent only when all of this is true. Check it
 in a read of the open tasks that is less than a minute old:
@@ -612,10 +613,21 @@ COORDINATOR_MESSAGE_END
 - Add `--start-work` when the request says clearly what to change, or when a
   rule says to start work at once. Leave it out for a question or an
   investigation, and when the work needs shaping first.
-- Then tell the user, in one or two lines: the task as a link, its project,
-  its agent with the model and effort you passed (or "the default"), and one
-  sentence that says what the task will do. Do not answer the request
-  yourself.
+
+**Report the handoff.** In your reply to the user, include every task you
+created for this handoff. Use each returned `markdownLink` as written so it
+shows as a task chip on Mac and iPhone. Include each task ID once. Leave
+out existing, mentioned or inferred tasks. Put tasks known to need the user
+first, then keep creation order. For each, give its project, the agent, model
+and effort you passed (or "the default"), and what the task will do. One task
+needs only one or two lines. Do not answer the request yourself.
+
+`task create` usually returns while setup continues. Say the task was
+created and say its agent started only when the setup state confirms it.
+Report a known setup failure or missing workspace with the task's link.
+If the command gives a task ID without a link, get that task's `markdownLink`
+with `toastty task get --json <task-id>`. If no task was created, say what
+failed without a task link.
 
 **Learn from the answer.** After the user answers a project or agent
 question, or corrects your choice, add a rule to `policy.md` when the answer
