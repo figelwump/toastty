@@ -49,7 +49,9 @@ public struct ToasttyTranscriptView: View {
     @State private var measuredBoundaryID: ToasttyTranscriptRowID?
     @State private var isVisible = false
     @State private var followsLiveEdge = true
-    @State private var visibleBlockIDs: [ToasttyTranscriptBlockID] = []
+    @State private var visibleTargets: [ToasttyConversationScrollTarget] = []
+    @State private var pageGeometry = TranscriptPageGeometry()
+    @State private var measuredPageSequence: UInt64?
     @State private var entryScrollPosition: TranscriptEntryScrollPosition
     @State private var scrollCoordinator = TranscriptScrollCoordinator()
     @State private var messageHover = ToasttyMessageHoverState()
@@ -155,6 +157,7 @@ public struct ToasttyTranscriptView: View {
                     .modifier(TranscriptContentWidth(maximum: options.maximumContentWidth))
                     .padding(.horizontal, 16)
                     .padding(.top, 14)
+                    .coordinateSpace(name: TranscriptPageGeometry.Space.content)
                 }
                 .background(ConversationDesignTokens.background)
                 .accessibilityIdentifier("toastty-mobile-transcript")
@@ -197,6 +200,8 @@ public struct ToasttyTranscriptView: View {
                     fixtureScrollTrace.record(new, hasSendItems: !state.sendItems.isEmpty)
                     #endif
                     let hadMeasuredScrollGeometry = hasMeasuredScrollGeometry
+                    pageGeometry.viewportTop = new.visibleMaxY - new.visibleHeight
+                    pageGeometry.viewportBottom = new.visibleMaxY
                     let atLiveEdge = new.isNearLiveEdge
                     let reachedPhysicalLiveEdge = new.hasReachedPhysicalLiveEdge
                     hasMeasuredScrollGeometry = true
@@ -291,9 +296,11 @@ public struct ToasttyTranscriptView: View {
                     idType: ToasttyConversationScrollTarget.self,
                     threshold: 0.12
                 ) { ids in
-                    visibleBlockIDs = ids.compactMap { id in
-                        guard case .transcript(let blockID) = id else { return nil }
-                        return blockID
+                    visibleTargets = ids.filter { target in
+                        switch target {
+                        case .transcript, .turnWork, .quietChecks: true
+                        default: false
+                        }
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
@@ -329,7 +336,7 @@ public struct ToasttyTranscriptView: View {
                     scrollCoordinator.requestSend(request)
                 }
                 .onChange(of: scrollChangeKey, initial: true) { old, new in
-                    reconcileScrollChange(contentChanged: old.content != new.content)
+                    reconcileScrollChange(from: old, to: new)
                 }
                 .task(id: scrollTaskKey) {
                     guard let command = scrollTaskKey.command else { return }
@@ -562,6 +569,12 @@ public struct ToasttyTranscriptView: View {
                     entryMeasurement(for: item.id)
                 }
             }
+            .background {
+                pageMeasurement(for: item.id, first: items.first?.id)
+            }
+            .background(alignment: .top) {
+                pageScrollMarker(for: item.id)
+            }
             .id(item.id)
         }
 
@@ -626,6 +639,40 @@ public struct ToasttyTranscriptView: View {
     }
 
     @ViewBuilder
+    private func pageMeasurement(
+        for id: ToasttyConversationScrollTarget, first: ToasttyConversationScrollTarget?
+    ) -> some View {
+        if state.hasOlder, id == first || visibleTargets.contains(id) {
+            Color.clear
+                .onGeometryChange(for: CGRect.self) { geometry in
+                    geometry.frame(in: .named(TranscriptPageGeometry.Space.content))
+                } action: { frame in
+                    pageGeometry.frames[id] = frame
+                }
+                .onDisappear { pageGeometry.frames[id] = nil }
+        }
+    }
+
+    @ViewBuilder
+    private func pageScrollMarker(for id: ToasttyConversationScrollTarget) -> some View {
+        if let command = scrollCoordinator.command, case .page(let anchor) = command.target, anchor.id == id {
+            // Place the target at the old viewport top, relative to the
+            // retained row. Its background contributes no spacing.
+            Color.clear
+                .frame(height: 1)
+                .onGeometryChange(for: Bool.self) { $0.size.width > 0 } action: { measured in
+                    if measured { measuredPageSequence = command.sequence }
+                }
+                .onDisappear {
+                    if measuredPageSequence == command.sequence { measuredPageSequence = nil }
+                }
+                .id(ToasttyConversationScrollTarget.page(command.sequence))
+                .alignmentGuide(.top) { _ in anchor.offset }
+                .accessibilityHidden(true)
+        }
+    }
+
+    @ViewBuilder
     private func entryMeasurement(for target: ToasttyConversationScrollTarget) -> some View {
         if state.blocks.count > Self.eagerLayoutBlockLimit {
             Color.clear
@@ -641,6 +688,10 @@ public struct ToasttyTranscriptView: View {
 
     private var scrollTaskKey: TranscriptScrollTaskKey {
         let command = scrollCoordinator.command
+        if let command, case .page(let anchor) = command.target {
+            let needsRow = state.blocks.count > Self.eagerLayoutBlockLimit && measuredPageSequence != command.sequence
+            return TranscriptScrollTaskKey(command: command, pageToMaterialize: needsRow ? anchor.id : nil)
+        }
         guard case .responseStart(let blockID) = command?.target else {
             // A late entry measurement must not cancel a send or jump task.
             return TranscriptScrollTaskKey(command: command)
@@ -947,6 +998,11 @@ public struct ToasttyTranscriptView: View {
         } else if state.hasOlder {
             Button {
                 entryScrollPosition.cancelForInteraction()
+                if scrollCoordinator.beginPage(at: pageGeometry.visibleAnchors()) {
+                    scrollInteractionCount &+= 1
+                    followsLiveEdge = false
+                    rowTopMoveDeadline = nil
+                }
                 loadOlder()
             } label: {
                 Label("Load earlier activity", systemImage: "arrow.up")
@@ -1044,7 +1100,9 @@ public struct ToasttyTranscriptView: View {
                 lastTarget: lastScrollTarget
             ),
             phase: state.phase,
-            isSubmitting: isSubmitting
+            isSubmitting: isSubmitting,
+            hasOlder: state.hasOlder,
+            isLoadingOlder: state.isLoadingOlder
         )
     }
 
@@ -1058,27 +1116,34 @@ public struct ToasttyTranscriptView: View {
         )
     }
 
-    private func reconcileScrollChange(contentChanged: Bool) {
+    private func reconcileScrollChange(from old: ScrollChangeKey, to new: ScrollChangeKey) {
         let wasPendingEntry = entryScrollPosition.isPending
         if let target = entryScrollPosition.target(
             for: state,
             isSubmitting: isSubmitting
         ) {
-            switch target {
-            case .liveEdge:
+            if target == .liveEdge {
                 followsLiveEdge = true
                 if scrollCoordinator.hasExplicitLiveEdgeOwner {
                     scrollCoordinator.reinforceLiveEdge()
                 } else {
                     scrollCoordinator.requestInitialLiveEdge()
                 }
-            case .transcript(let blockID):
-                followsLiveEdge = !scrollCoordinator.requestHistoryAnchor(blockID)
-            case .responseStart(let blockID):
-                followsLiveEdge = !scrollCoordinator.requestHistoryAnchor(
-                    blockID, includesResponseContext: true
-                )
+            } else {
+                followsLiveEdge = !scrollCoordinator.requestHistoryTarget(target)
             }
+            return
+        }
+
+        // Streaming can publish again before SwiftUI sees the page, or
+        // change the tail while the model still reports its last prepend.
+        let changedPage = old.content.firstID != new.content.firstID
+            || (new.content.revision == .prepended && old.content.revision != .prepended)
+        // A final page of hidden events can remove the control without
+        // adding a rendered row. A failed request brings the button back.
+        let finishedLoading = (old.hasOlder && !new.hasOlder) || (old.isLoadingOlder && !new.isLoadingOlder)
+        if scrollCoordinator.isWaitingForPage, new.content.revision != .rebuilt, changedPage || finishedLoading {
+            scrollCoordinator.finishPage(keeping: Set(displayItems.map(\.id)))
             return
         }
 
@@ -1093,7 +1158,7 @@ public struct ToasttyTranscriptView: View {
         }
         // Phase-only updates can resolve entry, but must not replay a stale
         // prepend or rebuild revision after entry has finished.
-        guard contentChanged else { return }
+        guard old.content != new.content else { return }
 
         switch state.revision {
         case .initial:
@@ -1110,9 +1175,13 @@ public struct ToasttyTranscriptView: View {
             else { return }
             scrollCoordinator.reinforceLiveEdge()
         case .prepended:
+            guard changedPage else { return }
             let anchor = state.prependAnchorID
                 .map { ToasttyTranscriptBlockID(rowID: $0) }
-                ?? visibleBlockIDs.first
+                ?? visibleTargets.lazy.compactMap { target -> ToasttyTranscriptBlockID? in
+                    guard case .transcript(let id) = target else { return nil }
+                    return id
+                }.first
             if let anchor {
                 if scrollCoordinator.requestHistoryAnchor(anchor) {
                     followsLiveEdge = false
@@ -1137,11 +1206,14 @@ public struct ToasttyTranscriptView: View {
             // first row before older history loaded, is at that row's line.
             target = closedQuietCheckRun(hiding: blockID).map { .quietChecks($0.id) } ?? .transcript(blockID)
             anchor = .top
+        case .page:
+            target = .page(command.sequence)
+            anchor = .top
         case .responseStart(let blockID):
             target = responseContext?.target ?? .transcript(blockID)
             anchor = .top
         }
-        if anchor == .top { markRowTopMove() }
+        if anchor == .top, target != .page(command.sequence) { markRowTopMove() }
 
         if command.motion == .animated, !reducesMotion {
             withAnimation(.easeOut(duration: 0.2)) {
@@ -1676,6 +1748,7 @@ struct TranscriptScrollCoordinator: Equatable {
         case liveEdge
         case transcript(ToasttyTranscriptBlockID)
         case responseStart(ToasttyTranscriptBlockID)
+        case page(TranscriptPageAnchor)
     }
 
     struct Command: Equatable {
@@ -1696,6 +1769,34 @@ struct TranscriptScrollCoordinator: Equatable {
     private var nextJumpRequest: UInt64 = 0
     private var layoutGeneration: UInt64 = 0
     private var executedCommandSequence: UInt64?
+
+    // nil means there is no outstanding manual page. An empty list consumes
+    // the late result after another action took ownership of the viewport.
+    private var pageAnchors: [TranscriptPageAnchor]?
+
+    var isWaitingForPage: Bool { pageAnchors != nil }
+
+    mutating func beginPage(at anchors: [TranscriptPageAnchor]) -> Bool {
+        guard !hasExplicitLiveEdgeOwner else {
+            pageAnchors = []
+            return false
+        }
+        var captured = anchors
+        if hasPendingHistoryMove, case .page(let anchor) = command?.target {
+            captured = [anchor] + anchors.filter { $0.id != anchor.id }
+        }
+        cancelForInteraction()
+        pageAnchors = captured
+        return true
+    }
+
+    mutating func finishPage(keeping targets: Set<ToasttyConversationScrollTarget>) {
+        let anchor = pageAnchors?.first { targets.contains($0.id) }
+        pageAnchors = nil
+        if let anchor {
+            _ = requestHistoryTarget(.page(anchor))
+        }
+    }
 
     var ownsLiveEdge: Bool {
         liveEdgeOwner != nil
@@ -1734,6 +1835,7 @@ struct TranscriptScrollCoordinator: Equatable {
     }
 
     mutating func requestInitialLiveEdge() {
+        pageAnchors = nil
         issueLiveEdge(owner: .automatic, motion: .stable)
     }
 
@@ -1790,13 +1892,17 @@ struct TranscriptScrollCoordinator: Equatable {
         _ blockID: ToasttyTranscriptBlockID,
         includesResponseContext: Bool = false
     ) -> Bool {
+        requestHistoryTarget(includesResponseContext ? .responseStart(blockID) : .transcript(blockID))
+    }
+
+    mutating func requestHistoryTarget(_ target: Target) -> Bool {
         guard hasExplicitLiveEdgeOwner == false else {
             reinforceLiveEdge()
             return false
         }
         liveEdgeOwner = nil
         issue(
-            target: includesResponseContext ? .responseStart(blockID) : .transcript(blockID),
+            target: target,
             motion: .stable,
             liveEdgeOwner: nil
         )
@@ -1804,6 +1910,7 @@ struct TranscriptScrollCoordinator: Equatable {
     }
 
     mutating func cancelForInteraction() {
+        if isWaitingForPage { pageAnchors = [] }
         liveEdgeOwner = nil
         command = nil
         executedCommandSequence = nil
@@ -1861,6 +1968,7 @@ struct TranscriptScrollCoordinator: Equatable {
     }
 
     private mutating func issueLiveEdge(owner: LiveEdgeOwner, motion: Motion) {
+        if isWaitingForPage { pageAnchors = [] }
         liveEdgeOwner = owner
         advanceLayoutGeneration()
         issue(target: .liveEdge, motion: motion, liveEdgeOwner: owner)
@@ -1919,8 +2027,10 @@ struct TranscriptScrollTaskKey: Equatable {
     var responseContext: TranscriptResponseEntryContext?
     var responseMeasured = true
     var contextMeasured = true
+    var pageToMaterialize: ToasttyConversationScrollTarget?
 
     var materializationTarget: ToasttyConversationScrollTarget? {
+        if let pageToMaterialize { return pageToMaterialize }
         guard case .responseStart = command?.target,
               let response, let responseContext else { return nil }
         if !responseMeasured { return response }
@@ -1951,7 +2061,29 @@ struct TranscriptLiveEdgeVisibilityKey: Equatable {
     }
 }
 
+struct TranscriptPageAnchor: Equatable {
+    let id: ToasttyConversationScrollTarget
+    let offset: CGFloat
+}
+
+/// Geometry is read at the button press. Recording it must not invalidate
+/// the transcript while the reader scrolls or the live reply grows.
+private final class TranscriptPageGeometry {
+    enum Space: Hashable { case content }
+    var frames: [ToasttyConversationScrollTarget: CGRect] = [:]
+    var viewportTop: CGFloat = 0
+    var viewportBottom: CGFloat = 0
+
+    func visibleAnchors() -> [TranscriptPageAnchor] {
+        frames.compactMap { id, frame -> TranscriptPageAnchor? in
+            guard frame.height > 0, frame.maxY > viewportTop, frame.minY < viewportBottom else { return nil }
+            return TranscriptPageAnchor(id: id, offset: frame.minY - viewportTop)
+        }.sorted { $0.offset < $1.offset }
+    }
+}
+
 enum ToasttyConversationScrollTarget: Hashable {
+    case page(UInt64)
     case transcript(ToasttyTranscriptBlockID)
     case responseContext(ToasttyTranscriptBlockID)
     case turnWork(ToasttyTranscriptRowID)
@@ -2045,6 +2177,8 @@ private struct ScrollChangeKey: Equatable {
     let content: ScrollContentKey
     let phase: ToasttyConversationPresentationPhase
     let isSubmitting: Bool
+    let hasOlder: Bool
+    let isLoadingOlder: Bool
 }
 
 private struct ScrollContentKey: Equatable {

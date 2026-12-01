@@ -490,6 +490,46 @@ final class ToasttyTranscriptVisibilityTests: XCTestCase {
         XCTAssertTrue(coordinator.markExecuted(reinforcedCandidate!))
     }
 
+    func testBackToBackPagesKeepTheOffsetOfASurvivingVisibleRow() throws {
+        let first = TranscriptPageAnchor(id: .transcript(.init(rowID: rowID(sequence: 41))), offset: -9)
+        let neighbor = TranscriptPageAnchor(id: .transcript(.init(rowID: rowID(sequence: 42))), offset: 68)
+        var coordinator = TranscriptScrollCoordinator()
+        XCTAssertTrue(coordinator.beginPage(at: [first, neighbor]))
+        coordinator.finishPage(keeping: [neighbor.id])
+        let firstPage = try XCTUnwrap(coordinator.command)
+        XCTAssertEqual(firstPage.target, .page(neighbor))
+
+        // A second page arrives before the first layout can restore the row.
+        XCTAssertTrue(coordinator.beginPage(at: []))
+        coordinator.finishPage(keeping: [neighbor.id])
+        let secondPage = try XCTUnwrap(coordinator.command)
+        XCTAssertNil(coordinator.executionCandidate(for: firstPage))
+        XCTAssertEqual(secondPage.target, .page(neighbor))
+        let beforeLayout = try XCTUnwrap(coordinator.executionCandidate(for: secondPage))
+        coordinator.recordPendingHistoryLayoutChange()
+        XCTAssertFalse(coordinator.markExecuted(beforeLayout))
+        XCTAssertTrue(coordinator.markExecuted(try XCTUnwrap(coordinator.executionCandidate(for: secondPage))))
+    }
+
+    func testLatePageDoesNotMoveTheReaderAfterADragOrACompletedJump() throws {
+        let anchor = TranscriptPageAnchor(id: .transcript(.init(rowID: rowID(sequence: 41))), offset: 70)
+        for jump in [false, true] {
+            var coordinator = TranscriptScrollCoordinator()
+            XCTAssertTrue(coordinator.beginPage(at: [anchor]))
+            if jump {
+                coordinator.requestJump()
+                let command = try XCTUnwrap(coordinator.command)
+                XCTAssertTrue(coordinator.markExecuted(try XCTUnwrap(coordinator.executionCandidate(for: command))))
+                XCTAssertTrue(coordinator.finishJump(atLiveEdge: true))
+            } else {
+                coordinator.cancelForInteraction()
+            }
+            coordinator.finishPage(keeping: [anchor.id])
+            XCTAssertNil(coordinator.command)
+            XCTAssertEqual(coordinator.ownsLiveEdge, jump)
+        }
+    }
+
     func testStableSettlingExecutesAfterBoundDuringSustainedLayoutChanges() {
         for completedCheck in 1 ..< TranscriptScrollCoordinator.maximumStableSettleChecks {
             XCTAssertFalse(

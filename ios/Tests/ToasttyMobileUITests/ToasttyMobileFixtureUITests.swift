@@ -1838,8 +1838,8 @@ final class ToasttyMobileFixtureUITests: XCTestCase {
         XCTAssertEqual(
             anchorRow.frame.minY,
             anchorYBeforePrepend,
-            accuracy: 80,
-            "Prepending history should restore the reader's visible anchor"
+            accuracy: 2,
+            "Loading earlier activity should keep the row at its previous screen coordinate"
         )
         XCTAssertFalse(app.descendants(matching: .any)["toastty-mobile-transcript-loading-older"].exists)
 
