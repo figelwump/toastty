@@ -1800,8 +1800,7 @@ struct ToasttyApp: App {
         let installation = try AgentCommandShimInstaller(
             runtimePaths: runtimePaths,
             installationDirectoryURL: managedDirectoryURL,
-            managedCommandNames: ManagedAgentCommandResolver.shimCommandNames(for: agentProfiles)
-                .union(AgentCommandShimInstaller.guardedToolCommandNames),
+            managedCommandNames: ManagedAgentCommandResolver.shimCommandNames(for: agentProfiles),
             helperExecutablePathProvider: { helperExecutablePath },
             cliExecutablePathProvider: { cliExecutablePath }
         )
@@ -1815,8 +1814,7 @@ struct ToasttyApp: App {
                 _ = try AgentCommandShimInstaller(
                     runtimePaths: runtimePaths,
                     installationDirectoryURL: compatibilityDirectoryURL,
-                    managedCommandNames: ManagedAgentCommandResolver.shimCommandNames(for: agentProfiles)
-                        .union(AgentCommandShimInstaller.guardedToolCommandNames),
+                    managedCommandNames: ManagedAgentCommandResolver.shimCommandNames(for: agentProfiles),
                     helperExecutablePathProvider: { compatibilityHelperPath }
                 ).syncInstallation(enabled: enabled)
             } catch {
