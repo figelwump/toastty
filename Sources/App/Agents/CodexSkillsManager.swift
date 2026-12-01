@@ -344,19 +344,6 @@ final class CodexSkillsManager: @unchecked Sendable {
         let deadline = Date().addingTimeInterval(Self.operationTimeout)
         let bundled = try bundledDescriptor()
         let signature = failureSignature(runtime: runtime, bundled: bundled)
-        if failureCount(for: signature) >= 2, pendingRepair(for: runtime) == false {
-            return CodexSkillsPreparation(
-                configuration: nil,
-                status: failedStatus(
-                    runtime: runtime,
-                    bundled: bundled,
-                    detail: "Automatic repair is paused after repeated failures. Choose Repair to try again."
-                ),
-                installedOrUpdated: false,
-                firstInstallSucceeded: false
-            )
-        }
-
         if pendingRepair(for: runtime) == false,
            legacyStateFileExists(runtime) == false,
            let cached = cachedEntry(runtime: runtime),
@@ -392,6 +379,28 @@ final class CodexSkillsManager: @unchecked Sendable {
             record: oldRecord,
             requireBundledDigest: false
         )
+        if failureCount(for: signature) >= 2, pendingRepair(for: runtime) == false {
+            // Only the refresh is paused. Check the cache and profile under
+            // the same lock that protects provisioning and uninstall.
+            let configuration: CodexSkillsLaunchConfiguration?
+            if let oldVerified, (try? ensureProfileConfig(runtime: runtime)) != nil {
+                cache(oldVerified, runtime: runtime, bundled: bundled)
+                configuration = oldVerified.configuration
+            } else {
+                clearCachedConfiguration(runtime)
+                configuration = nil
+            }
+            return CodexSkillsPreparation(
+                configuration: configuration,
+                status: failedStatus(
+                    runtime: runtime,
+                    bundled: bundled,
+                    detail: "Automatic repair is paused after repeated failures. Choose Repair to try again."
+                ),
+                installedOrUpdated: false,
+                firstInstallSucceeded: false
+            )
+        }
         if let oldVerified,
            oldVerified.record.installedDigest == bundled.contentDigest,
            pendingRepair(for: runtime) == false,
@@ -463,6 +472,15 @@ final class CodexSkillsManager: @unchecked Sendable {
                ),
                (try? ensureProfileConfig(runtime: runtime)) != nil {
                 cache(stillVerified, runtime: runtime, bundled: bundled)
+                ToasttyLog.warning(
+                    "Codex skills refresh failed; using verified cached skills",
+                    category: .automation,
+                    metadata: [
+                        "codex_executable": runtime.executableURL.path,
+                        "codex_home": runtime.codexHomeURL.path,
+                        "error": error.localizedDescription,
+                    ]
+                )
                 return CodexSkillsPreparation(
                     configuration: stillVerified.configuration,
                     status: failedStatus(
