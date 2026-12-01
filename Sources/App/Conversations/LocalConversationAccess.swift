@@ -56,6 +56,9 @@ protocol LocalConversationSubscription: AnyObject {
     /// `nil` for a conversation with no file reader.
     var transcriptReadID: UUID? { get }
 
+    /// Display only. Its cursors and input state belong to an earlier projection.
+    var verifiedInitialPage: ConversationEventPage? { get }
+
     /// Yields after the conversation changed: new events, a different
     /// summary (state, input availability, queue), or a restarted event
     /// sequence. Changes are coalesced and a yield can be spurious, so read

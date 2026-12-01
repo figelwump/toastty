@@ -57,7 +57,7 @@ struct RemoteTranscriptTailerTests {
             switch event {
             case .observations(let observations, _): received += observations.count
             case .initialReadComplete: countsAtCompletion.append(received)
-            case .initialReadStarted: break
+            case .verifiedPageAvailable, .initialReadStarted: break
             case .initialReadUnavailable: Issue.record("The file is readable")
             case .fileReplaced: Issue.record("The file was not replaced")
             }
@@ -91,7 +91,7 @@ struct RemoteTranscriptTailerTests {
             case .initialReadUnavailable: unavailable = true
             case .initialReadComplete: completed = true
             case .observations(let observations, _): received += observations.count
-            case .initialReadStarted: break
+            case .verifiedPageAvailable, .initialReadStarted: break
             case .fileReplaced: Issue.record("No file had been read yet")
             }
         }
@@ -125,7 +125,7 @@ struct RemoteTranscriptTailerTests {
             switch event {
             case .observations(let observations, _):
                 collector.observationBatches.append(observations)
-            case .initialReadStarted, .initialReadComplete, .initialReadUnavailable:
+            case .verifiedPageAvailable, .initialReadStarted, .initialReadComplete, .initialReadUnavailable:
                 break
             case .fileReplaced:
                 collector.fileReplacedCount += 1
@@ -238,7 +238,7 @@ struct RemoteTranscriptTailerTests {
             switch event {
             case .observations(let observations, _):
                 collector.observationBatches.append(observations)
-            case .initialReadStarted, .initialReadComplete, .initialReadUnavailable:
+            case .verifiedPageAvailable, .initialReadStarted, .initialReadComplete, .initialReadUnavailable:
                 break
             case .fileReplaced:
                 collector.fileReplacedCount += 1
