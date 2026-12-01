@@ -1614,9 +1614,10 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(agent.cli)}
         stand_in = account / 'bin/codex'
         stand_in.write_text(f"""#!{sys.executable}
 # The check's stand-in for a Codex that has no sign-in until the check signs in.
-import json, os, subprocess, sys, threading, time
+import datetime, glob, json, os, subprocess, sys, threading, time
 state = {json.dumps(str(account))}
 real = {json.dumps(agent.cli)}
+codex_home = {json.dumps(str(agent.home))}
 arguments = sys.argv[1:]
 if arguments[:1] == ['login']:
     print('Stand-in for codex login: the check finishes this sign-in.', flush=True)
@@ -1653,6 +1654,16 @@ for line in sys.stdin.buffer:
         # Codex takes the message before the request that fails, so the message has its receipt.
         item = dict(type='userMessage', id='revoked-item-' + str(request['id']),
                     clientId=request['params'].get('clientUserMessageId'), content=request['params'].get('input', []))
+        # Codex also writes the message to the conversation's file before it asks the model, so the
+        # conversation keeps it after the session ends.
+        for path in glob.glob(codex_home + '/sessions/**/rollout-*-' + thread + '.jsonl', recursive=True):
+            record = dict(timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z'),
+                          type='event_msg', payload=dict(type='item_completed', thread_id=thread, turn_id=turn,
+                                                         item=dict(type='UserMessage', id=item['id'], client_id=item['clientId'],
+                                                                   content=[dict(type='text', text=part.get('text', ''), text_elements=[])
+                                                                            for part in item['content'] if part.get('type') == 'text'])))
+            with open(path, 'a') as file:
+                file.write(json.dumps(record) + '\\n')
         for answer in (dict(id=request['id'], result=dict(turn=dict(id=turn, items=[], status='inProgress', error=None))),
                        dict(method='turn/started', params=dict(threadId=thread, turn=dict(id=turn, items=[], status='inProgress', error=None))),
                        dict(method='item/started', params=dict(threadId=thread, turnId=turn, item=item)),
