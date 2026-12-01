@@ -113,6 +113,66 @@ struct RemoteProtocolGoldenTests {
         #expect(try JSONEncoder().encode(largest).count <= RemotePushPolicy.maximumBodyBytes)
     }
 
+    /// The production reasons add their own keys, and only theirs, so a
+    /// relay deployed before them still accepts every other task alert.
+    @Test func productionAlertRequestAddsOnlyItsOwnKeys() throws {
+        func keys(_ notification: RemotePushTaskNotification) throws -> [String: Any] {
+            try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(notification)) as? [String: Any])
+        }
+        let base: Set<String> = ["kind", "eventID", "taskID", "conversationID", "reason", "taskTitle", "detail", "pullRequestNumber"]
+        let taskID = UUID()
+        let waiting = RemotePushTaskNotification(
+            eventID: UUID(), taskID: taskID, conversationID: nil, reason: .productionDown, taskTitle: "EmptyOS update",
+            detail: "Run the\nrecovery?", pullRequestNumber: 12, service: "vishal.emptyos.app\n", taskState: .waiting,
+            downMinutes: 17
+        )
+        let down = try keys(waiting)
+        #expect(Set(down.keys) == base.union(["service", "taskState", "downMinutes"]))
+        #expect(down["reason"] as? String == "production_down")
+        #expect(down["service"] as? String == "vishal.emptyos.app")
+        #expect(down["taskState"] as? String == "waiting")
+        #expect(down["downMinutes"] as? Int == 17)
+        #expect(down["detail"] as? String == "Run the recovery?")
+        #expect(down["pullRequestNumber"] is NSNull)
+
+        // A task that works carries no question, and a first alert no time.
+        let working = try keys(RemotePushTaskNotification(
+            eventID: UUID(), taskID: taskID, conversationID: nil, reason: .productionDown, taskTitle: "T",
+            detail: "stale question", service: "api", taskState: .working
+        ))
+        #expect(working["detail"] is NSNull && working["downMinutes"] is NSNull)
+
+        // "Back up" always says how long, within the relay's limit.
+        let up = try keys(RemotePushTaskNotification(
+            eventID: UUID(), taskID: taskID, conversationID: RemoteConversationID(), reason: .productionUp, taskTitle: "T",
+            detail: "x", service: "api", taskState: .waiting, downMinutes: 2_000_000
+        ))
+        #expect(Set(up.keys) == base.union(["service", "downMinutes"]))
+        #expect(up["downMinutes"] as? Int == RemotePushTaskNotification.maximumDownMinutes)
+        #expect(up["detail"] is NSNull)
+        #expect(RemotePushTaskNotification(
+            eventID: UUID(), taskID: taskID, conversationID: nil, reason: .productionUp, taskTitle: "T", service: "api"
+        ).downMinutes == 0)
+
+        // Other reasons ignore the production fields.
+        let question = try keys(RemotePushTaskNotification(
+            eventID: UUID(), taskID: taskID, conversationID: nil, reason: .question, taskTitle: "T", detail: "Q?",
+            service: "api", taskState: .waiting, downMinutes: 3
+        ))
+        #expect(Set(question.keys) == base)
+
+        // The decoder reads what the encoder writes.
+        let decoded = try JSONDecoder().decode(RemotePushTaskNotification.self, from: JSONEncoder().encode(waiting))
+        #expect(decoded == waiting)
+
+        let largest = RemotePushTaskNotification(
+            eventID: UUID(), taskID: taskID, conversationID: RemoteConversationID(), reason: .productionDown,
+            taskTitle: String(repeating: "\"\\/", count: 200), detail: String(repeating: "\"\\/", count: 200),
+            service: String(repeating: "\"\\/", count: 200), taskState: .waiting, downMinutes: 525_600
+        )
+        #expect(try JSONEncoder().encode(largest).count <= RemotePushPolicy.maximumBodyBytes)
+    }
+
     @Test func optionalPresentationFieldsAreAdditiveToBaselineGoldenSnapshot() throws {
         let encoder = ConversationEventCoding.makeEncoder()
         let baseline = Self.makeSessionSnapshot()
@@ -399,6 +459,23 @@ private extension RemoteProtocolGoldenTests {
                 RemoteGatewayStreamMessage.resnapshotRequired(conversationID: conversationID)
             ),
             try fixture(
+                "stream-conversation-live-text.json",
+                RemoteGatewayStreamMessage.conversationLiveText(RemoteConversationLiveText(
+                    conversationID: conversationID,
+                    text: .init(
+                        id: .init(session: "6F3A0C52-2F4B-4E0B-9B55-0D2B8C8E4A11", serial: 3),
+                        text: "The build is **green**.\n\nTwo tasks wait for your review.",
+                        rowEventIDs: ["claude:assistant-text-7"]
+                    )
+                ))
+            ),
+            try fixture(
+                "stream-conversation-live-text-ended.json",
+                RemoteGatewayStreamMessage.conversationLiveText(
+                    RemoteConversationLiveText(conversationID: conversationID, text: nil)
+                )
+            ),
+            try fixture(
                 "send-request.json",
                 RemoteMessageSendRequest(
                     conversationID: conversationID,
@@ -618,7 +695,12 @@ private extension RemoteProtocolGoldenTests {
                         RemoteTaskActionItem(action: .markDone, title: "Mark Done"),
                         RemoteTaskActionItem(action: .archive, title: "Archive…"),
                     ],
-                    childProgress: RemoteTaskChildProgress(merged: 1, total: 2)
+                    childProgress: RemoteTaskChildProgress(merged: 1, total: 2),
+                    // A production service it uses is down. Every other
+                    // task has no level, as an older Mac sends none.
+                    critical: TaskCritical(
+                        reason: .productionDown, service: "api.example.com", since: timestamp.addingTimeInterval(-600)
+                    )
                 ),
                 RemoteTaskSummary(
                     id: child, title: "Split the parser", group: .running, mark: .starting,

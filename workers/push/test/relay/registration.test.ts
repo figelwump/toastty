@@ -505,6 +505,83 @@ describe("task alerts", () => {
   });
 });
 
+// Production alerts: a task with the production-down mark. Only the down
+// alert goes out at the Time Sensitive level. The relay words both alerts,
+// so a send credential adds only a service name, a fixed task state and a
+// number of minutes. A Mac that predates them sends none.
+describe("production alerts", () => {
+  const down = { reason: "production_down", service: "vishal.emptyos.app", taskState: "working", downMinutes: null, detail: null };
+  const up = { reason: "production_up", service: "vishal.emptyos.app", downMinutes: 28, detail: null };
+  const subtitle = "iOS task support";
+
+  it("words each alert, marks only the down alert Time Sensitive, and groups a task's alerts", async () => {
+    const { value } = await enroll();
+    const cases: [Record<string, unknown>, { title: string; subtitle: string; body: string }, boolean][] = [
+      [down, { title: "Production down: vishal.emptyos.app", subtitle, body: "The task is working on it." }, true],
+      [{ ...down, taskState: "waiting", detail: "Run the prepared recovery?" },
+        { title: "Production down: vishal.emptyos.app", subtitle, body: "Asks you: Run the prepared recovery?" }, true],
+      [{ ...down, taskState: "waiting" }, { title: "Production down: vishal.emptyos.app", subtitle, body: "Waits for you." }, true],
+      [{ ...down, taskState: "idle" }, { title: "Production down: vishal.emptyos.app", subtitle, body: "The task is idle." }, true],
+      [{ ...down, taskState: "waiting", detail: "Retry?", downMinutes: 17 },
+        { title: "Production down: vishal.emptyos.app", subtitle, body: "Still down after 17 min. Asks you: Retry?" }, true],
+      [{ ...down, taskState: "waiting", downMinutes: 0 },
+        { title: "Production down: vishal.emptyos.app", subtitle, body: "Still down after under 1 min. Waits for you." }, true],
+      [up, { title: "Back up: vishal.emptyos.app", subtitle, body: "Back up after 28 min." }, false],
+      [{ ...up, downMinutes: 120 }, { title: "Back up: vishal.emptyos.app", subtitle, body: "Back up after 2 h." }, false],
+      [{ ...up, downMinutes: 65, conversationID: null }, { title: "Back up: vishal.emptyos.app", subtitle, body: "Back up after 1 h 5 min." }, false]
+    ];
+    for (const [overrides, text, timeSensitive] of cases) {
+      const eventID = crypto.randomUUID();
+      expect((await sendTask(value, { eventID, ...overrides })).status, JSON.stringify(overrides)).toBe(202);
+      const payload = lastPayload();
+      expect(payload.aps.alert).toEqual(text);
+      expect(payload.aps.sound).toBe("default");
+      expect(payload.aps["thread-id"]).toBe(`task-${taskFixture.toastty.taskID}`);
+      if (timeSensitive) expect(payload.aps["interruption-level"]).toBe("time-sensitive");
+      else expect(payload.aps).not.toHaveProperty("interruption-level");
+      // A tap opens the task, as for every task alert.
+      expect(payload.toastty.kind).toBe("task");
+      expect(payload.toastty.taskID).toBe(taskFixture.toastty.taskID);
+      expect(new Headers(outbound.mock.calls.at(-1)?.[1]?.headers).get("apns-collapse-id")).toBe(eventID);
+    }
+    expect(lastPayload().toastty).not.toHaveProperty("conversationID");
+    // Other task alerts stay at the normal level, in no thread.
+    expect((await sendTask(value, { eventID: crypto.randomUUID() })).status).toBe(202);
+    expect(lastPayload().aps).toEqual(taskFixture.aps);
+  });
+
+  it("rejects keys a reason does not carry and malformed production content", async () => {
+    const { value } = await enroll();
+    const { downMinutes: _minutes, ...upWithoutMinutes } = up;
+    const { taskState: _state, ...downWithoutState } = down;
+    const rejected: Record<string, unknown>[] = [
+      { ...down, service: "" }, { ...down, service: "two\nlines" }, { ...down, service: "x".repeat(513) }, { ...down, service: 42 },
+      { ...down, service: null }, { ...down, taskState: "running" }, { ...down, taskState: null },
+      { ...down, downMinutes: -1 }, { ...down, downMinutes: 1.5 }, { ...down, downMinutes: "17" },
+      { ...down, downMinutes: policy.downMinutes + 1 },
+      // Only a task that waits for the user carries its question.
+      { ...down, detail: "Retry?" }, { ...down, taskState: "idle", detail: "Retry?" },
+      { ...down, pullRequestNumber: 12 }, { ...up, downMinutes: null }, { ...up, detail: "Retry?" },
+      { ...up, taskState: "working" }, upWithoutMinutes, downWithoutState,
+      // Another reason does not carry the production keys.
+      { service: "vishal.emptyos.app" }, { reason: "review", detail: null, service: "x", taskState: "working", downMinutes: null }
+    ];
+    for (const overrides of rejected) {
+      expect((await sendTask(value, { eventID: crypto.randomUUID(), ...overrides })).status, JSON.stringify(overrides)).toBe(400);
+    }
+    expect(outbound).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the largest production alert within Apple's payload limit", async () => {
+    const { value } = await enroll();
+    const quote = "\"".repeat(policy.titleBytes);
+    expect((await sendTask(value, {
+      ...down, taskTitle: quote, service: quote, taskState: "waiting", detail: quote, downMinutes: policy.downMinutes
+    })).status).toBe(202);
+    expect(new TextEncoder().encode(String(outbound.mock.calls.at(-1)?.[1]?.body)).byteLength).toBeLessThan(4096);
+  });
+});
+
 // Preserve HTTP behavior, idempotency, and quotas while exposing only safe categories.
 describe("verification diagnostics", () => {
   const header = "x-toastty-push-diagnostic";

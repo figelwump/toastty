@@ -28,7 +28,7 @@ public struct ToasttyInteractionQuestionDraft: Equatable, Sendable {
 public enum ToasttyInteractionAnswerStatus: Equatable, Sendable {
     case editing
     case submitting
-    case awaitingClaude
+    case awaitingAgent
     case failed(String)
     case unavailable(String)
     case resolved([RemoteInteractionAnswer])
@@ -86,7 +86,7 @@ public struct ToasttyInteractionAnswerState: Equatable, Sendable {
         guard connectionIsLive, canonicalAnswers != nil else { return false }
         return switch status {
         case .editing, .failed: true
-        case .submitting, .awaitingClaude, .unavailable, .resolved: false
+        case .submitting, .awaitingAgent, .unavailable, .resolved: false
         }
     }
 
@@ -153,14 +153,24 @@ public typealias ToasttyInteractionAnswerFeedback = (
 
 struct ToasttyInteractionCard: View {
     let presentation: ToasttyInteractionPresentation
-    let answerState: ToasttyInteractionAnswerState?
+    /// The agent of the conversation, from the card's row: the card names it.
+    let agent: AgentKind
+    /// The host's answer state for the interaction's ID.
+    let interactionAnswerState: ToasttyInteractionAnswerState?
     let answerFeedback: ToasttyInteractionAnswerFeedback
     let onEdit: (ToasttyInteractionAnswerEdit) -> Void
     let onSubmit: () -> Void
     @Environment(\.toasttyTranscriptOptions) private var options
+    @Environment(\.toasttyReaderDeviceID) private var readerDeviceID
     @Environment(\.showQuestionTerminal) private var showQuestionTerminal
 
     private var interaction: RemotePendingInteraction { presentation.interaction }
+
+    /// The answer state of this card's own request. A replaced card has
+    /// none: the state under its ID is the newer request's.
+    private var answerState: ToasttyInteractionAnswerState? {
+        presentation.isReplaced ? nil : interactionAnswerState
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -174,6 +184,8 @@ struct ToasttyInteractionCard: View {
                     answerState: interaction.state == .pending && presentation.responseClosedReason == nil
                         ? answerState : nil,
                     sentOptionID: answerState?.sentOptionID,
+                    answeredBy: presentation.answeredBy,
+                    agent: agent,
                     readOnlyMessage: readOnlyMessage,
                     onChoose: { optionID in
                         onEdit(.selectOnly(questionID: decision.id, optionID: optionID))
@@ -404,8 +416,8 @@ struct ToasttyInteractionCard: View {
                 .foregroundStyle(ConversationDesignTokens.mutedText)
         case .submitting:
             Text("Sending answer…").foregroundStyle(ConversationDesignTokens.mutedText)
-        case .awaitingClaude:
-            Label("Answer sent · waiting for Claude", systemImage: "hourglass")
+        case .awaitingAgent:
+            Label(ToasttyInteractionOutcomeText.answerSent(waitingFor: agent), systemImage: "hourglass")
                 .foregroundStyle(ConversationDesignTokens.amberText)
         case .failed(let message), .unavailable(let message):
             Label(message, systemImage: "exclamationmark.circle")
@@ -442,9 +454,15 @@ struct ToasttyInteractionCard: View {
 
     private func resolvedAnswers(_ answers: [RemoteInteractionAnswer]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Claude accepted", systemImage: "checkmark.circle.fill")
+            Label(
+                ToasttyInteractionOutcomeText.line(ToasttyInteractionOutcomeText.accepted(by: agent), place: ToasttyInteractionOutcomeText.place(
+                    of: presentation.answeredBy, reader: options.answeringDevice, readerDeviceID: readerDeviceID
+                )),
+                systemImage: "checkmark.circle.fill"
+            )
                 .conversationFont(.caption, weight: .semibold)
                 .foregroundStyle(ConversationDesignTokens.green)
+                .fixedSize(horizontal: false, vertical: true)
             ForEach(answers, id: \.questionID) { answer in
                 let question = interaction.questions?.first { $0.id == answer.questionID }
                 let labels = question?.options.filter {
@@ -500,7 +518,7 @@ struct ToasttyInteractionCard: View {
     private func isEditingDisabled(_ status: ToasttyInteractionAnswerStatus) -> Bool {
         switch status {
         case .editing, .failed: false
-        case .submitting, .awaitingClaude, .unavailable, .resolved: true
+        case .submitting, .awaitingAgent, .unavailable, .resolved: true
         }
     }
 

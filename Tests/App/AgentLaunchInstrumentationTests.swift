@@ -97,7 +97,9 @@ final class AgentLaunchInstrumentationTests: XCTestCase {
     /// coordinator's message to a task, and keeps the caller's own entries.
     /// It names `$defaults` only for a user with no list: Claude Code puts
     /// its built-in entries there, and a user's list without `$defaults`
-    /// must stay without them.
+    /// must stay without them. The coordinator's own session also gets the
+    /// rule for its outage approval in `autoMode.allow`, by the same rules;
+    /// another session's `allow` stays as the caller wrote it.
     func testPrepareClaudeLaunchTellsAutoModeAboutTheCoordinatorsApproval() throws {
         let fileManager = FileManager.default
         let root = fileManager.temporaryDirectory.appendingPathComponent("toastty-auto-mode-\(UUID().uuidString)", isDirectory: true)
@@ -110,43 +112,63 @@ final class AgentLaunchInstrumentationTests: XCTestCase {
             }
             return directory.path
         }
+        // The user's own `allow` list, and no `environment` list.
         let noList = try configDirectory("no-list", settings: #"{"autoMode":{"allow":["y"]},"model":"opus"}"#)
         let noFile = try configDirectory("no-file", settings: nil)
         let ownList = try configDirectory("own-list", settings: #"{"autoMode":{"environment":["Only my entry"]}}"#)
+        let profileSettings = #"{"autoMode":{"allow":["Profile rule"],"environment":["Profile context"]}}"#
+        let profileLists = try configDirectory("claude", settings: profileSettings)
+        _ = try configDirectory("profile config", settings: profileSettings)
         let entry = AgentLaunchInstrumentation.claudeAutoModeEnvironmentEntry
+        let allowEntry = AgentLaunchInstrumentation.claudeCoordinatorAutoModeAllowEntry
         let callerRule = "Deploys go to staging.acme.example"
         let callerSettings = #"{"autoMode":{"environment":["\#(callerRule)"],"allow":["x"]}}"#
-        let cases: [(argv: [String], configDirectory: String, expected: [String])] = [
-            (["claude"], noFile, ["$defaults", entry]),
-            (["claude"], noList, ["$defaults", entry]),
-            (["claude", "--settings", #"{"autoMode":{"allow":["x"]}}"#], noList, ["$defaults", entry]),
+        let cases: [(argv: [String], configDirectory: String, expected: [String], coordinatorAllow: [String])] = [
+            (["claude"], noFile, ["$defaults", entry], ["$defaults", allowEntry]),
+            (["claude"], noList, ["$defaults", entry], [allowEntry]),
+            (["claude", "--settings", #"{"autoMode":{"allow":["x"]}}"#], noList, ["$defaults", entry], ["x", allowEntry]),
             // The user's own list decides about the built-in entries.
-            (["claude"], ownList, [entry]),
+            (["claude"], ownList, [entry], ["$defaults", allowEntry]),
             // So does the list of the profile's own settings.
-            (["claude", "--settings", callerSettings], noList, [callerRule, entry]),
-            (["claude", "--settings", callerSettings], ownList, [callerRule, entry]),
+            (["claude", "--settings", callerSettings], noList, [callerRule, entry], ["x", allowEntry]),
+            (["claude", "--settings", callerSettings], ownList, [callerRule, entry], ["x", allowEntry]),
+            // The profile's assignment wins over the launch environment, in both directions.
+            (["env", "CLAUDE_CONFIG_DIR=\(profileLists)", "claude"], noFile, [entry], [allowEntry]),
+            (["/usr/bin/env", "CLAUDE_CONFIG_DIR=\(noFile)", "claude"], profileLists, ["$defaults", entry], ["$defaults", allowEntry]),
+            (["env", "CLAUDE_CONFIG_DIR=profile config", "claude", "--resume", UUID().uuidString], noFile, [entry], [allowEntry]),
+            (["env", "CLAUDE_CONFIG_DIR=\(profileLists)", "claude", "--settings", callerSettings], noFile, [callerRule, entry], ["x", allowEntry]),
+            (["env", "CLAUDE_CONFIG_DIR=\(profileLists)", "claude", "--setting-sources", "project,local"], profileLists, ["$defaults", entry], ["$defaults", allowEntry]),
+            (["env", "CLAUDE_CONFIG_DIR=\(profileLists)", "claude", "--setting-sources="], noFile, ["$defaults", entry], ["$defaults", allowEntry]),
+            (["env", "CLAUDE_CONFIG_DIR=\(profileLists)", "claude", "--setting-sources", "local, user"], noFile, [entry], [allowEntry]),
+            (["env", "CLAUDE_CONFIG_DIR=\(profileLists)", "claude", "--", "--setting-sources="], noFile, [entry], [allowEntry]),
+            (["env", "CLAUDE_CONFIG_DIR=profile config", "env", "CLAUDE_CONFIG_DIR=\(noFile)", "claude"], noFile, ["$defaults", entry], ["$defaults", allowEntry]),
         ]
         for testCase in cases {
-            let prepared = try AgentLaunchInstrumentation.prepare(
-                agent: .claude,
-                argv: testCase.argv,
-                cliExecutablePath: "/bin/sh",
-                sessionID: "test-\(UUID().uuidString)",
-                workingDirectory: nil,
-                fileManager: fileManager,
-                launchEnvironment: ["CLAUDE_CONFIG_DIR": testCase.configDirectory]
-            )
-            defer { cleanup([prepared]) }
-            let settingsIndex = try XCTUnwrap(prepared.argv.firstIndex(of: "--settings"))
-            let settingsPath = try XCTUnwrap(prepared.argv[safe: settingsIndex + 1])
-            let settings = try XCTUnwrap(
-                JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: settingsPath)))
-                    as? [String: Any]
-            )
-            let autoMode = try XCTUnwrap(settings["autoMode"] as? [String: Any], "\(testCase.argv)")
-            XCTAssertEqual(autoMode["environment"] as? [String], testCase.expected, "\(testCase.argv) \(testCase.configDirectory)")
-            if testCase.argv.count > 1 {
-                XCTAssertEqual(autoMode["allow"] as? [String], ["x"])
+            for isCoordinator in [false, true] {
+                let label = "\(testCase.argv) \(testCase.configDirectory) isCoordinator: \(isCoordinator)"
+                let prepared = try AgentLaunchInstrumentation.prepare(
+                    agent: .claude,
+                    argv: testCase.argv,
+                    cliExecutablePath: "/bin/sh",
+                    sessionID: "test-\(UUID().uuidString)",
+                    workingDirectory: root.path,
+                    fileManager: fileManager,
+                    launchEnvironment: ["CLAUDE_CONFIG_DIR": testCase.configDirectory],
+                    isCoordinator: isCoordinator
+                )
+                defer { cleanup([prepared]) }
+                let settingsIndex = try XCTUnwrap(prepared.argv.firstIndex(of: "--settings"))
+                let commandIndex = try XCTUnwrap(prepared.argv.firstIndex(of: "claude"))
+                XCTAssertEqual(settingsIndex, commandIndex + 1, label)
+                let settingsPath = try XCTUnwrap(prepared.argv[safe: settingsIndex + 1])
+                let settings = try XCTUnwrap(
+                    JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: settingsPath)))
+                        as? [String: Any]
+                )
+                let autoMode = try XCTUnwrap(settings["autoMode"] as? [String: Any], label)
+                XCTAssertEqual(autoMode["environment"] as? [String], testCase.expected, label)
+                let callerAllow: [String]? = testCase.argv.contains("--settings") ? ["x"] : nil
+                XCTAssertEqual(autoMode["allow"] as? [String], isCoordinator ? testCase.coordinatorAllow : callerAllow, label)
             }
         }
         // The entry names the whole first line that only the coordinator's
@@ -155,9 +177,15 @@ final class AgentLaunchInstrumentationTests: XCTestCase {
         XCTAssertTrue(entry.contains("`\(CoordinatorMessageHeader.coordinatorToTaskLine)`"))
         XCTAssertFalse(entry.contains("\n"))
         // Settings that Toastty cannot read stay as the caller wrote them.
-        for unreadable in [#"{"autoMode":"off"}"#, #"{"autoMode":{"environment":"one rule"}}"#] {
+        for (key, unreadable) in [
+            ("environment", #"{"autoMode":"off"}"#),
+            ("environment", #"{"autoMode":{"environment":"one rule"}}"#),
+            ("allow", #"{"autoMode":{"allow":"one rule"}}"#),
+        ] {
             let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(unreadable.utf8)) as? [String: Any])
-            let merged = AgentLaunchInstrumentation.mergeClaudeAutoModeEnvironment(into: object, userDefinesEnvironment: false)
+            let merged = AgentLaunchInstrumentation.mergeClaudeAutoModeEntry(
+                entry, intoList: key, of: object, userDefinesList: false
+            )
             XCTAssertEqual(merged as NSDictionary, object as NSDictionary)
         }
     }

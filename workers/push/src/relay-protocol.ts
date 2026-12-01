@@ -3,6 +3,10 @@ export const policy = {
   titleBytes: 512,
   /** A task alert's question. It is the only free text besides the title. */
   detailBytes: 512,
+  /** The service that a production-down alert names. */
+  serviceBytes: 512,
+  /** The longest outage an alert reports, in minutes (one year). */
+  downMinutes: 525_600,
   challengeSeconds: 300,
   activeSeconds: 90 * 24 * 3600,
   eventSeconds: 3600,
@@ -142,13 +146,29 @@ export interface SessionAlert {
 }
 
 /** Why a task needs the user. The relay, not the Mac, words each alert, so
- * a send credential can choose only a task title, a question and a number. */
-export type TaskAlertReason = "question" | "review" | "merge_stopped" | "setup_failed" | "move_failed" | "cleanup_stopped";
-const taskAlertReasons: readonly TaskAlertReason[] = ["question", "review", "merge_stopped", "setup_failed", "move_failed", "cleanup_stopped"];
+ * a send credential can choose only a task title, a question, a service name
+ * and numbers. `production_down` and `production_up` report a task's
+ * production-down mark: they carry more keys (`productionKeys`), and only
+ * `production_down` goes out at the Time Sensitive level. */
+export type TaskAlertReason = "question" | "review" | "merge_stopped" | "setup_failed" | "move_failed" | "cleanup_stopped"
+  | "production_down" | "production_up";
+const taskAlertReasons: readonly TaskAlertReason[] = [
+  "question", "review", "merge_stopped", "setup_failed", "move_failed", "cleanup_stopped", "production_down", "production_up"
+];
+/** What the task of a production-down alert does now. */
+export type TaskState = "working" | "waiting" | "idle";
+const taskStates: readonly TaskState[] = ["working", "waiting", "idle"];
+const taskKeys = ["kind", "eventID", "taskID", "conversationID", "reason", "taskTitle", "detail", "pullRequestNumber"] as const;
+const productionKeys: Partial<Record<TaskAlertReason, readonly string[]>> = {
+  production_down: ["service", "taskState", "downMinutes"],
+  production_up: ["service", "downMinutes"]
+};
 
 export interface TaskAlert {
   kind: "task"; eventID: string; taskID: string; conversationID: string | null; reason: TaskAlertReason;
   taskTitle: string; detail: string | null; pullRequestNumber: number | null;
+  /** Only the production reasons carry these. */
+  service: string | null; taskState: TaskState | null; downMinutes: number | null;
 }
 
 /** A session alert has no `kind` field, as sent by Macs before task alerts.
@@ -169,21 +189,35 @@ function sessionAlert(object: Record<string, unknown>): SessionAlert {
 }
 
 function taskAlert(object: Record<string, unknown>): TaskAlert {
-  const value = exactKeys(object, ["kind", "eventID", "taskID", "conversationID", "reason", "taskTitle", "detail", "pullRequestNumber"]);
-  const reason = taskAlertReasons.find(known => known === value.reason);
+  const reason = taskAlertReasons.find(known => known === object.reason);
+  if (!reason) throw new RelayError(400, "invalid_request");
+  const production = productionKeys[reason] ?? [];
+  const value = exactKeys(object, [...taskKeys, ...production]);
   const number = value.pullRequestNumber;
-  if (value.kind !== "task" || !reason || !displayText(value.taskTitle, policy.titleBytes) ||
-      // Only a question carries text besides the title, and only a pull
+  const service = production.includes("service") ? value.service : null;
+  const taskState = production.includes("taskState") ? taskStates.find(known => known === value.taskState) : null;
+  const minutes = production.includes("downMinutes") ? value.downMinutes : null;
+  if (value.kind !== "task" || !displayText(value.taskTitle, policy.titleBytes) ||
+      // Only a question, and a production-down alert whose task waits for
+      // the user, carry text besides the title and the service; only a pull
       // request reason carries a number.
-      (value.detail !== null && (reason !== "question" || !displayText(value.detail, policy.detailBytes))) ||
+      (value.detail !== null && (!(reason === "question" || taskState === "waiting") ||
+        !displayText(value.detail, policy.detailBytes))) ||
       (number !== null && (!(reason === "review" || reason === "merge_stopped") ||
-        typeof number !== "number" || !Number.isSafeInteger(number) || number < 1 || number > 2_147_483_647))) {
+        typeof number !== "number" || !Number.isSafeInteger(number) || number < 1 || number > 2_147_483_647)) ||
+      (production.length > 0 && !displayText(service, policy.serviceBytes)) ||
+      (reason === "production_down" && !taskState) ||
+      // A "back up" alert says how long the service was down.
+      (reason === "production_up" && minutes === null) ||
+      (minutes !== null && (typeof minutes !== "number" || !Number.isSafeInteger(minutes) || minutes < 0 ||
+        minutes > policy.downMinutes))) {
     throw new RelayError(400, "invalid_request");
   }
   return {
     kind: "task", eventID: uuid(value.eventID), taskID: uuid(value.taskID),
     conversationID: value.conversationID === null ? null : uuid(value.conversationID), reason,
-    taskTitle: value.taskTitle as string, detail: value.detail as string | null, pullRequestNumber: number as number | null
+    taskTitle: value.taskTitle as string, detail: value.detail as string | null, pullRequestNumber: number as number | null,
+    service: service as string | null, taskState: taskState ?? null, downMinutes: minutes as number | null
   };
 }
 
@@ -193,11 +227,29 @@ function displayText(value: unknown, maxBytes: number): value is string {
     !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(value);
 }
 
+/** "under 1 min", "28 min", "2 h", "1 h 5 min". */
+function duration(minutes: number): string {
+  if (minutes < 1) return "under 1 min";
+  if (minutes < 60) return `${minutes} min`;
+  const rest = minutes % 60;
+  return rest === 0 ? `${Math.floor(minutes / 60)} h` : `${Math.floor(minutes / 60)} h ${rest} min`;
+}
+
+function productionDownBody(alert: TaskAlert): string {
+  const now = alert.taskState === "waiting" ? (alert.detail === null ? "Waits for you." : `Asks you: ${alert.detail}`)
+    : alert.taskState === "working" ? "The task is working on it." : "The task is idle.";
+  return alert.downMinutes === null ? now : `Still down after ${duration(alert.downMinutes)}. ${now}`;
+}
+
 /** The fixed wording for each alert. */
-export function alertText(alert: SessionAlert | TaskAlert): { title: string; body: string } {
+export function alertText(alert: SessionAlert | TaskAlert): { title: string; subtitle?: string; body: string } {
   if (alert.kind === "session") return { title: alert.sessionTitle, body: alert.status === "ready" ? "Ready" : "Needs approval" };
   const pullRequest = alert.pullRequestNumber === null ? undefined : `PR #${alert.pullRequestNumber}`;
   switch (alert.reason) {
+    case "production_down":
+      return { title: `Production down: ${alert.service}`, subtitle: alert.taskTitle, body: productionDownBody(alert) };
+    case "production_up":
+      return { title: `Back up: ${alert.service}`, subtitle: alert.taskTitle, body: `Back up after ${duration(alert.downMinutes ?? 0)}.` };
     case "question": return { title: `${alert.taskTitle} asks`, body: alert.detail ?? "Waiting for your reply" };
     case "review": return { title: pullRequest ? `${pullRequest} is ready for review` : "Ready for review", body: alert.taskTitle };
     case "merge_stopped": return { title: "Merge stopped", body: pullRequest ? `${alert.taskTitle} · ${pullRequest}` : alert.taskTitle };

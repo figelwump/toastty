@@ -1,7 +1,7 @@
 import RemoteProtocol
 import SwiftUI
 
-/// A Claude permission request: what it would do, and one button per decision.
+/// An agent's permission request: what it would do, and one button per decision.
 /// The decision is the interaction's single question; a tap selects that one
 /// option and sends it, the same way a question answer is sent.
 struct ToasttyPermissionRequestContent: View {
@@ -11,9 +11,14 @@ struct ToasttyPermissionRequestContent: View {
     /// Present only while this device can still answer.
     let answerState: ToasttyInteractionAnswerState?
     let sentOptionID: String?
+    /// Who gave the decision that the resolution names, when it says so.
+    let answeredBy: RemoteInteractionAnswerer?
+    /// The agent of the conversation, which the line of a sent decision names.
+    let agent: AgentKind
     let readOnlyMessage: String
     let onChoose: (String) -> Void
     @Environment(\.toasttyTranscriptOptions) private var options
+    @Environment(\.toasttyReaderDeviceID) private var readerDeviceID
 
     private static let previewMaximumHeight: CGFloat = 220
 
@@ -126,8 +131,8 @@ struct ToasttyPermissionRequestContent: View {
             Text("Sending…")
                 .conversationFont(.caption)
                 .foregroundStyle(ConversationDesignTokens.mutedText)
-        case .awaitingClaude:
-            Label("Sent · \(sentLabel ?? "decision") · waiting for Claude", systemImage: "hourglass")
+        case .awaitingAgent:
+            Label(ToasttyInteractionOutcomeText.decisionSent(sentLabel, waitingFor: agent), systemImage: "hourglass")
                 .conversationFont(.caption)
                 .foregroundStyle(ConversationDesignTokens.amberText)
         case .failed(let message), .unavailable(let message):
@@ -140,11 +145,28 @@ struct ToasttyPermissionRequestContent: View {
         }
     }
 
-    /// No provider fact says which answer Claude took when another device
-    /// answered at the same moment, so a device reports only what it sent.
+    /// A resolution that names the decision gives the line: the answer
+    /// that the agent took, and where it was given. Without it, no fact says
+    /// which answer the agent took when another device answered at the same
+    /// moment, so the device reports only what it sent.
     @ViewBuilder
     private var outcome: some View {
-        if let sentLabel {
+        if let takenOption {
+            let allowed = ClaudeDecisionKind(optionID: takenOption.id) != .deny
+            Label(
+                ToasttyInteractionOutcomeText.line(
+                    ToasttyInteractionOutcomeText.decision(optionID: takenOption.id, label: takenOption.label),
+                    place: ToasttyInteractionOutcomeText.place(
+                        of: answeredBy, reader: options.answeringDevice, readerDeviceID: readerDeviceID
+                    )
+                ),
+                systemImage: allowed ? "checkmark.circle.fill" : "xmark.circle.fill"
+            )
+            .conversationFont(.caption, weight: .semibold)
+            .foregroundStyle(allowed ? ConversationDesignTokens.green : ConversationDesignTokens.red)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("toastty-mobile-permission-decision-\(interaction.id.rawValue)")
+        } else if let sentLabel {
             let device = options.answeringDevice == .phone
                 ? (name: "iPhone", icon: "iphone") : (name: "this Mac", icon: "desktopcomputer")
             Label("Sent from \(device.name): \(sentLabel)", systemImage: device.icon)
@@ -158,6 +180,14 @@ struct ToasttyPermissionRequestContent: View {
         }
     }
 
+    /// The option that the agent got, from a resolved request's resolution.
+    private var takenOption: RemotePendingInteraction.Option? {
+        guard interaction.state == .resolved,
+              let answer = interaction.answers?.first(where: { $0.questionID == decision.id }),
+              answer.selectedOptionIDs.count == 1 else { return nil }
+        return decision.options.first { $0.id == answer.selectedOptionIDs[0] }
+    }
+
     private var sentLabel: String? {
         guard let sentOptionID else { return nil }
         return decision.options.first { $0.id == sentOptionID }?.label
@@ -166,12 +196,12 @@ struct ToasttyPermissionRequestContent: View {
     private static func isChoosable(_ status: ToasttyInteractionAnswerStatus) -> Bool {
         switch status {
         case .editing, .failed: true
-        case .submitting, .awaitingClaude, .unavailable, .resolved: false
+        case .submitting, .awaitingAgent, .unavailable, .resolved: false
         }
     }
 }
 
-private enum ClaudeDecisionKind {
+enum ClaudeDecisionKind {
     case allowOnce, alwaysAllow, deny
 
     init(optionID: String) {

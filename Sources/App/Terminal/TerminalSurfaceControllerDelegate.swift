@@ -32,6 +32,7 @@ protocol TerminalSurfaceControllerDelegate: AnyObject {
     #if TOASTTY_HAS_GHOSTTY_KIT
     func splitSourceSurfaceState(forNewPanelID panelID: UUID) -> TerminalSplitSourceSurfaceState
     func consumeSplitSource(forNewPanelID panelID: UUID)
+    func hasPendingManagedAgentRestore(for panelID: UUID) -> Bool
     func surfaceLaunchConfiguration(for panelID: UUID) -> TerminalSurfaceLaunchConfiguration
     func markInitialSurfaceLaunchCompleted(for panelID: UUID)
     func registerSurfaceHandle(_ surface: ghostty_surface_t, for panelID: UUID)
@@ -51,6 +52,10 @@ protocol TerminalSurfaceControllerDelegate: AnyObject {
 }
 
 extension TerminalSurfaceControllerDelegate {
+    #if TOASTTY_HAS_GHOSTTY_KIT
+    func hasPendingManagedAgentRestore(for panelID: UUID) -> Bool { false }
+    #endif
+
     func reportKeyPress(_ press: TerminalKeyPress, for panelID: UUID) {
         _ = press
         _ = panelID

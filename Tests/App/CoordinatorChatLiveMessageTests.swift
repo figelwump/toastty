@@ -116,7 +116,7 @@ struct CoordinatorChatLiveMessageTests {
         }
         let elapsed = ContinuousClock.now - started
         let drawsWhileStreaming = draws
-        let interval = CoordinatorChatModel.liveMessageDrawInterval(textBytes: 0)
+        let interval = RemoteConversationLiveText.updateInterval(textBytes: 0)
         // One draw at the start, then at most one for each interval.
         #expect(drawsWhileStreaming <= Int(elapsed / interval) + 2, "\(drawsWhileStreaming) draws in \(elapsed)")
         #expect(drawsWhileStreaming >= 2)
@@ -185,7 +185,7 @@ struct CoordinatorChatLiveMessageTests {
         // which would be on its way.
         chat.noteDirectSessionPartialText(nil, panelID: live.fixture.panelID)
         #expect(chat.showsLiveMessage)
-        try await Task.sleep(for: CoordinatorChatModel.liveMessageRowWaitTime + .milliseconds(400))
+        try await Task.sleep(for: ToasttyLiveMessagePresenter.rowWaitTime + .milliseconds(400))
         #expect(chat.showsLiveMessage == false)
         // More of the same text does not bring it back.
         chat.noteDirectSessionPartialText(

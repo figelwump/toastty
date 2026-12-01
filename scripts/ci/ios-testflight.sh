@@ -16,6 +16,7 @@ SHARE_EXTENSION_TARGET_NAME="ToasttyMobileShareExtension"
 SHARE_EXTENSION_BUNDLE_ID="$RELEASE_BUNDLE_ID.share"
 SHARE_EXTENSION_PRODUCT_NAME="ToasttyShare"
 APP_GROUP_ID="group.$RELEASE_BUNDLE_ID"
+TIME_SENSITIVE_ENTITLEMENT="com.apple.developer.usernotifications.time-sensitive"
 SIGNING_PROFILE_NAME=""
 SHARE_EXTENSION_PROFILE_NAME=""
 # Parallel lists: each installed profile path and its pre-existing backup, or "".
@@ -356,6 +357,9 @@ setup_manual_signing_assets() {
   profile_push_environment="$(plist_value_or_empty "$profile_plist_path" "Entitlements:aps-environment")"
   [[ "$profile_push_environment" == "production" ]] \
     || fail "provisioning profile must enable aps-environment=production; enable Push Notifications on $RELEASE_BUNDLE_ID and regenerate its App Store distribution profile"
+  # A production-down alert goes out at the Time Sensitive level.
+  [[ "$(plist_value_or_empty "$profile_plist_path" "Entitlements:$TIME_SENSITIVE_ENTITLEMENT")" == "true" ]] \
+    || fail "provisioning profile must enable $TIME_SENSITIVE_ENTITLEMENT; enable Time Sensitive Notifications on $RELEASE_BUNDLE_ID and regenerate its App Store distribution profile"
   SHARE_EXTENSION_PROFILE_NAME="$(plist_value "$extension_profile_plist_path" "Name")"
   validate_app_store_profile "$extension_profile_plist_path" \
     "IOS_APPSTORE_SHARE_EXTENSION_PROVISIONING_PROFILE_BASE64" "$SHARE_EXTENSION_BUNDLE_ID"
@@ -544,6 +548,7 @@ verify_exported_ipa() {
   codesign --display --entitlements - --xml "$app_path" >"$signed_entitlements" \
     || fail "cannot read exported app signed entitlements"
   assert_plist_value "$signed_entitlements" "aps-environment" "production"
+  assert_plist_value "$signed_entitlements" "$TIME_SENSITIVE_ENTITLEMENT" "true"
   assert_plist_value "$signed_entitlements" "application-identifier" "$TOASTTY_IOS_DEVELOPMENT_TEAM.$RELEASE_BUNDLE_ID"
   assert_plist_value "$signed_entitlements" "com.apple.developer.team-identifier" "$TOASTTY_IOS_DEVELOPMENT_TEAM"
   assert_plist_value "$signed_entitlements" "get-task-allow" "false"

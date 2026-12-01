@@ -14,7 +14,7 @@ final class ToasttyHapticFeedbackTests: XCTestCase {
         XCTAssertEqual(ToasttyHapticFeedback.interactionAnswer(from: initial, to: failed), .error)
 
         var sent = failed
-        sent.status = .awaitingClaude
+        sent.status = .awaitingAgent
         sent.lastSubmission = .next(after: failed.lastSubmission, .success)
         XCTAssertEqual(ToasttyHapticFeedback.interactionAnswer(from: failed, to: sent), .success)
 

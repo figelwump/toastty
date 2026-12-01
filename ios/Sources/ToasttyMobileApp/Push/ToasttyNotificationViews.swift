@@ -173,6 +173,16 @@ struct ToasttyNotificationSettingsSection: View {
                 Button("Retry", action: controller.retry)
                     .accessibilityIdentifier("toastty-mobile-notifications-retry")
             }
+            if controller.desired, controller.permission == .allowed, controller.timeSensitiveOff {
+                Text("Time Sensitive is off for Toastty in iOS Settings. A Focus can hold a production-down alert.")
+                    .font(.footnote)
+                    .foregroundStyle(ToasttyDesignTokens.red)
+                    .accessibilityIdentifier("toastty-mobile-notifications-time-sensitive-off")
+                Button("Open iOS Settings") {
+                    if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+                }
+                .accessibilityIdentifier("toastty-mobile-notifications-time-sensitive-settings")
+            }
             Text("Alerts include session titles, sent through Toastty’s notification service and Apple.")
                 .font(.footnote)
                 .foregroundStyle(ToasttyDesignTokens.mutedText)

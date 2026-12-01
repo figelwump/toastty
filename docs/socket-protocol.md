@@ -261,6 +261,7 @@ Canonical action IDs are machine-first and parameterized. Common actions include
 - `task.needs-reply`
 - `task.answer`
 - `task.waiting`
+- `task.production-down`
 - `task.mark-done`
 - `task.archive`
 - `task.release`
@@ -569,6 +570,18 @@ Notable action-specific behavior:
     when that agent's next turn starts.
     `task.mark-done` requires `taskID`, sets `doneAt`, and marks the task space
     done.
+- `task.production-down`
+  - takes optional `taskID`, and either `service`, one line of plain text
+    of at most 120 characters naming the production service that is down
+    (no control characters; a line break becomes a space), or `clear: true`
+    alone. It sets or removes `productionDown` (`{service, since, setBy}`)
+    and returns the task, whose `critical` is then
+    `{reason: "productionDown", service, since}` or `null`. Without
+    `taskID`, the caller's own task. Only an agent session in the task's
+    space, or the coordinator's session for any task, may set or clear it;
+    a caller outside every agent session may only clear it. Setting it again
+    for the same service keeps `since`. A Done or archived task is refused,
+    and Done or an archive clears the mark. The stage does not change.
 - `task.set-release`
   - requires the boolean `afterMerge` and takes optional `taskID`; without it,
     a task's own agent sets it on its own task. `afterMerge=true` saves the
@@ -854,7 +867,9 @@ time that `coordinator.wake` set, or `null`), `lastWakeAt`, `watchedTaskIDs`
 and `watchedProjectRoots`. While the agent shows a question card that
 `coordinator.answer-question` can answer (one card with one question), it
 also returns `openQuestion` with the card's `card` ID, `header`, `question`
-and `options` (the choice labels).
+and `options` (the choice labels). It always returns `policyPath`, also when
+`exists` is false: the path of `policy.md` in this instance's coordinator
+folder, or `null` when that file does not exist.
 `coordinator.open` (optional `windowID` and
 `select`) and `coordinator.restart` (optional `windowID`) return the same
 fields with `createdWorkspace` and `startedAgent`, after the start attempt.

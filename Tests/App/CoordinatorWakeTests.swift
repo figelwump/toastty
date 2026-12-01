@@ -1166,7 +1166,9 @@ struct CoordinatorWakeTests {
 
         // Without a coordinator there is no timer to set or read.
         refused("no coordinator", ["inSeconds": .int(1200)])
-        #expect(try executor.runQuery(id: "coordinator.get", args: [:]) == ["exists": .bool(false), "queuedCount": .int(0)])
+        #expect(try executor.runQuery(id: "coordinator.get", args: [:]) == [
+            "exists": .bool(false), "queuedCount": .int(0), "policyPath": .null,
+        ])
 
         try await fixture.openAtPrompt()
         let startedAt = clock.now

@@ -270,3 +270,19 @@ public struct ProviderTranscriptObservation: Codable, Equatable, Sendable {
         }
     }
 }
+
+extension ProviderTranscriptObservation {
+    /// The observation with `answerer` as the one who gave the answers of
+    /// the resolution that it reports. The provider's protocol state knows
+    /// which answers the agent took; the host knows who sent them. Any
+    /// other observation, and a resolution without answers, comes back
+    /// unchanged.
+    public func answered(by answerer: RemoteInteractionAnswerer?) -> ProviderTranscriptObservation {
+        guard let answerer, case .transcript(.interactionResolved(var resolution)) = payload,
+              resolution.answers != nil else { return self }
+        resolution.answeredBy = answerer
+        var observation = self
+        observation.payload = .transcript(.interactionResolved(resolution))
+        return observation
+    }
+}

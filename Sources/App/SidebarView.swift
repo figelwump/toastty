@@ -1021,6 +1021,7 @@ struct SidebarView: View {
                         coordinatorRow
                         if let bucketed {
                             tasksHeader(needsYouCount: bucketed.needsYouCount, readyToReviewCount: bucketed.readyToReviewCount)
+                            criticalTasks
                         }
                     }
                 }
@@ -1093,15 +1094,14 @@ struct SidebarView: View {
             pruneTransientSidebarState()
             pruneSubspaceGroupState()
             pruneTransientWorkspaceDragState()
-            pruneSessionDrag()
-            pruneSidebarSessionRowDiagnostics()
         }
-        .onChange(of: sessionRuntimeStore.sessionRegistry) { _, registry in
-            pruneSessionDrag()
-            pruneSidebarSessionRowDiagnostics()
-            if let hoveredSpawnerSessionID, registry.activeSession(sessionID: hoveredSpawnerSessionID) == nil {
-                self.hoveredSpawnerSessionID = nil
-            }
+        .onChange(of: Set(currentSidebarSessionRowIDs())) { _, rows in
+            pruneSessionDrag(currentRows: rows)
+            pruneSidebarSessionRowDiagnostics(activePanelIDs: Set(rows.map(\.panelID)))
+        }
+        .onChange(of: inactiveHoveredSpawnerSessionID) { _, sessionID in
+            guard let sessionID, sessionID == hoveredSpawnerSessionID else { return }
+            hoveredSpawnerSessionID = nil
         }
         .onChange(of: store.pendingRenameWorkspaceRequest) { _, _ in
             guard let request = store.consumePendingWorkspaceRenameRequest(windowID: windowID),
@@ -1161,6 +1161,30 @@ struct SidebarView: View {
             },
             webhooks: taskBoard.coordinator?.webhooks
         )
+    }
+
+    /// Every critical task, in red, above the cards and outside both
+    /// segments, so no scroll, segment or card state hides an outage. It
+    /// lists the tasks of every window.
+    @ViewBuilder
+    private var criticalTasks: some View {
+        let critical = TaskBoardPresentation.criticalTasks(taskBoardSnapshot.allItems)
+        if critical.isEmpty == false {
+            SidebarCriticalTasks(tasks: critical.map { $0.task }) { taskID in
+                guard let item = critical.first(where: { $0.task.id == taskID })?.item else { return }
+                cancelWorkspaceRename()
+                if let taskSpaceID = item.taskSpaceWorkspaceID, store.state.workspacesByID[taskSpaceID] != nil {
+                    TaskActions.openTaskSpace(
+                        workspaceID: taskSpaceID,
+                        fallbackWindowID: windowID,
+                        store: store,
+                        sessionRuntimeStore: sessionRuntimeStore
+                    )
+                } else {
+                    openTasksView(selecting: item.id)
+                }
+            }
+        }
     }
 
     /// The coordinator's row, when this window holds its workspace. It is
@@ -3927,8 +3951,15 @@ struct SidebarView: View {
         sessionPointerRowID = nil
     }
 
-    private func pruneSessionDrag() {
-        let currentRows = Set(currentSidebarSessionRowIDs())
+    private var inactiveHoveredSpawnerSessionID: String? {
+        guard let hoveredSpawnerSessionID,
+              sessionRuntimeStore.sessionRegistry.activeSession(sessionID: hoveredSpawnerSessionID) == nil else {
+            return nil
+        }
+        return hoveredSpawnerSessionID
+    }
+
+    private func pruneSessionDrag(currentRows: Set<SidebarSessionPresentation.SidebarSessionRowID>) {
         scrollGeometry.sessionGroupFrames = scrollGeometry.sessionGroupFrames.filter { currentRows.contains($0.key) }
         if let rowID = sessionPointerRowID, currentRows.contains(rowID) == false {
             cancelSessionInteraction()
@@ -6060,18 +6091,10 @@ struct SidebarView: View {
         }
     }
 
-    private func pruneSidebarSessionRowDiagnostics() {
-        guard let window = store.window(id: windowID) else {
-            sidebarSessionRowDiagnosticsByPanelID = [:]
+    private func pruneSidebarSessionRowDiagnostics(activePanelIDs: Set<UUID>) {
+        guard sidebarSessionRowDiagnosticsByPanelID.keys.contains(where: { !activePanelIDs.contains($0) }) else {
             return
         }
-
-        let activePanelIDs = Set(
-            window.workspaceIDs.flatMap { workspaceID in
-                sidebarSessionStatuses(for: workspaceID)
-                    .map(\.panelID)
-            }
-        )
         sidebarSessionRowDiagnosticsByPanelID = sidebarSessionRowDiagnosticsByPanelID.filter {
             activePanelIDs.contains($0.key)
         }

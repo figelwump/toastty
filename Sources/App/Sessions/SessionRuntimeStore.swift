@@ -976,6 +976,9 @@ final class SessionRuntimeStore: ObservableObject {
         status: SessionStatus,
         at now: Date
     ) {
+        if status.kind == .error {
+            reconcileClaudeBackgroundCompletions(sessionID: sessionID, at: now)
+        }
         // Claude Code reports Ready again when its prompt has been idle for
         // a minute. After a turn that an API error ended, that reminder is
         // not a result: the failure stays until the next turn starts. Only
@@ -1538,12 +1541,16 @@ final class SessionRuntimeStore: ObservableObject {
                 at: now
             ) == false
         }
+        let pendingTasks = pendingBackgroundTasks.filter {
+            sessionRegistry.sessionsByID[sessionID]?.agent != .claude
+                || !isBackgroundActivityFinishTombstoned(sessionID: sessionID, activityID: $0.id, at: now)
+        }
         var nextRegistry = sessionRegistry
         guard nextRegistry.syncBackgroundActivities(
             sessionID: sessionID,
             kind: kind,
             entries: filteredEntries,
-            pendingBackgroundTasks: pendingBackgroundTasks,
+            pendingBackgroundTasks: pendingTasks,
             preserveUnlistedActivities: preserveUnlistedActivities,
             at: now
         ) else {
@@ -1557,11 +1564,51 @@ final class SessionRuntimeStore: ObservableObject {
                 "activity_kind": kind.rawValue,
                 "entry_count": String(filteredEntries.count),
                 "skipped_tombstoned_entry_count": String(entries.count - filteredEntries.count),
-                "pending_background_task_count": String(pendingBackgroundTasks.count),
+                "pending_background_task_count": String(pendingTasks.count),
             ]
         )
         publish(nextRegistry, reason: "sync_background_activities", at: now)
         return true
+    }
+
+    /// StopFailure replaces the normal Stop snapshot. A finished job can
+    /// still be identified by its completion notice in the bound transcript.
+    private func reconcileClaudeBackgroundCompletions(sessionID: String, at now: Date) {
+        guard let record = sessionRegistry.activeSession(sessionID: sessionID),
+              record.agent == .claude, !record.pendingBackgroundTasks.isEmpty,
+              let binding = nativeSessionBindingConfirmation(for: sessionID),
+              binding.panelID == record.panelID, binding.agent == .claude,
+              let nativeID = UUID(uuidString: binding.nativeSessionID),
+              let attributes = try? FileManager.default.attributesOfItem(atPath: binding.sessionFilePath),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              let handle = FileHandle(forReadingAtPath: binding.sessionFilePath) else { return }
+        defer { try? handle.close() }
+        let limit = 4 * 1024 * 1024
+        guard let size = try? handle.seekToEnd() else { return }
+        let offset = size > UInt64(limit) ? size - UInt64(limit) : 0
+        do {
+            try handle.seek(toOffset: offset)
+            guard let data = try handle.read(upToCount: limit) else { return }
+            var contents = String(decoding: data, as: UTF8.self)[...]
+            if offset > 0 {
+                guard let newline = contents.firstIndex(of: "\n") else { return }
+                contents = contents[contents.index(after: newline)...]
+            }
+            let ids = ClaudeTranscriptParser.completedBackgroundTaskIDs(
+                in: String(contents), nativeSessionID: nativeID, since: record.startedAt,
+                pendingIDs: Set(record.pendingBackgroundTasks.map(\.id))
+            )
+            guard !ids.isEmpty else { return }
+            for id in ids {
+                recordBackgroundActivityFinishTombstone(sessionID: sessionID, activityID: id, at: now)
+            }
+            var nextRegistry = sessionRegistry
+            if nextRegistry.finishPendingBackgroundTasks(sessionID: sessionID, ids: ids, at: now) {
+                publish(nextRegistry, reason: "finish_claude_background_tasks", at: now)
+            }
+        } catch {
+            // A missing or unreadable transcript proves no completion.
+        }
     }
 
     @discardableResult
@@ -1808,6 +1855,7 @@ final class SessionRuntimeStore: ObservableObject {
         completion: CodexNotifyCompletion,
         at now: Date
     ) -> Bool {
+        guard takesStatusFromItsProcess(sessionID: sessionID) == false else { return false }
         guard let record = sessionRegistry.sessionsByID[sessionID] else {
             logCodexNotifyCompletionDecision(
                 sessionID: sessionID,
@@ -2098,6 +2146,7 @@ final class SessionRuntimeStore: ObservableObject {
         turnError: String?,
         at now: Date
     ) -> Bool {
+        guard takesStatusFromItsProcess(sessionID: sessionID) == false else { return false }
         let ignoredReason: String?
         let record = sessionRegistry.activeSession(sessionID: sessionID)
         let usesSessionLogFallback: Bool
@@ -2147,7 +2196,8 @@ final class SessionRuntimeStore: ObservableObject {
         turnID: String?,
         at now: Date
     ) -> Bool {
-        guard codexStatusTrackingSourceBySessionID[sessionID] == .hooks,
+        guard takesStatusFromItsProcess(sessionID: sessionID) == false,
+              codexStatusTrackingSourceBySessionID[sessionID] == .hooks,
               let record = sessionRegistry.activeSession(sessionID: sessionID),
               record.agent == .codex,
               record.usesSessionStatusNotifications,
@@ -2175,6 +2225,7 @@ final class SessionRuntimeStore: ObservableObject {
         detail: String,
         at now: Date
     ) -> Bool {
+        guard takesStatusFromItsProcess(sessionID: sessionID) == false else { return false }
         let ignoredReason: String?
         let record = sessionRegistry.activeSession(sessionID: sessionID)
         let rootTurnID = codexLegacyPolicySnapshot(sessionID: sessionID).rootTurnID
@@ -2490,6 +2541,12 @@ final class SessionRuntimeStore: ObservableObject {
         }
 
         guard let status = event.status else {
+            return stateChanged
+        }
+        // A direct session's process reports its turns and its requests.
+        // The hooks of that process go on to say which thread is the root
+        // and which subagents run.
+        guard takesStatusFromItsProcess(sessionID: sessionID) == false else {
             return stateChanged
         }
 
@@ -6172,6 +6229,8 @@ extension SessionRuntimeStore: TerminalSessionLifecycleTracking {
               !programStatusRuntime.fallbackSessionIDs.contains(record.sessionID),
               record.agent == .codex,
               record.usesSessionStatusNotifications,
+              // The terminal of a direct session shows nothing of its agent.
+              directSessionIDs.contains(record.sessionID) == false,
               let currentStatus = record.status else {
             return false
         }
@@ -6232,6 +6291,9 @@ extension SessionRuntimeStore: TerminalSessionLifecycleTracking {
     func handleCodexTerminalPermissionReport(_ event: TerminalProgramStatusEvent, record: SessionRecord, at now: Date) {
         guard record.agent == .codex,
               record.usesSessionStatusNotifications,
+              // A program in the shell of a direct session's terminal is
+              // not the session's agent.
+              directSessionIDs.contains(record.sessionID) == false,
               !programStatusRuntime.fallbackSessionIDs.contains(record.sessionID) else { return }
 
         if case .report(let report) = event {
@@ -6306,11 +6368,11 @@ extension SessionRuntimeStore: TerminalSessionLifecycleTracking {
 
     /// The status of a direct session while a request waits for the user's
     /// answer, with the texts that a terminal session's request has.
-    static func directSessionWaitingStatus(permissionSummary: String?) -> SessionStatus {
+    static func directSessionWaitingStatus(permissionSummary: String?, agentName: String) -> SessionStatus {
         permissionSummary.map {
             SessionStatus(kind: .needsApproval, summary: "Needs approval", detail: $0)
         } ?? SessionStatus(kind: .needsApproval, summary: "Needs input",
-                           detail: "Claude Code is waiting for your answers")
+                           detail: "\(agentName) is waiting for your answers")
     }
 
     /// The agent of a direct session asks for a permission or an answer
@@ -6330,11 +6392,45 @@ extension SessionRuntimeStore: TerminalSessionLifecycleTracking {
         // The turn goes on after the answer. A turn that ended has its own
         // status already, which stays.
         guard record.status?.kind == .needsApproval else { return }
+        updateStatus(sessionID: sessionID, status: Self.directSessionWorkingStatus(record.agent), at: now)
+    }
+
+    private static func directSessionWorkingStatus(_ agent: AgentKind) -> SessionStatus {
+        SessionStatus(kind: .working, summary: "Working", detail: "Working inside \(agent.displayName)")
+    }
+
+    /// The agent of a direct session began a turn, for an agent whose
+    /// process is the one source of its status (`takesStatusFromItsProcess`).
+    func noteDirectSessionTurnStarted(sessionID: String, at now: Date) {
+        guard takesStatusFromItsProcess(sessionID: sessionID),
+              let record = sessionRegistry.activeSession(sessionID: sessionID),
+              record.status?.kind != .working, record.status?.kind != .needsApproval else { return }
+        updateStatus(sessionID: sessionID, status: Self.directSessionWorkingStatus(record.agent), at: now)
+    }
+
+    /// The agent of a direct session ended a turn that nobody stopped, for
+    /// an agent whose process is the one source of its status. `detail` is
+    /// the agent's last message, or its error when the turn failed.
+    func noteDirectSessionTurnEnded(sessionID: String, failed: Bool, detail: String?, at now: Date) {
+        guard takesStatusFromItsProcess(sessionID: sessionID),
+              sessionRegistry.activeSession(sessionID: sessionID) != nil else { return }
         updateStatus(
             sessionID: sessionID,
-            status: SessionStatus(kind: .working, summary: "Working", detail: "Working inside Claude Code"),
+            status: failed
+                ? SessionStatus(kind: .error, summary: "Error", detail: detail ?? "The turn failed")
+                : SessionStatus(kind: .ready, summary: "Ready", detail: detail),
             at: now
         )
+    }
+
+    /// A direct session of Codex reports its turns itself, and the session
+    /// store takes its status from nothing else: Codex's hooks, its notify
+    /// command and its rollout file say the same things later, and a late
+    /// "ready" would land in the turn that follows. Its terminal shows
+    /// nothing of it. A direct session of Claude Code gets its turns from
+    /// Claude's hooks, which report at once.
+    func takesStatusFromItsProcess(sessionID: String) -> Bool {
+        directSessionIDs.contains(sessionID) && sessionRegistry.sessionsByID[sessionID]?.agent == .codex
     }
 
     /// A direct session reports its waiting requests itself
@@ -6360,6 +6456,14 @@ extension SessionRuntimeStore: TerminalSessionLifecycleTracking {
     func noteDirectSessionTurnInterrupted(sessionID: String, at now: Date) -> Bool {
         guard directSessionIDs.contains(sessionID),
               let record = sessionRegistry.activeSession(sessionID: sessionID) else { return false }
+        if takesStatusFromItsProcess(sessionID: sessionID) {
+            // Codex's status rules do not take an Escape key as the end of
+            // a turn: in a terminal, Codex's own report follows. Here the
+            // process's report is this call.
+            guard record.status?.kind == .working || record.status?.kind == .needsApproval else { return false }
+            updateStatus(sessionID: sessionID, status: Self.interruptedIdleStatus, at: now)
+            return true
+        }
         return handleLocalInterrupt(record: record, kind: .escape, at: now)
     }
 

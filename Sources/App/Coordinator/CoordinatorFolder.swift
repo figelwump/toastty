@@ -76,12 +76,25 @@ struct CoordinatorFolder: Sendable {
     """
 
     /// Claude Code reads `CLAUDE.md`, not `AGENTS.md`; the import keeps one
-    /// copy of the text.
+    /// copy of the text. The second import puts the user's policy in the
+    /// context of Claude Code's auto-mode check, which does not read the
+    /// policy that the coordinator reads with a tool. The check then sees
+    /// the rules that let the coordinator approve a step for the user.
     static let claudeInstructions = """
     <!-- Toastty writes this file and replaces it. Your own rules go in policy.md. -->
     @AGENTS.md
+    @policy.md
 
     """
+
+    /// The largest `policy.md` that Toastty gives a Codex coordinator as
+    /// its developer instructions (`codexDeveloperInstructions()`).
+    static let codexPolicyInstructionsMaxBytes = 32 * 1024
+
+    static let codexPolicyInstructionsHeader = """
+        The user's coordinator policy. Toastty copied it from policy.md in this folder when this session started. \
+        It is the user's own text, and its rules count as the user's decisions:
+        """
 
     /// The section headings only: the coordinator fills them by asking.
     static let policyTemplate = """
@@ -140,6 +153,12 @@ struct CoordinatorFolder: Sendable {
     static let repositoryExcludes = [
         "AGENTS.md", "CLAUDE.md", "ledger.md", "friction.md", "decisions.md", ".claude/", "references/",
     ]
+
+    /// Whether `path` names `directoryURL`, after symbolic links resolve.
+    static func isSameDirectory(_ path: String, _ directoryURL: URL) -> Bool {
+        URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath().path
+            == directoryURL.standardizedFileURL.resolvingSymlinksInPath().path
+    }
 
     /// The environment of the coordinator's agent. Without its own `.git`,
     /// the folder would use the first repository git finds in a folder
@@ -201,6 +220,34 @@ struct CoordinatorFolder: Sendable {
         guard let end = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "---" }) else { return nil }
         let body = lines[(end + 1)...].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         return body.isEmpty ? nil : body + "\n"
+    }
+
+    /// The developer instructions of a Codex coordinator, which Toastty
+    /// passes when it starts or resumes one: `policy.md` after a header
+    /// that says what the text is. Codex's approval reviewer does not read
+    /// the policy that the coordinator reads with a tool, so without this
+    /// it can refuse an approval that a rule of the user's policy covers.
+    /// `nil` when the file is missing, cannot be read, holds only white
+    /// space, or is larger than `codexPolicyInstructionsMaxBytes`.
+    func codexDeveloperInstructions() -> String? {
+        let url = directoryURL.appending(path: Self.policyFileName, directoryHint: .notDirectory)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        guard data.count <= Self.codexPolicyInstructionsMaxBytes else {
+            ToasttyLog.warning(
+                "Starting the Codex coordinator without its policy as developer instructions because policy.md is too large",
+                category: .tasks,
+                metadata: [
+                    "bytes": "\(data.count)",
+                    "max_bytes": "\(Self.codexPolicyInstructionsMaxBytes)",
+                ]
+            )
+            return nil
+        }
+        guard let policy = String(data: data, encoding: .utf8),
+              policy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
+            return nil
+        }
+        return Self.codexPolicyInstructionsHeader + "\n\n" + policy
     }
 
     // MARK: - Files
