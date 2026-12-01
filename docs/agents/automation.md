@@ -807,6 +807,40 @@ reads it marked `typingWasInterrupted` and the Mac chat shows its notice until
 the Resume. It
 writes `remote-coordinator-chat-check-waiting-messages.json` and the app log.
 
+### Coordinator review card
+
+```bash
+sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-review-card-check.py --gui-session'
+sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-review-card-check.py --gui-session --direct-session'
+```
+
+This check mutates one disposable Toastty instance on the dedicated
+validation Mac, with a throwaway runtime home and user home; the installed
+production app is not touched. It reuses the setup of the coordinator skill
+check below: the real, authenticated Claude CLI with the shipped
+instructions as the coordinator (subscription usage), a fake task agent and a
+fake `gh` that serves the task's pull request. `--direct-session` runs the
+coordinator's Claude Code as a direct session. It needs the remote Mac's
+screen unlocked, and takes about 10 minutes.
+
+A task with an open pull request and good proof goes to review. The check
+proves that the coordinator brings it with a valid `toastty-cards` block for
+the task (see [Review cards](../tasks.md#review-cards)), and then, through the
+real UI with `ax-drive.swift`, that the chat draws the card without the
+block's data and without Open PR; Reply quotes the message; the card's task
+chip opens the task's space with the chat in the dock; Merge PR in the dock
+sends the task's agent the merge request and the card shows the merge under
+way; the merged pull request closes the card to one line; a second task,
+ready for review with no pull request, comes as a card with Complete Task,
+whose alert's default button marks the task Done and closes the card; and a
+relaunch draws the same closed cards. It
+writes `result.json`, the app log, Claude's transcripts and the task agent's
+events under `remote-coordinator-review-card-check` (or `…-direct`) in the
+run's artifacts. A build that can capture its window outside automation mode
+also writes PNG frames under `frames/`.
+
 ### Coordinator composer attachments
 
 ```bash

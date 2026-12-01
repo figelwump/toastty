@@ -55,7 +55,7 @@ enum ToasttyMarkdownChunking {
                 // Sparse table sections need their own layout cell even when
                 // their text fits together within the character budget.
                 switch piece.style {
-                case .table, .offers: flush()
+                case .table, .offers, .cards: flush()
                 default: break
                 }
             }
@@ -75,8 +75,12 @@ enum ToasttyMarkdownChunking {
                 )
             }
         }
-        // The cards of the offers are drawn from the whole block.
-        if case .offers = block.style { return [block] }
+        // The cards of the offers, and the coordinator's cards, are drawn
+        // from the whole block.
+        switch block.style {
+        case .offers, .cards: return [block]
+        default: break
+        }
         let content = block.content
         let characters = content.characters
         var start = characters.startIndex
@@ -126,12 +130,17 @@ enum ToasttyMarkdownParser {
         func flushCurrentBlock() {
             guard currentContent.characters.isEmpty == false else { return }
             var style = currentStyle
-            // The coordinator's offers: a code block that names them and
-            // holds them as data. Any other block of that language stays
-            // the code it is.
-            if case .code(let language) = style, language == CoordinatorOfferGroup.codeLanguage,
-               let group = CoordinatorOfferGroup(json: String(currentContent.characters)) {
-                style = .offers(group)
+            // The coordinator's offers and cards: a code block that names
+            // them and holds them as data. A block of either language that
+            // is not valid stays the code it is.
+            if case .code(let language) = style {
+                if language == CoordinatorOfferGroup.codeLanguage,
+                   let group = CoordinatorOfferGroup(json: String(currentContent.characters)) {
+                    style = .offers(group)
+                } else if language == CoordinatorMessageCardGroup.codeLanguage,
+                          let group = CoordinatorMessageCardGroup(json: String(currentContent.characters)) {
+                    style = .cards(group)
+                }
             }
             blocks.append(ToasttyMarkdownBlock(
                 id: blocks.count,
@@ -257,6 +266,10 @@ public struct ToasttyMarkdownBlock: Identifiable, Equatable, Sendable {
         /// offers. A chat that answers offers draws it as cards; any other
         /// chat draws the block's text, which `content` keeps.
         case offers(CoordinatorOfferGroup)
+        /// A `toastty-cards` code block that holds the coordinator's cards.
+        /// A chat that draws them shows the cards; any other chat draws the
+        /// block's text, which `content` keeps.
+        case cards(CoordinatorMessageCardGroup)
     }
 
     public let id: Int

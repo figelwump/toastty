@@ -320,6 +320,147 @@ final class ConversationUIRenderTests: XCTestCase {
         try keep(Self.snapshot(openView), name: "conversation-ui-macos-offer-cards-open")
     }
 
+    // MARK: - Review cards
+
+    private static let reviewTaskID = UUID(uuidString: "6A1C0A52-1F0E-4C55-9C3B-4B7E4B0D1A01")!
+    private static let blockedTaskID = UUID(uuidString: "6A1C0A52-1F0E-4C55-9C3B-4B7E4B0D1A02")!
+    private static let mergedTaskID = UUID(uuidString: "6A1C0A52-1F0E-4C55-9C3B-4B7E4B0D1A03")!
+    private static let unknownTaskID = UUID(uuidString: "6A1C0A52-1F0E-4C55-9C3B-4B7E4B0D1A04")!
+    private static let noPullRequestTaskID = UUID(uuidString: "6A1C0A52-1F0E-4C55-9C3B-4B7E4B0D1A05")!
+
+    /// The coordinator's review notes, as its instructions tell it to
+    /// write them.
+    static var reviewCardsMessage: String {
+        """
+        [Remote run build cache cleanup](toastty://task/\(reviewTaskID.uuidString)) is ready for your review.
+
+        ```toastty-cards
+        {"cards": [
+          {"id": "review-506", "task": "\(reviewTaskID.uuidString)", "kind": "review",
+           "text": "419 changed lines in the remote test scripts, no app code. A passed, a failed and two cancelled runs on the Mac mini left no build cache.\\n\\nNot covered: a run that the Mac mini's restart stops."},
+          {"id": "review-512", "task": "\(blockedTaskID.uuidString)", "kind": "review",
+           "text": "The Quick Entry snapshot test passes again. GitHub reports a failing check, so I did not suggest a merge."},
+          {"id": "review-dot", "task": "\(noPullRequestTaskID.uuidString)", "kind": "review",
+           "text": "The dot follows the last answer's read time, which a relaunch resets."}
+        ]}
+        ```
+        """
+    }
+
+    static var closedCardsMessage: String {
+        """
+        Two more.
+
+        ```toastty-cards
+        [{"id": "review-498", "task": "\(mergedTaskID.uuidString)", "kind": "review", "text": "The terminal no longer dies at the compact dialog."},
+         {"id": "review-gone", "task": "\(unknownTaskID.uuidString)", "kind": "review", "text": "A task that this Mac does not have."}]
+        ```
+        """
+    }
+
+    static func reviewCardTasks() -> [UUID: RemoteTaskSummary] {
+        func pullRequest(_ number: Int, _ state: RemoteTaskPullRequestState, _ checks: RemoteTaskPullRequestChecks?) -> RemoteTaskPullRequest {
+            RemoteTaskPullRequest(number: number, url: URL(string: "https://github.com/example/toastty/pull/\(number)")!, state: state, checks: checks)
+        }
+        func task(_ id: UUID, _ title: String, group: RemoteTaskGroup, pullRequest: RemoteTaskPullRequest?, control: RemoteTaskMergeControl?) -> RemoteTaskSummary {
+            RemoteTaskSummary(
+                id: id, title: title, group: group, mark: group == .needsYou ? .review : .done,
+                statusLine: "Ready for review", stageTitle: "Needs you", stageReason: "a pull request waits",
+                taskSpaceWorkspaceID: UUID(), pullRequest: pullRequest, activityAt: Date(timeIntervalSince1970: 0),
+                mergeControl: control
+            )
+        }
+        return [
+            reviewTaskID: task(reviewTaskID, "Remote run build cache cleanup", group: .needsYou,
+                               pullRequest: pullRequest(506, .open, .passing),
+                               control: RemoteTaskMergeControl(kind: .merge, title: "Merge PR #506",
+                                                               action: RemoteTaskActionItem(action: .merge, title: "Merge PR #506"))),
+            blockedTaskID: task(blockedTaskID, "Fix the Quick Entry snapshot test", group: .needsYou,
+                                pullRequest: pullRequest(512, .open, .failing),
+                                control: RemoteTaskMergeControl(kind: .openPullRequest, title: "Open PR #512", detail: "Checks failing",
+                                                                menu: [RemoteTaskActionItem(action: .merge, title: "Merge PR #512")])),
+            mergedTaskID: task(mergedTaskID, "Coordinator terminal dead at compact dialog", group: .toShip,
+                               pullRequest: pullRequest(498, .merged, nil), control: nil),
+            noPullRequestTaskID: task(noPullRequestTaskID, "Where the unread dot comes from", group: .needsYou,
+                                      pullRequest: nil,
+                                      control: RemoteTaskMergeControl(kind: .completeTask, title: "Complete Task",
+                                                                      action: RemoteTaskActionItem(action: .markDone, title: "Complete Task"))),
+        ]
+    }
+
+    static var reviewCardChips: ConversationLinkPresenter {
+        .taskChips(reviewCardTasks().mapValues { task in
+            ConversationLinkChip(
+                markColor: task.group == .needsYou
+                    ? ConversationChipColor(red: 110 / 255, green: 159 / 255, blue: 230 / 255)
+                    : ConversationChipColor(red: 185 / 255, green: 140 / 255, blue: 224 / 255),
+                title: ConversationLinkChip.taskTitle(task.title),
+                detail: task.pullRequest.map { "#\($0.number)" }
+            )
+        })
+    }
+
+    /// The coordinator's review cards draw from the tasks' records in a
+    /// chat that draws cards, and as the block's text in any other chat.
+    /// The images are the cards' evidence at the full view's and the
+    /// dock's widths; the chat's live check clicks them.
+    func testTheCoordinatorsReviewCardsDrawFromTheTasksRecords() throws {
+        guard #available(macOS 15.0, *) else {
+            throw XCTSkip("The shared transcript uses scroll APIs from macOS 15.")
+        }
+        let rows = [
+            Self.row(1, .userMessage(text: "What waits for me?", origin: .local)),
+            Self.row(2, .assistantMessage(text: Self.reviewCardsMessage, phase: .final)),
+            Self.row(3, .assistantMessage(text: Self.closedCardsMessage, phase: .final)),
+        ]
+        let state = ToasttyConversationPresentationState(rows: rows, phase: .live, revision: .initial, historyTruncated: false)
+        let cards = ToasttyMessageCards(
+            tasks: Self.reviewCardTasks(),
+            canActOnTasks: true,
+            actions: ToasttyMessageCardActions(run: { _, _ in })
+        )
+        func transcript(cards: ToasttyMessageCards?) -> some View {
+            ToasttyTranscriptView(
+                state: state,
+                isSubmitting: false,
+                readAcknowledgementEpoch: nil,
+                jumpToLiveEdgeRequest: .constant(0),
+                canAcknowledgeRead: false,
+                options: Self.coordinatorOptions,
+                replyToMessage: { _ in }
+            )
+            .toasttyMessageCards(cards)
+            .environment(\.conversationLinkPresenter, Self.reviewCardChips)
+        }
+        func shownTexts(_ hostingView: NSView) -> String {
+            Self.descendants(of: hostingView, as: ToasttyTranscriptTextView.self).map(\.string).joined(separator: "\n")
+        }
+
+        // A chat that draws no cards shows the block as it is written.
+        let (plainView, plainWindow) = Self.host(transcript(cards: nil), size: CGSize(width: 620, height: 900))
+        XCTAssertTrue(shownTexts(plainView).contains("\"id\": \"review-506\""))
+        plainWindow.close()
+
+        for (name, size) in [
+            ("conversation-ui-macos-review-cards", CGSize(width: 620, height: 900)),
+            ("conversation-ui-macos-review-cards-dock", CGSize(width: 380, height: 1180)),
+        ] {
+            let (hostingView, window) = Self.host(transcript(cards: cards), size: size)
+            defer { window.close() }
+            let shown = shownTexts(hostingView)
+            XCTAssertTrue(shown.contains("419 changed lines in the remote test scripts"), shown)
+            XCTAssertTrue(shown.contains("The dot follows the last answer's read time"), shown)
+            // The first paragraph shows; the rest waits behind Show all.
+            XCTAssertFalse(shown.contains("Not covered: a run"), shown)
+            // The closed card keeps its note folded, and the plain card
+            // shows its text.
+            XCTAssertFalse(shown.contains("no longer dies at the compact dialog"), shown)
+            XCTAssertTrue(shown.contains("A task that this Mac does not have."), shown)
+            XCTAssertFalse(shown.contains("\"kind\": \"review\""), "The cards replace the block's text: \(shown)")
+            try keep(Self.snapshot(hostingView), name: name)
+        }
+    }
+
     /// The line of an answered card: the answer that the agent took, and
     /// where it was given, as the Mac and as an iPhone name it.
     func testAnAnsweredCardsLineNamesTheAnswerAndThePlace() {

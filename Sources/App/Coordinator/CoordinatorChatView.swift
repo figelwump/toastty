@@ -104,6 +104,14 @@ struct CoordinatorChatView: View {
         }
         .background(ConversationDesignTokens.background)
         .environment(\.conversationLinkPresenter, chips.presenter)
+        // The cards read the records of the tasks they name when they draw.
+        .toasttyMessageCards(CoordinatorMessageCardHost.cards(
+            taskIDs: model.cardTaskIDs,
+            items: items,
+            board: board,
+            store: store,
+            sessionRuntimeStore: sessionRuntimeStore
+        ))
         .environment(\.conversationTextScale, model.textScale)
         .environment(\.openURL, linkOpener.action)
         .environment(\.showQuestionTerminal, showQuestionTerminal)

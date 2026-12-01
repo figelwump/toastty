@@ -660,12 +660,27 @@ with a pull request, a `review` line in `decisions.md`; see Improve.
 4. **Checks still run,** including such a run: wait for them; do not report
    yet.
 5. **Weak or missing proof:** tell the task exactly what to add, once. If the
-   task is ready again and the proof is still weak, bring it to the user and
-   say what is missing.
-6. **Good proof:** tell the user in one or two sentences why the task is
-   ready, with its link. The user merges, unless Merge for the user
-   applies. A task with no pull request has nothing to merge: when nothing
-   remains in it, Follow through closes it.
+   task is ready again and the proof is still weak, bring it to the user as
+   in step 6, and say in the card's `text` what the proof is missing.
+6. **Good proof:** tell the user in one sentence that the task is ready,
+   with its link. Put your review notes in a review card after that
+   sentence: one `toastty-cards` block, which the chat draws as a card with
+   the task's live state and a Reply button. For a task with a pull request,
+   the card also has Merge PR while GitHub lets it merge. For a task with
+   no pull request, it has Complete Task, which marks the task Done.
+
+   ```toastty-cards
+   {"cards": [{"id": "review-506", "task": "<task ID>", "kind": "review",
+     "text": "What it changes. Why it is ready. What the proof does not cover."}]}
+   ```
+
+   `text` is Markdown in a JSON string. Do not write the pull request's
+   number, state or checks in it: Toastty reads them from the task when the
+   card draws. Several tasks that are ready go in one block, one card each.
+   End the message with the block. The user merges, unless Merge for the
+   user applies. A task with no pull request has nothing to merge: the user
+   completes it from the card, or, when nothing remains in it, Follow
+   through closes it.
 7. **A `Remaining after merge` heading** in the description or the reply:
    see Follow through.
 

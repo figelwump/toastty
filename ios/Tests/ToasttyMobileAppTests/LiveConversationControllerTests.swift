@@ -193,6 +193,35 @@ final class LiveConversationControllerTests: XCTestCase {
 
     /// The state stream keeps only the newest state. When one state has a
     /// new piece of text and the end of the older history, both show.
+    /// The coordinator's review cards come with the answer's row, as on the
+    /// Mac: the phone's live text stops before a `toastty-cards` block, and
+    /// a text that is only the block shows nothing yet.
+    func testLiveTextStopsBeforeABlockOfCards() {
+        let subject = LiveConversationController(
+            conversationID: conversationID.rawValue,
+            runtime: ConversationRuntime(conversationID: conversationID)
+        )
+        subject.consumeIsCoordinatorChat(true)
+        subject.consumeConnectionState(.init(phase: .live))
+        var live = state(runID: runID(1), events: [event(1)], phase: .live)
+        live.liveText = .init(
+            id: .init(session: "process-1", serial: 1),
+            text: "[Fix the dot](toastty://task/DB714709-3A70-4557-9319-0A10D54A7FC6) is ready for your review.\n\n"
+                + "```toastty-cards\n{\"cards\": [{\"id\": \"review-506\", \"task\": \"DB714709"
+        )
+        subject.consume(live)
+        XCTAssertTrue(subject.showsLiveMessage)
+        XCTAssertEqual(
+            subject.liveMessage.text,
+            "[Fix the dot](toastty://task/DB714709-3A70-4557-9319-0A10D54A7FC6) is ready for your review."
+        )
+
+        live.liveText = .init(id: .init(session: "process-1", serial: 2), text: "```toastty-cards\n{\"cards\": [")
+        subject.consume(live)
+        XCTAssertFalse(subject.showsLiveMessage)
+        XCTAssertEqual(subject.liveMessage.text, "")
+    }
+
     func testAPieceOfLiveTextDoesNotHideAChangeOfTheOlderHistory() {
         let subject = LiveConversationController(
             conversationID: conversationID.rawValue,
