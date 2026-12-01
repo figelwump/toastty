@@ -45,6 +45,13 @@ final class CoordinatorChatModel: ObservableObject {
     enum Notice: Equatable {
         /// No agent runs in the coordinator's terminal.
         case agentNotRunning(reason: String?)
+        /// A direct session did not start, or ended, because Claude Code
+        /// has no Claude plan sign-in. `reason` says which, and whether a
+        /// message went to it. Sign In runs the sign-in in the terminal.
+        case agentNeedsSignIn(reason: String)
+        /// The sign-in command runs in the coordinator's terminal. The
+        /// agent starts again when it ends.
+        case awaitingSignIn
         /// The coordinator's agent ended by itself (`reason`): a direct
         /// session's process, or the agent in the coordinator's terminal.
         /// Toastty can go on with its conversation. Resume does; Restart
@@ -847,6 +854,12 @@ final class CoordinatorChatModel: ObservableObject {
         guard let controller, let status = controller.status else { return nil }
         switch status.agentState {
         case .notRunning:
+            if status.awaitsSignIn { return .awaitingSignIn }
+            // Before Resume: a start with no sign-in fails again, and the
+            // start after Sign In goes on with the same conversation.
+            if status.startFailureNeedsSignIn, let reason = status.startFailure {
+                return .agentNeedsSignIn(reason: reason)
+            }
             if controller.canResumeEndedAgent, let reason = status.startFailure {
                 return .agentEnded(reason: reason)
             }

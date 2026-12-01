@@ -231,9 +231,12 @@ struct CoordinatorChatView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             switch notice {
             case .agentNotRunning:
-                noticeButton("Restart Coordinator", identifier: "coordinator.chat.notice.restart") {
-                    controller.perform(.restart)
+                restartButton
+            case .agentNeedsSignIn:
+                noticeButton("Sign In", identifier: "coordinator.chat.notice.sign-in") {
+                    controller.perform(.signIn)
                 }
+                restartButton
             case .agentEnded:
                 noticeButton("Resume", identifier: "coordinator.chat.notice.resume") {
                     controller.perform(.resume)
@@ -241,7 +244,7 @@ struct CoordinatorChatView: View {
                 noticeButton("Restart Coordinator", identifier: "coordinator.chat.notice.restart") {
                     controller.perform(.restart)
                 }
-            case .agentStarting, .startWaitsInTerminal, .awaitingAnswerInTerminal:
+            case .agentStarting, .startWaitsInTerminal, .awaitingAnswerInTerminal, .awaitingSignIn:
                 showTerminalButton
             case .directAgentStarting, .awaitingAnswerOutsideChat:
                 // Nothing of a direct session waits in its terminal.
@@ -269,9 +272,7 @@ struct CoordinatorChatView: View {
                     controller.dismissCutOffMessage()
                 }
             case .instructionsMayBeCut:
-                noticeButton("Restart Coordinator", identifier: "coordinator.chat.notice.restart") {
-                    controller.perform(.restart)
-                }
+                restartButton
                 noticeButton("Don't Show Again", identifier: "coordinator.chat.notice.hide") {
                     controller.hideInstructionsNotice()
                 }
@@ -302,6 +303,12 @@ struct CoordinatorChatView: View {
         }
     }
 
+    private var restartButton: some View {
+        noticeButton("Restart Coordinator", identifier: "coordinator.chat.notice.restart") {
+            controller.perform(.restart)
+        }
+    }
+
     private var dismissButton: some View {
         noticeButton("Dismiss", identifier: "coordinator.chat.notice.dismiss") {
             model.dismissNotice()
@@ -329,6 +336,10 @@ struct CoordinatorChatView: View {
         switch notice {
         case .agentNotRunning(let reason):
             reason ?? "The coordinator's agent is not running. A message you send waits for it."
+        case .agentNeedsSignIn(let reason):
+            reason
+        case .awaitingSignIn:
+            "The sign-in runs in the coordinator's terminal. The coordinator starts when it ends."
         case .agentEnded(let reason):
             "\(reason) Resume goes on with this conversation. Restart Coordinator starts a new one."
         case .agentStarting:

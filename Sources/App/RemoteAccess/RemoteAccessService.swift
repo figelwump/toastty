@@ -3815,8 +3815,19 @@ final class RemoteAccessService: ObservableObject {
         if let conversationID = conversationIDByPanelID[session.panelID] {
             directSessionSyncByConversationID.removeValue(forKey: conversationID)
             liveTextBroadcaster.forget(conversationID)
+            // The conversation can go on in the panel's terminal, as after
+            // Continue in Terminal. A terminal agent's turn end is a report
+            // again, and its prompt needs the time to settle.
+            projectionStore.setHostReadsTurnState(false, for: conversationID)
         }
         syncConversations()
+    }
+
+    /// Whether the panel's conversation takes each turn's start and end
+    /// from a direct session's process; see
+    /// `ConversationProjector.hostReadsTurnState`.
+    func hostReadsTurnState(inPanel panelID: UUID) -> Bool {
+        conversationIDByPanelID[panelID].flatMap { projectionStore.projectorState(for: $0) }?.hostReadsTurnState == true
     }
 
     /// Takes the text that a direct session's agent writes now, for the
@@ -3844,6 +3855,16 @@ final class RemoteAccessService: ObservableObject {
             return nil
         }
         return session
+    }
+
+    /// The panel's agent is a direct session, and its process is not
+    /// attached now: between the end of the process and the start of the
+    /// agent that follows it, as during Continue in Terminal. A message for
+    /// it must not go to the panel's terminal, which is a plain shell.
+    private func lacksItsDirectSession(panelID: UUID) -> Bool {
+        guard directSession(forPanel: panelID) == nil,
+              let active = sessionRuntimeStore.sessionRegistry.activeSession(for: panelID) else { return false }
+        return sessionRuntimeStore.isDirectSession(sessionID: active.sessionID)
     }
 
     /// Takes what a direct session observed. The observations go into the
@@ -3960,6 +3981,7 @@ final class RemoteAccessService: ObservableObject {
         if let session = directSession(forPanel: panelID) {
             return session.send(text: text, clientRequestID: clientRequestID, deliveryMode: deliveryMode)
         }
+        guard lacksItsDirectSession(panelID: panelID) == false else { return .unavailable }
         return terminalRuntimeRegistry.sendRemoteText(
             text,
             submit: true,
@@ -4246,6 +4268,8 @@ final class RemoteAccessService: ObservableObject {
         let isSurfaceReadyForInput: Bool
         if let session = directSession(forPanel: panelID) {
             isSurfaceReadyForInput = session.acceptsInput
+        } else if lacksItsDirectSession(panelID: panelID) {
+            isSurfaceReadyForInput = false
         } else {
             let promptState = terminalRuntimeRegistry.promptState(panelID: panelID)
             isSurfaceReadyForInput = promptState != .unavailable && promptState != .exited
@@ -4269,9 +4293,21 @@ final class RemoteAccessService: ObservableObject {
         return RemoteInputCoordinator.DeliveryContext(
             deviceHasSendScope: deviceHasSendScope,
             sessionWritesEnabled: sessionWritesEnabled,
-            isBoundToLiveSurface: activeSessionIDByConversationID[conversationID] != nil,
+            isBoundToLiveSurface: followsThePanelsSession(conversationID, panelID: panelID),
             isSurfaceReadyForInput: isSurfaceReadyForInput
         )
+    }
+
+    /// Whether the conversation's projection follows the managed session
+    /// that is the panel's active one. An agent that starts in the panel
+    /// replaces that session at once, and the projection follows when the
+    /// registry's change has settled. In between, the prompt state is the
+    /// old session's and says nothing about the new agent: after Continue
+    /// in Terminal it is the direct session's open prompt, while Claude
+    /// Code is not up in the terminal yet.
+    private func followsThePanelsSession(_ conversationID: RemoteConversationID, panelID: UUID) -> Bool {
+        guard let sessionID = activeSessionIDByConversationID[conversationID] else { return false }
+        return sessionRuntimeStore.sessionRegistry.activeSession(for: panelID)?.sessionID == sessionID
     }
 
     // MARK: - Queue, steer, and stop
