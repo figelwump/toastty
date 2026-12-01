@@ -51,6 +51,12 @@ public struct ToasttyTranscriptView: View {
     @State private var followsLiveEdge = true
     @State private var visibleBlockIDs: [ToasttyTranscriptBlockID] = []
     @State private var entryScrollPosition: TranscriptEntryScrollPosition
+    @State private var isOpeningAtSavedLiveEdge: Bool
+    @State private var usesHandoffScrollPosition: Bool
+    @State private var handoffScrollPosition: ScrollPosition
+    @State private var handoffTarget: TranscriptHandoffTarget?
+    @State private var handoffFrames: [ToasttyTranscriptBlockID: CGRect] = [:]
+    @State private var handoffBoundaryID: ToasttyTranscriptRowID?
     @State private var scrollCoordinator = TranscriptScrollCoordinator()
     @State private var messageHover = ToasttyMessageHoverState()
     @State private var offerSelections = ToasttyOfferSelections()
@@ -89,7 +95,8 @@ public struct ToasttyTranscriptView: View {
         replyToMessage: (@MainActor (ToasttyMessageReplyRequest) -> Void)? = nil,
         offers: ToasttyOfferCards? = nil,
         newMessages: ToasttyNewMessagesMarker? = nil,
-        liveMessage: ToasttyLiveMessage? = nil
+        liveMessage: ToasttyLiveMessage? = nil,
+        transcriptHandoff: ToasttyTranscriptHandoff? = nil
     ) {
         self.state = state
         self.isSubmitting = isSubmitting
@@ -109,10 +116,32 @@ public struct ToasttyTranscriptView: View {
         self.offers = offers
         self.newMessages = newMessages
         self.liveMessage = liveMessage
-        _entryScrollPosition = State(initialValue: TranscriptEntryScrollPosition(status: readAcknowledgementEpoch))
-        _followsLiveEdge = State(initialValue:
-            readAcknowledgementEpoch?.activity != .ready || state.phase == .loading || state.phase == .resyncing
-        )
+        let opensAtSavedLiveEdge = transcriptHandoff == .liveEdge && state.phase == .live && !state.rows.isEmpty
+        let target: TranscriptHandoffTarget?
+        if case .reading(let anchors) = transcriptHandoff, state.phase == .live {
+            // The Coordinator starts with its work folded. An anchor in
+            // folded work cannot position the visible transcript.
+            let foldedBlocks = options.foldsRunningWork ? Set(state.turns.flatMap(\.workBlockIDs)) : []
+            target = TranscriptHandoffTarget.resolve(
+                anchors, blocks: state.blocks.map(\.id).filter { !foldedBlocks.contains($0) }
+            )
+        } else {
+            target = nil
+        }
+        var entryPosition = TranscriptEntryScrollPosition(status: readAcknowledgementEpoch)
+        if target != nil { entryPosition.cancelForInteraction() }
+        _entryScrollPosition = State(initialValue: entryPosition)
+        _isOpeningAtSavedLiveEdge = State(initialValue: opensAtSavedLiveEdge)
+        _handoffTarget = State(initialValue: target)
+        _usesHandoffScrollPosition = State(initialValue: target != nil)
+        _handoffScrollPosition = State(initialValue: target.map {
+            ScrollPosition(id: ToasttyConversationScrollTarget.transcript($0.firstBlockID), anchor: .top)
+        } ?? ScrollPosition())
+        _handoffBoundaryID = State(initialValue: target != nil || opensAtSavedLiveEdge ? state.rows.last?.id : nil)
+        _scrollInteractionCount = State(initialValue: target == nil ? 0 : 1)
+        let normallyFollows = readAcknowledgementEpoch?.activity != .ready
+            || state.phase == .loading || state.phase == .resyncing
+        _followsLiveEdge = State(initialValue: target == nil && (opensAtSavedLiveEdge || normallyFollows))
         _jumpToLiveEdgeRequest = jumpToLiveEdgeRequest
     }
 
@@ -155,10 +184,15 @@ public struct ToasttyTranscriptView: View {
                     .modifier(TranscriptContentWidth(maximum: options.maximumContentWidth))
                     .padding(.horizontal, 16)
                     .padding(.top, 14)
+                    .coordinateSpace(name: TranscriptHandoffSpace.content)
                 }
                 .background(ConversationDesignTokens.background)
                 .accessibilityIdentifier("toastty-mobile-transcript")
                 .scrollDismissesKeyboard(.interactively)
+                .modifier(TranscriptHandoffPositionBinding(
+                    enabled: usesHandoffScrollPosition, position: $handoffScrollPosition
+                ))
+                .defaultScrollAnchor(isOpeningAtSavedLiveEdge ? .bottom : nil, for: .initialOffset)
                 // Keep the content's bottom fixed in the same layout pass as
                 // keyboard dismissal, composer collapse, and appended rows.
                 // A pending submit applies before its command task executes.
@@ -269,6 +303,8 @@ public struct ToasttyTranscriptView: View {
                         followsLiveEdge = false
                         scrollInteractionCount &+= 1
                         entryScrollPosition.cancelForInteraction()
+                        handoffTarget = nil
+                        isOpeningAtSavedLiveEdge = false
                         scrollCoordinator.cancelForInteraction()
                         #if DEBUG && os(iOS)
                         fixtureScrollTrace.stop()
@@ -304,6 +340,7 @@ public struct ToasttyTranscriptView: View {
                             // The affordance stays visible until the live edge
                             // is actually reached; each tap (re)starts a jump.
                             entryScrollPosition.cancelForInteraction()
+                            handoffTarget = nil
                             scrollCoordinator.requestJump()
                         } label: {
                             Label(jumpToLatestTitle, systemImage: "arrow.down")
@@ -322,6 +359,7 @@ public struct ToasttyTranscriptView: View {
                 .onChange(of: jumpToLiveEdgeRequest) { _, request in
                     guard request > 0 else { return }
                     entryScrollPosition.cancelForInteraction()
+                    handoffTarget = nil
                     guard lastScrollTarget != nil else { return }
                     #if DEBUG && os(iOS)
                     fixtureScrollTrace.begin()
@@ -473,6 +511,10 @@ public struct ToasttyTranscriptView: View {
                 .task(id: newMessages?.firstRowID) {
                     await revealNewMessages(using: proxy)
                 }
+                .task(id: handoffTarget) {
+                    guard let handoffTarget else { return }
+                    await restoreHandoff(handoffTarget, using: proxy)
+                }
                 .onChange(of: liveEdgeVisibilityKey, initial: true) { _, key in
                     guard key.isEligible else { return }
                     onVisibleLiveEdge()
@@ -542,6 +584,9 @@ public struct ToasttyTranscriptView: View {
                         .padding(.bottom, Self.transcriptStackSpacing)
                 }
                 displayItemView(item, workingLine: workingLine)
+                    .modifier(TranscriptHandoffMeasurement(
+                        blockID: handoffMeasurementID(for: item.id), frames: $handoffFrames
+                    ))
             }
             .background(alignment: .bottom) {
                 if let entryContext, entryContext.markerHostID == item.id {
@@ -947,6 +992,7 @@ public struct ToasttyTranscriptView: View {
         } else if state.hasOlder {
             Button {
                 entryScrollPosition.cancelForInteraction()
+                handoffTarget = nil
                 loadOlder()
             } label: {
                 Label("Load earlier activity", systemImage: "arrow.up")
@@ -1060,6 +1106,14 @@ public struct ToasttyTranscriptView: View {
 
     private func reconcileScrollChange(contentChanged: Bool) {
         let wasPendingEntry = entryScrollPosition.isPending
+        if isOpeningAtSavedLiveEdge {
+            isOpeningAtSavedLiveEdge = false
+            entryScrollPosition.cancelForInteraction()
+            _ = entryScrollPosition.target(for: state, isSubmitting: isSubmitting)
+            followsLiveEdge = true
+            scrollCoordinator.requestInitialLiveEdge()
+            return
+        }
         if let target = entryScrollPosition.target(
             for: state,
             isSubmitting: isSubmitting
@@ -1094,6 +1148,7 @@ public struct ToasttyTranscriptView: View {
         // Phase-only updates can resolve entry, but must not replay a stale
         // prepend or rebuild revision after entry has finished.
         guard contentChanged else { return }
+        guard handoffTarget == nil || state.revision == .rebuilt else { return }
 
         switch state.revision {
         case .initial:
@@ -1101,6 +1156,7 @@ public struct ToasttyTranscriptView: View {
             // fixture metadata must not move the reader through that response.
             break
         case .rebuilt:
+            handoffTarget = nil
             guard lastScrollTarget != nil else { return }
             followsLiveEdge = true
             scrollCoordinator.requestInitialLiveEdge()
@@ -1166,7 +1222,9 @@ public struct ToasttyTranscriptView: View {
     /// follows the live edge or has not scrolled this transcript yet. A
     /// reader who scrolled into the history stays there.
     private func revealNewMessages(using proxy: ScrollViewProxy) async {
-        guard newMessages != nil,
+        guard let firstRowID = newMessages?.firstRowID,
+              isInHandoffPage(firstRowID) == false,
+              handoffTarget == nil,
               followsLiveEdge || scrollInteractionCount == 0
         else { return }
         let interactions = scrollInteractionCount
@@ -1195,11 +1253,22 @@ public struct ToasttyTranscriptView: View {
         followsLiveEdge = hasReachedPhysicalLiveEdge
     }
 
+    private func isInHandoffPage(_ rowID: ToasttyTranscriptRowID) -> Bool {
+        // The shared read point can publish its line after the live view
+        // mounts. Draw that line, but let the handoff position win.
+        guard let boundary = handoffBoundaryID else { return false }
+        return rowID.conversationID == boundary.conversationID
+            && rowID.projectionRunID == boundary.projectionRunID
+            && rowID.projectionGeneration == boundary.projectionGeneration
+            && rowID.sequence <= boundary.sequence
+    }
+
     private func revealRow(_ rowID: ToasttyTranscriptRowID, using proxy: ScrollViewProxy) {
         let blockID = ToasttyTranscriptBlockID(rowID: rowID)
         guard state.blocks.contains(where: { $0.id == blockID }) else { return }
         followsLiveEdge = false
         entryScrollPosition.cancelForInteraction()
+        handoffTarget = nil
         scrollCoordinator.cancelForInteraction()
         let target = ToasttyConversationScrollTarget.transcript(blockID)
         let closedRun = closedQuietCheckRun(hiding: blockID)
@@ -1263,6 +1332,48 @@ public struct ToasttyTranscriptView: View {
         }
     }
 
+    private func handoffMeasurementID(for itemID: ToasttyConversationScrollTarget) -> ToasttyTranscriptBlockID? {
+        guard case .transcript(let blockID) = itemID, let handoffTarget,
+              blockID == handoffTarget.firstBlockID || blockID == handoffTarget.lastBlockID
+        else { return nil }
+        return blockID
+    }
+
+    private func restoreHandoff(_ target: TranscriptHandoffTarget, using proxy: ScrollViewProxy) async {
+        var lastOffset: CGFloat?
+        // A lazy stack may need to lay out the first or last chunk before
+        // it can supply a real content coordinate. Its estimates can also
+        // change on the move, so allow a bounded correction after layout.
+        for _ in 0 ..< 8 {
+            try? await Task.sleep(for: TranscriptScrollCoordinator.stableSettleInterval)
+            guard !Task.isCancelled, handoffTarget == target else { return }
+            guard let first = handoffFrames[target.firstBlockID], first.height > 0 else {
+                scrollWithoutAnimation(to: ToasttyConversationScrollTarget.transcript(target.firstBlockID),
+                                       anchor: .top, using: proxy)
+                continue
+            }
+            let bottom: CGFloat
+            if -target.offsetFromViewportTop < first.height {
+                bottom = first.maxY
+            } else if let last = handoffFrames[target.lastBlockID], last.height > 0 {
+                bottom = last.maxY
+            } else {
+                scrollWithoutAnimation(to: ToasttyConversationScrollTarget.transcript(target.lastBlockID),
+                                       anchor: .bottom, using: proxy)
+                continue
+            }
+            let offset = target.contentOffset(firstRowTop: first.minY, lastRowBottom: bottom)
+            if let lastOffset, abs(lastOffset - offset) < 0.5 { break }
+            lastOffset = offset
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                handoffScrollPosition.scrollTo(y: offset)
+            }
+        }
+        handoffTarget = nil
+    }
+
     private var toolBatchActivity: [ToasttyToolBatchActivity] {
         ToasttyToolBatchActivity.make(from: state.blocks)
     }
@@ -1284,7 +1395,7 @@ public struct ToasttyTranscriptView: View {
             measuredBoundaryID: measuredBoundaryID,
             latestBoundaryID: state.rows.last?.id,
             readAcknowledgementEpoch: readAcknowledgementEpoch,
-            canAcknowledgeRead: canAcknowledgeRead
+            canAcknowledgeRead: canAcknowledgeRead && handoffTarget == nil
         )
     }
 
@@ -1298,6 +1409,43 @@ public struct ToasttyTranscriptView: View {
             } else {
                 values.insert(id)
             }
+        }
+    }
+}
+
+private enum TranscriptHandoffSpace: Hashable {
+    case content
+}
+
+/// Attach the position binding only on an entry that uses a saved offset.
+/// Every other entry keeps the existing proxy-based scroll behavior.
+@available(macOS 15.0, *)
+private struct TranscriptHandoffPositionBinding: ViewModifier {
+    let enabled: Bool
+    @Binding var position: ScrollPosition
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.scrollPosition($position)
+        } else {
+            content
+        }
+    }
+}
+
+private struct TranscriptHandoffMeasurement: ViewModifier {
+    let blockID: ToasttyTranscriptBlockID?
+    @Binding var frames: [ToasttyTranscriptBlockID: CGRect]
+
+    func body(content: Content) -> some View {
+        if let blockID {
+            content.onGeometryChange(for: CGRect.self) { geometry in
+                geometry.frame(in: .named(TranscriptHandoffSpace.content))
+            } action: { frame in
+                frames[blockID] = frame
+            }
+        } else {
+            content
         }
     }
 }
@@ -1951,7 +2099,7 @@ struct TranscriptLiveEdgeVisibilityKey: Equatable {
     }
 }
 
-enum ToasttyConversationScrollTarget: Hashable {
+enum ToasttyConversationScrollTarget: Hashable, Sendable {
     case transcript(ToasttyTranscriptBlockID)
     case responseContext(ToasttyTranscriptBlockID)
     case turnWork(ToasttyTranscriptRowID)

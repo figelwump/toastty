@@ -5,6 +5,9 @@ struct ToasttySettingsView: View {
     let presentation: ToasttySettingsPresentation
     @Binding var diagnostics: ToasttyDiagnosticsState
     let onUnpair: @MainActor () async -> Void
+    var coordinatorPreview: CoordinatorPreviewCache?
+    @State private var isChangingPreview = false
+    @State private var previewSettingFailed = false
     var pushController: ToasttyPushController? = nil
 
     @Environment(\.dismiss) private var dismiss
@@ -17,6 +20,27 @@ struct ToasttySettingsView: View {
                 connectionSection
                 if let pushController, pushController.configuration != nil {
                     ToasttyNotificationSettingsSection(controller: pushController)
+                }
+                if let coordinatorPreview {
+                    Section {
+                        Toggle("Save Coordinator history on this iPhone", isOn: Binding(
+                            get: { coordinatorPreview.enabled },
+                            set: { enabled in
+                                isChangingPreview = true
+                                Task {
+                                    previewSettingFailed = !(await coordinatorPreview.setEnabled(enabled))
+                                    isChangingPreview = false
+                                }
+                            }
+                        ))
+                        .disabled(isChangingPreview)
+                        .accessibilityIdentifier("toastty-mobile-coordinator-preview-opt-in")
+                        if previewSettingFailed {
+                            Text("Couldn’t update saved history. Unlock this iPhone and try again.")
+                        }
+                    } footer: {
+                        Text("This iPhone may keep readable message text for up to 24 hours after your Mac last confirms the chat. While disconnected, it cannot tell if your Mac has revoked access.")
+                    }
                 }
                 deviceSection
                 diagnosticsSection
