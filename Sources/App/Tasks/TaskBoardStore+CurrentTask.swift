@@ -40,6 +40,39 @@ extension TaskBoardStore {
         _ = store.send(.setTasksViewShown(windowID: windowID, shown: true), source: source)
     }
 
+    /// Opens a task from a link to it, such as a task space card's Parent
+    /// button and child tasks or the top bar's task family: its task space
+    /// in the window that holds it, else the task in `windowID`'s Tasks
+    /// view. The sidebar keeps its segment, as other ways of opening a task
+    /// space do, so in Needs you the task can open without a row of its own.
+    func openTask(
+        taskID: UUID,
+        from windowID: UUID,
+        store: AppStore,
+        sessionRuntimeStore: SessionRuntimeStore,
+        source: AppActionSource
+    ) {
+        guard let task = item(taskID: taskID) else { return }
+        guard let taskSpaceID = task.taskSpaceWorkspaceID,
+              let holderWindowID = store.state.windows.first(where: { $0.workspaceIDs.contains(taskSpaceID) })?.id,
+              let taskSpace = store.state.workspacesByID[taskSpaceID] else {
+            showTasksView(windowID: windowID, selecting: task.id, store: store, source: source)
+            return
+        }
+        if holderWindowID == windowID {
+            // As a click on the task's row would.
+            store.selectWorkspace(
+                windowID: windowID,
+                workspaceID: taskSpaceID,
+                preferringUnreadSessionPanelIn: sessionRuntimeStore
+            )
+        } else if let panelID = sessionRuntimeStore.preferredUnreadStatusPanelID(in: taskSpace) ?? taskSpace.focusedPanelID {
+            // Selecting a workspace does not raise its window; focusing a
+            // panel there does.
+            store.focusExplicitlyNavigatedPanel(windowID: holderWindowID, workspaceID: taskSpaceID, panelID: panelID)
+        }
+    }
+
     /// Keeps a window's Tasks view selection in the list it shows. When the
     /// selected row leaves it, for example once archived or marked done into
     /// the collapsed Done group, its neighbour takes the selection. A view
