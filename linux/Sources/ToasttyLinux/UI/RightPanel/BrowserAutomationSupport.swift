@@ -62,9 +62,12 @@ final class BrowserAutomationRecorder {
         WebSignal.resourceLoadStarted(controller.webViewWidget) { [weak self] resource, request in
             self?.track(resource: resource, request: request)
         }
-        Signal.connectPointerBool(controller.webViewWidget, "script-dialog") { [weak self] dialog in
+        // Weak: the web view owns this handler, and the controller owns the
+        // web view, so a strong capture would keep both (and the page's web
+        // process) alive after the page is released.
+        Signal.connectPointerBool(controller.webViewWidget, "script-dialog") { [weak self, weak controller] dialog in
             guard let self, let dialog else { return false }
-            return self.answer(OpaquePointer(dialog), pageURL: controller.currentURI)
+            return self.answer(OpaquePointer(dialog), pageURL: controller?.currentURI)
         }
     }
 

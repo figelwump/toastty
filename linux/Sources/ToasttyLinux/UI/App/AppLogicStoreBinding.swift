@@ -176,6 +176,7 @@ extension ToasttyLinuxMain {
         }
         let webPanels = app.installWebPanels()
         webPanels.attach(logic: logic)
+        RightPanelController.recentsSource = AppLogicRightPanelRecents(logic: logic)
         logic.setBrowserHostMaterializer { [weak app] panelID in app?.materializeWebPanel(panelID: panelID) }
         app.installTerminals { app in AppLogicTerminalRuntimeBridge(logic: logic, store: app.store) }
         app.installRemoteAccessUI(logic: logic)

@@ -136,6 +136,7 @@ public final class LinuxAppController {
         reconcileWindows(state)
         for controller in windows.values { controller.scheduleRender() }
         collectClosedPanels(state)
+        releaseHiddenWebPagesSoon()
         reconcileUnreadAttention(state)
         if state.windows.isEmpty, hasActivated {
             g_application_quit(cast(application))
@@ -199,6 +200,22 @@ public final class LinuxAppController {
             windows.removeValue(forKey: windowID)?.destroy()
         }
         windowOrder.removeAll { liveIDs.contains($0) == false }
+    }
+
+    private var webPageReleaseScheduled = false
+
+    /// Releases the web pages of workspaces that went out of view, and
+    /// those of finished tasks (`WebPanelHost.releaseHiddenPages`), once the
+    /// windows have rendered the change. Each page's web process ends with
+    /// it, which frees its memory and GPU memory.
+    public func releaseHiddenWebPagesSoon() {
+        guard webPageReleaseScheduled == false, webPanelHost != nil else { return }
+        webPageReleaseScheduled = true
+        _ = MainLoop.idle { [weak self] in
+            guard let self else { return }
+            self.webPageReleaseScheduled = false
+            self.webPanelHost?.releaseHiddenPages(self.store.state)
+        }
     }
 
     /// Releases host widgets for panels that left state entirely (panels

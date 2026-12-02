@@ -73,6 +73,63 @@ enum WebPanelAutomation {
                 }
                 script.settleWindows(app)
             },
+            // Waits until this app runs <count> WebKit web processes: a
+            // released page's process exits shortly after its view goes.
+            "wait-web-processes": { app, argument, script in
+                guard let expected = Int(argument) else { script.reportFailure("wait-web-processes needs a count"); return }
+                let deadline = Date().addingTimeInterval(15)
+                var count = webProcessCount()
+                while count != expected, Date() < deadline {
+                    MainLoop.spin(untilMilliseconds: 200)
+                    count = webProcessCount()
+                }
+                if count != expected { script.reportFailure("wait-web-processes: expected \(expected), have \(count)") }
+                script.logLine("web processes: \(count)")
+            },
+            // Closes the selected workspace's active right-panel tab, as its
+            // tab's close button does.
+            "right-panel-close": { app, _, script in
+                guard let workspaceID = workspaceID(app),
+                      let tabID = app.store.state.workspacesByID[workspaceID]?.rightAuxPanel.activeTabID else {
+                    script.reportFailure("right-panel-close: no right-panel tab"); return
+                }
+                app.store.send(.closeRightAuxPanelTab(workspaceID: workspaceID, tabID: tabID))
+                script.settleWindows(app)
+            },
+            // Marks the selected workspace done, as a task's Done button
+            // does, so its pages are released as a finished task's. Only a
+            // task space or a subspace holds the mark: a plain workspace is
+            // first nested under the window's first workspace.
+            "workspace-done": { app, _, script in
+                let state = app.store.state
+                guard let workspaceID = workspaceID(app), let workspace = state.workspacesByID[workspaceID] else {
+                    script.reportFailure("workspace-done: no workspace"); return
+                }
+                if workspace.canHoldDoneMark == false {
+                    guard let window = state.windows.first(where: { $0.workspaceIDs.contains(workspaceID) }),
+                          let parent = window.workspaceIDs.first(where: { $0 != workspaceID }) else {
+                        script.reportFailure("workspace-done: no workspace to nest under"); return
+                    }
+                    app.store.send(.setWorkspaceParent(workspaceID: workspaceID, parentWorkspaceID: parent, spawningSessionID: nil))
+                }
+                guard app.store.send(.setWorkspaceDone(workspaceID: workspaceID, doneAt: Date())) else {
+                    script.reportFailure("workspace-done: the mark was refused"); return
+                }
+                script.settleWindows(app)
+            },
+            // Chooses the first entry of the empty right panel's "Recently
+            // opened" menu whose title contains the argument.
+            "right-panel-reopen": { app, argument, script in
+                let entries = RightPanelController.recentsSource?.recentEntries().prefix(RightPanelController.recentMenuLimit) ?? []
+                guard let root = app.selectedWindowController()?.rightPanel.root,
+                      let index = entries.firstIndex(where: { $0.title.contains(argument) }) else {
+                    script.reportFailure("right-panel-reopen: no recent entry like \(argument) in \(entries.map(\.title))"); return
+                }
+                if gtk_widget_activate_action_variant(root, "recent.open-\(index)", nil).bool == false {
+                    script.reportFailure("right-panel-reopen: recent.open-\(index) not available")
+                }
+                script.settleWindows(app)
+            },
             "web-eval": { app, argument, script in
                 guard let controller = activeController(host: host, app: app) else { script.reportFailure("web-eval: no web panel"); return }
                 script.logLine("web-eval => \(evaluateSync(controller, argument))")
@@ -204,8 +261,35 @@ enum WebPanelAutomation {
         return id
     }
 
+    /// WebKit web content processes under this app (each built page has
+    /// one), read from /proc: their parent chain reaches this process.
+    static func webProcessCount() -> Int {
+        let me = getpid()
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: "/proc") else { return 0 }
+        func parent(_ pid: Int32) -> Int32? {
+            guard let stat = try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8),
+                  let close = stat.range(of: ")", options: .backwards) else { return nil }
+            let fields = stat[close.upperBound...].split(separator: " ")
+            return fields.count > 1 ? Int32(fields[1]) : nil
+        }
+        return entries.compactMap(Int32.init).filter { pid in
+            let comm = (try? String(contentsOfFile: "/proc/\(pid)/comm", encoding: .utf8))?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard comm == "WebKitWebProces" else { return false }
+            var current = pid
+            for _ in 0..<8 {
+                guard let next = parent(current), next > 1 else { return false }
+                if next == me { return true }
+                current = next
+            }
+            return false
+        }.count
+    }
+
     static func summary(host: WebPanelHost, app: LinuxAppController) -> [String: String] {
         var result = ["webPanels": "\(host.controllers.count)"]
+        result["webProcesses"] = "\(webProcessCount())"
+        result["recentEntries"] = "\(RightPanelController.recentsSource?.recentEntries().prefix(RightPanelController.recentMenuLimit).count ?? 0)"
         guard let controller = activeController(host: host, app: app) else { return result }
         let facts = controller.automationFacts()
         result["webKind"] = facts["kind"] ?? ""
