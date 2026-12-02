@@ -51,15 +51,24 @@ final class InotifyFileSystemObjectSource: DispatchSourceFileSystemObject, @unch
         self.queue = queue
         guard let path = Self.path(forDescriptor: fileDescriptor) else { return }
         let fd = inotify_init1(Int32(IN_NONBLOCK | IN_CLOEXEC))
-        guard fd >= 0 else { return }
+        guard fd >= 0 else {
+            Self.reportWatchFailure(operation: "inotify_init1", error: errno)
+            return
+        }
         var isDirectory: ObjCBool = false
         FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
         let watchMask = Self.inotifyMask(for: eventMask, isDirectory: isDirectory.boolValue)
         guard inotify_add_watch(fd, path, watchMask) >= 0 else {
+            Self.reportWatchFailure(operation: "inotify_add_watch", error: errno)
             close(fd)
             return
         }
         inotifyFD = fd
+    }
+
+    private static func reportWatchFailure(operation: String, error: Int32) {
+        let message = "toastty-linux: file change monitoring unavailable: \(operation) failed (errno \(error))\n"
+        try? FileHandle.standardError.write(contentsOf: Data(message.utf8))
     }
 
     var data: DispatchSource.FileSystemEvent {

@@ -90,9 +90,12 @@ struct CoordinatorChatView: View {
                 }
             }
             if let coordinator = sessionRuntimeStore.taskCoordinator, let webhooks = coordinator.webhooks {
-                CoordinatorTaskApprovalCards(items: items, coordinator: coordinator, webhooks: webhooks)
-                    .frame(maxWidth: Self.maximumContentWidth)
-                    .padding(.horizontal, 16)
+                CoordinatorTaskApprovalCards(items: items, coordinator: coordinator, webhooks: webhooks) { record, request in
+                    let question = request.fleetChecks.map { "\($0.question) \($0.detail)" } ?? request.question ?? ""
+                    model.reply(toApprovalOf: record.id, title: record.title, question: question)
+                }
+                .frame(maxWidth: Self.maximumContentWidth)
+                .padding(.horizontal, 16)
             }
             composerArea(mentionCandidates: CoordinatorMentionCandidate.candidates(from: items))
         }
@@ -104,6 +107,21 @@ struct CoordinatorChatView: View {
         }
         .background(ConversationDesignTokens.background)
         .environment(\.conversationLinkPresenter, chips.presenter)
+        // The cards read the records of the tasks they name when they draw.
+        .toasttyMessageCards(CoordinatorMessageCardHost.cards(
+            taskIDs: model.cardTaskIDs,
+            items: items,
+            board: board,
+            store: store,
+            sessionRuntimeStore: sessionRuntimeStore,
+            openTaskSpace: { [controller, windowID] workspaceID in
+                // The chat stays beside the task, in the dock.
+                controller.openTaskSpaceFromChat(workspaceID: workspaceID, fallbackWindowID: windowID)
+            },
+            showTerminalPanel: { [controller] panelID in
+                controller.showTaskTerminalFromChat(panelID: panelID)
+            }
+        ))
         .environment(\.conversationTextScale, model.textScale)
         .environment(\.openURL, linkOpener.action)
         .environment(\.showQuestionTerminal, showQuestionTerminal)
@@ -234,9 +252,12 @@ struct CoordinatorChatView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             switch notice {
             case .agentNotRunning:
-                noticeButton("Restart Coordinator", identifier: "coordinator.chat.notice.restart") {
-                    controller.perform(.restart)
+                restartButton
+            case .agentNeedsSignIn:
+                noticeButton("Sign In", identifier: "coordinator.chat.notice.sign-in") {
+                    controller.perform(.signIn)
                 }
+                restartButton
             case .agentEnded:
                 noticeButton("Resume", identifier: "coordinator.chat.notice.resume") {
                     controller.perform(.resume)
@@ -244,7 +265,7 @@ struct CoordinatorChatView: View {
                 noticeButton("Restart Coordinator", identifier: "coordinator.chat.notice.restart") {
                     controller.perform(.restart)
                 }
-            case .agentStarting, .startWaitsInTerminal, .awaitingAnswerInTerminal:
+            case .agentStarting, .startWaitsInTerminal, .awaitingAnswerInTerminal, .awaitingSignIn:
                 showTerminalButton
             case .directAgentStarting, .awaitingAnswerOutsideChat:
                 // Nothing of a direct session waits in its terminal.
@@ -272,9 +293,7 @@ struct CoordinatorChatView: View {
                     controller.dismissCutOffMessage()
                 }
             case .instructionsMayBeCut:
-                noticeButton("Restart Coordinator", identifier: "coordinator.chat.notice.restart") {
-                    controller.perform(.restart)
-                }
+                restartButton
                 noticeButton("Don't Show Again", identifier: "coordinator.chat.notice.hide") {
                     controller.hideInstructionsNotice()
                 }
@@ -302,6 +321,12 @@ struct CoordinatorChatView: View {
         switch host {
         case .panel: controller.showTerminal()
         case .dock: controller.openFullView(showingTerminal: true)
+        }
+    }
+
+    private var restartButton: some View {
+        noticeButton("Restart Coordinator", identifier: "coordinator.chat.notice.restart") {
+            controller.perform(.restart)
         }
     }
 

@@ -30,7 +30,11 @@ final class TasksUI {
         for entry in self.features.values {
             entry.feature?.renderBoardChange(state)
         }
+        self.onBoardChange?()
     }
+    /// Runs after a board change was drawn: a task can have finished
+    /// without an AppStore action (a pull request merged).
+    var onBoardChange: (@MainActor () -> Void)?
     /// Quick entry's GTK window (`QuickEntryPresentation.frontend` holds it
     /// weakly).
     var quickEntryFrontend: QuickEntryWindowFrontend?
@@ -554,6 +558,15 @@ extension LinuxAppController {
             TasksWindowFeature(ui: ui, controller: controller)
         }
         tasksUI = ui
+        // Pages of done, merged and archived tasks go at once, also those
+        // that automation keeps off screen.
+        webPanelHost?.isWorkspaceFinished = { [weak ui] workspaceID in
+            guard let ui, let workspace = ui.store.state.workspacesByID[workspaceID] else { return false }
+            if workspace.doneAt != nil { return true }
+            guard let taskID = workspace.taskID, let record = ui.coordinator.records.record(id: taskID) else { return false }
+            return ui.coordinator.finishedReason(record) != nil
+        }
+        ui.onBoardChange = { [weak self] in self?.releaseHiddenWebPagesSoon() }
         // Quick entry's window and the desktop-wide key. The app layer read
         // the key before this frontend existed: read it again.
         let quickEntry = QuickEntryWindowFrontend(application: application) { [weak self] message in

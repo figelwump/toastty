@@ -34,9 +34,37 @@ protocol TaskAgentLaunching: AnyObject {
     /// Toastty knows that the session's launch did not give the agent its
     /// skills.
     func lacksShippedSkills(sessionID: String) -> Bool
+    func resumeTask(
+        workspaceID: UUID, panelID: UUID, conversation: ManagedAgentResumeRecord,
+        model: String?, reasoningEffort: String?,
+        beforeDispatch: @escaping @MainActor () throws -> Void
+    ) async throws -> AgentLaunchResult
+}
+
+extension TaskAgentLaunching {
+    func resumeTask(
+        workspaceID: UUID, panelID: UUID, conversation: ManagedAgentResumeRecord,
+        model: String?, reasoningEffort: String?,
+        beforeDispatch: @escaping @MainActor () throws -> Void
+    ) async throws -> AgentLaunchResult {
+        throw AgentLaunchError.serviceUnavailable
+    }
 }
 
 extension AgentLaunchService: TaskAgentLaunching {
+    func resumeTask(
+        workspaceID: UUID, panelID: UUID, conversation: ManagedAgentResumeRecord,
+        model: String?, reasoningEffort: String?,
+        beforeDispatch: @escaping @MainActor () throws -> Void
+    ) async throws -> AgentLaunchResult {
+        try await launchAsync(
+            profileID: conversation.agent.rawValue, workspaceID: workspaceID, panelID: panelID,
+            cwd: conversation.cwd, model: model, reasoningEffort: reasoningEffort,
+            focusPolicy: .preserveFirstResponder, resume: conversation,
+            settleFirstPromptAfterResume: true, beforeDispatch: beforeDispatch
+        )
+    }
+
     func launchTask(
         profileID: String,
         workspaceID: UUID,
@@ -77,6 +105,7 @@ struct TaskSessionInfo: Equatable {
     var workspaceID: UUID
     var cwd: String?
     var isActive: Bool
+    var isStartingRestore = false
     /// Working, or waiting for an approval.
     var isInTurn: Bool
     var hasBackgroundWork = false
@@ -161,8 +190,7 @@ enum TaskPromptRest {
     case reportedOrStopped
     /// The conversation that Toastty follows shows the prompt open, and the
     /// hooks report no turn. For a `task send` that types through that
-    /// conversation. A session that reported no status yet counts, such as
-    /// one that Toastty restored after a relaunch.
+    /// conversation.
     case shownByConversation
 
     func holds(for kind: SessionStatusKind?) -> Bool {
@@ -190,6 +218,8 @@ protocol TaskSessionProviding: AnyObject {
     func closeMovedSessionPane(panelID: UUID, agent: AgentKind) -> TaskOperation.SourceOutcome
     /// The managed agent sessions running in a workspace now.
     func activeSessions(workspaceID: UUID) -> [TaskSessionInfo]
+    /// Whether the provider has opened the prompt for delivery after startup.
+    func canUsePrompt(in session: TaskSessionInfo) -> Bool
     /// Types `text` into the panel and submits it, as `terminal.send-text`
     /// does, with no check of the agent's state: for a prompt that the
     /// caller found open (`TaskCoordinator.automaticPromptTurnEnd`).
@@ -233,6 +263,7 @@ protocol TaskSessionProviding: AnyObject {
 }
 
 extension TaskSessionProviding {
+    func canUsePrompt(in session: TaskSessionInfo) -> Bool { !session.isStartingRestore }
     func activeSessions(workspaceID: UUID) -> [TaskSessionInfo] { [] }
     func deliver(_ text: String, panelID: UUID) -> TerminalInputDeliveryResult { .unavailable }
     func deliverSteering(
@@ -422,12 +453,18 @@ final class TaskCoordinator: ObservableObject {
     }
     var fableRecoveryResults: [UUID: FableRecoveryResult] = [:]
     var recoveringFableTaskPanels: [UUID: UUID] = [:]
+    var restartingTaskIDs: Set<UUID> = []
+    var restartingTaskConversations: Set<String> = []
     /// Archives and release cleanups running in the background.
     var cleanupTasks: [UUID: Task<Void, Never>] = [:]
     /// Where finished tasks' temporary folders are; see
     /// `removeTemporaryFiles(ofTasks:)`. `nil` turns their removal off, as
     /// in tests that leave it unset.
     var temporaryFileLocations: TaskTemporaryFileLocations?
+    /// A top-level workspace's synopsis (the workspace page, Linux), which
+    /// triage and `task.workspace-choices` show so that a new task can be
+    /// placed by what each workspace is for. `nil` where there is none.
+    var workspaceSynopsis: ((UUID) -> String?)?
     /// The pass that removes ended tasks' temporary folders, while it
     /// runs, and the tasks that ended meanwhile.
     var temporaryFilesPass: Task<Void, Never>?
@@ -499,6 +536,11 @@ final class TaskCoordinator: ObservableObject {
         self.triageRunner = triageRunner
         self.recentWorkspaces = recentWorkspaces
         self.homeDirectoryPath = homeDirectoryPath
+        store.addActionAppliedObserver { [weak self] action, previous, next in
+            guard case .updateTerminalPanelResumeRecord(let panelID, let resume) = action else { return }
+            // Keep the previous binding when a session ends and clears it.
+            self?.rememberTaskConversation(panelID: panelID, state: resume == nil ? previous : next)
+        }
     }
 
     // MARK: - Create
@@ -967,7 +1009,12 @@ final class TaskCoordinator: ObservableObject {
         let recent = (recentWorkspaces?.items ?? []).filter { openWorkspace(onRoot: $0.rootDirectory) == nil }
         var choices = TaskWorkspaceChoices(
             open: topLevelWorkspaces().map {
-                TaskWorkspaceChoices.Open(id: $0.id, title: $0.title, rootDirectory: Self.rootDirectory(of: $0, fileManager: fileManager))
+                TaskWorkspaceChoices.Open(
+                    id: $0.id,
+                    title: $0.title,
+                    rootDirectory: Self.rootDirectory(of: $0, fileManager: fileManager),
+                    synopsis: workspaceSynopsis?($0.id)
+                )
             },
             recent: recent
         )
@@ -1329,6 +1376,7 @@ final class TaskCoordinator: ObservableObject {
                 "workspace_id": workspace.id.uuidString,
             ])
         }
+        rememberRestoredTaskConversations()
         // Saved watches keep waiting across a relaunch; old fired ones go.
         evaluateWatches()
         startWatchMonitorIfNeeded()
@@ -1928,7 +1976,8 @@ final class TaskCoordinator: ObservableObject {
                 id: candidate.id,
                 title: candidate.title,
                 rootDirectory: root,
-                guidelines: config.workspace(forProjectRoot: root, homeDirectoryPath: homeDirectoryPath)?.guidelines
+                guidelines: config.workspace(forProjectRoot: root, homeDirectoryPath: homeDirectoryPath)?.guidelines,
+                synopsis: workspaceSynopsis?(candidate.id)
             )
         }
     }

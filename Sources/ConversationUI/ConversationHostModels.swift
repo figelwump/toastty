@@ -137,7 +137,9 @@ public struct ToasttyMessageQuote: Equatable, Sendable {
     public var excerpt: String { Self.excerpt(of: text) }
 
     public static func excerpt(of text: String) -> String {
-        let start = String(text.prefix(2_000))
+        let beforeCards = ToasttyLiveMessage.cardFenceMarkers.contains(where: { text.contains($0) })
+            ? ToasttyLiveMessage.shownText(of: text) : ""
+        let start = String((beforeCards.isEmpty ? text : beforeCards).prefix(2_000))
         let plain = (try? AttributedString(
             markdown: start,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)

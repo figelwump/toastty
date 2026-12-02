@@ -68,6 +68,8 @@ protocol TerminalSessionLifecycleTracking: AnyObject {
         at now: Date
     ) -> Bool
     func handleCommandFinished(panelID: UUID, exitCode: Int?, at now: Date) -> Bool
+    func isStartingRestoredSession(panelID: UUID) -> Bool
+    func canSubmitRestoredManagedLaunch(sessionID: String, panelID: UUID) -> Bool
     func stopSessionForPanelIfActive(panelID: UUID, reason: ManagedSessionStopReason, at now: Date) -> Bool
     func stopSessionForPanelIfOlderThan(
         panelID: UUID,
@@ -88,6 +90,8 @@ protocol TerminalSessionLifecycleTracking: AnyObject {
 }
 
 extension TerminalSessionLifecycleTracking {
+    func isStartingRestoredSession(panelID: UUID) -> Bool { false }
+    func canSubmitRestoredManagedLaunch(sessionID: String, panelID: UUID) -> Bool { true }
     func handleProgramStatusEvent(_ event: TerminalProgramStatusEvent, panelID: UUID) {}
     func noteUserInput(panelID: UUID) {}
     func noteManagedLaunchCommandSubmitted(sessionID: String, shellWasAtPrompt: Bool, at now: Date) {}

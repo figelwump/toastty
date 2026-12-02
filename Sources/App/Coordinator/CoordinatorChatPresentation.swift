@@ -24,6 +24,10 @@ enum CoordinatorChatPresentation {
         switch notice {
         case .agentNotRunning(let reason):
             reason ?? "The coordinator's agent is not running. A message you send waits for it."
+        case .agentNeedsSignIn(let reason):
+            reason
+        case .awaitingSignIn:
+            "The sign-in runs in the coordinator's terminal. The coordinator starts when it ends."
         case .agentEnded(let reason):
             "\(reason) Resume goes on with this conversation. Restart Coordinator starts a new one."
         case .agentStarting:
@@ -47,7 +51,7 @@ enum CoordinatorChatPresentation {
         case .directDeliveryNotConfirmed(let agent):
             "\(agent.displayName) did not confirm that it took your message. Check the conversation before you send it again."
         case .turnCutOff(let message, let agent):
-            "The turn for “\(message)” was cut off: Toastty or \(agent.displayName) quit during it. Its reply may be missing or incomplete. Nothing was sent again."
+            CoordinatorCutOffText.turnCutOff(message: message, agentName: agent.displayName)
         case .instructionsMayBeCut:
             "Codex may read only the first 32 KiB of the coordinator's instructions: Toastty cannot add project_doc_max_bytes to the arguments of your codex profile. "
                 + "Use a codex profile in ~/.toastty/agents.toml that runs codex itself, or set project_doc_max_bytes = \(CoordinatorFolder.codexProjectDocMaxBytes) in Codex's config.toml, then restart the coordinator."

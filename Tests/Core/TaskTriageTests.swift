@@ -73,6 +73,29 @@ struct TaskTriageTests {
     }
 
     @Test
+    func aWorkspaceSynopsisIsListedAndClipped() throws {
+        var described = website
+        described.synopsis = "  The marketing site.  "
+        var long = toastty
+        long.synopsis = String(repeating: "a", count: TaskTriage.synopsisCharacters + 10)
+        let input = TaskTriage.Input(
+            text: "x",
+            fileNames: [],
+            fixed: TaskFields(),
+            fixedWorkspace: nil,
+            workspaces: [long, described],
+            agents: [codex],
+            guidelines: nil
+        )
+        let object = try #require(
+            try JSONSerialization.jsonObject(with: Data(TaskTriage.inputJSON(for: input).utf8)) as? [String: Any]
+        )
+        let workspaces = try #require(object["workspaces"] as? [[String: String]])
+        #expect(workspaces[0]["synopsis"] == String(repeating: "a", count: TaskTriage.synopsisCharacters) + "…")
+        #expect(workspaces[1]["synopsis"] == "The marketing site.")
+    }
+
+    @Test
     func aFixedWorkspaceIsTheOnlyOneListed() throws {
         let input = TaskTriage.Input(
             text: "x",

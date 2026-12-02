@@ -14,9 +14,16 @@ struct ToasttyConversationScreen: View {
     @State private var composerFocusLifecycle = ToasttyComposerFocusLifecyclePolicy()
     @State private var jumpToLiveEdgeRequest: UInt64 = 0
     @State private var isShowingDetails = false
-    /// The task detail that ⓘ opened, for a session in a task space, or that
-    /// a task chip opened for a task with no task space to open.
+    @State private var isShowingTaskAction = false
+    @State private var isConfirmingLocalDraftRelease = false
+    /// The task detail that a task chip, the critical bar or the task's
+    /// details opened, for a task with no task space to open.
     @State private var taskDetail: ToasttyTaskDetailSelection?
+    /// The task's details, which the title opens in a task space's session.
+    @State private var isShowingTaskDetails = false
+    /// The task a tap in the task's details picked, as the sheet showed it,
+    /// opened once the sheet has closed: its detail is a sheet too.
+    @State private var detailsTaskToOpen: RemoteTaskSummary?
     /// The coordinator chat's list of tasks to mention. Only the list and
     /// the message field read it, so a key that changes the search does not
     /// update this screen.
@@ -54,6 +61,10 @@ struct ToasttyConversationScreen: View {
     /// to go. Its messages have Copy, and the coordinator's have Reply, as
     /// in the Mac's coordinator chat.
     let isCoordinatorRoot: Bool
+    /// The turn of the coordinator's chat that a quit cut off, while the
+    /// Mac says so, and its two actions.
+    let coordinatorCutOff: ToasttyCoordinatorCutOffNotice?
+    let coordinatorCutOffAction: (ToasttyCoordinatorCutOffAction) -> Void
     /// Reply on a coordinator's message. False when the draft cannot
     /// become a reply; `replyNotice` then says why.
     let replyToMessage: (CoordinatorReplyTarget) -> Bool
@@ -71,6 +82,8 @@ struct ToasttyConversationScreen: View {
     /// The coordinator's answer while its agent writes it, or `nil` when
     /// the chat shows none. The transcript's last row observes its text.
     let liveMessage: ToasttyLiveMessage?
+    let transcriptHandoff: ToasttyTranscriptHandoff?
+    let onCoordinatorOverlayChanged: (Bool) -> Void
 
     init(
         conversationID: UUID,
@@ -100,13 +113,17 @@ struct ToasttyConversationScreen: View {
         onVisibleLiveEdge: @escaping (MobileSessionStatus) -> Void = { _ in },
         openTaskSpace: @escaping (UUID) -> Void = { _ in },
         isCoordinatorRoot: Bool = false,
+        coordinatorCutOff: ToasttyCoordinatorCutOffNotice? = nil,
+        coordinatorCutOffAction: @escaping (ToasttyCoordinatorCutOffAction) -> Void = { _ in },
         replyToMessage: @escaping (CoordinatorReplyTarget) -> Bool = { _ in false },
         cancelReply: @escaping () -> Void = {},
         offerAnswers: ToasttyOfferAnswers = ToasttyOfferAnswers(),
         sendOfferAnswers: @escaping ([CoordinatorOfferAnswer], _ offeredAt: Date) -> Bool = { _, _ in false },
         newMessages: ToasttyNewMessagesMarker? = nil,
         retryConnection: @escaping () async -> Void = {},
-        liveMessage: ToasttyLiveMessage? = nil
+        liveMessage: ToasttyLiveMessage? = nil,
+        transcriptHandoff: ToasttyTranscriptHandoff? = nil,
+        onCoordinatorOverlayChanged: @escaping (Bool) -> Void = { _ in }
     ) {
         self.conversationID = conversationID
         self.controller = controller
@@ -132,6 +149,8 @@ struct ToasttyConversationScreen: View {
         self.onVisibleLiveEdge = onVisibleLiveEdge
         self.openTaskSpace = openTaskSpace
         self.isCoordinatorRoot = isCoordinatorRoot
+        self.coordinatorCutOff = coordinatorCutOff
+        self.coordinatorCutOffAction = coordinatorCutOffAction
         self.replyToMessage = replyToMessage
         self.cancelReply = cancelReply
         self.offerAnswers = offerAnswers
@@ -139,6 +158,8 @@ struct ToasttyConversationScreen: View {
         self.newMessages = newMessages
         self.retryConnection = retryConnection
         self.liveMessage = liveMessage
+        self.transcriptHandoff = transcriptHandoff
+        self.onCoordinatorOverlayChanged = onCoordinatorOverlayChanged
     }
 
     /// The coordinator's offers as cards, as in the Mac's coordinator chat.
@@ -210,8 +231,13 @@ struct ToasttyConversationScreen: View {
                     } : nil,
                     offers: isCoordinatorRoot ? offerCards : nil,
                     newMessages: newMessages,
-                    liveMessage: isCoordinatorRoot ? liveMessage : nil
+                    liveMessage: isCoordinatorRoot ? liveMessage : nil,
+                    transcriptHandoff: isCoordinatorRoot ? transcriptHandoff : nil
                 )
+                // The coordinator's cards draw from the tasks' records, in
+                // the scope of the task action presenter, which asks before
+                // a merge.
+                .modifier(ToasttyOptionalCoordinatorCards(controller: isCoordinatorRoot ? controller : nil))
                 // The phone has a transcript only while the conversation is
                 // open, and each opening loads it again; another tab, or a
                 // screen pushed over it, closes it. Each load gets a new
@@ -238,14 +264,23 @@ struct ToasttyConversationScreen: View {
                             ToasttyComposerStatus(
                                 presentation: composer,
                                 floatsOverChat: true,
-                                releaseLocalDraft: releaseLocalDraft
+                                releaseLocalDraft: releaseLocalDraft,
+                                onConfirmationChange: { isConfirmingLocalDraftRelease = $0 }
                             )
+                            if let coordinatorCutOff {
+                                ToasttyCoordinatorCutOffNoticeView(
+                                    notice: coordinatorCutOff, perform: coordinatorCutOffAction
+                                )
+                                .modifier(ToasttyFloatingNoticeBackground(enabled: true))
+                                .transition(.opacity)
+                            }
                         }
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 10)
                 }
                 .animation(.easeOut(duration: 0.2), value: controller.chatConnection == .offline)
+                .animation(.easeOut(duration: 0.2), value: coordinatorCutOff?.id)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     ToasttyConversationComposerBar(
                         conversation: conversation,
@@ -274,7 +309,7 @@ struct ToasttyConversationScreen: View {
                 .safeAreaInset(edge: .top, spacing: 0) {
                     if isCoordinatorRoot, let criticalTasks = controller.snapshot.taskBoard?.criticalTasks,
                        criticalTasks.isEmpty == false {
-                        CoordinatorCriticalBar(tasks: criticalTasks, open: showTask)
+                        CoordinatorCriticalBar(tasks: criticalTasks, open: { showTask($0) })
                     } else if let task = task(for: conversation) {
                         VStack(spacing: 0) {
                             ToasttyTaskBar(task: task, controller: controller)
@@ -345,7 +380,6 @@ struct ToasttyConversationScreen: View {
             // only when it has somewhere to go. The coordinator's tab has a
             // … menu in Panels' place, which also lists the panels.
             ToolbarItemGroup(placement: .topBarTrailing) {
-                taskDetailButton
                 if isCoordinatorRoot {
                     coordinatorMenuButton
                 } else {
@@ -367,10 +401,35 @@ struct ToasttyConversationScreen: View {
                 )
             }
         }
-        .toasttyTaskActionPresenter(controller)
+        .sheet(isPresented: $isShowingTaskDetails, onDismiss: {
+            guard let task = detailsTaskToOpen else { return }
+            detailsTaskToOpen = nil
+            // The task as the sheet showed it, for when the Mac stopped
+            // listing it while the sheet closed.
+            showTask(task.id, fallback: task)
+        }) {
+            let conversation = controller.conversation(id: conversationID)
+            ToasttyTaskTitleSheet(
+                task: conversation.flatMap(task(for:)),
+                path: conversation?.cwd,
+                controller: controller,
+                open: { detailsTaskToOpen = $0 }
+            )
+        }
+        .toasttyTaskActionPresenter(controller, onPresentationChange: isCoordinatorRoot ? {
+            isShowingTaskAction = $0
+        } : nil)
         .onChange(of: scenePhase) { _, newPhase in
             handleScenePhaseChange(newPhase)
         }
+        .onChange(of: coordinatorOverlayIsPresented, initial: true) { _, isPresented in
+            if isCoordinatorRoot { onCoordinatorOverlayChanged(isPresented) }
+        }
+    }
+
+    private var coordinatorOverlayIsPresented: Bool {
+        selectedPreview != nil || openedImage != nil || isShowingDetails || isShowingTaskDetails || taskDetail != nil
+            || isShowingTaskAction || isConfirmingLocalDraftRelease
     }
 
     /// Asks the Mac for an attached image by its message and its place in
@@ -388,38 +447,24 @@ struct ToasttyConversationScreen: View {
         }
     }
 
-    /// The task whose task space holds this session.
-    /// Opens a task from a chip or the critical bar: its space, as its row
-    /// does (its one session, or its screen), or the task's detail when the
-    /// phone has no task space to open, as for a Done or archived task.
-    private func showTask(_ taskID: UUID) {
+    /// Opens a task from a chip, the critical bar or the task's details: its
+    /// space, as its row does (its one session, or its screen), or the
+    /// task's detail when the phone has no task space to open, as for a Done
+    /// or archived task.
+    private func showTask(_ taskID: UUID, fallback: RemoteTaskSummary? = nil) {
         let task = controller.snapshot.taskBoard?.task(id: taskID)
         if let task, let taskSpaceID = controller.snapshot.openableTaskSpaceID(of: task) {
             openTaskSpace(taskSpaceID)
         } else {
             taskDetail = ToasttyTaskDetailSelection(
-                id: taskID, fallback: task ?? controller.finishedTasks.summary(id: taskID)
+                id: taskID, fallback: task ?? controller.finishedTasks.summary(id: taskID) ?? fallback
             )
         }
     }
 
+    /// The task whose task space holds this session.
     private func task(for conversation: MobileConversation) -> RemoteTaskSummary? {
         controller.snapshot.taskBoard?.task(taskSpaceID: conversation.workspaceID)
-    }
-
-    /// ⓘ opens the task's detail, with its actions.
-    @ViewBuilder
-    private var taskDetailButton: some View {
-        if let conversation = controller.conversation(id: conversationID), let task = task(for: conversation) {
-            Button {
-                taskDetail = ToasttyTaskDetailSelection(id: task.id)
-            } label: {
-                Label("Task Details", systemImage: "info.circle")
-            }
-            .tint(ToasttyDesignTokens.amber)
-            .accessibilityHint("Shows the task\u{2019}s stage and actions")
-            .accessibilityIdentifier("toastty-conversation-task-detail")
-        }
     }
 
     private var resolvedPresentation: ToasttyConversationPresentationState {
@@ -601,8 +646,19 @@ struct ToasttyConversationScreen: View {
         }
     }
 
+    /// A task space's session opens its task's details; any other session,
+    /// and the coordinator's, the session's details.
+    private func showDetails(_ conversation: MobileConversation) {
+        if isCoordinatorRoot == false, task(for: conversation) != nil {
+            isShowingTaskDetails = true
+        } else {
+            isShowingDetails = true
+        }
+    }
+
     private func navigationBarHeader(_ conversation: MobileConversation) -> some View {
-        VStack(spacing: 2) {
+        let opensTask = isCoordinatorRoot == false && task(for: conversation) != nil
+        return VStack(spacing: 2) {
             HStack(spacing: 3) {
                 if isCoordinatorRoot {
                     ToasttyCoordinatorTitle(mark: MobileCoordinatorMark(session: conversation))
@@ -615,8 +671,8 @@ struct ToasttyConversationScreen: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .accessibilityAddTraits(.isHeader)
-                        .accessibilityHint("Shows session details")
-                        .accessibilityAction { isShowingDetails = true }
+                        .accessibilityHint(opensTask ? "Shows task details" : "Shows session details")
+                        .accessibilityAction { showDetails(conversation) }
                         .accessibilityIdentifier("toastty-mobile-conversation-title")
                 }
                 Image(systemName: "chevron.down")
@@ -624,7 +680,7 @@ struct ToasttyConversationScreen: View {
                     .foregroundStyle(ToasttyDesignTokens.mutedText)
                     .accessibilityHidden(true)
             }
-            // The trailing ⓘ, Panels and Next buttons narrow the title area;
+            // The trailing Panels and Next buttons narrow the title area;
             // the agent name goes first when the full line no longer fits,
             // then the workspace, so the status never wraps.
             ViewThatFits(in: .horizontal) {
@@ -639,7 +695,7 @@ struct ToasttyConversationScreen: View {
         // A tap, not a Button, so the title and status keep their own
         // accessibility elements; the title carries the action instead.
         .contentShape(Rectangle())
-        .onTapGesture { isShowingDetails = true }
+        .onTapGesture { showDetails(conversation) }
         .popover(isPresented: $isShowingDetails, arrowEdge: .top) {
             if let conversation = controller.conversation(id: conversationID) {
                 ToasttyConversationDetailsView(
@@ -1139,11 +1195,19 @@ private struct ToasttyComposerStatus: View {
     let presentation: ToasttyComposerPresentation
     let floatsOverChat: Bool
     let releaseLocalDraft: (RemoteInputEpoch) -> Void
+    var onConfirmationChange: (Bool) -> Void = { _ in }
 
     var body: some View {
+        status.onChange(of: presentation.canReleaseLocalDraft && confirmingLocalDraftReleaseEpoch != nil) { _, presented in
+            onConfirmationChange(presented)
+        }
+    }
+
+    @ViewBuilder
+    private var status: some View {
         if presentation.canReleaseLocalDraft {
             localDraftReleaseStatus
-                .modifier(NoticeBackground(enabled: floatsOverChat))
+                .modifier(ToasttyFloatingNoticeBackground(enabled: floatsOverChat))
         } else if case .disabled(let reason) = presentation.gate, !presentation.waitsForConnection {
             composerDisabledStatus(reason)
                 .font(.caption.monospaced())
@@ -1154,7 +1218,7 @@ private struct ToasttyComposerStatus: View {
                 .accessibilityValue(composerStatusAccessibilityValue(reason))
                 .accessibilityAddTraits(.updatesFrequently)
                 .accessibilityIdentifier("toastty-mobile-composer-status")
-                .modifier(NoticeBackground(enabled: floatsOverChat))
+                .modifier(ToasttyFloatingNoticeBackground(enabled: floatsOverChat))
                 .allowsHitTesting(!floatsOverChat)
         } else if let feedback = presentation.inlineFeedback {
             Label(feedback, systemImage: "exclamationmark.circle")
@@ -1165,7 +1229,7 @@ private struct ToasttyComposerStatus: View {
                 .accessibilityLabel("Composer notice. \(feedback)")
                 .accessibilityAddTraits(.updatesFrequently)
                 .accessibilityIdentifier("toastty-mobile-composer-status")
-                .modifier(NoticeBackground(enabled: floatsOverChat))
+                .modifier(ToasttyFloatingNoticeBackground(enabled: floatsOverChat))
                 .allowsHitTesting(!floatsOverChat)
         }
     }
@@ -1265,29 +1329,30 @@ private struct ToasttyComposerStatus: View {
         default: ""
         }
     }
+}
 
-    private struct NoticeBackground: ViewModifier {
-        let enabled: Bool
+/// The surface of a notice that floats over the coordinator's chat.
+struct ToasttyFloatingNoticeBackground: ViewModifier {
+    let enabled: Bool
 
-        func body(content: Content) -> some View {
-            if enabled {
-                content
-                    // Keep enough of the transcript visible while a notice
-                    // floats over it. The label still reads in full.
-                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(ToasttyDesignTokens.elevatedSurface, in: shape)
-                    .overlay { shape.strokeBorder(ToasttyDesignTokens.border, lineWidth: 1) }
-                    .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
-            } else {
-                content
-            }
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                // Keep enough of the transcript visible while a notice
+                // floats over it. The label still reads in full.
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(ToasttyDesignTokens.elevatedSurface, in: shape)
+                .overlay { shape.strokeBorder(ToasttyDesignTokens.border, lineWidth: 1) }
+                .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
+        } else {
+            content
         }
+    }
 
-        private var shape: RoundedRectangle {
-            RoundedRectangle(cornerRadius: ToasttyDesignTokens.controlCornerRadius)
-        }
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: ToasttyDesignTokens.controlCornerRadius)
     }
 }
 

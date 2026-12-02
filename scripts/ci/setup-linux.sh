@@ -14,7 +14,7 @@ printf 'image=ubuntu-%s\n' "$VERSION_ID" >>"${GITHUB_OUTPUT:?}"
 
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
-  build-essential pkg-config python3 bubblewrap dbus-daemon jq netcat-openbsd uuid-runtime \
+  build-essential pkg-config python3 bubblewrap dbus-daemon gpg jq netcat-openbsd uuid-runtime \
   adwaita-icon-theme desktop-file-utils fakeroot fonts-dejavu-core \
   libgtk-4-dev libgtk-4-bin libadwaita-1-dev \
   gstreamer1.0-tools gstreamer1.0-plugins-good \
@@ -37,8 +37,19 @@ swift_dir="${RUNNER_TEMP:?}/swift-$swift_version"
 swift_dist="swift-$swift_version-RELEASE-ubuntu$VERSION_ID"
 ubuntu_id="${VERSION_ID/./}"
 swift_url="https://download.swift.org/swift-$swift_version-release/ubuntu$ubuntu_id/swift-$swift_version-RELEASE/$swift_dist.tar.gz"
+swift_download="$(mktemp -d "${RUNNER_TEMP:?}/swift-download.XXXXXX")"
+trap 'rm -rf -- "$swift_download"' EXIT
+mkdir -m 700 "$swift_download/gnupg"
+curl -fsSL --retry 3 "$swift_url" -o "$swift_download/swift.tar.gz"
+curl -fsSL --retry 3 "$swift_url.sig" -o "$swift_download/swift.tar.gz.sig"
+curl -fsSL --retry 3 https://www.swift.org/keys/release-key-swift-6.x.asc -o "$swift_download/key.asc"
+swift_release_fingerprint=52BB7E3DE28A71BE22EC05FFEF80A866B47A981F
+gpg --batch --homedir "$swift_download/gnupg" --import "$swift_download/key.asc"
+gpg --batch --homedir "$swift_download/gnupg" --status-fd 1 \
+  --verify "$swift_download/swift.tar.gz.sig" "$swift_download/swift.tar.gz" \
+  | awk -v pinned="$swift_release_fingerprint" '$2 == "VALIDSIG" && ($3 == pinned || $NF == pinned) { valid=1 } END { exit !valid }'
 mkdir -p "$swift_dir"
-curl -fsSL --retry 3 "$swift_url" | tar -xz --strip-components=1 -C "$swift_dir"
+tar -xzf "$swift_download/swift.tar.gz" --strip-components=1 -C "$swift_dir"
 "$swift_dir/usr/bin/swift" --version
 printf 'TOASTTY_SWIFT_TOOLCHAIN=%s\n' "$swift_dir" >>"${GITHUB_ENV:?}"
 printf '%s/usr/bin\n' "$swift_dir" >>"${GITHUB_PATH:?}"

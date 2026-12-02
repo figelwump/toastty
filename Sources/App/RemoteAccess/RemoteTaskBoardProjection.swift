@@ -128,7 +128,9 @@ enum RemoteTaskBoardProjection {
                 pullRequest: pullRequest(item),
                 // As the Mac's own mention list reads it
                 // (`CoordinatorMentionCandidate.candidates(from:)`).
-                doneAt: item.record?.doneAt ?? item.activityAt
+                doneAt: item.record?.doneAt ?? item.activityAt,
+                release: release(item.record),
+                questionAnswers: item.record?.questionAnswers?.map(\.remote)
             )
         }
     }
@@ -192,8 +194,24 @@ enum RemoteTaskBoardProjection {
             parentTaskTitle: parent?.title,
             childProgress: family.childProgress(of: item),
             macStep: macStep(item),
-            critical: item.critical
+            critical: item.critical,
+            attention: attention(item.stage),
+            release: release(item.record),
+            question: question(item),
+            questionAnswers: item.record?.questionAnswers?.map(\.remote) ?? []
         )
+    }
+
+    /// The task's open question, with an ID, while the task is not
+    /// finished. A coordinator's question card answers one without
+    /// `--approval`; the Mac checks the same again when a card answers it
+    /// (`TaskCoordinator.answerQuestion`).
+    static func question(_ item: TaskBoardItem) -> RemoteTaskQuestion? {
+        guard let request = item.record?.replyRequest, let id = request.id else { return nil }
+        switch item.stage.group {
+        case .toShip, .done, .archived: return nil
+        default: return RemoteTaskQuestion(id: id, text: request.question, isApproval: request.approvalID != nil)
+        }
     }
 
     static let pickWorkspaceMacStep =
@@ -319,6 +337,34 @@ enum RemoteTaskBoardProjection {
         }
     }
 
+    /// Why the task needs the user, as `task get` names it.
+    static func attention(_ stage: TaskStage) -> RemoteTaskAttention? {
+        guard case .needsYou(let attention) = stage else { return nil }
+        switch attention {
+        case .pickWorkspace: return .pickWorkspace
+        case .setupFailed: return .setupFailed
+        case .moveFailed: return .moveFailed
+        case .taskSpaceClosed: return .taskSpaceClosed
+        case .agentNeedsInput: return .agentNeedsInput
+        case .startWaitsInTerminal: return .startWaitsInTerminal
+        case .awaitingReply: return .awaitingReply
+        case .agentError: return .agentError
+        case .review: return .review
+        case .readyForReview: return .readyForReview
+        case .agentFinished: return .agentFinished
+        case .cleanupStopped: return .cleanupStopped
+        }
+    }
+
+    /// A release task's tags, once its agent reported them and Toastty
+    /// found them on the remote. A release that has not reported, such as
+    /// one that waits for "Publish now?", has none: its card cannot say
+    /// that it released.
+    static func release(_ record: TaskRecord?) -> RemoteTaskRelease? {
+        guard let completion = record?.release?.completion else { return nil }
+        return RemoteTaskRelease(tags: completion.tags.map(\.tag))
+    }
+
     /// The part of the row status the stage decides, as
     /// `SidebarSubspacePresentation.rowStatus(sessionStatus:isDone:stage:waitsOutside:)`
     /// reads it. `waitsOutside` is the task's `task waiting` mark, which
@@ -349,13 +395,26 @@ enum RemoteTaskBoardProjection {
 
     static func pullRequest(_ item: TaskBoardItem) -> RemoteTaskPullRequest? {
         guard let link = item.pullRequest, let url = URL(string: link.url) else { return nil }
-        let state: RemoteTaskPullRequestState? = item.pullRequestState.map { answer in
+        var state: RemoteTaskPullRequestState? = item.pullRequestState.map { answer in
             switch answer.state {
             case .open: answer.isDraft ? .draft : .open
             case .merged: .merged
             case .closed: .closed
             }
         }
-        return RemoteTaskPullRequest(number: link.number, url: url, state: state)
+        // The record keeps the merge: after a relaunch, GitHub's answer for
+        // a finished task can be missing for good.
+        if state == nil, item.record?.mergedAt != nil { state = .merged }
+        let checks: RemoteTaskPullRequestChecks? = item.pullRequestState.flatMap { answer in
+            guard answer.state == .open else { return nil }
+            return answer.mergeability?.checks.map { checks in
+                switch checks {
+                case .passing: .passing
+                case .running: .running
+                case .failing: .failing
+                }
+            }
+        }
+        return RemoteTaskPullRequest(number: link.number, url: url, state: state, checks: checks)
     }
 }

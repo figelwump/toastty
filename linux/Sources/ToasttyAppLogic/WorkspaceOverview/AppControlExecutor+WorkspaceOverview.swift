@@ -57,9 +57,7 @@ extension AppControlExecutor {
         guard let entry = service.entry(documentID: documentID) else {
             throw AutomationSocketError.invalidPayload(WorkspaceOverviewError.unknownScratchpad(documentID).localizedDescription)
         }
-        if try requiredStore().state.workspacesByID[entry.workspaceID] != nil {
-            try enforceWorkspaceAutomationAccess(entry.workspaceID)
-        }
+        try enforceWorkspaceAutomationAccess(entry.workspaceID)
         return entry
     }
 
@@ -91,6 +89,7 @@ extension AppControlExecutor {
             case .workspaceScratchpadOpen:
                 let entry = try keptScratchpad(args: args, service: service)
                 let workspaceID = try workspaceIDDefaultingToCallerSession(args)
+                try enforceWorkspaceAutomationAccess(workspaceID)
                 let opened = try service.open(documentID: entry.documentID, in: workspaceID)
                 return .init(didMutateState: opened, result: [
                     "documentID": .string(entry.documentID.uuidString),
@@ -238,7 +237,7 @@ extension AppControlExecutor {
             "projectRoot": model.projectRoot.map { .string($0) } ?? .null,
             "synopsis": .object([
                 "text": .string(model.synopsis.text),
-                "source": .string(model.synopsis.isWritten ? "agent" : "toastty"),
+                "source": .string(model.synopsis.source),
                 "updatedAt": date(model.synopsis.updatedAt),
             ]),
             "openTaskCount": .int(model.openCount),

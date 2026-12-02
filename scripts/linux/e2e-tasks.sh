@@ -119,6 +119,7 @@ envs=(env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=$HOMEDIR CFFIXED_USER_HOME=$
   XDG_DATA_HOME=$HOMEDIR/.local/share XDG_CACHE_HOME=$HOMEDIR/.cache SHELL=/bin/bash TERM=xterm-256color
   LANG=C.UTF-8 GDK_BACKEND=broadway BROADWAY_DISPLAY=:$DISPLAYNUM GTK_A11Y=none NO_AT_BRIDGE=1
   GDK_DEBUG=no-portals GSETTINGS_BACKEND=memory TOASTTY_LINUX_NON_UNIQUE=1 TOASTTY_SOCKET_PATH=$SOCK
+  TOASTTY_WORKSPACE_SYNOPSIS_COMMAND=off
   LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-})
 "${envs[@]}" gtk4-broadwayd :$DISPLAYNUM > $WORK/broadwayd.log 2>&1 &
 BPID=$!; sleep 0.5
@@ -177,6 +178,8 @@ stop_app
 # Phase B: the Tasks view, driven by a smoke script while the CLI makes tasks.
 # A local fixture answers PR lookups. The PR task's fake agent stays in
 # its turn, so the header's Merge action queues the merge skill.
+PARENT_TITLE="Write the README with installation troubleshooting and team handoff notes"
+PARENT_KEY=${PARENT_TITLE// /_}
 cat > "$WORK/bin/gh" <<'GH'
 #!/bin/bash
 [[ "$1 $2 $3" == "pr view https://github.com/fixture/toastty/pull/42" ]] || exit 1
@@ -212,13 +215,13 @@ expect tasksMarkWidths=12,12
 screenshot $WORK/tasks-view.png
 tasks select 1
 wait 200
-expect tasksDetail=E2E_task:_add_a_README tasksSelected=E2E_task:_add_a_README
+expect tasksDetail=Second_task tasksSelected=Second_task
 tasks key up
 wait 200
-expect tasksSelected=Second_task tasksDetail=Second_task
+expect tasksSelected=$PARENT_KEY tasksDetail=$PARENT_KEY
 tasks key down
 wait 200
-expect tasksSelected=E2E_task:_add_a_README
+expect tasksSelected=Second_task
 tasks key escape
 wait 300
 expect tasksView=hidden rightPanel=true rightPanelTabs=1 rightPanelOnScreen=true
@@ -239,6 +242,7 @@ action window.toggle-tasks-view
 wait 200
 expect tasksView=hidden rightPanel=false rightPanelTabs=1 rightPanelOnScreen=false
 expect sidebarTaskRows=2 sidebarSegment=all sidebarMarkWidths=12,12
+expect sidebarReadableHandoffs=1
 screenshot $WORK/sidebar.png
 action workspace.select-1
 action window.toggle-tasks-view
@@ -379,8 +383,15 @@ PANEL=$(cli query run terminal.state --workspace "$WSID" | python3 -c 'import js
 sleep 1
 cli action run terminal.send-text --panel "$PANEL" text="cd $PROJECT" submit=true > /dev/null
 for i in $(seq 1 50); do cli task workspace-choices > $WORK/choices2.json 2>&1; sed 's|\\/|/|g' $WORK/choices2.json | grep -q "$PROJECT" && break; sleep 0.2; done
-cli task create "E2E task: add a README" --workspace "$WSID" --agent claude > $WORK/create1b.json 2>&1
-cli task create "Second task" --workspace "$WSID" --agent claude > $WORK/create2.json 2>&1
+# Create the second task from the first task's session so the sidebar shows
+# a real handoff with a long parent label.
+cli task create "E2E task: add a README" --title "$PARENT_TITLE" --workspace "$WSID" --agent claude --wait > $WORK/create1b.json 2>&1
+TASK1=$(json "$WORK/create1b.json" 'r["taskID"]')
+cli task get "$TASK1" > "$WORK/parent.json"
+PARENT_SESSION=$(json "$WORK/parent.json" 'r["agentState"]["sessionID"]')
+PARENT_PANEL=$(json "$WORK/parent.json" 'r["agentState"]["panelID"]')
+"${envs[@]}" TOASTTY_SESSION_ID="$PARENT_SESSION" TOASTTY_PANEL_ID="$PARENT_PANEL" \
+  "$CLI" --json --socket-path "$SOCK" task create "Second task" --workspace "$WSID" --agent claude > $WORK/create2.json 2>&1
 check "two tasks are created for the UI phase" "grep -q '\"ok\" : true' $WORK/create1b.json && grep -q '\"ok\" : true' $WORK/create2.json"
 wait_for_file() {
   for _ in $(seq 1 "${2:-300}"); do
@@ -390,7 +401,6 @@ wait_for_file() {
   done
   return 1
 }
-TASK1=$(json "$WORK/create1b.json" 'r["taskID"]')
 TASK2=$(json "$WORK/create2.json" 'r["taskID"]')
 sleep 1; touch $WORK/go
 # The task-list checks above wait for GTK frames before starting the header checks.
@@ -575,8 +585,9 @@ done
 pkill -f "$WORK/bin/claude" 2>/dev/null; rm -f $SOCK
 
 # Phase W: the workspace page (Linux-first). Keep a Scratchpad with the
-# right panel's pin, open the page from the card's title, query the synopsis
-# an agent sets, leave by Terminal and by a second title click, open the
+# right panel's pin, open the page from the card's title, watch the About
+# card build a synopsis with a stand-in agent, read the synopsis an agent
+# sets, leave by Terminal and by a second title click, open the
 # kept Scratchpad in the right panel, then switch and delete tabs.
 cat > $WORK/workspace-page.script <<SCRIPT
 wait 800
@@ -589,12 +600,18 @@ wait 300
 expect keepButton=kept
 workspace-page card selected
 wait 500
-expect workspacePage=shown tasksView=hidden rightPanelOnScreen=false overviewScratchpads=1 overviewLiveScratchpads=1 tabs=1 tabBar=hidden
+expect workspacePage=shown tasksView=hidden rightPanelOnScreen=false overviewScratchpads=1 overviewLiveScratchpads=1 overviewSynopsis=building overviewSynopsisShown=true tabs=1 tabBar=hidden
 expect overviewScratchpadTabs=1 overviewSelectedScratchpad=0
+screenshot $WORK/workspace-page-building.png
 file-write $WORK/page-shown go
+wait-file $WORK/synopsis-built
+wait 800
+expect workspacePage=shown overviewSynopsis=agent overviewSynopsisShown=true overviewSynopsisCaption=Written_by_an_agent_·_now
+screenshot $WORK/workspace-page-built.png
+file-write $WORK/built-checked go
 wait-file $WORK/synopsis-set
 wait 500
-expect workspacePage=shown
+expect workspacePage=shown overviewSynopsis=agent overviewSynopsisShown=true
 screenshot $WORK/workspace-page.png
 click workspace.overview.terminal
 wait 300
@@ -661,18 +678,37 @@ wait 500
 expect workspacePage=shown overviewScratchpads=0 overviewScratchpadTabs=0 overviewPreview=none
 quit
 SCRIPT
-(cd $PROJECT && "${envs[@]}" TOASTTY_LINUX_SMOKE_SCRIPT=$WORK/workspace-page.script $APP > $WORK/app-workspace-page.log 2>&1) & APID=$!
+# The stand-in synopsis agent keeps the page building until the script has
+# seen it, then answers.
+cat > $WORK/synopsis-agent.sh <<AGENT
+#!/bin/sh
+cat > $WORK/synopsis-prompt.txt
+for i in \$(seq 1 300); do [ -f $WORK/synopsis-go ] && break; sleep 0.1; done
+touch $WORK/synopsis-built
+printf '%s\\n\\nRecent work:\\n- Built by the stand-in agent\\n' 'E2E built: the project the e2e tasks run in.'
+AGENT
+chmod +x $WORK/synopsis-agent.sh
+(cd $PROJECT && "${envs[@]}" TOASTTY_WORKSPACE_SYNOPSIS_COMMAND=$WORK/synopsis-agent.sh TOASTTY_LINUX_SMOKE_SCRIPT=$WORK/workspace-page.script $APP > $WORK/app-workspace-page.log 2>&1) & APID=$!
 for i in $(seq 1 150); do [ -f $WORK/page-shown ] && break; kill -0 $APID 2>/dev/null || break; sleep 0.1; done
 PAGE_WS=$(cli query run workspace.list | python3 -c 'import json,sys; r=json.load(sys.stdin)["result"]; print([w["workspaceID"] for w in r["workspaces"] if w["isSelected"]][0])' 2>/dev/null)
+cli query run workspace.overview --workspace "$PAGE_WS" > $WORK/overview-building.json 2>&1
+cli query run task.workspace-choices > $WORK/choices-before.json 2>&1
+touch $WORK/synopsis-go
+for i in $(seq 1 150); do [ -f $WORK/built-checked ] && break; kill -0 $APID 2>/dev/null || break; sleep 0.1; done
+cli query run workspace.overview --workspace "$PAGE_WS" > $WORK/overview-built.json 2>&1
+cli query run task.workspace-choices > $WORK/choices-built.json 2>&1
 cli action run workspace.synopsis.set --workspace "$PAGE_WS" "text=E2E: the project the e2e tasks run in." > $WORK/synopsis.json 2>&1
 cli query run workspace.overview --workspace "$PAGE_WS" > $WORK/overview.json 2>&1
 touch $WORK/synopsis-set
 for i in $(seq 1 600); do kill -0 $APID 2>/dev/null || break; sleep 0.1; done
 kill -9 $APID 2>/dev/null; wait $APID; PRC=$?
 check "the workspace page: hide terminal tabs, return to the selected terminal, manage Scratchpad tabs and set the synopsis" "[ $PRC = 0 ] && ! grep -q 'FAIL' $WORK/app-workspace-page.log"
+check "an agent builds a missing synopsis: building first, then its text, which task.workspace-choices lists" "grep -q '\"building\"' $WORK/overview-building.json && grep -q 'E2E built: the project' $WORK/overview-built.json && grep -q '\"agent\"' $WORK/overview-built.json && ! grep -q 'E2E built' $WORK/choices-before.json && grep -q 'E2E built: the project' $WORK/choices-built.json && grep -q 'Recent work:' $WORK/synopsis-prompt.txt && grep -q '\"title\"' $WORK/synopsis-prompt.txt"
 check "workspace.overview reads the synopsis and the kept Scratchpad" "grep -q '\"agent\"' $WORK/overview.json && grep -q 'E2E: the project' $WORK/overview.json && grep -q '\"linked\" : true' $WORK/overview.json"
 grep 'FAIL' $WORK/app-workspace-page.log | head -8
-[ -s $WORK/workspace-page.png ] && cp $WORK/workspace-page.png $REPO/artifacts/manual/linux-tasks/workspace-page.png
+for shot in workspace-page workspace-page-building workspace-page-built; do
+  [ -s $WORK/$shot.png ] && cp $WORK/$shot.png $REPO/artifacts/manual/linux-tasks/$shot.png
+done
 pkill -f "$WORK/bin/claude" 2>/dev/null; rm -f $SOCK
 
 # Phase K: five Recent tasks and one Past task. Both lists disclose the

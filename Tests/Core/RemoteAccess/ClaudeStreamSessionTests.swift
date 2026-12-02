@@ -23,6 +23,8 @@ struct ClaudeStreamSessionTests {
             return
         }
         #expect(reason.contains("without a Claude plan sign-in"))
+        // The host can offer the sign-in for this failure.
+        #expect(session.stoppingFailure == .signedOut)
         let refused = session.messageLine(text: "hello", clientRequestID: "m1")
         #expect(refused == nil)
         let ignored = session.receive(line: Self.systemInit(), at: Self.start)
@@ -41,6 +43,8 @@ struct ClaudeStreamSessionTests {
             return
         }
         #expect(reason.contains("without Toastty's skills"))
+        // A sign-in does not fix this failure.
+        #expect(session.stoppingFailure == nil)
 
         var withSkill = ClaudeStreamSession(
             requirements: .init(anyOfCommands: ["toastty:toastty-coordinator", "toastty-coordinator"]),
@@ -63,6 +67,157 @@ struct ClaudeStreamSessionTests {
         }
         #expect(reason.contains("ANTHROPIC_API_KEY"))
         #expect(session.phase == .failed(reason))
+    }
+
+    @Test func aTurnRefusedForALostSignInStopsTheSessionAndOffersTheSignIn() throws {
+        // The user signed out in another Claude Code. Claude Code 2.1.332
+        // then answers the next message itself, with this record.
+        var session = Self.readySession()
+        let sent = try Self.send("What needs me?", id: "m1", to: &session)
+        let messageID = try Self.messageID(of: sent)
+        _ = session.receive(line: Self.systemInit(), at: Self.start)
+        _ = session.receive(line: Self.user("What needs me?", uuid: messageID, replay: true), at: Self.start)
+        #expect(session.stoppingFailure == nil)
+
+        let refused = #"{"type":"assistant","message":{"id":"58ac80a7","model":"<synthetic>","role":"assistant","stop_reason":"stop_sequence","stop_sequence":"","type":"message","content":[{"type":"text","text":"Not logged in · Please run /login"}]},"parent_tool_use_id":null,"session_id":"native-1","uuid":"254a239c","timestamp":"\#(Self.stamp)","error":"authentication_failed","is_api_error_message":true,"user_message_uuids":["\#(messageID)"]}"#
+        #expect(Self.turnEnds(session.receive(line: refused, at: Self.start)).isEmpty)
+        #expect(session.isTurnRunning)
+        let result = Self.failedResult(answering: messageID)
+        let outputs = session.receive(line: result, at: Self.start)
+        guard case .failed(let reason)? = outputs.last else {
+            Issue.record("Expected the session to fail, got \(outputs)")
+            return
+        }
+        #expect(reason.contains("lost its Claude plan sign-in"))
+        // The turn ended as a failed turn of that message first, so its
+        // sender, such as a wake digest, can send it again.
+        #expect(outputs.contains(.turnEnded(.init(
+            clientRequestIDs: ["m1"], failed: true, interrupted: false,
+            errorMessage: ClaudeStreamFailure.signedOut.message, claudeFailure: .signedOut
+        ))))
+        #expect(session.phase == .failed(reason))
+        #expect(session.stoppingFailure == .signedOut)
+        #expect(session.receive(line: result, at: Self.start).isEmpty)
+        // No further message goes to a process without a sign-in.
+        #expect(session.messageLine(text: "again", clientRequestID: "m2") == nil)
+    }
+
+    @Test func anAnswerWithAnotherErrorDoesNotStopTheSession() throws {
+        // A rate limit or a server error ends the turn, not the session.
+        var session = Self.readySession()
+        _ = session.receive(line: Self.systemInit(), at: Self.start)
+        let overloaded = #"{"type":"assistant","message":{"id":"m-err","model":"<synthetic>","role":"assistant","stop_reason":"stop_sequence","type":"message","content":[{"type":"text","text":"API Error: Overloaded"}]},"parent_tool_use_id":null,"session_id":"native-1","uuid":"u-err","timestamp":"\#(Self.stamp)","error":"server_error","is_api_error_message":true}"#
+        let outputs = session.receive(line: overloaded, at: Self.start)
+        #expect(outputs.contains { if case .failed = $0 { return true } else { return false } } == false)
+        #expect(session.phase == .ready)
+        #expect(session.stoppingFailure == nil)
+        let ended = Self.turnEnds(session.receive(line: Self.failedResult(status: 529), at: Self.start))
+        #expect(ended.map(\.claudeFailure) == [.transient(httpStatus: 529)])
+        #expect(session.phase == .ready)
+    }
+
+    @Test(arguments: [true, false])
+    func accessDenialStopsWithoutOfferingSignIn(hasTerminalStatus: Bool) throws {
+        var session = Self.readySession()
+        let sent = try Self.send("Check the tasks", id: "wake", to: &session)
+        let id = try Self.messageID(of: sent)
+        _ = session.receive(line: Self.systemInit(), at: Self.start)
+        let retry = #"{"type":"system","subtype":"api_retry","session_id":"native-1","error_status":403,"error":"authentication_failed","attempt":1}"#
+        if !hasTerminalStatus {
+            #expect(session.receive(line: retry, at: Self.start).isEmpty)
+            #expect(session.isTurnRunning)
+        }
+        let refused = Self.providerError(
+            "authentication_failed", "Failed to authenticate. API Error: 403 Access denied",
+            answering: id, status: hasTerminalStatus ? 403 : nil
+        )
+        #expect(Self.turnEnds(session.receive(line: refused, at: Self.start)).isEmpty)
+        let result = Self.failedResult(answering: id, status: hasTerminalStatus ? 403 : nil)
+        let outputs = session.receive(line: result, at: Self.start)
+        let failure = ClaudeStreamFailure.accessDenied(httpStatus: 403)
+        #expect(Self.turnEnds(outputs).map(\.claudeFailure) == [failure])
+        #expect(Self.turnEnds(outputs).first?.clientRequestIDs == ["wake"])
+        #expect(outputs.last == .failed(failure.message))
+        #expect(session.stoppingFailure == failure)
+    }
+
+    @Test func onlyAnExplicitCredentialFailureOffersSignIn() {
+        var session = Self.readySession()
+        let ambiguous = Self.providerError("authentication_failed", "Failed to authenticate", answering: "untracked")
+        _ = session.receive(line: ambiguous, at: Self.start)
+        let unknown = session.receive(line: Self.failedResult(), at: Self.start)
+        #expect(Self.turnEnds(unknown).map(\.claudeFailure) == [.unknown])
+        #expect(session.phase == .ready)
+        #expect(session.stoppingFailure == nil)
+
+        let unauthorized = session.receive(line: Self.failedResult(status: 401), at: Self.start)
+        #expect(Self.turnEnds(unauthorized).map(\.claudeFailure) == [.accessDenied(httpStatus: 401)])
+        #expect(session.stoppingFailure == .accessDenied(httpStatus: 401))
+    }
+
+    @Test func quotaNeedsSpecificEvidenceAndKeepsOnlyTheCurrentTurnsReset() throws {
+        var session = Self.readySession()
+        let sent = try Self.send("Check the tasks", id: "quota", to: &session)
+        let id = try Self.messageID(of: sent)
+        _ = session.receive(line: Self.systemInit(), at: Self.start)
+        let reset = Self.start.addingTimeInterval(3_600)
+        let rejection = #"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":\#(reset.timeIntervalSince1970)}}"#
+        #expect(session.receive(line: rejection, at: Self.start).isEmpty)
+        let assistant = Self.providerError("rate_limit", "You've hit your session limit", answering: id)
+        _ = session.receive(line: assistant, at: Self.start)
+        let outputs = session.receive(line: Self.failedResult(answering: id, status: 429), at: Self.start)
+        #expect(Self.turnEnds(outputs).first?.claudeFailure == .quotaExhausted(resetsAt: reset))
+        #expect(session.phase == .ready)
+
+        let next = try Self.send("Check again", id: "next", to: &session)
+        let nextID = try Self.messageID(of: next)
+        let throttle = Self.providerError("rate_limit", "API Error: Request rejected (429)", answering: nextID)
+        _ = session.receive(line: throttle, at: Self.start)
+        let ended = Self.turnEnds(session.receive(line: Self.failedResult(answering: nextID, status: 429), at: Self.start))
+        #expect(ended.map(\.claudeFailure) == [.unknown])
+        #expect(session.phase == .ready)
+    }
+
+    @Test func mismatchedAndDuplicateFailuresCannotSettleAnotherSend() throws {
+        var session = Self.readySession()
+        let first = try Self.messageID(of: Self.send("First", id: "first", to: &session))
+        let second = try Self.messageID(of: Self.send("Second", id: "second", to: &session))
+        let unrelated = Self.providerError(
+            "authentication_failed", "Not logged in · Please run /login", answering: second, uuid: "other"
+        )
+        let subagent = Self.providerError(
+            "authentication_failed", "Not logged in · Please run /login", answering: first, uuid: "child",
+            parentToolUseID: "tool-use"
+        )
+        let current = Self.providerError("server_error", "Temporary", answering: first, status: 529, uuid: "current")
+        for frame in [current, unrelated, subagent, current] {
+            #expect(Self.turnEnds(session.receive(line: frame, at: Self.start)).isEmpty)
+        }
+        let result = Self.failedResult(answering: first)
+        let ended = Self.turnEnds(session.receive(line: result, at: Self.start))
+        #expect(ended.map(\.claudeFailure) == [.transient(httpStatus: 529)])
+        #expect(ended.first?.clientRequestIDs == ["first"])
+        #expect(session.receive(line: result, at: Self.start).isEmpty)
+        _ = session.receive(line: current, at: Self.start)
+        #expect(!session.isTurnRunning)
+        let next = Self.turnEnds(session.receive(line: Self.failedResult(answering: second), at: Self.start))
+        #expect(next.map(\.claudeFailure) == [.unknown])
+        #expect(next.first?.clientRequestIDs == ["second"])
+        #expect(session.phase == .ready)
+    }
+
+    @Test func aTypedQuotaResultUsesTheProviderResetWhenPresent() {
+        let reset = Self.start.addingTimeInterval(3_600)
+        for seconds in [reset.timeIntervalSince1970, nil] {
+            var session = Self.readySession()
+            let result = ClaudeStreamSession.jsonLine([
+                "type": "result", "subtype": "success", "is_error": true,
+                "terminal_reason": "api_error", "api_error_status": 429, "api_error": "usage_limit_reached",
+                "api_error_params": ["rate_limit_info": ["resetsAt": seconds.map { $0 as Any } ?? NSNull()]],
+            ])
+            let ended = Self.turnEnds(session.receive(line: result, at: Self.start))
+            #expect(ended.map(\.claudeFailure) == [.quotaExhausted(resetsAt: seconds == nil ? nil : reset)])
+        }
     }
 
     // MARK: - Messages and turns
@@ -458,7 +613,8 @@ struct ClaudeStreamSessionTests {
         // Claude Code could not set the turn up. Nobody stopped it.
         let outputs = session.receive(line: Self.result(subtype: "error_during_execution", answering: []), at: Self.start)
         #expect(outputs.contains(.turnEnded(.init(
-            clientRequestIDs: [], failed: true, interrupted: false, queuedTurnCount: 0
+            clientRequestIDs: [], failed: true, interrupted: false,
+            errorMessage: ClaudeStreamFailure.unknown.message, claudeFailure: .unknown
         ))))
 
         // A deny tells Claude to stop: that end is the user's, not a failure.
@@ -615,6 +771,36 @@ struct ClaudeStreamSessionTests {
     static func result(subtype: String = "success", answering messageIDs: [String]) -> String {
         let ids = messageIDs.map { #""\#($0)""# }.joined(separator: ",")
         return #"{"type":"result","subtype":"\#(subtype)","is_error":\#(subtype != "success"),"stop_reason":"end_turn","user_message_uuids":[\#(ids)],"queued_turn_count":0}"#
+    }
+
+    static func turnEnds(_ outputs: [ClaudeStreamSession.Output]) -> [DirectSessionTurnEnd] {
+        outputs.compactMap { output in
+            guard case .turnEnded(let end) = output else { return nil }
+            return end
+        }
+    }
+
+    static func providerError(
+        _ error: String, _ text: String, answering id: String,
+        status: Int? = nil, uuid: String = "failure", parentToolUseID: String? = nil
+    ) -> String {
+        ClaudeStreamSession.jsonLine([
+            "type": "assistant", "session_id": "native-1", "timestamp": stamp, "uuid": uuid,
+            "error": error, "is_api_error_message": true, "user_message_uuid": id,
+            "api_error_status": status.map { $0 as Any } ?? NSNull(),
+            "parent_tool_use_id": parentToolUseID.map { $0 as Any } ?? NSNull(),
+            "message": ["model": "<synthetic>", "stop_reason": "stop_sequence",
+                        "content": [["type": "text", "text": text]]],
+        ])
+    }
+
+    static func failedResult(answering id: String? = nil, status: Int? = nil) -> String {
+        ClaudeStreamSession.jsonLine([
+            "type": "result", "subtype": "success", "is_error": true, "stop_reason": "stop_sequence",
+            "terminal_reason": "api_error", "session_id": "native-1",
+            "user_message_uuid": id.map { $0 as Any } ?? NSNull(),
+            "api_error_status": status.map { $0 as Any } ?? NSNull(),
+        ])
     }
 
     static func permissionRequest(requestID: String, callID: String) -> String {

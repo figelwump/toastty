@@ -500,8 +500,9 @@ Other verbs:
 toastty task get <task-id>      # one task, with its setup state
 toastty task list               # every task, oldest first
 toastty task retry <task-id>    # run setup, or a move into a worktree, again after it failed
+toastty task restart-agent <task-id>  # reopen the saved conversation of a stopped agent
 toastty task delete <task-id>   # delete the task and its attached files
-toastty task workspace-choices [<task-id>]  # open and recently closed workspaces
+toastty task workspace-choices [<task-id>]  # open (with each synopsis on Linux) and recently closed workspaces
 toastty task workspace-choices --name <project>  # also the project directories with that name
 toastty task set-workspace <task-id> --workspace <id>   # place a waiting task
 toastty task set-workspace <task-id> --recent <id>      # reopen a closed one
@@ -509,8 +510,20 @@ toastty task set-workspace <task-id> --root <dir>       # open a project directo
 ```
 
 These are short forms of `action run task.create`, `query run task.get`,
-`query run task.list`, `action run task.retry`, `action run task.delete`,
+`query run task.list`, `action run task.retry`, `action run task.restart-agent`, `action run task.delete`,
 `query run task.workspace-choices` and `action run task.set-workspace`.
+
+`task restart-agent` resumes the saved conversation for a started task in
+its existing task space. If the original terminal is missing, Toastty opens
+it again. A running agent, a busy terminal, or a missing conversation
+causes the command to refuse with a reason. The command submits the
+provider's resume command without an initial prompt. Its `submitted` result
+reports delivery to the shell. Check `task get` for the task's agent state.
+
+For an older Claude Code or Codex task whose conversation link was lost,
+the coordinator can add `--conversation <provider-conversation-id>`.
+Use the exact UUID from the task's saved evidence. Toastty checks for a
+matching provider transcript in the task's working directory.
 
 ## Pick a workspace
 
@@ -1222,9 +1235,17 @@ Limits:
 
 ### Answering a task question from Coordinator chat
 
-A task can ask a yes-or-no question using
+A task asks permission for an exact action, such as deleting data,
+deploying or publishing, using
 `toastty task needs-reply --approval --question "<exact action and scope>"`.
-Use **Approve** or **Decline** on its card in the Mac Coordinator chat.
+A task asks every other question, also a yes or no about the work's
+direction, with `--question` alone, and the coordinator can show it as a
+question card (see [Question cards](#question-cards)).
+Use **Approve** or **Decline** on the approval card above the message field
+in the Mac Coordinator chat. The card has a thin amber edge, a shield and
+the word PERMISSION, so that it looks apart from a question card. **Reply**
+starts a message to the coordinator that quotes the task and its question,
+for an answer that is neither yes nor no.
 The card names the task that asks and shows the question as Markdown, so a
 question can put commands in backticks and its details in a second paragraph.
 Toastty records the answer for that question and delivers it at the task's
@@ -1475,6 +1496,89 @@ relaunch resumes does not show it.
   cards of the older list take no answer. You can still answer an offer in
   your own words. The coordinator's chat on a paired iPhone shows the same
   cards (see [The Coordinator tab](remote-access.md#the-coordinator-tab)).
+- <a id="review-cards"></a>**Review cards.** When the coordinator brings you a
+  task that is ready for review, its notes show as a card with a blue band:
+  the task's chip, its pull request and the state of its checks, or "No
+  pull request", then the coordinator's words: up to four short lines with
+  the labels Changes, Proof, Not covered and For you. A longer text shows
+  its first part and **Show all**. The chip opens the task, as
+  a task's chip in the chat does; on the Mac it lights up under the
+  pointer. **Merge PR** does what the task's own Merge button does, and
+  **Reply** replies to the message. For a task with no pull request,
+  **Complete Task** does what the task's own Complete Task button does: it
+  asks first, then marks the task Done. The card reads the task when it
+  draws, so it follows the task: Merge PR shows only while the task's Merge
+  control offers the merge, Complete Task only while the task's control
+  offers it, and each checks the task again when you click. While GitHub
+  holds the merge or a merge runs, the card has only Reply, and its band
+  says why. When the message ends with a card, the message's Copy sits in
+  the last card's lower-right corner, in place of the buttons under the
+  message; on the Mac it shows under the pointer. After the pull request
+  merges, or the task is done or archived, the card closes to one line,
+  such as "PR #506 merged", which opens to the notes, with the message's
+  Copy and Reply under it. A card for a task that Toastty does not know, or of a kind that
+  this version does not know, shows its text in a plain box with no
+  buttons. The coordinator writes the cards as one `toastty-cards` block of
+  JSON in its message (`{"cards": [{"id", "task", "kind", "text"}]}`); a
+  block that is not valid shows as its text. A paired iPhone shows the same
+  cards, and asks before it merges or completes a task, as its task bar
+  does.
+- <a id="stopped-and-released-cards"></a>**Stopped cards, released cards and
+  notes.** A task that stopped and needs you, such as a failed setup, an
+  agent that waits in its terminal, an agent error or a stopped cleanup,
+  shows as a card with a red band: the task's chip, why it stopped, and the
+  coordinator's words. Its button is the task's own for the stop: **Retry**
+  for a failed setup, move or triage, **Clean Up** for a stopped cleanup,
+  **Archive…** for a task whose task space closed, or, on the Mac, **Show
+  Terminal**, which opens the task's space and focuses the terminal of the
+  session that stopped, for a stop that waits in the agent's terminal. A
+  button shows only while the task offers it, and Toastty checks
+  the task again when you click. When the task no longer stops, the card
+  closes to one line, "Resolved". A finished release shows as a card with a
+  violet band and the tags that the release reported. A note, which only
+  tells you something about a task, such as a merge or a new task, shows as
+  one line with an icon from the task's stage; a click opens the
+  coordinator's words. One-line cards next to each other share one box.
+  **N cards wait for you** over the bottom of the chat counts the review,
+  stopped and open question cards that still wait for you, once for each
+  task and kind; a click shows the oldest. It hides when none waits.
+- <a id="question-cards"></a>**Question cards.** When a task asks you to
+  choose, such as "A, B or C?" or a yes or no that approves nothing, the
+  coordinator can pass the question on as a card with an amber band. The
+  card shows the task's own question from its record ("The task asks: …"),
+  the coordinator's words, and the choices as rows, with the coordinator's
+  suggestion marked and chosen first. The task's question always shows as
+  rows, also a yes or no; a small two-way side question of the card, such
+  as Yes or No, shows as two buttons on its line. **Send answer** sends your
+  choices straight to the task's agent, not through the coordinator, and
+  **Reply** replies to the message. Toastty types one message into the
+  task whose first line, `[Toastty] Card answer from the user: …`, is its
+  own: the task's agent reads it as your answer to that question only, not
+  as an approval of anything else. The message repeats the task's question
+  and gives each answer with the choice's words as the card showed them.
+  The answer waits for the agent's open prompt, and it is dropped when the
+  task stops waiting for that question first. When the answer is typed,
+  Toastty tells the coordinator in a message of its own, which the chat
+  shows as one line ("You answered a task's question · <task> · <time>"),
+  so that it does not ask you again. Each question that a task's own agent asks with
+  `task needs-reply` has an ID (`replyRequest.id` in `task get --json`), and
+  a card names it: the card takes an answer only while its task waits for
+  that question, and the answer goes only to the conversation that asked. A
+  question that another caller set has no ID, and the coordinator passes it
+  on in words. After
+  that it closes to one line with the task's title: "You answered A" (the
+  choice's letter, or its words when it has none, with "waits for the task's
+  prompt" or "not sent" when the answer did not reach the task), "Answered
+  in the task" when you typed in the task since the question, "The task
+  asked a newer question", or "No longer waits for this answer". The line
+  stays after a relaunch. A second click, or the same answer from the
+  iPhone, sends nothing more. When Toastty refuses a click, such as on a
+  card whose task asked again in the meantime, the card says why under its
+  buttons. An approval question keeps its approval card;
+  a question card for it shows as a plain box. The block's fields are in
+  `plugins/toastty/skills/toastty-coordinator/SKILL.md` (Question cards).
+  A paired iPhone shows the same cards and sends the answers through the
+  Mac, which checks the task's question again.
 - **Terminal.** The **Terminal** button in the full view's panel header
   shows the terminal in place of the chat, and **Chat** switches back. Use the
   terminal for logins, folder trust, permissions, and unsupported questions.
@@ -1571,9 +1675,10 @@ defaults write com.GiantThings.toastty toastty.coordinator.claudeDirectSession -
 ```
 
 `TOASTTY_COORDINATOR_CLAUDE_DIRECT_SESSION=1` in the app's environment does
-the same for one run, and `0` forces the terminal. To go back, turn the
-setting off and relaunch Toastty: the same conversation then resumes in the
-terminal.
+the same for one run, and `0` forces the terminal. To go back for good, turn
+the setting off and relaunch Toastty: the same conversation then resumes in
+the terminal. To move one conversation to the terminal with the setting on,
+use [Continue in Terminal](#continue-in-terminal).
 
 What is different from the terminal:
 
@@ -1606,7 +1711,10 @@ What is different from the terminal:
   The coordinator's row shows that a request waits, and shows the agent as
   working again from the moment of the answer.
 - **The terminal of the coordinator's panel is a plain shell.** Keys typed
-  there are not a draft and do not reach the agent.
+  there are not a draft and do not reach the agent. While the chat shows,
+  the panel's header has no Terminal button. Sign In and Continue in
+  Terminal show the terminal themselves, and the header's Chat button goes
+  back to the chat.
 - **The chat shows an answer while Claude writes it,** on the Mac and in
   the iPhone app's Coordinator chat. The text stands where the finished
   message will stand, and the message takes its place without a change on
@@ -1619,8 +1727,8 @@ What is different from the terminal:
   conversation's events: a few times each second, the whole text so far.
   An iPhone that loses its connection drops the text and gets the text of
   that moment when it connects again. An older iPhone app and the web
-  client show a message when it is complete. Offer cards show with the
-  complete message.
+  client show a message when it is complete. Offer cards and review cards
+  show with the complete message.
 
 Before the first message, Toastty checks three things and fails the start
 with the reason when one does not hold:
@@ -1633,6 +1741,64 @@ with the reason when one does not hold:
 3. Claude Code's start reached Toastty through the hooks.
 
 No message from any sender reaches the agent before all three hold.
+
+#### Sign In
+
+When check 1 fails, the chat's notice has **Sign In** beside Restart
+Coordinator. A direct session refuses `/login`, so the sign-in runs in the
+coordinator's terminal, which is a plain shell. Sign In shows the terminal
+and types `claude auth login` there, with the command of your `claude`
+profile. Finish the sign-in in the browser. When the command ends, Toastty
+starts the coordinator again by itself, goes on with a saved conversation,
+and shows the chat. If you give the sign-in up, the start fails for the same
+reason and the notice shows again; no message went to Claude Code. Sign In
+is refused while another command runs in that terminal.
+
+Toastty waits up to 15 minutes for the end of the command. After that,
+choose Restart Coordinator, or Open Coordinator to go on with a saved
+conversation.
+
+When Claude Code has no valid sign-in for a turn of a direct session that
+runs, it answers the message itself with "Not logged in". Toastty then
+stops the process and shows the notice with Sign In. The message of that
+turn is in the conversation, and it has no answer: send it again after the
+sign-in. A wake digest that started the turn is sent again by Toastty.
+The notice has Sign In where the notice of a process that ended for
+another reason has Resume: a start with no sign-in would fail again, and
+the start after the sign-in goes on with the same conversation.
+
+A Claude access denial, such as HTTP 403, ends the direct session and
+offers Resume when Toastty has saved the conversation. Claude can report
+the same error code for a denial and for a missing sign-in. The Sign In
+button appears when Claude confirms that the sign-in is missing.
+
+#### Continue in Terminal
+
+**Continue in Terminal** is in the "…" menu of the coordinator's panel
+while the coordinator is a direct session. It ends the direct session's
+process and goes on with the same conversation in a Claude Code in the
+coordinator's terminal (`claude --resume`), and shows the terminal. Use it
+for what a direct session refuses, such as `/permissions`. The setting does
+not change.
+
+- It is refused while a turn runs or a request waits. Stop the turn, or
+  wait for its end, and choose it again. It is also refused while another
+  command runs in the coordinator's terminal, and for a conversation that
+  has no message yet. When a command runs there, the terminal shows, so
+  that you can end the command.
+- Messages that wait in the coordinator's queue stay there. They go to the
+  Claude Code in the terminal when its prompt opens, in order.
+- The way back: with the setting still on, the next launch of Toastty goes
+  on with the same conversation as a direct session, when the Claude Code
+  in the terminal ran at the quit. When you end it, the chat's notice
+  has Resume, which goes on with the conversation as a direct session, as
+  Open Coordinator does. Restart
+  Coordinator starts a new conversation as a direct session at once. After
+  `/clear` in the terminal, the terminal's new conversation is the saved
+  one, and the next launch resumes it in the terminal.
+- Toastty types the launch into the shell's prompt. Text that you left
+  there, without Return, would become part of that command: clear the
+  line first. The same holds for Sign In.
 
 A Claude Code that reads no sign-in, hooks or skills, as `--bare` does,
 fails these checks. An agent profile whose arguments ask for such a mode
@@ -1648,6 +1814,18 @@ for the end of the app and then stops Claude Code, so a turn does not go on
 with nobody to read it. The message of a turn that a crash cut off is not
 sent again.
 
+A paired iPhone says what the Mac's chat says after a quit. A notice over
+its Coordinator chat names a turn that was cut off, with Send Again and
+Dismiss; either device's choice ends the notice on both. A held message
+that the coordinator never took has the "Not sent" warning, with Resume and
+Remove. When Claude Code ended by itself, the Coordinator tab gives the
+reason and Resume, which goes on with the conversation as Resume in the
+Mac's chat does; the iPhone cannot restart the coordinator. A message that
+an iPhone queued while a turn ran also waits through a quit of Toastty:
+after the relaunch it is a held "Not sent" message on both devices, and
+Toastty does not send it by itself. The iPhone shows such a message once,
+as that row, also when the Mac brought it back under a new ID.
+
 Limits of the prototype:
 
 - Toastty denies a request that nobody could answer well, and tells
@@ -1662,8 +1840,9 @@ Limits of the prototype:
 - A Claude Code command that answers with text works as a message, for
   example `/model`, `/model opus`, `/context`, `/compact` and `/mcp` (a
   summary). `/login` and `/permissions` open a screen of Claude Code's
-  own, and Claude Code refuses them here. To sign in, run `claude` in any
-  terminal and sign in there, then open the coordinator again.
+  own, and Claude Code refuses them here. To sign in, use
+  [Sign In](#sign-in) on the notice of the failed start. For
+  `/permissions`, use [Continue in Terminal](#continue-in-terminal).
 - The usage-limit recovery of a terminal coordinator does not run.
 
 ### A direct session for a Codex coordinator (prototype)
@@ -1685,7 +1864,8 @@ defaults write com.GiantThings.toastty toastty.coordinator.codexDirectSession -b
 `TOASTTY_COORDINATOR_CODEX_DIRECT_SESSION=1` in the app's environment does
 the same for one run, and `0` forces the terminal. To go back, turn the
 setting off and relaunch Toastty: the same conversation then resumes in the
-terminal (`codex resume`).
+terminal (`codex resume`). [Continue in Terminal](#continue-in-terminal) and
+[Sign In](#sign-in) are for Claude Code only.
 
 What Codex does as Claude does:
 
@@ -1696,6 +1876,10 @@ What Codex does as Claude does:
   so, which it does at once.
 - **A message during a turn goes into that turn.** If the turn ends before
   Codex reads the message, the message starts a turn of its own.
+- **Assistant text appears as Codex writes it.** The coordinator chat on
+  the Mac and paired iPhone shows the text until the completed item takes
+  its place. When a turn ends without a completed item, its unfinished
+  text goes away. Codex's rollout file provides the history on relaunch.
 - **A request for an approval or a question is a request with an ID.** It
   takes one answer: the first that fits, from the Mac or a paired iPhone.
   A command's request offers Allow once, Deny, and Codex's own rule when it
@@ -2787,13 +2971,13 @@ stores the stage, so it never goes stale. The first rule that matches wins:
 | Done | it was marked done or shipped, it merged into a feature branch, or its repository has no release tracking |
 | To ship | it merged into the repository's default branch, and release tracking is configured |
 | Needs you | it has no workspace, setup or the move into a worktree failed, its task space closed before it finished, or an agent asked for input or stopped with an error |
-| Starting | setup, or triage when it is on, is still running, or it is moving into a worktree. Lists show it with Running |
+| Starting | setup, triage, a move into a worktree, or a saved agent resume after relaunch is in progress. Messages wait for the resumed agent's prompt. Lists show Starting with Running |
 | Running | an agent that works or waits on its sub-agents; and a merge under way: "Merging…" while its agent checks or Toastty merges, "Waiting for checks" while GitHub's checks run |
 | Needs you | an agent started with the task's first prompt has not reported that it began it, 60 seconds after its launch: "Claude may be waiting in its terminal". It most likely waits for an answer there, such as a login or a folder-trust question. It clears when the agent reports, usually after your answer |
 | Needs you | its agent ended a turn with a question and marked it with `task needs-reply`: "Asks: <question>". Reading the turn does not clear it. It clears when the task's agent starts its next turn, usually your answer, or when the agent runs `task ready-for-review` |
 | Needs you | its pull request is open and not a draft while no agent works on it, or its agent marked work without a pull request ready with `task ready-for-review` |
 | Running | its agent ended its turn to wait on another task through `task watch`, shown as "waiting for <task>" |
-| Needs you | its agent finished a turn you have not read yet: "Claude finished · waiting for you". Once you read the answer, or after a relaunch restores the agent, the task is Idle |
+| Needs you | its agent finished a turn you have not read yet: "Claude finished · waiting for you". Once you read the answer, or after a relaunch restores the agent to its prompt, the task is Idle |
 | To ship or Done | it has no pull request and no worktree of its own, it started child tasks, and they all finished: each child is To ship, Done or Archived, and at least one merged. It is To ship while a child waits for a release, shown as "Child tasks merged · waiting for a release", and Done once every child that is not archived is Done. This also applies after its task space closed, unless it still waits for a reply or a review, or its agent marked it with `task waiting` |
 | Idle | anything else: its agent is idle at its prompt, or no agent runs in its task space. With a `task waiting` mark, it shows a clock and what it waits for: "Claude · waiting for email replies · wakes Dec 1"; see [Wait outside Toastty](#wait-outside-toastty) |
 
@@ -3365,7 +3549,9 @@ schedule:
 - Claude Code's folder for each of the task's conversations,
   `claude-<uid>/<project>/<conversation ID>`, in `/tmp` or the system
   temporary directory. These are the conversations the task record names, and
-  the others whose transcript shows that they ran in the task's worktree.
+  other conversations whose transcript shows that they ran in the task's
+  worktree and whose folder changed during that task's lifetime. A folder
+  claimed by another task, or one from a later reuse of the path, stays.
 
 Toastty leaves everything else in the temporary directory alone, because it
 cannot tell which task made it. That includes a file an agent wrote to a
@@ -3642,7 +3828,8 @@ your login shell's `PATH` and without the variables that tie a process to a
 Toastty session, and stops it after `timeout_seconds`. It writes instructions
 and a JSON description of the choices to stdin: the task text and file names,
 the open top-level workspaces (with the `guidelines` from their
-`[workspace."…"]` sections), the projects that are not open
+`[workspace."…"]` sections and, on Linux, the synopsis from their workspace
+page), the projects that are not open
 (`closed_workspaces`), the installed agent profiles that can take a first
 prompt, `[triage] guidelines` (or the contents of `guidelines_file`, a path
 that is absolute, under `~`, or relative to `~/.toastty`), and the values

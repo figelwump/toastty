@@ -171,7 +171,9 @@ test('hosted Mac runs Ghostty-backed Debug tests, a Release build, and GUI smoke
   assert.ok(job.steps.some((step) => step.run?.includes('grep -q TOASTTY_HAS_GHOSTTY_KIT')));
   assert.match(job.steps.find((step) => step.id === 'debug-build').run, /-configuration Debug[\s\S]+build-for-testing$/m);
   const tests = job.steps.find((step) => step.name === 'Run macOS XCTest');
-  assert.match(tests.run, /-parallel-testing-enabled NO[\s\S]+test-without-building$/m);
+  assert.match(tests.run, /-parallel-testing-enabled NO[\s\S]+test-without-building 2>&1 \| tee artifacts\/ci-macos\/xctest\.log$/m);
+  assert.match(tests.run, /set -o pipefail/);
+  assert.ok(job.steps.some((step) => step.name === 'Report failed Mac test attempts'));
   assert.match(tests.run, /-retry-tests-on-failure -test-iterations 2/);
   assert.match(tests.run, /-only-testing:CoreStateTests -only-testing:ToasttyCLITests -only-testing:CodexReconciliationTests/);
   assert.equal(tests.env.QUICK_TESTS, "${{ github.event_name == 'pull_request' && needs.workflow.outputs.macos_tests == 'false' }}");

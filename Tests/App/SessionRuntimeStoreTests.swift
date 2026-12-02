@@ -829,6 +829,16 @@ struct SessionRuntimeStoreTests {
         report(.ready)
         report(.working)
         #expect(isDone == false)
+
+        // An automated prompt queued during a follow-up is new work too.
+        report(.ready)
+        #expect(appStore.send(.setWorkspaceDone(workspaceID: taskSpaceID, doneAt: Date())))
+        report(.working)
+        #expect(isDone)
+        sessionStore.noteLocalInputForActiveSession(panelID: panelID)
+        report(.ready)
+        report(.working)
+        #expect(isDone == false)
     }
 
     @Test

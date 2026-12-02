@@ -1250,32 +1250,16 @@ struct SidebarView: View {
         }
     }
 
-    /// The Parent button and the child tasks on a task space card: the
-    /// task's task space in the window that holds it, else the task in the
-    /// Tasks view. The sidebar keeps its segment, as other ways of opening a
-    /// task space do, so in Needs you the task can open without a row of its
-    /// own.
+    /// The Parent button and the child tasks on a task space card.
     private func openTask(taskID: UUID) {
-        guard let task = taskBoardSnapshot.family(of: taskID)?.item else { return }
         cancelWorkspaceRename()
-        guard let taskSpaceID = task.taskSpaceWorkspaceID,
-              let holderWindowID = store.state.windows.first(where: { $0.workspaceIDs.contains(taskSpaceID) })?.id,
-              let taskSpace = store.state.workspacesByID[taskSpaceID] else {
-            openTasksView(selecting: task.id)
-            return
-        }
-        if holderWindowID == windowID {
-            // As a click on the task's row would.
-            store.selectWorkspace(
-                windowID: windowID,
-                workspaceID: taskSpaceID,
-                preferringUnreadSessionPanelIn: sessionRuntimeStore
-            )
-        } else if let panelID = sessionRuntimeStore.preferredUnreadStatusPanelID(in: taskSpace) ?? taskSpace.focusedPanelID {
-            // Selecting a workspace does not raise its window; focusing a
-            // panel there does.
-            store.focusExplicitlyNavigatedPanel(windowID: holderWindowID, workspaceID: taskSpaceID, panelID: panelID)
-        }
+        taskBoard.openTask(
+            taskID: taskID,
+            from: windowID,
+            store: store,
+            sessionRuntimeStore: sessionRuntimeStore,
+            source: .ui("sidebar_tasks_row")
+        )
     }
 
     private func openTasksView(selecting subject: TaskBoardItem.Subject?, revealing group: TaskStage.Group? = nil) {

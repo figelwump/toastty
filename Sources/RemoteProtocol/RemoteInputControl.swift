@@ -143,13 +143,28 @@ public enum RemoteConversationQueueAction: String, Codable, Equatable, Sendable 
     /// first, then the coordinator's own. Refused as `stale` when a later
     /// Stop holds other messages.
     case coordinatorResume = "coordinator_resume"
+    /// Send the message of the cut-off turn again, as a new message
+    /// (`RemoteCoordinatorQueue.cutOffTurn`, named by `clientRequestID`).
+    /// On the coordinator's live conversation. A device offers this and the
+    /// next two actions only when the Mac's queue carries the state that
+    /// they act on, which an older Mac never sends.
+    case coordinatorSendCutOffAgain = "coordinator_send_cut_off_again"
+    /// Stop saying that the turn was cut off, on the Mac too. Names the
+    /// notice by `clientRequestID`.
+    case coordinatorDismissCutOff = "coordinator_dismiss_cut_off"
+    /// Go on with the conversation of the coordinator's agent that ended by
+    /// itself, as Resume in the Mac's chat does. `conversationID` is
+    /// `RemoteCoordinatorEndedAgent.resumableConversationID`, which no live
+    /// session has at that time.
+    case coordinatorResumeAgent = "coordinator_resume_agent"
 }
 
 public struct RemoteConversationQueueUpdateRequest: Codable, Equatable, Sendable {
     public var protocolVersion: String
     public var conversationID: RemoteConversationID
     public var action: RemoteConversationQueueAction
-    /// Required for `remove` and `coordinatorRemove`; ignored otherwise.
+    /// Required for `remove`, `coordinatorRemove`, `coordinatorSendCutOffAgain`
+    /// and `coordinatorDismissCutOff`; ignored otherwise.
     public var clientRequestID: String?
     /// Required for `coordinatorResume`: `RemoteCoordinatorQueue.heldSetToken`
     /// as the device last read it.
@@ -176,17 +191,24 @@ public enum RemoteConversationQueueUpdateResult: String, Codable, Equatable, Sen
     /// retry after a lost response lands here.
     case unchanged
     case conversationNotFound = "conversation_not_found"
-    /// For a coordinator action: the token names an earlier Stop. Nothing
-    /// changed; the device reads the queue again.
+    /// For a coordinator action: the token names an earlier Stop, or the ID
+    /// names a notice that the Mac no longer shows. Nothing changed; the
+    /// device reads the queue again.
     case stale
     /// For a coordinator action: the Mac takes no writes from devices for
     /// the coordinator's session, or its agent is not bound.
     case sessionWritesDisabled = "session_writes_disabled"
     /// For `coordinatorRemove`: the Mac could not save its queue without
     /// the message, so nothing changed. The message and its files stay.
+    /// For `coordinatorSendCutOffAgain`: the Mac could not send the message,
+    /// and its notice stays.
     /// An older phone cannot decode this value; it then treats the request
     /// as failed and keeps the row, which the Mac's queue still lists.
     case failed
+    /// For `coordinatorResumeAgent`: this device may not start sessions on
+    /// the Mac, and Resume starts an agent. Only a phone that knows the
+    /// action sends it, so an older phone never gets this value.
+    case startNotAllowed = "start_not_allowed"
 }
 
 public struct RemoteConversationQueueUpdateResponse: Codable, Equatable, Sendable {

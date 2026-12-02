@@ -699,12 +699,16 @@ workspace you just made.
 
 Differences from macOS:
 
-- A project card's title opens the workspace page: a synopsis, the latest
-  tasks and what they did, the workspace's tasks, and its kept Scratchpads.
+- A project card's title opens the workspace page: an About card with the
+  synopsis, Recent and Past Tasks, and its kept Scratchpads. A workspace
+  without a synopsis gets one from an agent when its page opens (`[triage]
+  command`, else `claude -p`), and the card shows it building. Triage and
+  `task workspace-choices` give each workspace's synopsis with its title, to
+  place new tasks.
   On macOS the title selects the workspace's own tab. Kept Scratchpads,
   synopses, task outcomes and task contexts live in
   `workspace-overview.json`. A finished task offers **Continue as New Task**
-  (detail pane, task menus, the page's Recently rows), which opens New Task
+  (detail pane, task menus, the page's task rows), which opens New Task
   with the task's context attached. The socket commands
   `workspace.overview`, `workspace.scratchpad.*`, `workspace.synopsis.set`
   and `workspace.task-context.set`/`workspace.task-context` exist only on
@@ -880,8 +884,41 @@ Code: `linux/Sources/ToasttyLinux/UI/RightPanel/` (WebKitGTK panels),
 
 `WebPanelHost` (installed by `LinuxAppController.installWebPanels()`, called
 from `ToasttyLinuxMain`) is both `hosts.rightPanel` and `hosts.web`, so web
-panels work in the right panel and in splits/tabs. One controller per panel
-ID keeps its widget across re-parenting.
+panels work in the right panel and in splits/tabs. Each panel ID has one
+slot widget that stays its widget across re-parenting; the page itself (the
+panel's controller and `WebKitWebView`, with its own web process) is built in
+the slot only while it is shown:
+
+- A page is built when its slot is mapped, so the right panel's other tabs
+  build theirs when first selected.
+- `WebPanelHost.releaseHiddenPages` (run after each state change and each
+  task board change) releases the pages of every workspace that is not the
+  selected workspace of its window. Showing the workspace builds them again
+  from the panel's state. A browser reloads its URL and loses its page
+  history; a Scratchpad or a local document reloads from its stored
+  document or file. Pages are not cached.
+- A page with unsaved work (a local document's draft) is never released.
+- Automation can build a hidden panel's page off screen
+  (`LinuxBrowserHostMaterializer`, `loadPage(offscreen:)`). That page stays
+  while its task runs, so an agent can keep driving it.
+- Once a task is done, merged or archived (`isWorkspaceFinished`), every
+  page in its workspace is released except the one on screen: hidden
+  workspace tabs, the right panel's other tabs, and pages built off screen.
+  The page on screen goes when its slot unmaps (`onSlotUnmapped`).
+- A page's controller must not be captured strongly by a handler on its
+  own web view, or the web view, and its web process, outlive the release.
+  The Broadway test `WebPageReleaseBroadwayTests` counts the app's
+  `WebKitWebProcess` children to catch this.
+- The workspace page's Scratchpad preview is released when the page is
+  hidden.
+- The empty right panel offers, as macOS does, Open local file, New
+  scratchpad, Open browser and a "Recently opened" menu. The header's +
+  Add menu has the same items and a "Recently Opened" submenu. Both list the
+  shared `AppStore` recent items, so a closed Scratchpad reopens with its
+  stored document.
+
+macOS still keeps every panel's `WKWebView` until the panel closes (see
+`WebPanelRuntimeRegistry.synchronize`); that remains a Mac follow-up.
 
 - Browser (`BrowserPanelController`): location entry (Ctrl+L), back /
   forward / reload-stop (Ctrl+R, F5), progress bar, find (Ctrl+Shift+F, F3),

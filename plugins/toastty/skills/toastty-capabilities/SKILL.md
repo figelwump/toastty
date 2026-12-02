@@ -254,24 +254,9 @@ toastty browser screenshot --out /tmp/page.png   # then read the PNG to look at 
 
 ## Local Dev Servers On The User's Phone
 
-The user's paired phone can preview a right-panel browser. For a server on
-this computer, such as `http://localhost:5173`, Toastty maps the port onto the
-tailnet with Tailscale Serve and the phone loads
-`https://<machine>.<tailnet>.ts.net:5173/`. Keep opening the `localhost` URL in
-the panel; Toastty does the mapping. When you start or configure a dev server
-the user may look at:
-
-- Serve plain `http` on `127.0.0.1`. Serve forwards to `127.0.0.1:<port>`, so a
-  server listening only on IPv6 `::1` (Vite's default for `localhost` on macOS)
-  or only on HTTPS cannot be previewed. Vite: `server.host: '127.0.0.1'`.
-- Allow `.ts.net` host names. The phone's requests arrive with
-  `Host: <machine>.<tailnet>.ts.net:<port>`, which servers that check hosts
-  reject by default. Vite: `server.allowedHosts: ['.ts.net']`.
-  webpack-dev-server: `allowedHosts: ['.ts.net']`. Next.js:
-  `allowedDevOrigins: ['*.ts.net']`. Give any other host-checking server the
-  same allowance.
-- Do not expose the server any wider (no `0.0.0.0`, Funnel, or port forwarding)
-  for the phone's sake; the tailnet mapping is enough.
+A paired phone can open an already reachable browser URL. Toastty does not publish
+loopback servers to the network for a preview. Do not change a server's bind address,
+allowed hosts, or network exposure for a browser preview.
 
 ## Closing Panels
 

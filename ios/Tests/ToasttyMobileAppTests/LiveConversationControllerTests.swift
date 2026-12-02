@@ -193,6 +193,35 @@ final class LiveConversationControllerTests: XCTestCase {
 
     /// The state stream keeps only the newest state. When one state has a
     /// new piece of text and the end of the older history, both show.
+    /// The coordinator's review cards come with the answer's row, as on the
+    /// Mac: the phone's live text stops before a `toastty-cards` block, and
+    /// a text that is only the block shows nothing yet.
+    func testLiveTextStopsBeforeABlockOfCards() {
+        let subject = LiveConversationController(
+            conversationID: conversationID.rawValue,
+            runtime: ConversationRuntime(conversationID: conversationID)
+        )
+        subject.consumeIsCoordinatorChat(true)
+        subject.consumeConnectionState(.init(phase: .live))
+        var live = state(runID: runID(1), events: [event(1)], phase: .live)
+        live.liveText = .init(
+            id: .init(session: "process-1", serial: 1),
+            text: "[Fix the dot](toastty://task/DB714709-3A70-4557-9319-0A10D54A7FC6) is ready for your review.\n\n"
+                + "```toastty-cards\n{\"cards\": [{\"id\": \"review-506\", \"task\": \"DB714709"
+        )
+        subject.consume(live)
+        XCTAssertTrue(subject.showsLiveMessage)
+        XCTAssertEqual(
+            subject.liveMessage.text,
+            "[Fix the dot](toastty://task/DB714709-3A70-4557-9319-0A10D54A7FC6) is ready for your review."
+        )
+
+        live.liveText = .init(id: .init(session: "process-1", serial: 2), text: "```toastty-cards\n{\"cards\": [")
+        subject.consume(live)
+        XCTAssertFalse(subject.showsLiveMessage)
+        XCTAssertEqual(subject.liveMessage.text, "")
+    }
+
     func testAPieceOfLiveTextDoesNotHideAChangeOfTheOlderHistory() {
         let subject = LiveConversationController(
             conversationID: conversationID.rawValue,
@@ -927,6 +956,79 @@ final class LiveConversationControllerTests: XCTestCase {
 
         XCTAssertNil(subject.lastSendGateFailure)
         XCTAssertNil(subject.presentedComposerAuthority.gateFailure)
+    }
+
+    /// A message that this phone sent, that the coordinator's process got
+    /// and that Claude never took, comes back after a quit as a held row of
+    /// the coordinator's queue under a new ID that names this phone's ID.
+    /// The chat shows it once: as that row, never also as the send's own
+    /// receipt, also after the row leaves the queue. Other receipts stay.
+    func testARecoveredSendShowsOnceAsItsRowInTheCoordinatorsQueue() async throws {
+        let recorder = ReceiptDismissRecorder()
+        let subject = LiveConversationController(
+            conversationID: conversationID.rawValue,
+            runtime: ConversationRuntime(conversationID: conversationID),
+            dismissSendReceipt: { await recorder.dismiss($0) }
+        )
+        subject.consume(state(runID: runID(1), events: [event(1)], phase: .live))
+        subject.consumeIsCoordinatorChat(true)
+        func shownIDs() -> [String] { subject.transcriptPresentation.sendItems.map(\.clientRequestID) }
+
+        // Before the Mac's relaunch the send waits for its echo.
+        subject.consumeSendReconciliation(.init(records: [
+            sendRecord("phone-steer", .pending(.accepted)),
+            sendRecord("other", .deliveryUnconfirmed),
+        ]))
+        let recovered = RemoteCoordinatorQueueEntry(
+            id: "recovered-uuid-1", text: "Only this week", isHeld: true, quitBeforeTaken: true, originalID: "phone-steer"
+        )
+        subject.consumeCoordinatorQueue(RemoteCoordinatorQueue(
+            revision: "r1", conversationID: conversationID, heldSetToken: "relaunch", entries: [recovered]
+        ), mayChange: true)
+        XCTAssertEqual(shownIDs(), ["other", "recovered-uuid-1"])
+
+        // The relaunch made the send's record a receipt: it is dismissed
+        // once, and does not show.
+        subject.consumeSendReconciliation(.init(records: [
+            sendRecord("phone-steer", .deliveryUnconfirmed),
+            sendRecord("other", .deliveryUnconfirmed),
+        ]))
+        XCTAssertEqual(shownIDs(), ["other", "recovered-uuid-1"])
+        subject.consumeSendReconciliation(.init(records: [
+            sendRecord("phone-steer", .deliveryUnconfirmed),
+            sendRecord("other", .deliveryUnconfirmed),
+        ]))
+        for _ in 0..<50 where await recorder.requestIDs().isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let dismissed = await recorder.requestIDs()
+        XCTAssertEqual(dismissed, ["phone-steer"])
+
+        // Resume let the row go: the send's receipt does not come back.
+        subject.consumeCoordinatorQueue(RemoteCoordinatorQueue(
+            revision: "r2", conversationID: conversationID
+        ), mayChange: true)
+        XCTAssertEqual(shownIDs(), ["other"])
+
+        // A chat that opens after the row left the queue learns the
+        // recovered send from the earlier reads of the queue.
+        let reopenedRecorder = ReceiptDismissRecorder()
+        let reopened = LiveConversationController(
+            conversationID: conversationID.rawValue,
+            runtime: ConversationRuntime(conversationID: conversationID),
+            dismissSendReceipt: { await reopenedRecorder.dismiss($0) }
+        )
+        reopened.consume(state(runID: runID(1), events: [event(1)], phase: .live))
+        reopened.consumeIsCoordinatorChat(true)
+        reopened.consumeSendReconciliation(.init(records: [sendRecord("phone-steer", .deliveryUnconfirmed)]))
+        XCTAssertEqual(reopened.transcriptPresentation.sendItems.map(\.clientRequestID), ["phone-steer"])
+        reopened.consumeRecoveredSendIDs(["phone-steer"])
+        XCTAssertTrue(reopened.transcriptPresentation.sendItems.isEmpty)
+        for _ in 0..<50 where await reopenedRecorder.requestIDs().isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let reopenedDismissed = await reopenedRecorder.requestIDs()
+        XCTAssertEqual(reopenedDismissed, ["phone-steer"])
     }
 
     func testDismissReceiptDelegatesOnlyTheSelectedRequestID() async {

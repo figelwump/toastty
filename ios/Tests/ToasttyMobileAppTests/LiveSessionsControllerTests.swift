@@ -1149,6 +1149,138 @@ final class LiveSessionsControllerTests: XCTestCase {
         XCTAssertNil(chips().taskID(for: CoordinatorTaskLink.url(taskID: doneID)))
     }
 
+    /// The Mac's queue also carries what its chat says about a direct
+    /// session after a quit. The chat shows the cut-off turn's notice, and
+    /// Send Again and Dismiss name that notice to the Mac. When the agent
+    /// ended by itself, the Coordinator tab gets the reason, and Resume
+    /// names the conversation that the Mac goes on with. A phone without
+    /// send access gets the texts and no action.
+    func testTheCoordinatorChatSaysACutOffTurnAndTheTabAnEndedAgent() async throws {
+        let runtime = LiveRuntimeSpy()
+        let home = HomeScreenController(
+            runtimeMode: .live(gatewayURL: URL(string: "https://toastty.test.ts.net")!),
+            snapshot: MobileHomeSnapshot(hostName: "toastty.test.ts.net", workspaces: []),
+            connectionState: .offline
+        )
+        let subject = LiveSessionsController(runtime: runtime, hostName: "toastty.test.ts.net", homeController: home)
+        await subject.updateDeviceScopes([.read, .send])
+        subject.consumeCoordinatorState(ConnectionCoordinator.State(
+            connectionGeneration: 7, phase: .live, capabilities: [.tasks, .conversationInputControl, .coordinatorQueue]
+        ))
+        var list = snapshot(titles: ["Alpha"])
+        let alphaID = list.conversations[0].conversationID
+        let workspaceID = try XCTUnwrap(list.conversations[0].placement.workspaceID)
+        let alpha = list.conversations
+        let cutOff = RemoteCoordinatorQueue(
+            revision: "revision-1", conversationID: alphaID,
+            cutOffTurn: RemoteCoordinatorCutOffTurn(id: "uuid-1", message: "Summarize the open pull requests")
+        )
+        let dismissed = RemoteCoordinatorQueue(revision: "revision-2", conversationID: alphaID)
+        let ended = RemoteCoordinatorQueue(
+            revision: "revision-3",
+            endedAgent: RemoteCoordinatorEndedAgent(reason: "Claude Code ended (status 9).", resumableConversationID: alphaID)
+        )
+        let restartOnly = RemoteCoordinatorQueue(
+            revision: "revision-4", endedAgent: RemoteCoordinatorEndedAgent(reason: "Claude Code ended (status 9).")
+        )
+        await runtime.scriptCoordinatorQueue([cutOff, dismissed, ended, restartOnly])
+        func announce(_ revision: String?, running: Bool = true) {
+            list.conversations = running ? alpha : []
+            list.workspaces = [RemoteWorkspaceSummary(
+                id: workspaceID, title: "Coordinator", panels: [],
+                isCoordinator: true, coordinatorConversationID: running ? alphaID : nil,
+                coordinatorQueueRevision: revision
+            )]
+            list.tasks = RemoteTaskBoard(doneCount: 0)
+            subject.consumeSessionsState(SessionsRuntime.State(connectionGeneration: 7, snapshot: list, phase: .live))
+        }
+        func wait(_ what: String, _ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            while condition() == false, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertTrue(condition(), what)
+        }
+
+        announce(cutOff.revision)
+        await subject.openConversation(alphaID.rawValue)
+        let controller = try XCTUnwrap(subject.activeConversationController)
+        try await wait("the cut-off turn's notice") { controller.cutOffNotice != nil }
+        var notice = try XCTUnwrap(controller.cutOffNotice)
+        XCTAssertEqual(notice.id, "uuid-1")
+        XCTAssertEqual(
+            notice.text,
+            "The turn for “Summarize the open pull requests” was cut off: Toastty or Claude Code quit during it. "
+                + "Its reply may be missing or incomplete. Nothing was sent again."
+        )
+        XCTAssertTrue(notice.canAct)
+        XCTAssertNil(home.coordinatorEndedAgent)
+
+        // The Mac could not send it again: the notice stays and says so.
+        await runtime.scriptQueueUpdates([.failed, .updated])
+        await controller.actOnCutOffTurn(.sendAgain)
+        notice = try XCTUnwrap(controller.cutOffNotice)
+        XCTAssertEqual(notice.failure, "The Mac could not send the message again.")
+        await controller.actOnCutOffTurn(.dismiss)
+        XCTAssertNil(controller.cutOffNotice?.failure)
+        var updates = await runtime.recordedQueueUpdates()
+        XCTAssertEqual(updates.map(\.action), [.coordinatorSendCutOffAgain, .coordinatorDismissCutOff])
+        XCTAssertEqual(updates.map(\.clientRequestID), ["uuid-1", "uuid-1"])
+        XCTAssertEqual(Set(updates.map(\.conversationID)), [alphaID])
+
+        // Without send access: the text, without the buttons, and no request.
+        await subject.updateDeviceScopes([.read])
+        XCTAssertEqual(controller.cutOffNotice?.canAct, false)
+        await controller.actOnCutOffTurn(.dismiss)
+        let afterReadOnly = await runtime.recordedQueueUpdates()
+        XCTAssertEqual(afterReadOnly.count, 2)
+        await subject.updateDeviceScopes([.read, .send])
+
+        // The Mac's next queue has no notice.
+        announce(dismissed.revision)
+        try await wait("the chat without the notice") { controller.cutOffNotice == nil }
+
+        // The agent ended by itself: the coordinator's workspace lists no
+        // session, and the tab gets the Mac's reason with Resume.
+        announce(ended.revision, running: false)
+        try await wait("the ended agent") { home.coordinatorEndedAgent != nil }
+        let endedAgent = try XCTUnwrap(home.coordinatorEndedAgent)
+        XCTAssertEqual(endedAgent.message, "Claude Code ended (status 9). Resume goes on with its conversation.")
+        XCTAssertTrue(endedAgent.offersResume)
+        let resumed = await home.resumeCoordinatorAgent()
+        XCTAssertEqual(resumed, .requested)
+        updates = await runtime.recordedQueueUpdates()
+        XCTAssertEqual(updates.last?.action, .coordinatorResumeAgent)
+        XCTAssertEqual(updates.last?.conversationID, alphaID)
+        // The Mac refuses writes for the coordinator: the tab says so.
+        await runtime.scriptQueueUpdates([.sessionWritesDisabled])
+        let refused = await home.resumeCoordinatorAgent()
+        XCTAssertEqual(refused, .failed("Remote input is off for the coordinator. Enable it on the Mac."))
+
+        // Read-only: the reason, and the Mac's chat for the action.
+        await subject.updateDeviceScopes([.read])
+        XCTAssertEqual(home.coordinatorEndedAgent?.offersResume, false)
+        XCTAssertEqual(
+            home.coordinatorEndedAgent?.message,
+            "Claude Code ended (status 9). Choose Resume or Restart Coordinator in the Mac's chat."
+        )
+        await subject.updateDeviceScopes([.read, .send])
+
+        // No transcript to go on with: only the Mac can start a new one.
+        announce(restartOnly.revision, running: false)
+        try await wait("the agent that only a restart helps") { home.coordinatorEndedAgent?.resumableConversationID == nil }
+        XCTAssertEqual(home.coordinatorEndedAgent?.offersResume, false)
+        XCTAssertEqual(
+            home.coordinatorEndedAgent?.message,
+            "Claude Code ended (status 9). The coordinator starts on your Mac."
+        )
+
+        // A Mac that runs the agent again, or shares no queue, says nothing.
+        announce(nil, running: false)
+        XCTAssertNil(home.coordinatorEndedAgent)
+        subject.stopObserving()
+    }
+
     /// The coordinator's chat lists both of the coordinator's queues as one,
     /// from a Mac that shares its own queue: the conversation's queue, then
     /// the coordinator's. One Resume, on the first held row, presents the

@@ -100,6 +100,7 @@ enum TaskBoardPresentation {
     static func stageStatusLine(_ item: TaskBoardItem, now: Date = Date()) -> String {
         switch item.stage {
         case .starting:
+            if item.agent == .starting { return "\(agentName(item)) · starting" }
             switch item.record?.setup {
             case .started?:
                 return item.record.map { "Moving to worktree · \(TaskSetupPresentation.startWorkStep($0))" } ?? "Moving to worktree"
@@ -137,6 +138,7 @@ enum TaskBoardPresentation {
             }
             switch item.agent {
             case .working: return "\(agentName(item)) · working"
+            case .starting: return "\(agentName(item)) · starting"
             case .none: return "No agent running"
             case .finished, .idle, .needsInput, .error:
                 if let waitingOn = item.waitingOnTitle {

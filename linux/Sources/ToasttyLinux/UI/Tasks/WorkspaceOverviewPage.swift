@@ -11,6 +11,9 @@ import Foundation
 ///
 /// - a header with the workspace's title and folder, **Terminal** (its own
 ///   tabs) and **New Task**;
+/// - **About**: the synopsis an agent wrote. A workspace without one gets
+///   one from an agent Toastty runs, shown as building meanwhile; without
+///   that agent, Toastty makes one from the tasks;
 /// - **Recent**: the five most recently active tasks;
 /// - **Past Tasks**: the rest, with the same inline description and
 ///   continuation controls as Recent;
@@ -56,6 +59,9 @@ final class WorkspaceOverviewPage {
         var workspaceID: UUID
         var title: String
         var subtitle: String
+        var synopsis: WorkspaceOverviewModel.Synopsis
+        /// When the rows' ages and the synopsis caption were drawn.
+        var now: Date
         var recent: [TaskRow]
         var past: [TaskRow]
         var scratchpads: [WorkspaceOverviewModel.Scratchpad]
@@ -237,8 +243,18 @@ final class WorkspaceOverviewPage {
             drawn = nil
         }
         self.workspaceID = workspaceID
-        guard isShown, let workspaceID,
-              let model = WorkspaceOverviewModel.make(workspaceID: workspaceID, service: ui.logic.workspaceOverview) else { return }
+        if isShown == false, let preview {
+            // The page is out of view: its Scratchpad preview's web process
+            // goes, and showing the page again draws it anew.
+            preview.close()
+            Gtk.unparentIfAttached(preview.root)
+            self.preview = nil
+            previewDocument = nil
+            drawn = nil
+        }
+        guard isShown, let workspaceID else { return }
+        ui.logic.workspaceOverview.buildSynopsisIfNeeded(workspaceID: workspaceID)
+        guard let model = WorkspaceOverviewModel.make(workspaceID: workspaceID, service: ui.logic.workspaceOverview) else { return }
         browserPins.render(workspaceID: workspaceID, pins: ui.logic.workspaceOverview.browserPins(forWorkspace: workspaceID))
         if let selected = selectedScratchpadID, model.scratchpads.contains(where: { $0.entry.documentID == selected }) == false {
             selectedScratchpadID = nil
@@ -253,17 +269,21 @@ final class WorkspaceOverviewPage {
             workspaceID: workspaceID,
             title: model.title,
             subtitle: Self.subtitle(model),
+            synopsis: model.synopsis,
+            now: now,
             recent: model.recent.map { row($0.item) },
             past: model.pastItems.map(row),
             scratchpads: model.scratchpads,
             selectedScratchpadID: selectedScratchpadID
         )
         let previous = drawn
-        guard next != previous else { return }
+        // A new time alone does not redraw the page.
+        guard next != previous.map({ var previous = $0; previous.now = next.now; return previous }) else { return }
         drawn = next
         Gtk.setLabel(titleLabel, next.title)
         Gtk.setLabel(subtitleLabel, next.subtitle)
-        if previous?.workspaceID != workspaceID || previous?.recent != next.recent || previous?.past != next.past {
+        if previous?.workspaceID != workspaceID || previous?.synopsis != next.synopsis
+            || previous?.recent != next.recent || previous?.past != next.past {
             rebuildMain(next)
         }
         rebuildScratchpads(next)
@@ -287,10 +307,59 @@ final class WorkspaceOverviewPage {
             $0.description == nil ? nil : $0.summary.subject
         })
         Gtk.removeAllChildren(mainBox)
+        Gtk.append(mainBox, makeAbout(drawn.synopsis, now: drawn.now))
         Gtk.append(mainBox, makeTaskSection(
             "Recent", name: "recent", rows: drawn.recent, empty: "No tasks yet. New Task starts one here."
         ))
         Gtk.append(mainBox, makeTaskSection("Past Tasks", name: "past", rows: drawn.past, empty: "No past tasks yet."))
+    }
+
+    /// The synopsis, with a caption that says who wrote it, or that an
+    /// agent is writing it.
+    private func makeAbout(_ synopsis: WorkspaceOverviewModel.Synopsis, now: Date) -> WidgetPtr {
+        let card = Gtk.vbox(classes: ["tasks-card", "workspace-overview-card", "workspace-overview-about"])
+        Gtk.setName(card, "workspace.overview.about")
+        Gtk.append(card, Gtk.label("ABOUT", classes: ["tasks-card-title"]))
+        Gtk.append(card, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL))
+        let body = Gtk.vbox(spacing: 6, classes: ["tasks-card-body"])
+        if synopsis.isBuilding {
+            let building = Gtk.hbox(spacing: 8)
+            Gtk.setName(building, "workspace.overview.synopsis.building")
+            let spinner = gtk_spinner_new()!
+            gtk_spinner_start(cast(spinner))
+            Gtk.append(building, spinner)
+            Gtk.append(building, Gtk.label("Building a synopsis…", classes: ["workspace-overview-synopsis"], ellipsize: false))
+            Gtk.append(body, building)
+            let caption = Gtk.label(
+                "An agent is reading this workspace's README and tasks to describe it.",
+                classes: ["tasks-why"], ellipsize: false
+            )
+            gtk_label_set_wrap(cast(caption), 1)
+            Gtk.setName(caption, "workspace.overview.synopsis.caption")
+            Gtk.append(body, caption)
+            Gtk.append(card, body)
+            return card
+        }
+        let text = Gtk.label(synopsis.text, classes: ["workspace-overview-synopsis"], ellipsize: false)
+        gtk_label_set_wrap(cast(text), 1)
+        gtk_label_set_wrap_mode(cast(text), PANGO_WRAP_WORD_CHAR)
+        gtk_label_set_selectable(cast(text), 1)
+        Gtk.setName(text, "workspace.overview.synopsis")
+        Gtk.append(body, text)
+        let caption: String
+        if synopsis.isWritten {
+            caption = "Written by an agent" + (synopsis.updatedAt.map { " · \(TaskAge.label(since: $0, now: now))" } ?? "")
+        } else if let failure = synopsis.buildFailure {
+            caption = "Made from the tasks. The agent could not write a synopsis: \(failure.hasSuffix(".") ? String(failure.dropLast()) : failure)."
+        } else {
+            caption = "Made from the tasks. Ask an agent to describe this workspace and it writes one here."
+        }
+        let captionLabel = Gtk.label(caption, classes: ["tasks-why"], ellipsize: false)
+        gtk_label_set_wrap(cast(captionLabel), 1)
+        Gtk.setName(captionLabel, "workspace.overview.synopsis.caption")
+        Gtk.append(body, captionLabel)
+        Gtk.append(card, body)
+        return card
     }
 
     private func makeTaskSection(_ title: String, name: String, rows: [TaskRow], empty: String) -> WidgetPtr {
@@ -620,6 +689,11 @@ final class WorkspaceOverviewPage {
         }
         return [
             "overviewWorkspace": drawn.title.replacingOccurrences(of: " ", with: "_"),
+            "overviewSynopsis": drawn.synopsis.source,
+            "overviewSynopsisCaption": Gtk.find(named: "workspace.overview.synopsis.caption", in: mainBox)
+                .flatMap { gtk_label_get_text(cast($0)) }.map { String(cString: $0) } ?? "",
+            "overviewSynopsisShown": Gtk.find(named: drawn.synopsis.isBuilding ? "workspace.overview.synopsis.building" : "workspace.overview.synopsis", in: mainBox)
+                .map { gtk_widget_get_mapped($0).bool ? "true" : "false" } ?? "false",
             "overviewRecent": String(drawn.recent.count),
             "overviewPast": String(drawn.past.count),
             "overviewContinuable": String((drawn.recent + drawn.past).filter { $0.continuesTaskID != nil }.count),

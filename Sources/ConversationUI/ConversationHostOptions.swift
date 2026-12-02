@@ -8,9 +8,17 @@ struct ToasttyMessageReplyAction {
     let reply: @MainActor (ToasttyMessageReplyRequest) -> Void
 }
 
-/// Scrolls the transcript to the row that a quote names.
+/// Scrolls the transcript to the row that a quote names, or to one block
+/// of a row, such as the block of cards that the count of waiting cards
+/// names in a long message.
 struct ToasttyRevealRowAction {
-    let reveal: @MainActor (ToasttyTranscriptRowID) -> Void
+    /// Scrolls to the block, or, given one, to a card in it.
+    let revealBlock: @MainActor (ToasttyTranscriptBlockID, ToasttyMessageCardScrollID?) -> Void
+
+    @MainActor
+    func reveal(_ rowID: ToasttyTranscriptRowID) {
+        revealBlock(ToasttyTranscriptBlockID(rowID: rowID), nil)
+    }
 }
 
 private struct ToasttyMessageReplyActionKey: EnvironmentKey {

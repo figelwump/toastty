@@ -10,6 +10,10 @@ import ToasttyMobileDomain
 /// no presenter is installed, and views then show no actions.
 struct ToasttyTaskActionRunner: Sendable {
     let run: @MainActor @Sendable (RemoteTaskActionItem, RemoteTaskSummary) -> Void
+    /// Sends a question card's answers to the task that asked. A tap on
+    /// Send answers is the user's choice: it asks nothing first.
+    /// Returns why the answers did not go, which the card shows.
+    var answer: @MainActor @Sendable (ToasttyQuestionCardAnswerRequest) async -> String? = { _ in nil }
 }
 
 private struct ToasttyTaskActionRunnerKey: EnvironmentKey {
@@ -70,7 +74,7 @@ struct ToasttyTaskActionConfirmation: Identifiable {
                 confirmTitle: "Delete Task",
                 isDestructive: true
             )
-        case .archive, .cancelMerge, .cleanUp, .keepAsIs, .retry:
+        case .archive, .cancelMerge, .cleanUp, .keepAsIs, .retry, .answerQuestion:
             return nil
         }
     }
@@ -112,6 +116,21 @@ final class ToasttyTaskActionPresentation {
             if let failure { self?.failure = failure }
         }
     }
+
+    /// Sends a question card's answers. A refusal shows on the card, not
+    /// in an alert: the card is where the user just tapped. "Not sent" only
+    /// when nothing went: a lost answer from the Mac says so instead.
+    func answer(_ request: ToasttyQuestionCardAnswerRequest, controller: HomeScreenController) async -> String? {
+        let failure = await controller.performTaskAction(
+            HomeScreenController.answerQuestionItem,
+            on: request.task,
+            question: RemoteTaskQuestionAnswerRequest(
+                requestID: request.requestID, cardID: request.cardID, answers: request.answers
+            )
+        )
+        guard let failure else { return nil }
+        return failure.sentNothing ? "Not sent. \(failure.message)" : failure.message
+    }
 }
 
 /// Installs a task action runner for the views inside, and presents what
@@ -120,6 +139,7 @@ final class ToasttyTaskActionPresentation {
 /// cannot show anything over it.
 struct ToasttyTaskActionPresenterModifier: ViewModifier {
     let controller: HomeScreenController
+    let onPresentationChange: ((Bool) -> Void)?
     @State private var presentation = ToasttyTaskActionPresentation()
 
     func body(content: Content) -> some View {
@@ -127,6 +147,9 @@ struct ToasttyTaskActionPresenterModifier: ViewModifier {
             .environment(\.toasttyTaskActionRunner, ToasttyTaskActionRunner(
                 run: { [presentation, controller] item, task in
                     presentation.request(item, task: task, controller: controller)
+                },
+                answer: { [presentation, controller] request in
+                    await presentation.answer(request, controller: controller)
                 }
             ))
             .alert(
@@ -162,12 +185,59 @@ struct ToasttyTaskActionPresenterModifier: ViewModifier {
             )) { selection in
                 ToasttyTaskArchiveSheet(item: selection.item, task: selection.task, controller: controller)
             }
+            .onChange(of: isPresenting) { _, isPresenting in
+                onPresentationChange?(isPresenting)
+            }
+    }
+
+    private var isPresenting: Bool {
+        presentation.confirmation != nil || presentation.failure != nil || presentation.archive != nil
     }
 }
 
 extension View {
-    func toasttyTaskActionPresenter(_ controller: HomeScreenController) -> some View {
-        modifier(ToasttyTaskActionPresenterModifier(controller: controller))
+    func toasttyTaskActionPresenter(
+        _ controller: HomeScreenController, onPresentationChange: ((Bool) -> Void)? = nil
+    ) -> some View {
+        modifier(ToasttyTaskActionPresenterModifier(controller: controller, onPresentationChange: onPresentationChange))
+    }
+}
+
+/// The coordinator chat's cards on the phone. A card reads its task as the
+/// Mac's board shows it, or as the Mac's list of finished tasks does, and
+/// its main button is the task's own: Merge or Complete Task, as the task
+/// bar's, which the phone asks before, or Retry, Clean Up or Archive, as
+/// the task's menu runs them. The Mac checks the task's current actions
+/// and pull request again.
+struct ToasttyCoordinatorMessageCardsModifier: ViewModifier {
+    let controller: HomeScreenController
+    @Environment(\.toasttyTaskActionRunner) private var runner
+
+    func body(content: Content) -> some View {
+        content.toasttyMessageCards(ToasttyMessageCards(
+            tasks: Self.tasks(board: controller.snapshot.taskBoard, finished: controller.finishedTasks),
+            canActOnTasks: runner != nil && controller.canActOnTasks,
+            actions: ToasttyMessageCardActions(
+                run: { [runner] item, task in
+                    guard let offered = ToasttyMessageCards.cardAction(item.action, for: task) else { return }
+                    runner?.run(offered, task)
+                },
+                answer: { [runner] request in
+                    guard let runner else { return "Not sent. Toastty could not reach your Mac." }
+                    return await runner.answer(request)
+                }
+            )
+        ))
+    }
+
+    /// The tasks on the board, over the finished ones: a finished task whose
+    /// task space is still open is on both, and the board has its actions.
+    static func tasks(board: MobileTaskBoard?, finished: ToasttyFinishedTasks) -> [UUID: RemoteTaskSummary] {
+        var tasks = finished.summariesByID
+        for task in board?.tasks ?? [] where task.hasRecord {
+            tasks[task.id] = task
+        }
+        return tasks
     }
 }
 
@@ -225,15 +295,48 @@ struct ToasttyTaskBar: View {
             Spacer(minLength: 4)
             if let control = task.mergeControl {
                 ToasttyTaskMergeControlView(control: control, task: task, controller: controller)
+            } else {
+                ToasttyTaskBarActionsMenu(task: task, controller: controller)
             }
         }
     }
 }
 
-/// The Mac's Merge control in one of its states, with its ▼ menu. Without a
-/// runner, or while the phone cannot act on tasks, it shows the state
-/// without acting, so older Macs and devices without the permission still
-/// see where the task stands.
+/// The task's actions in a menu of their own, for a task bar without a Merge
+/// control: from an older Mac, or with a control this phone does not know.
+struct ToasttyTaskBarActionsMenu: View {
+    let task: RemoteTaskSummary
+    let controller: HomeScreenController
+    @Environment(\.toasttyTaskActionRunner) private var runner
+
+    var body: some View {
+        if runner != nil, controller.canActOnTasks, task.actions.isEmpty == false {
+            Menu {
+                ToasttyTaskActionMenuItems(task: task, controller: controller)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(ToasttyDesignTokens.primaryText)
+                    .frame(width: 34, height: 28)
+                    .background(
+                        ToasttyDesignTokens.chipSurface,
+                        in: RoundedRectangle(cornerRadius: ToasttyDesignTokens.chipCornerRadius, style: .continuous)
+                    )
+            }
+            .disabled(controller.isTaskActionInFlight(task.id))
+            .fixedSize()
+            .accessibilityLabel("Task actions")
+            .accessibilityIdentifier("toastty-task-bar-actions")
+        }
+    }
+}
+
+/// The Mac's Merge control in one of its states, with its ▼ menu. The menu
+/// also lists the task's other actions that the control does not offer,
+/// such as Mark Done or Delete, since the task bar is where a task session
+/// offers them. Without a runner, or while the phone cannot act on tasks,
+/// it shows the state without acting, so older Macs and devices without the
+/// permission still see where the task stands.
 struct ToasttyTaskMergeControlView: View {
     let control: RemoteTaskMergeControl
     let task: RemoteTaskSummary
@@ -252,6 +355,18 @@ struct ToasttyTaskMergeControlView: View {
 
     private var isBusy: Bool {
         controller.isTaskActionInFlight(task.id)
+    }
+
+    /// The task's actions that the control offers neither by tap nor in
+    /// its own menu: the Mac's control for a task without a pull request
+    /// has no menu, and its task menu has more.
+    private var otherActions: [RemoteTaskActionItem] {
+        let offered = control.offeredActions
+        return task.actions.filter { offered.contains($0.action) == false }
+    }
+
+    private var hasMenu: Bool {
+        control.menu.isEmpty == false || otherActions.isEmpty == false
     }
 
     var body: some View {
@@ -325,7 +440,7 @@ struct ToasttyTaskMergeControlView: View {
     /// the Mac's menu has items, a ▼ that opens it.
     private func splitButton(icon: String, tone: Tone, primary: @escaping () -> Void) -> some View {
         let isActive = control.kind == .openPullRequest || canAct
-        let showsMenu = canAct && control.menu.isEmpty == false
+        let showsMenu = canAct && hasMenu
         return HStack(spacing: 1) {
             Button(action: primary) {
                 HStack(spacing: 4) {
@@ -371,7 +486,7 @@ struct ToasttyTaskMergeControlView: View {
     /// alone without a menu or while the phone cannot act.
     @ViewBuilder
     private func menuLabel(@ViewBuilder _ label: () -> some View) -> some View {
-        if canAct, control.menu.isEmpty == false {
+        if canAct, hasMenu {
             Menu {
                 menuItems
             } label: {
@@ -399,6 +514,20 @@ struct ToasttyTaskMergeControlView: View {
     private var menuItems: some View {
         ForEach(control.menu, id: \.self) { item in
             Button(item.title, systemImage: ToasttyTaskActionStyle.symbol(item.action)) { run(item) }
+        }
+        let others = otherActions
+        if others.isEmpty == false {
+            Section {
+                ForEach(others, id: \.self) { item in
+                    Button(
+                        item.title,
+                        systemImage: ToasttyTaskActionStyle.symbol(item.action),
+                        role: item.action == .delete ? .destructive : nil
+                    ) {
+                        run(item)
+                    }
+                }
+            }
         }
     }
 
@@ -438,6 +567,7 @@ enum ToasttyTaskActionStyle {
         case .keepAsIs: "hand.raised"
         case .retry: "arrow.clockwise"
         case .delete: "trash"
+        case .answerQuestion: "arrowshape.turn.up.right"
         }
     }
 
@@ -746,5 +876,19 @@ struct ToasttyTaskArchiveSheet: View {
             rows.append(CheckRow(isClear: false, text: "\(documents) in the task space"))
         }
         return rows
+    }
+}
+
+/// The coordinator's cards in the coordinator's chat only. Any other chat
+/// shows a block of cards as its text.
+struct ToasttyOptionalCoordinatorCards: ViewModifier {
+    let controller: HomeScreenController?
+
+    func body(content: Content) -> some View {
+        if let controller {
+            content.modifier(ToasttyCoordinatorMessageCardsModifier(controller: controller))
+        } else {
+            content
+        }
     }
 }

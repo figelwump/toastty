@@ -335,6 +335,8 @@ public enum LinuxTheme {
     .workspace-overview-subtitle { font-size: 0.86em; opacity: 0.6; }
     .workspace-overview-main { padding: 4px 18px 18px 18px; }
     .workspace-overview-card .tasks-card-body { padding: 5px 8px 7px; }
+    .workspace-overview-about .tasks-card-body { padding: 10px 12px 12px 12px; }
+    .workspace-overview-synopsis { font-size: 1.02em; line-height: 1.4; }
     .workspace-overview-row { padding: 3px 4px 3px 0; }
     .workspace-overview-open { min-width: 0; padding: 4px 7px; font-weight: normal; }
     .workspace-overview-disclosure { min-width: 26px; min-height: 26px; padding: 0; }

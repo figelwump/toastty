@@ -201,9 +201,12 @@ struct TaskTemporaryFilesTests {
 
         try fixture.coordinator.markDone(taskID: task.id)
         _ = fixture.store.send(.closeWorkspace(workspaceID: try #require(task.taskSpaceWorkspaceID)))
+        let later = try conversation("later-task", ranIn: worktree)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: later.path)
         await folders.pass(task)
 
         #expect(Folders.exists(ranHere) == false)
+        #expect(Folders.exists(later))
         #expect(Folders.exists(ranElsewhere))
         #expect(Folders.exists(noTranscript))
         #expect(Folders.exists(older))

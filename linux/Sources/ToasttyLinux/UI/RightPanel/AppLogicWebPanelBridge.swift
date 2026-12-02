@@ -3,7 +3,7 @@ import CGtk
 import CWebKitGtk
 import CoreState
 import Foundation
-import ToasttyAppLogic
+@testable import ToasttyAppLogic
 
 // The WebKitGTK panels as the app-logic layer's web panel hosts
 // (`LinuxBrowserPanelHost`, `LinuxLocalDocumentPanelHost`,
@@ -67,6 +67,13 @@ extension WebPanelHost {
         for (panelID, controller) in controllers {
             services.hooks.panelDidAttach?(panelID, controller)
         }
+        onPageReleased = { panelID, workspaceID, taskFinished in
+            ToasttyLog.info("Released a hidden web page", category: .state, metadata: [
+                "panel_id": panelID.uuidString,
+                "workspace_id": workspaceID.uuidString,
+                "task_finished": String(taskFinished),
+            ])
+        }
     }
 
     private func fallbackOpenSecondary(_ url: URL, panelID: UUID) -> Bool {
@@ -79,12 +86,14 @@ extension WebPanelHost {
 }
 
 extension LinuxAppController {
-    /// Builds a web panel's content off screen (`LinuxBrowserHostMaterializer`):
-    /// a panel that was never shown gets its controller, which attaches to
-    /// app-logic and loads. Mounting it later reuses that controller, and it
-    /// closes with the panel like any other.
+    /// Builds a web panel's page off screen (`LinuxBrowserHostMaterializer`):
+    /// a panel whose page is not built (never shown, or released while its
+    /// workspace was hidden) gets one, which attaches to app-logic and
+    /// loads. It stays while its task runs, and is released when the task
+    /// finishes (`WebPanelHost.releaseHiddenPages`); shown, it is the
+    /// user's page like any other.
     func materializeWebPanel(panelID: UUID) {
-        guard hosts.livePanelIDs.contains(panelID) == false,
+        guard let host = webPanelHost, host.isPageLoaded(panelID: panelID) == false,
               let selection = store.state.workspaceSelection(containingPanelID: panelID),
               let panel = selection.workspace.allPanelsByID[panelID], case .web = panel else { return }
         let inRightPanel = selection.workspace.orderedTabs.contains { tab in
@@ -94,6 +103,7 @@ extension LinuxAppController {
             for: panelID, panel: panel, workspaceID: selection.workspaceID,
             windowID: selection.windowID, inRightPanel: inRightPanel
         )
+        host.loadPage(panelID: panelID, offscreen: true)
     }
 }
 

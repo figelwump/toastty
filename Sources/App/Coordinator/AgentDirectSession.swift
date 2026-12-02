@@ -186,6 +186,27 @@ final class AgentDirectSession: DirectConversationSession {
     }
 
     var phase: DirectSessionPhase { model.phase }
+    var stoppingClaudeFailure: ClaudeStreamFailure? { (model as? ClaudeStreamSession)?.stoppingFailure }
+
+    /// Claude Code is at its open prompt as far as its process told: no
+    /// turn runs, no request waits and it does not compact. Always `false`
+    /// for another agent: only Claude Code's session can continue in a
+    /// terminal.
+    var isAtOpenPrompt: Bool {
+        guard acceptsInput, let claude = model as? ClaudeStreamSession else { return false }
+        return claude.isTurnRunning == false && claude.isCompacting == false && claude.pendingResponseIDs.isEmpty
+    }
+
+    /// The process still runs, also after `stop`: it ends a moment later.
+    var processIsRunning: Bool { process?.processIdentifier != nil }
+
+    /// Ends, at once, a process that `stop` did not end: Claude Code can
+    /// stay after its input closed, for example while a background command
+    /// of its own runs. Its conversation must have no second writer.
+    func killProcess() {
+        guard isStopped, let pid = process?.processIdentifier else { return }
+        kill(pid, SIGKILL)
+    }
 
     var acceptsInput: Bool {
         isAdmitted && isStopped == false && didEnd == false && model.phase == .ready

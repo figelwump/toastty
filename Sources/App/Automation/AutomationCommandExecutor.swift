@@ -2679,12 +2679,16 @@ final class AutomationCommandExecutor: @unchecked Sendable {
     ) -> Bool {
         var scopedResumeRecord = resumeRecord
         scopedResumeRecord.scopedWorkspaceIDs = activeSession.scopedWorkspaceIDs
-        sessionRuntimeStore.noteStartReportFromHook(sessionID: sessionID)
         _ = sessionRuntimeStore.confirmNativeSessionBinding(
             managedSessionID: sessionID,
             panelID: activeSession.panelID,
             record: scopedResumeRecord
         )
+        defer {
+            sessionRuntimeStore.noteStartReportFromHook(
+                sessionID: sessionID, nativeSessionID: scopedResumeRecord.nativeSessionID, at: scopedResumeRecord.capturedAt
+            )
+        }
         if let currentResumeRecord = managedAgentResumeRecord(panelID: activeSession.panelID),
            currentResumeRecord.capturedAt >= activeSession.startedAt,
            currentResumeRecord.agent == scopedResumeRecord.agent,
@@ -2765,6 +2769,11 @@ final class AutomationCommandExecutor: @unchecked Sendable {
         resumeRecord: ManagedAgentResumeRecord,
         captureSource: String
     ) -> Bool {
+        if activeSession.isStartingRestore,
+           let saved = managedAgentResumeRecord(panelID: activeSession.panelID),
+           saved.nativeSessionID.caseInsensitiveCompare(resumeRecord.nativeSessionID) != .orderedSame {
+            return false
+        }
         guard let ownerPanelID = store.state.panelIDOwningManagedAgentResumeRecord(
             agent: resumeRecord.agent,
             nativeSessionID: resumeRecord.nativeSessionID

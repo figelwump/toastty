@@ -109,6 +109,7 @@ if [[ "${TOASTTY_GHOSTTY_SKIP_LIB:-0}" != 1 ]]; then
   fi
   {
     echo "GHOSTTY_COMMIT=$GHOSTTY_COMMIT"
+    echo "GHOSTTY_SOURCE_HASH=$want_stamp"
     echo "GHOSTTY_PATCHED_HEAD=$(git -C "$src" rev-parse HEAD)"
     echo "GHOSTTY_BUILD_FLAGS=${zig_flags[*]}"
     echo "GHOSTTY_PATCHES=$(cd "$here/patches" && ls ./*.patch | tr '\n' ' ')"

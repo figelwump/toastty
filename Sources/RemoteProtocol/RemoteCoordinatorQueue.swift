@@ -16,11 +16,17 @@ import Foundation
 /// native device reads the messages from `RemoteCoordinatorQueuePolicy.path`
 /// when the revision is new. The Mac sends display text only: the names of
 /// attached files, never their paths.
+///
+/// The same read carries what the Mac's chat says above its composer about
+/// a direct session's cut-off turn (`cutOffTurn`) and about the
+/// coordinator's agent that does not run (`endedAgent`), so that a device's
+/// chat can say it too. Both quote or concern the user's messages, and change
+/// with the same revision.
 public struct RemoteCoordinatorQueue: Codable, Equatable, Sendable {
     public var protocolVersion: String
     /// Names this queue: the Mac makes it from `conversationID`,
-    /// `heldSetToken` and each entry's ID, hold and interrupted mark. The
-    /// coordinator's workspace carries the same value.
+    /// `heldSetToken`, each entry's ID, hold and marks, `cutOffTurn` and
+    /// `endedAgent`. The coordinator's workspace carries the same value.
     public var revision: String
     /// The coordinator's live conversation, which the actions name. `nil`
     /// while no agent of the coordinator runs: the messages then wait for
@@ -33,23 +39,78 @@ public struct RemoteCoordinatorQueue: Codable, Equatable, Sendable {
     /// The coordinator's queue, held entries first, each group in the order
     /// it is typed. At most `CoordinatorController.maximumQueuedEntries`.
     public var entries: [RemoteCoordinatorQueueEntry]
+    /// The turn of the coordinator's live conversation that a quit of
+    /// Toastty or of the agent cut off, while the Mac's chat says so. `nil`
+    /// when there is none, and from an older Mac.
+    public var cutOffTurn: RemoteCoordinatorCutOffTurn?
+    /// The coordinator's direct session does not run, and none starts: its
+    /// agent ended by itself, or its last start failed. `nil` otherwise,
+    /// and from an older Mac.
+    public var endedAgent: RemoteCoordinatorEndedAgent?
 
     public init(
         protocolVersion: String = RemoteGatewayProtocol.version,
         revision: String,
         conversationID: RemoteConversationID? = nil,
         heldSetToken: String? = nil,
-        entries: [RemoteCoordinatorQueueEntry] = []
+        entries: [RemoteCoordinatorQueueEntry] = [],
+        cutOffTurn: RemoteCoordinatorCutOffTurn? = nil,
+        endedAgent: RemoteCoordinatorEndedAgent? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.revision = revision
         self.conversationID = conversationID
         self.heldSetToken = heldSetToken
         self.entries = entries
+        self.cutOffTurn = cutOffTurn
+        self.endedAgent = endedAgent
     }
 
     public var heldEntries: [RemoteCoordinatorQueueEntry] { entries.filter(\.isHeld) }
     public var waitingEntries: [RemoteCoordinatorQueueEntry] { entries.filter { $0.isHeld == false } }
+}
+
+/// A turn of the coordinator's direct session that a quit cut off: the
+/// agent took the message, and its reply may be missing or incomplete.
+/// Nothing was sent again. A device can send the message again or dismiss
+/// the notice (`RemoteConversationQueueAction.coordinatorSendCutOffAgain`,
+/// `.coordinatorDismissCutOff`); a Mac that sends this takes both.
+public struct RemoteCoordinatorCutOffTurn: Codable, Equatable, Sendable {
+    /// Names the notice for the two actions, so that a late tap cannot act
+    /// on a later notice.
+    public var id: String
+    /// The first line of the message, shortened, as the Mac's notice quotes
+    /// it.
+    public var message: String
+    /// The direct session's agent, as the Mac's notice names it: "Claude
+    /// Code" or "Codex". `nil` from a Mac that does not say.
+    public var agentName: String?
+
+    public init(id: String, message: String, agentName: String? = nil) {
+        self.id = id
+        self.message = message
+        self.agentName = agentName
+    }
+}
+
+/// The coordinator's agent does not run while Toastty on the Mac does: it
+/// ended by itself, as a direct session or in the coordinator's terminal,
+/// or its last start failed. An older Mac sends it only for a direct
+/// session.
+public struct RemoteCoordinatorEndedAgent: Codable, Equatable, Sendable {
+    /// Why, as the Mac's chat says it: "Claude Code ended (status 9).", or
+    /// the reason that the start failed.
+    public var reason: String
+    /// The conversation that the Mac can go on with, which
+    /// `RemoteConversationQueueAction.coordinatorResumeAgent` names. The
+    /// resumed agent's conversation has the same ID. `nil` when the Mac has
+    /// no transcript to go on with: only a restart on the Mac helps then.
+    public var resumableConversationID: RemoteConversationID?
+
+    public init(reason: String, resumableConversationID: RemoteConversationID? = nil) {
+        self.reason = reason
+        self.resumableConversationID = resumableConversationID
+    }
 }
 
 /// One message in the coordinator's own queue, as a chat's waiting bubble
@@ -79,6 +140,15 @@ public struct RemoteCoordinatorQueueEntry: Codable, Equatable, Sendable {
     /// coordinator may have it already. It waits, held, until the user
     /// sends it again or removes it. An older Mac never sets it.
     public var typingWasInterrupted: Bool
+    /// Toastty or the agent quit before the coordinator took this message,
+    /// so the conversation does not have it. It waits, held, until the user
+    /// sends it or removes it. An older Mac never sets it.
+    public var quitBeforeTaken: Bool
+    /// The ID that the message was first sent under, when the Mac brought
+    /// it back under `id` after a quit: a device that sent it knows it by
+    /// this ID, and its own record of the send is this entry. `nil` for
+    /// any other entry, and from an older Mac.
+    public var originalID: String?
 
     public init(
         id: String,
@@ -89,7 +159,9 @@ public struct RemoteCoordinatorQueueEntry: Codable, Equatable, Sendable {
         quoteTime: String? = nil,
         fileNames: [String] = [],
         isHeld: Bool = false,
-        typingWasInterrupted: Bool = false
+        typingWasInterrupted: Bool = false,
+        quitBeforeTaken: Bool = false,
+        originalID: String? = nil
     ) {
         self.id = id
         self.text = text
@@ -100,10 +172,13 @@ public struct RemoteCoordinatorQueueEntry: Codable, Equatable, Sendable {
         self.fileNames = fileNames
         self.isHeld = isHeld
         self.typingWasInterrupted = typingWasInterrupted
+        self.quitBeforeTaken = quitBeforeTaken
+        self.originalID = originalID
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, text, isTextShortened, sender, quote, quoteTime, fileNames, isHeld, typingWasInterrupted
+        case quitBeforeTaken, originalID
     }
 
     public init(from decoder: any Decoder) throws {
@@ -117,6 +192,8 @@ public struct RemoteCoordinatorQueueEntry: Codable, Equatable, Sendable {
         fileNames = try container.decodeIfPresent([String].self, forKey: .fileNames) ?? []
         isHeld = try container.decodeIfPresent(Bool.self, forKey: .isHeld) ?? false
         typingWasInterrupted = try container.decodeIfPresent(Bool.self, forKey: .typingWasInterrupted) ?? false
+        quitBeforeTaken = try container.decodeIfPresent(Bool.self, forKey: .quitBeforeTaken) ?? false
+        originalID = try container.decodeIfPresent(String.self, forKey: .originalID)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -130,7 +207,29 @@ public struct RemoteCoordinatorQueueEntry: Codable, Equatable, Sendable {
         if fileNames.isEmpty == false { try container.encode(fileNames, forKey: .fileNames) }
         if isHeld { try container.encode(true, forKey: .isHeld) }
         if typingWasInterrupted { try container.encode(true, forKey: .typingWasInterrupted) }
+        if quitBeforeTaken { try container.encode(true, forKey: .quitBeforeTaken) }
+        try container.encodeIfPresent(originalID, forKey: .originalID)
     }
+}
+
+/// What the chats on the Mac and on a device say about a direct session
+/// that a quit cut off, so both say it in the same words. Each chat adds
+/// the sentence that names its own buttons.
+public enum CoordinatorCutOffText {
+    /// The notice of a turn that a quit cut off, quoting the first line of
+    /// its message, and naming the agent of the direct session.
+    public static func turnCutOff(message: String, agentName: String) -> String {
+        "The turn for “\(message)” was cut off: Toastty or \(agentName) quit during it. "
+            + "Its reply may be missing or incomplete. Nothing was sent again."
+    }
+
+    /// The agent a notice names when the Mac does not say: an older Mac's
+    /// direct session is always Claude Code.
+    public static let defaultAgentName = "Claude Code"
+
+    /// On a held message that the coordinator never took.
+    public static let notSent = "Not sent: Toastty or Claude Code quit before the coordinator took this message, "
+        + "so the conversation does not have it."
 }
 
 /// Wire contract for reading the coordinator's own queue.

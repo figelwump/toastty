@@ -241,6 +241,7 @@ jobs:
         env:
           QUICK_TESTS: ${{ github.event_name == 'pull_request' && needs.workflow.outputs.macos_tests == 'false' }}
         run: |
+          set -o pipefail
           selection=()
           if [[ "$QUICK_TESTS" == true ]]; then
             selection=(-only-testing:CoreStateTests -only-testing:ToasttyCLITests -only-testing:CodexReconciliationTests)
@@ -257,7 +258,32 @@ jobs:
             "${selection[@]}" \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=YES \
-            test-without-building
+            test-without-building 2>&1 | tee artifacts/ci-macos/xctest.log
+
+      - name: Report failed Mac test attempts
+        if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          import pathlib
+          import re
+
+          log = pathlib.Path('artifacts/ci-macos/xctest.log')
+          if not log.is_file():
+              raise SystemExit(0)
+          patterns = (r"^Test Case '([^']+)' failed \(", r"^✘ Test (.+?) (?:recorded an issue|failed after)")
+          names = set()
+          for line in log.open(encoding='utf-8', errors='replace'):
+              for pattern in patterns:
+                  match = re.match(pattern, line)
+                  if match:
+                      names.add(match[1])
+          if names:
+              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+                  summary.write('### Failed Mac test attempts\n\nTests can pass on a later retry.\n\n')
+                  for name in sorted(names):
+                      summary.write('- ' + name.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;') + '\n')
+          PYTHON
 
       - name: Build unsigned macOS Release app
         if: ${{ github.event_name != 'pull_request' && !cancelled() && steps.debug-build.outcome == 'success' }}

@@ -413,6 +413,29 @@ final class LiveSessionsController {
     private(set) var activeConversationController: LiveConversationController?
     /// Whether the app is active, for the conversation that opens next.
     private var isSceneActive = true
+    private var isCoveredBySavedPage = false
+
+    var coordinatorPreviewSnapshot: CoordinatorPreviewSnapshot? {
+        guard [.awaitingSocket, .awaitingFreshSnapshot, .live].contains(sessionsState.phase),
+              sessionsState.connectionGeneration == coordinatorState.connectionGeneration,
+              let snapshot = sessionsState.snapshot else { return nil }
+        let id = homeController.snapshot.coordinatorConversation?.id
+        let conversation = snapshot.conversations.first { $0.conversationID.rawValue == id }
+        return CoordinatorPreviewSnapshot(conversationID: conversation?.conversationID.rawValue,
+                                          runID: snapshot.projectionRunID,
+                                          generation: conversation?.projectionGeneration)
+    }
+
+    @ObservationIgnored private weak var coordinatorPreview: CoordinatorPreviewCache?
+
+    func installCoordinatorPreview(_ cache: CoordinatorPreviewCache) {
+        coordinatorPreview = cache
+    }
+
+    func setCoveredBySavedPage(_ covered: Bool) {
+        isCoveredBySavedPage = covered
+        activeConversationController?.setCoveredBySavedPage(covered)
+    }
 
     var activeConversationCursor: UInt64? {
         activeConversationController?.cursor?.afterSequence
@@ -457,6 +480,12 @@ final class LiveSessionsController {
     /// The coordinator's own queue, as the Mac last answered. Its chat
     /// lists it with the conversation's queue.
     private var coordinatorQueueReads = ToasttyMacRevisionedRead<RemoteCoordinatorQueue>()
+    /// The request IDs of sends that the Mac brought back under new IDs
+    /// after a quit, from every read of the coordinator's queue
+    /// (`RemoteCoordinatorQueueEntry.originalID`). The coordinator's chat
+    /// shows such a send as its new row, also when it opens after the row
+    /// left the queue.
+    private var recoveredCoordinatorSendIDs: Set<String> = []
     private var coordinatorQueueReadTask: Task<Void, Never>?
     /// The Mac's recent Done and archived tasks, as it last answered. Every
     /// chat draws chips for links to them.
@@ -594,6 +623,14 @@ final class LiveSessionsController {
                 }
             }
         )
+        homeController.installCoordinatorResume { [runtime] conversationID in
+            // Nothing is sent again here: a Resume that did not arrive
+            // leaves the button, and the user taps it again.
+            let response = try? await runtime.updateQueue(RemoteConversationQueueUpdateRequest(
+                conversationID: conversationID, action: .coordinatorResumeAgent
+            ))
+            return ToasttyCoordinatorResumeOutcome(response?.result)
+        }
         homeController.installCoordinatorSend { [runtime] request in
             // Any failure leaves it unknown whether the Mac sent the
             // message, so the caller retries with the same request ID.
@@ -787,6 +824,11 @@ final class LiveSessionsController {
             guard let self, let controller, self.activeConversationController === controller else { return }
             self.applyChatConnection()
         }
+        controller.onCoveredHistoryReady = { [weak self, weak controller] in
+            guard let self, let controller, activeConversationController === controller else { return }
+            coordinatorPreview?.macHistoryDidUpdate()
+        }
+        controller.setCoveredBySavedPage(isCoveredBySavedPage)
         controller.consumeConnectionState(coordinatorState)
         controller.consumeInputControl(inputControl(for: conversationID))
         controller.consumeIsCoordinatorChat(isCoordinatorConversation(conversationID))
@@ -798,6 +840,7 @@ final class LiveSessionsController {
         controller.consumeCoordinatorQuietDigests(quietDigests.keys)
         controller.consumeCoordinatorAttachedImages(isSupported: acceptsCoordinatorAttachmentImages)
         controller.consumeCoordinatorQueue(coordinatorQueueReads.answer, mayChange: mayChangeCoordinatorQueue)
+        controller.consumeRecoveredSendIDs(recoveredCoordinatorSendIDs)
         activeConversationController = controller
         applyChatConnection()
         await controller.start()
@@ -946,6 +989,8 @@ final class LiveSessionsController {
         coordinatorQueueReadTask?.cancel()
         coordinatorQueueReadTask = nil
         coordinatorQueueReads = ToasttyMacRevisionedRead()
+        recoveredCoordinatorSendIDs = []
+        publishCoordinatorQueueState()
         // An unpaired phone, or one paired again, keeps no finished task.
         finishedTasksReadTask?.cancel()
         finishedTasksReadTask = nil
@@ -1075,6 +1120,27 @@ final class LiveSessionsController {
         activeConversationController?.consumeCoordinatorQueue(
             coordinatorQueueReads.answer, mayChange: mayChangeCoordinatorQueue
         )
+        publishCoordinatorQueueState()
+    }
+
+    /// Passes on what comes with the coordinator's queue beyond its rows:
+    /// the sends that the Mac recovered under new IDs, to the open chat,
+    /// and the Mac's word on an agent that ended by itself, to the
+    /// Coordinator tab, which shows it while the coordinator has no
+    /// session.
+    private func publishCoordinatorQueueState() {
+        let recovered = Set(coordinatorQueueReads.answer?.entries.compactMap(\.originalID) ?? [])
+        if recovered.isSubset(of: recoveredCoordinatorSendIDs) == false {
+            recoveredCoordinatorSendIDs.formUnion(recovered)
+            activeConversationController?.consumeRecoveredSendIDs(recoveredCoordinatorSendIDs)
+        }
+        homeController.setCoordinatorEndedAgent(coordinatorQueueReads.answer?.endedAgent.map {
+            ToasttyCoordinatorEndedAgent(
+                reason: $0.reason,
+                resumableConversationID: $0.resumableConversationID,
+                mayResume: mayChangeCoordinatorQueue
+            )
+        })
     }
 
     private func readCoordinatorQueue() {
@@ -1087,6 +1153,7 @@ final class LiveSessionsController {
             activeConversationController?.consumeCoordinatorQueue(
                 coordinatorQueueReads.answer, mayChange: mayChangeCoordinatorQueue
             )
+            publishCoordinatorQueueState()
             if readsAgain { readCoordinatorQueue() }
         }
     }

@@ -10,6 +10,39 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct WorkspaceOverviewTests {
+    @Test func unreadableOrNewerOverviewFilesSurviveWrites() throws {
+        let fixture = try WorkspaceOverviewFixture()
+        let path = fixture.tempURL.appendingPathComponent("unreadable-overview.json")
+        for original in [Data("not JSON".utf8), Data(#"{"version":99}"#.utf8)] {
+            try original.write(to: path)
+            let overview = WorkspaceOverviewStore(fileURL: path)
+            #expect(throws: (any Error).self) { try overview.update { $0.contexts["new"] = .init(text: "scratch", at: .now) } }
+            #expect(try Data(contentsOf: path) == original)
+        }
+    }
+
+    @Test func scopedCallerCannotUseAKeptScratchpadFromAClosedWorkspace() throws {
+        let fixture = try WorkspaceOverviewFixture()
+        _ = try fixture.setContent("<p>Private</p>", title: "Private")
+        let kept = try fixture.run(.workspaceScratchpadKeep, ["sessionID": .string(fixture.sessionID)])
+        let copyID = try documentUUID(kept)
+        let closedOwner = UUID()
+        try fixture.service.overviewStore.update { $0.scratchpads[0].workspaceID = closedOwner }
+        #expect(fixture.sessionRuntimeStore.setScope(sessionID: fixture.sessionID, workspaceIDs: [fixture.taskSpaceID]))
+        let args: [String: AutomationJSONValue] = ["documentID": .string(copyID.uuidString), "workspaceID": .string(fixture.taskSpaceID.uuidString)]
+        for action in [AppControlActionID.workspaceScratchpadOpen, .workspaceScratchpadExport, .workspaceScratchpadDelete] {
+            do {
+                _ = try fixture.executor.runAction(id: action.rawValue, args: args, context: .init(
+                    callerSessionID: fixture.sessionID, commandName: action.rawValue
+                ))
+                Issue.record("The closed owner's Scratchpad was accessible")
+            } catch AutomationSocketError.scopeDenied(let workspaceID) {
+                #expect(workspaceID == closedOwner)
+            }
+        }
+        #expect(try fixture.documentStore.load(documentID: copyID) != nil)
+    }
+
     @Test func keepingCopiesTheScratchpadIntoTheTopLevelWorkspaceOnce() throws {
         let fixture = try WorkspaceOverviewFixture()
         let source = try fixture.setContent("<p>Plan v1</p>", title: "Plan")
@@ -106,6 +139,117 @@ struct WorkspaceOverviewTests {
         _ = try fixture.run(.workspaceSynopsisSet, ["workspaceID": .string(fixture.parentID.uuidString), "text": .string("")])
         let cleared = try fixture.query(.workspaceOverview, ["workspaceID": .string(fixture.parentID.uuidString)])
         #expect(cleared["synopsis"]?.objectValue?["source"] == .string("toastty"))
+    }
+
+    @Test func anAgentBuildsAMissingSynopsisOnce() async throws {
+        let fixture = try WorkspaceOverviewFixture()
+        let writer = FakeSynopsisWriter(answer: .success("Builds the bike frame jig.\n\nRecent work:\n- Cut the rails"))
+        fixture.service.synopsisWriter = writer
+        fixture.service.synopsisCommandLine = { "stand-in" }
+        let workspace = ["workspaceID": AutomationJSONValue.string(fixture.parentID.uuidString)]
+
+        fixture.service.buildSynopsisIfNeeded(workspaceID: fixture.parentID)
+        #expect(try fixture.query(.workspaceOverview, workspace)["synopsis"]?.objectValue?["source"] == .string("building"))
+        // A second page render while it builds starts nothing.
+        fixture.service.buildSynopsisIfNeeded(workspaceID: fixture.parentID)
+        try await waitUntil { fixture.service.synopsisBuild(forWorkspace: fixture.parentID) == nil }
+
+        let built = try fixture.query(.workspaceOverview, workspace)
+        #expect(built["synopsis"]?.objectValue?["source"] == .string("agent"))
+        #expect(built["synopsis"]?.objectValue?["text"] == .string("Builds the bike frame jig.\n\nRecent work:\n- Cut the rails"))
+        let request = try #require(await writer.requests.first)
+        #expect(request.title == "Project")
+        #expect(await writer.commandLines == ["stand-in"])
+
+        // It has a synopsis now: nothing more runs.
+        fixture.service.buildSynopsisIfNeeded(workspaceID: fixture.parentID)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await writer.requests.count == 1)
+    }
+
+    @Test func aFailedBuildWaitsUntilTheSynopsisChanges() async throws {
+        let fixture = try WorkspaceOverviewFixture()
+        let writer = FakeSynopsisWriter(answer: .failure(.init(message: "sh: 1: claude: not found")))
+        fixture.service.synopsisWriter = writer
+        fixture.service.synopsisCommandLine = { "claude -p" }
+        let workspace = ["workspaceID": AutomationJSONValue.string(fixture.parentID.uuidString)]
+
+        fixture.service.buildSynopsisIfNeeded(workspaceID: fixture.parentID)
+        try await waitUntil { fixture.service.synopsisBuild(forWorkspace: fixture.parentID) != .building }
+        #expect(fixture.service.synopsisBuild(forWorkspace: fixture.parentID) == .failed("sh: 1: claude: not found"))
+        let model = try #require(WorkspaceOverviewModel.make(workspaceID: fixture.parentID, service: fixture.service))
+        #expect(model.synopsis.buildFailure == "sh: 1: claude: not found")
+        #expect(model.synopsis.source == "toastty")
+
+        // Not retried on every render.
+        fixture.service.buildSynopsisIfNeeded(workspaceID: fixture.parentID)
+        #expect(await writer.requests.count == 1)
+        // Clearing the synopsis lets it build again.
+        try fixture.service.setSynopsis("", forWorkspace: fixture.parentID, sessionID: nil)
+        fixture.service.buildSynopsisIfNeeded(workspaceID: fixture.parentID)
+        try await waitUntil { await writer.requests.count == 2 }
+    }
+
+    @Test func noWriterOrCommandBuildsNothing() throws {
+        let fixture = try WorkspaceOverviewFixture()
+        fixture.service.buildSynopsisIfNeeded(workspaceID: fixture.parentID)
+        #expect(fixture.service.synopsisBuild(forWorkspace: fixture.parentID) == nil)
+        fixture.service.synopsisWriter = FakeSynopsisWriter(answer: .success("x"))
+        fixture.service.buildSynopsisIfNeeded(workspaceID: fixture.parentID)
+        #expect(fixture.service.synopsisBuild(forWorkspace: fixture.parentID) == nil)
+    }
+
+    @Test func synopsisWriterReadsItsAnswerAndItsInput() throws {
+        func synopsis(_ text: String) throws -> String {
+            try WorkspaceSynopsisPrompt.synopsis(fromOutput: Data(text.utf8))
+        }
+        #expect(try synopsis("  Builds the jig.\n") == "Builds the jig.")
+        #expect(try synopsis("```\nBuilds the jig.\n```") == "Builds the jig.")
+        #expect(try synopsis(#"{"synopsis": "Builds the jig."}"#) == "Builds the jig.")
+        #expect(try synopsis(#"{"type":"result","is_error":false,"result":"Builds the jig."}"#) == "Builds the jig.")
+        #expect(throws: WorkspaceSynopsisFailure(message: "Not logged in", isCommandError: true)) {
+            try synopsis(#"{"type":"result","is_error":true,"result":"Not logged in\nRun /login"}"#)
+        }
+        #expect(throws: WorkspaceSynopsisFailure.noSynopsis) { try synopsis("  \n") }
+
+        #expect(WorkspaceSynopsisPrompt.gitRemote(config: """
+        [core]
+        \tbare = false
+        [remote "upstream"]
+        \turl = git@github.com:other/repo.git
+        [remote "origin"]
+        \turl = git@github.com:owner/repo.git
+        """) == "git@github.com:owner/repo.git")
+        #expect(WorkspaceSynopsisPrompt.readmeOpening("""
+        # Repo
+        <p align="center"><img src="x.png"></p>
+        [![CI](badge.svg)](ci)
+        Repo is a jig planner.
+        """) == "# Repo\nRepo is a jig planner.")
+
+        let request = WorkspaceSynopsisRequest(
+            title: "Bike",
+            projectRoot: "/tmp/bike",
+            tasks: [.init(title: "Cut the rails", status: "Done", pullRequest: 12, request: "Cut them", reply: "Cut.")]
+        )
+        let prompt = WorkspaceSynopsisPrompt.prompt(request, readme: "Repo is a jig planner.", gitRemote: "git@x:y.git")
+        let json = try #require(prompt.components(separatedBy: "INPUT:\n").last)
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        #expect(object["title"] as? String == "Bike")
+        #expect(object["readme"] as? String == "Repo is a jig planner.")
+        #expect(object["git_remote"] as? String == "git@x:y.git")
+        let task = try #require((object["tasks"] as? [[String: Any]])?.first)
+        #expect(task["pull_request"] as? Int == 12)
+        #expect(task["reply"] as? String == "Cut.")
+        #expect(prompt.contains("Recent work:"))
+    }
+
+    private func waitUntil(_ condition: @MainActor () async -> Bool) async throws {
+        for _ in 0..<200 {
+            if await condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        Issue.record("condition did not hold")
     }
 
     @Test func storeReadsBackWhatItWrote() throws {
@@ -425,5 +569,26 @@ private extension AutomationJSONValue {
     var firstObject: [String: AutomationJSONValue]? {
         if case .array(let value) = self { return value.first?.objectValue }
         return nil
+    }
+}
+
+/// Answers the synopsis writer at once and records what it was asked.
+actor FakeSynopsisWriter: WorkspaceSynopsisWriting {
+    let answer: Result<String, WorkspaceSynopsisFailure>
+    private(set) var requests: [WorkspaceSynopsisRequest] = []
+    private(set) var commandLines: [String] = []
+
+    init(answer: Result<String, WorkspaceSynopsisFailure>) {
+        self.answer = answer
+    }
+
+    func write(
+        _ request: WorkspaceSynopsisRequest,
+        commandLine: String,
+        timeoutSeconds: Int
+    ) async -> Result<String, WorkspaceSynopsisFailure> {
+        requests.append(request)
+        commandLines.append(commandLine)
+        return answer
     }
 }

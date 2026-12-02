@@ -9,7 +9,10 @@ final class CodexDaemonOptOutProbeTests: XCTestCase {
         let executor = HelpExecutor(result: .success("      --no-daemon\n          Run without the shared background server\n"))
         let probe = CodexDaemonOptOutProbe(executor: executor)
 
+        XCTAssertFalse(probe.cachedSupport(runtime: fixture.runtime))
+        XCTAssertTrue(executor.calls.isEmpty)
         XCTAssertTrue(probe.supportsNoDaemon(runtime: fixture.runtime))
+        XCTAssertTrue(probe.cachedSupport(runtime: fixture.runtime))
         XCTAssertTrue(probe.supportsNoDaemon(runtime: fixture.runtime))
         XCTAssertEqual(executor.calls, [["--help"]])
     }

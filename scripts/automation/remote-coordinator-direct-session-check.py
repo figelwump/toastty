@@ -12,8 +12,19 @@ TOASTTY_COORDINATOR_CODEX_DIRECT_SESSION=1): the coordinator's agent is then a
 process of Toastty's own, with no terminal between them. It uses the real,
 authenticated CLI and subscription usage, and never an API key. Three seeded
 devices stand in for paired iPhones on the loopback gateway: two may approve
-permission requests, one may not. Nothing moves focus, and the installed
-production app is not touched.
+permission requests, one may not. The installed production app is not
+touched.
+
+With Claude, two parts use the app's real window, through ax-drive:
+Continue in Terminal in the "…" menu of the coordinator's panel, and Sign In
+on the notice of a start that failed for no sign-in. They press the controls
+through Accessibility, with no mouse event, so a notification that covers
+part of the screen does not stop them. They bring the check's app to the
+front and need the remote Mac's screen unlocked. The sign-in part runs the
+real Claude Code with an empty config folder, so it has no sign-in, and a
+stand-in for `claude auth login`, which needs a person at a browser. Both
+are Claude Code's only, so they and the part after Continue in Terminal are
+skipped for Codex. Every other part moves no focus.
 
 Claude: the profile gives Claude the Bash tool and the question tool only,
 and allows only commands that start with `sleep` without a request. The run
@@ -76,6 +87,7 @@ def load(name, file):
 
 coordinator_check = load('coordinator_check', 'remote-coordinator-check.py')
 steer = load('queue_steer_check', 'remote-queue-steer-check.py')
+chat_check = load('chat_check', 'remote-coordinator-chat-check.py')
 require, wait_for, Instance = coordinator_check.require, coordinator_check.wait_for, coordinator_check.Instance
 
 SECOND_TOKEN = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip('=')
@@ -208,7 +220,6 @@ class Claude:
     shell_tool = 'Bash'
     api_keys = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')
     has_text_commands = True
-    streams_text = True
     # This profile has no tool for Toastty's CLI, so Claude answers every sender in the chat.
     answers_other_senders_in_the_chat = True
     # Claude's hooks report a resumed terminal session at its start, so Toastty's own send reaches it.
@@ -327,7 +338,6 @@ class Codex:
     api_keys = ('OPENAI_API_KEY', 'CODEX_API_KEY')
     # Codex's commands, such as /model, belong to its terminal program.
     has_text_commands = False
-    streams_text = False
     # Codex works by the coordinator's instructions: it answers a sender that is not the user through
     # `toastty coordinator reply`, and writes no reply for that sender in the chat.
     answers_other_senders_in_the_chat = False
@@ -463,10 +473,11 @@ def main():
     options = parser.parse_args()
     suffix = '' if options.agent == 'claude' else f'-{options.agent}'
     if options.gui_session:
-        steer.run_in_gui_session(f'remote-coordinator-direct-session-check{suffix}', __file__,
-                                 ('--agent', options.agent, *(['--frames'] if options.frames else []),
-                                  *[argument for name in options.part for argument in ('--part', name)]),
-                                 timeout=3600)
+        # This process serves the clicks of the parts that use the real window.
+        chat_check.run_in_gui_session(['--agent', options.agent, *(['--frames'] if options.frames else []),
+                                       *[argument for name in options.part for argument in ('--part', name)]],
+                                      name=f'remote-coordinator-direct-session-check{suffix}', script=__file__,
+                                      timeout=3600)
     check = coordinator_check.Check(options.agent)
     check.prefix = f'remote-coordinator-direct-session-check{suffix}'
     check.evidence['startedAt'] = datetime.now(timezone.utc).isoformat()
@@ -778,6 +789,53 @@ def run(check, agent_type, frames, only=()):
         wait_for('the open prompt', prompt_open, timeout=120)
         return dict(log=ready, adopted=adopted, process=children[0], status=current, terminal=text[-300:])
 
+    ui = chat_check.UI(check.artifacts, 0)
+
+    def window_picture(name, right=0):
+        """A still picture of the app's window, from the screen. The app's own capture needs automation
+        mode, which skips the layout restore that this check uses. Never a recording: one from Terminal
+        makes macOS show a consent prompt. `right` adds points at the right of the window, for a menu
+        that opens past its edge."""
+        frames = check.artifacts / f'{check.prefix}-frames'
+        frames.mkdir(exist_ok=True)
+        path = frames / f'{name}.png'
+        ui.pid = app_pid()
+        code, output = ui.run('window-frame', check=False)
+        frame = output.split()[:4] if code == 0 and len(output.split()) >= 4 else None
+        # An alert is the app's first window while it shows: the picture keeps the main window's place.
+        if frame and float(frame[2]) >= 800:
+            state['windowFrame'] = list(frame)
+        frame = list(state.get('windowFrame') or frame or []) or None
+        if frame and right:
+            frame[2] = str(int(float(frame[2])) + right)
+        rect = ','.join(frame) if frame else None
+        done = subprocess.run(['screencapture', '-x', *(['-R', rect] if rect else []), str(path)],
+                              capture_output=True, text=True, timeout=30)
+        check.evidence['captures'].append(dict(step=name, rect=rect, path=str(path),
+                                               ok=done.returncode == 0 and path.is_file(),
+                                               error=(done.stdout + done.stderr).strip() or None))
+
+    def show_coordinator():
+        """Brings the check's app to the front with the coordinator's workspace, for a click in its window."""
+        ui.pid = app_pid()
+        _, trust = ui.run('status')
+        require('trusted=true' in trust and 'locked=false' in trust, f'The real window cannot be used: {trust}')
+        state['instance'].request('app_control.run_action', dict(
+            id='workspace.select', args=dict(workspaceID=status()['workspaceID'])))
+        ui.run('activate')
+        wait_for("the coordinator's panel", lambda: ui.exists('coordinator.panel.actions'), timeout=30)
+
+    def choose_continue_in_terminal(picture=None):
+        """Opens the "…" menu of the coordinator's panel and chooses Continue in Terminal."""
+        show_coordinator()
+        # The press returns when the menu closes, or when Accessibility stops waiting for it.
+        ui.run('press', 'coordinator.panel.actions', check=False)
+        wait_for('Continue in Terminal in the menu',
+                 lambda: ui.run('label-frame', 'Continue in Terminal', check=False)[0] == 0, timeout=30)
+        if picture:
+            window_picture(picture, right=110)
+        ui.run('press-label', 'Continue in Terminal')
+
     def kill_app(child_deadline):
         """Kills the app as a crash does. Returns the seconds until its agent process was gone too."""
         children = stream_processes(app_pid())
@@ -1013,6 +1071,106 @@ def run(check, agent_type, frames, only=()):
                 f'{len(received)} messages in the transcript')
         step('a message after a compaction at the open prompt ran one turn', compactRequest=compact_id)
 
+    # The handoff: Continue in Terminal is refused during a turn. At the open prompt it ends the direct
+    # session's process and resumes the same conversation in a Claude Code in the coordinator's terminal.
+    def continue_in_terminal():
+        if agent.name != 'claude':
+            step(f'skipped: {agent.display} has no Continue in Terminal and no Sign In')
+            return
+        child = stream_processes(app_pid())[0]['pid']
+        conversation_id = conversation()['conversationID']
+        show_coordinator()
+        window_picture('handoff-01-chat-of-the-direct-session')
+        # The header has no Terminal while a direct session runs and the chat shows: its terminal is a
+        # plain shell. Required at the end, so that a failure here does not stop the handoff that the
+        # next part needs.
+        header_without_terminal = (ui.exists('coordinator.chat.composer')
+                                   and not ui.exists('coordinator.panel.mode-toggle'))
+
+        # Long enough for the clicks: a turn that ended first would let the handoff happen here.
+        busy_id = phone_send(sleeps(10, 'HANDOFF-BUSY-DONE'), 'handoff-busy')
+        busy_receipt = receipt(busy_id)
+        find(lambda e: e['kind'] == 'tool_started' and e['payload'].get('toolName') == 'Bash', 'the first sleep',
+             after=busy_receipt)
+        mark = len(log_records('The coordinator refused a command for its terminal'))
+        choose_continue_in_terminal(picture='handoff-02-continue-in-terminal-in-the-menu')
+        refused = wait_for('the refusal', lambda: log_records(
+            'The coordinator refused a command for its terminal')[mark:], timeout=30)[-1]
+        require(refused.get('command') == 'continue_in_terminal' and 'Stop the turn' in refused.get('reason', ''),
+                f'Unexpected refusal: {refused}')
+        # The app answers no request on its socket while the alert shows, so the alert goes first. A turn
+        # that still runs after it also ran at the refusal.
+        time.sleep(1.5)  # the alert fades in
+        window_picture('handoff-03-refused-during-a-turn')
+        ui.run('press-label', 'OK')
+        require(working(), f'The turn ended before the refusal, so the check proves nothing: {conversation()}')
+        require(alive(child) and stream_processes(app_pid()), 'The refused handoff ended the direct session')
+        reply('HANDOFF-BUSY-DONE', after=busy_receipt, timeout=400)
+        settle()
+        step('Continue in Terminal was refused while a turn ran, and the turn finished', refusal=refused)
+        # After a turn, so that the conversation has its transcript file also when this part runs alone.
+        files = sorted(p.name for p in agent.project.glob('*.jsonl'))
+
+        mark_log()
+        choose_continue_in_terminal()
+        wait_for('the direct session\'s process to end', lambda: not alive(child), timeout=30)
+        # A message that the user sends now, before Claude Code is up in the terminal, waits in the queue
+        # for the terminal's prompt.
+        queued = cli('coordinator', 'send', word('QUEUED-FOR-TERMINAL'))
+        require(queued.get('delivery') == 'queued', f'The message did not wait in the queue: {queued}')
+        moved = wait_for('the launch in the terminal', lambda: log_records(
+            "Moved the coordinator's direct session to its terminal"), timeout=60)[-1]
+
+        def composer():
+            text = screen()
+            return text if '❯' in text and ('for shortcuts' in text or 'shift+tab to cycle' in text) else None
+
+        wait_for("Claude Code's composer in the terminal", composer, timeout=180)
+        require(not stream_processes(app_pid()), f'A stream-json process stayed: {stream_processes(app_pid())}')
+        current = wait_for('the coordinator to run in the terminal',
+                           lambda: (s := status()).get('agentState') == 'running' and s, timeout=120)
+        require(current.get('sessionID') == moved.get('session_id'), f'Another session runs: {current} {moved}')
+        wait_for('the reply to the queued message in the terminal', lambda: any(
+            r.get('type') == 'assistant' and 'QUEUED-FOR-TERMINAL' in json.dumps((r.get('message') or {}).get('content'))
+            for r in transcript_records()), timeout=240, interval=2)
+        require(sorted(p.name for p in agent.project.glob('*.jsonl')) == files,
+                f'The terminal started another conversation: {sorted(p.name for p in agent.project.glob("*.jsonl"))}')
+        require(conversation()['conversationID'] == conversation_id, 'The chat got another conversation')
+        # The chat reads the terminal's turn: the reply is in the conversation, and the prompt opens again.
+        reply('QUEUED-FOR-TERMINAL')
+        wait_for('the open prompt in the terminal', prompt_open, timeout=120)
+        window_picture('handoff-04-claude-code-in-the-terminal')
+        # Claude Code runs in the terminal: the header has Chat, and Terminal again once the chat shows.
+        require(ui.has_label('Show Chat'), 'The header has no Chat button while the terminal shows')
+        ui.run('press', 'coordinator.panel.mode-toggle')
+        wait_for('the Terminal button in the header of the chat', lambda: ui.exists('coordinator.chat.composer')
+                 and ui.exists('coordinator.panel.mode-toggle'), timeout=30)
+        window_picture('handoff-05-terminal-button-for-claude-code-in-the-terminal')
+        require(header_without_terminal, 'The header of the chat of a direct session had the Terminal button')
+        step('Continue in Terminal moved the same conversation to the terminal, and the waiting message ran there',
+             moved=moved, queued=queued, screen=screen()[-400:])
+
+    # The way back: the setting is still on, so the next launch goes on with the conversation as a
+    # direct session, and it has what was said in the terminal.
+    def back_to_a_direct_session():
+        if agent.name != 'claude':
+            step(f'skipped: {agent.display} has no Continue in Terminal and no Sign In')
+            return
+        conversation_id = conversation()['conversationID']
+        files = sorted(p.name for p in agent.project.glob('*.jsonl'))
+        coordinator_check.wait_for_layout(runtime_home, '"isCoordinator"', '"resumeRecord"')
+        state['instance'].kill()
+        time.sleep(3)
+        mark_log()
+        launch(direct)
+        resumed = started_direct(resumes=True)
+        require(conversation()['conversationID'] == conversation_id, 'The relaunch gave the conversation a new ID')
+        ask('Use no tools. A message in this conversation asked you for one word that starts with QUEUED. Reply '
+            'with exactly that word and nothing else.', 'QUEUED-FOR-TERMINAL', 'memory-of-the-terminal')
+        require(sorted(p.name for p in agent.project.glob('*.jsonl')) == files,
+                f'The relaunch started another conversation: {sorted(p.name for p in agent.project.glob("*.jsonl"))}')
+        step('the next launch went on with the conversation as a direct session', resumed=resumed['process']['command'][-200:])
+
     # 11. The conversation's place is gone: closing the coordinator's workspace ends the process.
     def closed_workspace():
         child = stream_processes(app_pid())[0]['pid']
@@ -1101,7 +1259,145 @@ def run(check, agent_type, frames, only=()):
 
     crashed_turn_tool_calls = agent.sleep_calls
 
-    # 14. The way back: with the setting off, the same conversation goes on in the terminal. The part
+    # 14. What a paired phone reads and does after a quit. A message that a phone queued waits through
+    #     a kill of the app as a held "not sent" entry, and the phone lets it go. The phone reads the
+    #     cut-off turn and dismisses its notice. After Claude Code ends by itself, the phone reads why,
+    #     resumes the agent, and the conversation keeps its ID; the phone then sends the cut-off
+    #     message again.
+    def phone_after_a_quit():
+        def queue():
+            code, body = gateway.call('GET', '/api/coordinator.queue')
+            require(code == 200 and body, f"The phone could not read the coordinator's queue: {code} {body}")
+            return body
+
+        def queue_action(action, conversation_id, **fields):
+            code, body = gateway.call('POST', '/api/conversation.queue.update', dict(
+                protocolVersion='1.0', conversationID=conversation_id, action=action, **fields))
+            require(code == 200, f'The phone\'s {action} was refused: {code} {body}')
+            return body.get('result')
+
+        def message(request_id, timeout=180):
+            return find(lambda e: e['kind'] == 'user_message' and e['payload'].get('clientRequestID') == request_id,
+                        f'the message {request_id}', timeout=timeout)
+
+        def copies(marker):
+            return len([t for t in user_texts() if marker in t])
+
+        settle()
+        conversation_id = conversation()['conversationID']
+        files = agent.conversations()
+        require('cutOffTurn' not in queue() and 'endedAgent' not in queue(),
+                f'The queue has a notice before any quit: {queue()}')
+
+        # a. A phone's queued message, and a kill of the app during the turn it waited for.
+        busy_id = phone_send(sleeps(10, 'SHOULD-NOT-FINISH-AFTER-KILL'), 'kill-busy')
+        busy_receipt = receipt(busy_id)
+        find(lambda e: e['kind'] == 'tool_started' and e['payload'].get('toolName') == agent.shell_tool,
+             'the first sleep', after=busy_receipt)
+        turn_epoch = wait_for('the turn to run', working, timeout=60)['inputControl']['turnEpoch']
+        queued_id = phone_send(word('PHONE-KEPT-OK'), 'kept', mode='queue', epoch=turn_epoch)
+        # A steer goes to the process at once. Claude Code holds it until the
+        # running tool call ends, so the kill right after it comes before
+        # Claude takes it, as a rule. Codex may take it at once.
+        steer_id = phone_send(word('PHONE-STEER-OK'), 'steer', mode='steer', epoch=turn_epoch)
+        death = kill_app(child_deadline=15)
+        mark_log()
+        launch(direct)
+        started_direct(resumes=True)
+        require(conversation()['conversationID'] == conversation_id, 'The relaunch gave the conversation a new ID')
+        after_kill = wait_for('the phone\'s message as a held entry',
+                              lambda: (q := queue()).get('entries') and q.get('cutOffTurn') and q, timeout=60)
+        held = [e for e in after_kill['entries'] if e.get('isHeld')]
+        kept_rows = [e for e in held if e['id'] == queued_id]
+        require(len(kept_rows) == 1 and kept_rows[0].get('quitBeforeTaken') is True
+                and 'PHONE-KEPT-OK' in kept_rows[0]['text'] and after_kill.get('heldSetToken'),
+                f'The phone\'s queued message did not come back as a held "not sent" entry: {after_kill}')
+        # The steer: Claude never took it, so it is a held row under a new ID that names the phone's.
+        # If Claude took it in the moment before the kill, it is in the transcript and has no row.
+        steer_rows = [e for e in held if e.get('originalID') == steer_id]
+        # The relaunch's recovery counts the busy turn's message, and the steer if Claude took it.
+        recovery = log_records("Read the direct session's unfinished turn against its transcript")
+        require(recovery and recovery[-1].get('taken') in ('1', '2'), f'No recovery of the cut-off turn: {recovery}')
+        steer_taken = recovery[-1].get('taken') == '2'
+        require((len(steer_rows) == 1 and steer_rows[0]['id'] != steer_id and steer_rows[0].get('quitBeforeTaken') is True
+                 and not steer_taken) or (not steer_rows and steer_taken),
+                f'The phone\'s steer is neither a recovered row that names its ID nor taken: {after_kill} {recovery}')
+        require(not any(e['id'] == steer_id for e in after_kill['entries']), f'The steer kept its ID: {after_kill}')
+        cut_off = after_kill['cutOffTurn']
+        require(cut_off.get('id') and 'sleep 4' in cut_off.get('message', ''),
+                f'The queue does not name the cut-off turn: {after_kill}')
+        time.sleep(15)
+        require(copies('PHONE-KEPT-OK') == 0 and copies('SHOULD-NOT-FINISH-AFTER-KILL') == 1
+                and (steer_taken or copies('PHONE-STEER-OK') == 0),
+                'Toastty sent a message again without the user')
+        # Dismiss from the phone. A tap that names another notice changes nothing.
+        require(queue_action('coordinator_dismiss_cut_off', conversation_id, clientRequestID='another-notice') == 'stale',
+                'A Dismiss that names another notice was taken')
+        require(queue().get('cutOffTurn') == cut_off, 'A stale Dismiss changed the notice')
+        dismissed = queue_action('coordinator_dismiss_cut_off', conversation_id, clientRequestID=cut_off['id'])
+        require(dismissed == 'updated', f'The phone\'s Dismiss gave {dismissed}')
+        wait_for('the queue without the notice', lambda: 'cutOffTurn' not in queue(), timeout=30)
+        # Resume from the phone: the held message goes, under the ID that the phone gave it.
+        let_go = queue_action('coordinator_resume', conversation_id, heldSetToken=after_kill['heldSetToken'])
+        require(let_go == 'updated', f'The phone\'s Resume of the held message gave {let_go}')
+        kept = message(queued_id)
+        reply('PHONE-KEPT-OK', after=kept)
+        require(copies('PHONE-KEPT-OK') == 1, f"The phone's message is in the transcript {copies('PHONE-KEPT-OK')} times")
+        if steer_rows:
+            reply('PHONE-STEER-OK', after=message(steer_rows[0]['id']))
+        settle()
+        if steer_rows:
+            require(copies('PHONE-STEER-OK') == 1,
+                    f"The phone's steer is in the transcript {copies('PHONE-STEER-OK')} times")
+
+        # b. The agent ends by itself during a turn. The app keeps running.
+        end_id = phone_send(sleeps(2, 'RAN-AFTER-SEND-AGAIN'), 'end')
+        end_receipt = receipt(end_id)
+        find(lambda e: e['kind'] == 'tool_started' and e['payload'].get('toolName') == agent.shell_tool,
+             'the first sleep', after=end_receipt)
+        child = stream_processes(app_pid())[0]['pid']
+        os.kill(child, 9)
+        ended = wait_for('the phone to read that the agent ended', lambda: (q := queue()).get('endedAgent') and q,
+                         timeout=60)
+        ended_agent = ended['endedAgent']
+        require(f'{agent.display} ended' in ended_agent.get('reason', '')
+                and ended_agent.get('resumableConversationID') == conversation_id
+                and not ended.get('conversationID'),
+                f'The queue does not say that the agent ended, with its conversation to resume: {ended}')
+        listed_while_ended = conversation() is not None
+        require(queue_action('coordinator_resume_agent', str(uuid.uuid4()).upper()) == 'stale',
+                'A Resume that names another conversation was taken')
+        require(status().get('agentState') == 'notRunning', f'A stale Resume started the agent: {status()}')
+        mark_log()
+        resumed_by_phone = queue_action('coordinator_resume_agent', conversation_id)
+        require(resumed_by_phone == 'updated', f'The phone\'s Resume of the agent gave {resumed_by_phone}')
+        resumed = started_direct(resumes=True)
+        require(agent.resumed_process(resumed['process']['command']), f"Not resumed: {resumed['process']}")
+        after_resume = conversation()['conversationID']
+        require(after_resume == conversation_id,
+                f'The conversation has a new ID after Resume: {conversation_id} became {after_resume}')
+        require(agent.conversations() == files, f'Resume started another conversation: {agent.conversations()}')
+        again = wait_for('the cut-off turn after Resume', lambda: (q := queue()).get('cutOffTurn') and q, timeout=60)
+        require('endedAgent' not in again and again.get('conversationID') == conversation_id,
+                f'The queue still says that the agent ended: {again}')
+        require(copies('RAN-AFTER-SEND-AGAIN') == 1, 'The cut-off message was sent again without the user')
+        # Send Again from the phone: the same text runs as a new message, and the notice goes.
+        last = events()[-1]
+        sent_again = queue_action('coordinator_send_cut_off_again', conversation_id,
+                                  clientRequestID=again['cutOffTurn']['id'])
+        require(sent_again == 'updated', f'The phone\'s Send Again gave {sent_again}')
+        reply('RAN-AFTER-SEND-AGAIN', after=last, timeout=300)
+        require(copies('RAN-AFTER-SEND-AGAIN') == 2,
+                f"The cut-off message is in the transcript {copies('RAN-AFTER-SEND-AGAIN')} times after Send Again")
+        wait_for('the queue without the notice', lambda: 'cutOffTurn' not in queue(), timeout=30)
+        settle()
+        state['files'] = agent.conversations()
+        step('a phone read the states after a quit, and its actions reached the Mac', childEnded=death,
+             heldAfterKill=held, steerID=steer_id, steerTakenBeforeKill=steer_taken, cutOffAfterKill=cut_off, endedAgent=ended_agent, listedWhileEnded=listed_while_ended,
+             conversationBeforeResume=conversation_id, conversationAfterResume=after_resume,
+             cutOffAfterResume=again['cutOffTurn'], resumed=resumed['process']['command'][-200:])
+
+    # 15. The way back: with the setting off, the same conversation goes on in the terminal. The part
     #     makes its own record of the agent's conversations before it stops the app, so it also runs alone.
     def terminal_again():
         if not any(e['kind'] == 'assistant_message' for e in events()):
@@ -1139,7 +1435,7 @@ def run(check, agent_type, frames, only=()):
                 f'The terminal started another conversation: {files} before, {agent.conversations()} after')
         require('TERMINAL-OK' in active.read_text(),
                 f'The terminal went on with another conversation than {active.name}')
-        if agent.streams_text:
+        if not agent.types_into_the_terminal:
             # Without Codex's hooks, Toastty does not follow a terminal Codex session before its first turn.
             terminal_reply = find(lambda e: e['kind'] == 'assistant_message'
                                   and 'TERMINAL-OK' in e['payload'].get('text', ''), "the terminal reply's event",
@@ -1186,17 +1482,160 @@ def run(check, agent_type, frames, only=()):
         require(agent.conversations() == files, 'The direct session created another conversation')
         step('with the setting on, a saved terminal conversation started as a direct session', **resumed)
 
-    # 15. Streamed text. The app runs once more, in automation mode, which can draw its window into a
-    #     file, with a new coordinator whose chat is on screen. The chat shows Claude's answer while
-    #     Claude writes it, in several draws, and the answer's row takes its place. A sentence before
-    #     a tool call becomes a note. A stop keeps the text so far as a note of the stopped turn. The
-    #     end of the process takes the unfinished text away. Paired phones listen on the gateway's stream
+    # Sign In. Claude Code has no sign-in at this launch: the profile's command is a script that runs the
+    # real Claude Code with an empty config folder until the check "signs in". Its `auth login` is a
+    # stand-in for the real one, which needs a person at a browser: it waits for the check and then
+    # leaves Claude Code signed in or not.
+    def sign_in():
+        if agent.name != 'claude':
+            step(f'skipped: {agent.display} has no Continue in Terminal and no Sign In')
+            return
+        files = sorted(p.name for p in agent.project.glob('*.jsonl'))
+        coordinator_check.wait_for_layout(runtime_home, '"isCoordinator"', '"resumeRecord"')
+        state['instance'].kill()
+        time.sleep(3)
+        account = check.root / 'sign-in'
+        (account / 'bin').mkdir(parents=True)
+        # The config folder has no sign-in, and it has the user's conversations, as after a sign-out.
+        config = account / 'config-without-a-sign-in'
+        config.mkdir()
+        (config / 'projects').symlink_to(agent.project.parent, target_is_directory=True)
+        stand_in = account / 'bin/claude'
+        stand_in.write_text(f"""#!/bin/sh
+# The check's stand-in for a Claude Code that has no sign-in until the check signs in.
+state={json.dumps(str(account))}
+if [ "$1" = auth ] && [ "$2" = login ]; then
+  echo "Stand-in for claude auth login: the check finishes this sign-in."
+  while [ ! -e "$state/login-ends" ]; do sleep 0.2; done
+  rm -f "$state/login-ends"
+  if [ -e "$state/login-succeeds" ]; then touch "$state/signed-in"; echo "Login successful."; else echo "Login cancelled."; fi
+  exit 0
+fi
+if [ -e "$state/signed-in" ]; then exec {json.dumps(agent.cli)} "$@"; fi
+CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(agent.cli)} "$@"
+""")
+        stand_in.chmod(0o755)
+        (user_home / '.toastty/agents.toml').write_text(
+            f'[claude]\ndisplayName = "Claude Code"\nargv = {json.dumps([str(stand_in), *agent.argv(folder)[1:]])}\n')
+        mark_log()
+        launch(direct)
+
+        # The launch goes on with the saved conversation as a direct session. Its start fails for no sign-in.
+        failure = wait_for('the start that fails for no sign-in', lambda: status().get('startFailure'), timeout=180)
+        require('without a Claude plan sign-in' in failure, f'Unexpected start failure: {failure}')
+        wait_for('the failed process to end', lambda: not stream_processes(app_pid()), timeout=30)
+        show_coordinator()
+        wait_for('Sign In on the notice', lambda: ui.exists('coordinator.chat.notice.sign-in'), timeout=30)
+        notice = ui.texts('coordinator.chat.notice')
+        require('without a Claude plan sign-in' in notice and 'Restart Coordinator' in notice,
+                f'Unexpected notice: {notice}')
+        window_picture('sign-in-01-notice-with-sign-in')
+
+        def press_sign_in():
+            show_coordinator()
+            # The terminal shows after a first Sign In. The notice is in the chat.
+            if not ui.exists('coordinator.chat.notice.sign-in'):
+                ui.run('press', 'coordinator.panel.mode-toggle')
+            wait_for('Sign In on the notice', lambda: ui.exists('coordinator.chat.notice.sign-in'), timeout=30)
+            ui.run('press', 'coordinator.chat.notice.sign-in')
+            wait_for('the sign-in command in the terminal', lambda: 'Stand-in for claude auth login' in screen(),
+                     timeout=60)
+
+        # The user gives the sign-in up: the start fails again, and the notice offers Sign In again.
+        press_sign_in()
+        typed = screen()
+        require('auth login' in typed and not status().get('sessionID'),
+                f'The sign-in command started an agent session, or was not typed:\n{typed[-600:]}')
+        window_picture('sign-in-02-the-command-in-the-terminal')
+        ui.run('press', 'coordinator.panel.mode-toggle')
+        wait_for('the notice of the running sign-in', lambda: 'The sign-in runs' in ui.texts('coordinator.chat.notice'),
+                 timeout=30)
+        window_picture('sign-in-03-notice-while-the-sign-in-runs')
+        mark_log()
+        (account / 'login-ends').write_text('')
+        wait_for('the start after the cancelled sign-in', lambda: log_records(
+            'The sign-in command ended; starting the coordinator\'s agent'), timeout=60)
+        failure = wait_for('the second failed start', lambda: log_records("The coordinator's agent did not start"),
+                           timeout=180)[-1]
+        require('without a Claude plan sign-in' in failure.get('reason', ''), f'Unexpected failure: {failure}')
+        wait_for('Sign In on the notice again', lambda: ui.exists('coordinator.chat.notice.sign-in'), timeout=30)
+        step('a sign-in that the user gave up left the notice with Sign In', failure=failure)
+
+        # The user signs in: the coordinator starts by itself, goes on with the saved conversation, and
+        # the chat shows again.
+        (account / 'login-succeeds').write_text('')
+        press_sign_in()
+        mark_log()
+        (account / 'login-ends').write_text('')
+        resumed = started_direct(resumes=True)
+        require('--resume' in resumed['process']['command'], f'The start after the sign-in did not resume: {resumed}')
+        wait_for('the chat to show again', lambda: ui.exists('coordinator.chat.composer'), timeout=30)
+        require(not ui.exists('coordinator.chat.notice.sign-in'), 'The notice with Sign In stayed')
+        wait_for('the header without the Terminal button', lambda: not ui.exists('coordinator.panel.mode-toggle'),
+                 timeout=30)
+        ask(word('AFTER-SIGN-IN-OK'), 'AFTER-SIGN-IN-OK', 'after-sign-in')
+        # The same conversation of Claude Code: no new transcript file. Toastty's own ID of the conversation
+        # is new after a start that failed, as after each failed start.
+        require(sorted(p.name for p in agent.project.glob('*.jsonl')) == files,
+                f'The start after the sign-in began another conversation: {sorted(p.name for p in agent.project.glob("*.jsonl"))}')
+        window_picture('sign-in-04-the-coordinator-runs-after-the-sign-in')
+        step('after the sign-in the coordinator started by itself and went on with its conversation',
+             resumed=resumed['process']['command'][-200:], plan=resumed['log'].get('plan'))
+
+    def replay_streamed_text():
+        if agent.name != 'codex':
+            return
+        # Both launches use the normal saved workspace. The capture mode below starts a fresh workspace.
+        conversation_id = conversation()['conversationID']
+        session_id = status()['sessionID']
+        adoption = next(r for r in reversed(log_records("Started the coordinator's agent as a direct session"))
+                        if r.get('session_id') == session_id)
+        native_thread_id = adoption['native_session_id']
+        mark = 'DIRECT-REPLAY-END'
+        device = DeviceStream(port, steer.TOKEN)
+        try:
+            _, _, answer = ask('Use no tools. Write one paragraph of about 100 words about a lighthouse '
+                               f'keeper and finish with exactly {mark}.', mark)
+            row_id = answer['eventID']
+            def frames_with_row():
+                frames = device.taken()
+                return frames if any(f['type'] == 'conversation_events' and row_id in f['eventIDs'] for f in frames) else None
+
+            frames = wait_for('the live text and its completed row', frames_with_row, timeout=30)
+            handoff = next((f for f in frames if f['type'] == 'conversation_live_text'
+                            and row_id in f['rowEventIDs']), None)
+            require(handoff is not None, 'The live text did not name the replay item')
+            require(any(f['type'] == 'conversation_live_text' and f.get('id') == handoff['id']
+                        and f.get('text') and not f['rowEventIDs'] for f in frames),
+                    'The device had no partial text before the replay item completed')
+            wire = live_text_facts(frames, handoff['id'])
+        finally:
+            device.close()
+
+        kill_app(child_deadline=30)
+        mark_log()
+        launch(direct)
+        resumed = started_direct(resumes=True)
+        require(resumed['adopted']['native_session_id'] == native_thread_id, f'Relaunch changed the Codex thread: {resumed}')
+        require(conversation()['conversationID'] == conversation_id, 'Relaunch changed the conversation ID')
+        find(lambda e: e['eventID'] == row_id, 'the replayed story row', timeout=60)
+        story_rows = [e['eventID'] for e in events() if e['kind'] == 'assistant_message'
+                      and mark in e['payload'].get('text', '')]
+        require(story_rows == [row_id], f'Replay changed or duplicated the story row: {story_rows}')
+        rollout_ids = [f"codex:msg:{item.get('id')}" for record in transcript_records()
+                       if record.get('type') == 'response_item'
+                       and (item := record.get('payload') or {}).get('role') == 'assistant']
+        require(rollout_ids.count(row_id) == 1, 'The story row did not match one saved Codex item')
+        step('rollout replay showed the same streamed item once', nativeThreadID=native_thread_id,
+             rowEventID=row_id, wire=wire)
+
+    # Streamed text. The app runs once more, in automation mode, which can draw its window into a
+    #     file, with the coordinator's chat on screen. The chat updates several times as the agent
+    #     writes. Each completed item replaces its live text. Stop leaves the rows reported by the
+    #     provider. The end of the process takes unfinished text away. Paired phones listen on the gateway's stream
     #     through all of it: each gets the text as live text frames, hears which row takes the text's place
     #     before it gets that row, and hears when a text ends with no row.
     def streamed_text():
-        if not agent.streams_text:
-            step(f'skipped: {agent.display} gives its text one whole message at a time')
-            return
         shows = "The chat shows the coordinator's answer while its agent writes it"
         ends = "The chat stopped showing the coordinator's live answer"
         frames = check.artifacts / f'{check.prefix}-frames'
@@ -1205,7 +1644,7 @@ def run(check, agent_type, frames, only=()):
 
         def capture(name, live=None):
             """Draws the window into a file. With `live`, also says whether that live answer still showed
-            after the picture was taken: a picture of the text while Claude writes it must not show its row."""
+            after the picture was taken: a picture of the text while the agent writes it must omit its row."""
             response = state['instance'].request('automation.capture_screenshot', dict(step=name))
             path = (response.get('result') or {}).get('path')
             taken = dict(step=name, ok=response.get('ok'), path=path,
@@ -1284,6 +1723,10 @@ def run(check, agent_type, frames, only=()):
         wait_for('the direct session to take messages', lambda: log_records('A direct session takes messages'),
                  timeout=180, interval=1)
         wait_for('the open prompt', prompt_open, timeout=120)
+        adoption = wait_for('the coordinator to take the session',
+                            lambda: log_records("Started the coordinator's agent as a direct session"),
+                            timeout=120)[-1]
+        agent.note_start(adoption)
         capture('streamed-text-0-before')
         # Two paired phones listen from here on.
         phones.extend([DeviceStream(port, steer.TOKEN, 'first phone'), DeviceStream(port, SECOND_TOKEN, 'second phone')])
@@ -1296,7 +1739,7 @@ def run(check, agent_type, frames, only=()):
         cpu_start, wall_start = main_thread_cpu(), time.time()
         got, shown = live_answer(story + 'DIRECT-STORY-END')
         time.sleep(1)
-        first = capture('streamed-text-1-while-claude-writes', live=shown)
+        first = capture('streamed-text-1-while-agent-writes', live=shown)
         require(first.get('liveAnswerStillShowed'), f'The answer was complete before the first picture: {first}')
         # A phone that connects while Claude writes gets the text so far at once.
         connected_at = time.time()
@@ -1321,7 +1764,7 @@ def run(check, agent_type, frames, only=()):
         wait_for('the prompt to open again', prompt_open, timeout=120)
         time.sleep(1)
         capture('streamed-text-3-the-finished-answer')
-        step('the chat showed the answer while Claude wrote it, and its row took its place', live=end,
+        step('the chat showed the answer while the agent wrote it, and its row took its place', live=end,
              answerCharacters=len(answer['payload'].get('text', '')), phase=answer['payload'].get('phase'),
              mainThreadCPUSeconds=cpu, wallSeconds=wall, mainThreadCPUSecondsOfFiveIdleSeconds=idle)
         step('the phones got the answer as live text, and the name of its row before the row', wire=wire,
@@ -1344,16 +1787,26 @@ def run(check, agent_type, frames, only=()):
         # background all the same, Claude Code starts one more turn by itself when the command ends: its
         # text is not a text of this turn.
         ended_before = len(log_records(ends))
-        got, shown = live_answer('First write one sentence that says you will wait two seconds. Then run `sleep 2` with '
-                                 'the Bash tool, in the foreground: do not run it in the background. Then reply with '
-                                 'exactly: DIRECT-NOTE-END')
+        if agent.name == 'codex':
+            note_prompt = (
+                'This is a check of this disposable session. First write a brief commentary paragraph saying '
+                'you will wait two seconds. Then use the shell to run `sleep 2` in the foreground. After it finishes, '
+                'write a paragraph of about 100 words about a lighthouse and end with DIRECT-NOTE-END.'
+            )
+        else:
+            note_prompt = ('First write one sentence that says you will wait two seconds. Then run `sleep 2` with '
+                           'the Bash tool, in the foreground: do not run it in the background. Then reply with '
+                           'exactly: DIRECT-NOTE-END')
+        got, shown = live_answer(note_prompt)
         last = reply('DIRECT-NOTE-END', after=got)
         wait_for('the prompt to open again', prompt_open, timeout=120)
         texts = [e for e in events() if e['kind'] == 'assistant_message'
                  and got['sequence'] < e['sequence'] <= last['sequence']]
         note_ends = wait_for('both live texts to end', lambda: len(log_records(ends)) >= ended_before + 2
                              and log_records(ends)[ended_before:ended_before + 2], timeout=30, interval=0.2)
-        require([e['payload'].get('phase') for e in texts] == ['commentary', 'final'],
+        expected_final_phase = ('final', 'unknown') if agent.name == 'codex' else ('final',)
+        require(len(texts) == 2 and texts[0]['payload'].get('phase') == 'commentary'
+                and texts[1]['payload'].get('phase') in expected_final_phase,
                 f'Expected a note and an answer: {brief(texts)}')
         require(all(r.get('reason') == 'row' for r in note_ends) and len({r.get('serial') for r in note_ends}) == 2,
                 f'Each text must end with its own row: {note_ends}')
@@ -1377,12 +1830,17 @@ def run(check, agent_type, frames, only=()):
         time.sleep(1)
         capture('streamed-text-6-after-the-stop')
         notes = [e for e in events() if e['kind'] == 'assistant_message' and e['sequence'] > got['sequence']]
-        require(len(notes) == 1 and notes[0]['payload'].get('phase') == 'commentary'
-                and 'SHOULD-NOT-FINISH-STORY' not in notes[0]['payload'].get('text', ''),
-                f'The stopped text is not one note of the stopped turn: {brief(notes)}')
-        require(end.get('reason') == 'row', f'The stopped text did not end with its note\'s row: {end}')
-        step('a stop kept the text so far as a note of the stopped turn', live=end,
-             noteCharacters=len(notes[0]['payload'].get('text', '')), wire=on_the_wire(shown))
+        require(not any('SHOULD-NOT-FINISH-STORY' in e['payload'].get('text', '') for e in notes),
+                f'The stopped turn ran to its last word: {brief(notes)}')
+        if agent.name == 'claude':
+            require(len(notes) == 1 and notes[0]['payload'].get('phase') == 'commentary',
+                    f'The stopped text is not one note of the stopped turn: {brief(notes)}')
+            require(end.get('reason') == 'row', f'The stopped text did not end with its note\'s row: {end}')
+        else:
+            require(len(notes) <= 1 and end.get('reason') == ('row' if notes else 'no_text'),
+                    f'The stopped text must follow the completed item, if any: {end} {brief(notes)}')
+        step('Stop ended the live answer and kept the rows the agent completed', live=end,
+             rows=brief(notes), wire=on_the_wire(shown, ends_with='row' if notes else 'ended'))
 
         # The process ends while the text streams, as in a crash of Claude Code. No message holds the
         # text, so the chat stops showing it, and no row comes for it.
@@ -1450,6 +1908,12 @@ def run(check, agent_type, frames, only=()):
         except Exception as error:  # noqa: BLE001 - one part must not hide the others
             failures.append(name)
             facts = dict(error=repr(error)[:2000], trace=traceback.format_exc()[-2500:])
+            # An alert that stays open stops the app's answers on its socket, and with them each later part.
+            try:
+                ui.pid = app_pid()
+                ui.run('press-label', 'OK', check=False)
+            except Exception:  # noqa: BLE001 - there is often no alert, and no window after a kill
+                pass
             for key, read in (('status', status), ('conversation', conversation), ('lastEvents', lambda: brief(events()[-30:])),
                               ('terminal', lambda: screen()[-1500:]),
                               ('processes', lambda: stream_processes(app_pid())), ('recovery', recover)):
@@ -1463,8 +1927,9 @@ def run(check, agent_type, frames, only=()):
         # Without a start there is nothing to check.
         start()
         parts = (phone_message, mac_message, idle_wake, busy_turn, steered_turn, stopped_turn, permission_request,
-                 question, text_command, compaction, closed_workspace, crash_at_the_prompt, crash_during_a_turn, terminal_again,
-                 streamed_text)
+                 question, text_command, compaction, continue_in_terminal, back_to_a_direct_session,
+                 closed_workspace, crash_at_the_prompt, crash_during_a_turn, phone_after_a_quit, terminal_again,
+                 sign_in, replay_streamed_text, streamed_text)
         unknown = set(only) - {body.__name__ for body in parts}
         require(not unknown, f'No such part: {sorted(unknown)}')
         for body in parts:
