@@ -12,12 +12,17 @@ import RemoteProtocol
 /// `SidebarBucket`, `SidebarSubspacePresentation`, `SidebarRecentToShip`);
 /// macOS assembles the same in `SidebarView.makeBucketedSidebar`.
 struct SidebarTasksModel: Equatable {
+    enum TaskTag: Equatable {
+        case pullRequest(Int)
+        case parent(String)
+    }
+
     struct TaskSpaceRow: Equatable {
         let workspaceID: UUID
         let title: String
         let mark: TaskStageMarkKind
         let summary: String?
-        let tag: String?
+        let tag: TaskTag?
         let isSelected: Bool
         let isUnread: Bool
     }
@@ -27,7 +32,7 @@ struct SidebarTasksModel: Equatable {
         let title: String
         let mark: TaskStageMarkKind
         let statusLine: String
-        let tag: String?
+        let tag: TaskTag?
     }
 
     enum RowKind: Equatable {
@@ -148,7 +153,8 @@ struct SidebarTasksModel: Equatable {
                 title: item.title,
                 mark: TaskStageMarkKind(item),
                 statusLine: TaskBoardPresentation.statusLine(item, now: now),
-                tag: item.pullRequest.map { "PR #\($0.number)" } ?? parentItem(ofTaskID: item.taskID).map { "↖ \($0.title)" }
+                tag: item.pullRequest.map { .pullRequest($0.number) }
+                    ?? parentItem(ofTaskID: item.taskID).map { .parent($0.title) }
             )
         }
         func recordCandidates(_ items: [TaskBoardItem]) -> [SidebarBucketCandidate<RowKind>] {
@@ -300,7 +306,7 @@ struct SidebarTasksModel: Equatable {
                     title: item?.title ?? space.title,
                     mark: mark,
                     summary: summary?.isEmpty == true ? nil : summary,
-                    tag: item?.pullRequest.map { "PR #\($0.number)" } ?? parent.map { "↖ \($0.title)" },
+                    tag: item?.pullRequest.map { .pullRequest($0.number) } ?? parent.map { .parent($0.title) },
                     isSelected: selectedWorkspace?.id == subspaceID,
                     isUnread: lines.contains { $0.showsUnreadSessionAccent }
                 )
