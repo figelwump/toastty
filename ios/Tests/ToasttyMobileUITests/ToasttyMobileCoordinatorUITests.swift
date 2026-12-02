@@ -1491,7 +1491,15 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertTrue(scrollIntoUncoveredTranscript(merge, in: app))
         XCTAssertTrue(app.buttons["toastty-card-review-36-reply"].exists)
         XCTAssertFalse(app.buttons["toastty-card-review-36-open-pr"].exists, "The chip opens the task: no Open PR")
+        // The coordinator's labeled lines all show, with no Show all.
+        for line in ["Changes: session rows", "Proof: screenshots", "Not covered: the iPad sidebar", "For you: look at"] {
+            XCTAssertTrue(textView(containing: line, in: app).exists, line)
+        }
+        XCTAssertFalse(app.buttons["toastty-card-review-36-show-all"].exists)
         attachScreenshot(named: "coordinator-review-card", of: app)
+        // The whole card, from its band to its buttons.
+        XCTAssertTrue(scrollIntoUncoveredTranscript(app.buttons["toastty-card-review-36-task"], in: app))
+        attachScreenshot(named: "coordinator-review-card-labeled-lines", of: app)
 
         // GitHub holds the next one: no Merge, and the card says why. Reply
         // stays.
@@ -1578,6 +1586,61 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         attachScreenshot(named: "coordinator-review-card-chip-opens-task", of: app)
         taskSpace.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.staticTexts["toastty-mobile-coordinator-title"].waitForExistence(timeout: 5))
+    }
+
+    // MARK: - Question cards
+
+    /// A task's choice question shows as a question card, as in the Mac's
+    /// chat: the task's own question from the record, the coordinator's
+    /// choices as rows with the suggested one chosen, a small Yes or No,
+    /// Send answers and Reply. A tap on another row chooses it, and Send
+    /// answers sends the answers to the task, with no question first. The
+    /// card then closes to one line that names the answers. A card for the
+    /// task's earlier question, which the user answered in the task, is a
+    /// closed line from the start.
+    func testQuestionCardsAnswerTheTaskThatAsked() {
+        let app = launch(coordinator: "quiet", environment: ["TOASTTY_MOBILE_FIXTURE_COORDINATOR_QUESTION_CARDS": "1"])
+        app.tabBars.buttons["Coordinator"].tap()
+        XCTAssertTrue(app.staticTexts["toastty-mobile-coordinator-title"].waitForExistence(timeout: 5))
+        let send = app.buttons["toastty-card-q-badge-send"]
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        XCTAssertFalse(textView(containing: "\"cards\"", in: app).exists, "The block shows as cards, not as its text")
+        XCTAssertTrue(scrollIntoUncoveredTranscript(send, in: app))
+        let taskQuestion = app.staticTexts["toastty-card-q-badge-task-question"]
+        XCTAssertTrue(taskQuestion.exists)
+        XCTAssertTrue(taskQuestion.label.contains("Should the badge count tasks or sessions?"), taskQuestion.label)
+        let suggested = app.buttons["toastty-card-q-badge-q0-c0"]
+        let other = app.buttons["toastty-card-q-badge-q0-c1"]
+        XCTAssertTrue(suggested.isSelected, "The suggested choice starts chosen")
+        XCTAssertFalse(other.isSelected)
+        XCTAssertTrue(app.buttons["toastty-card-q-badge-q1-c0"].isSelected)
+        XCTAssertTrue(app.buttons["toastty-card-q-badge-reply"].exists)
+        for line in ["Changes: A counts tasks", "Proof: mockups", "For you: pick A"] {
+            XCTAssertTrue(textView(containing: line, in: app).exists, line)
+        }
+        XCTAssertFalse(app.buttons["toastty-card-q-badge-show-all"].exists)
+        attachScreenshot(named: "coordinator-question-card", of: app)
+
+        // The earlier question ended in the task: its card is one line.
+        let earlier = app.staticTexts["toastty-card-q-earlier-closed"]
+        XCTAssertTrue(earlier.exists)
+        XCTAssertEqual(earlier.label, "Answered in the task")
+        XCTAssertFalse(app.buttons["toastty-card-q-earlier-send"].exists)
+
+        other.tap()
+        XCTAssertTrue(other.isSelected)
+        XCTAssertFalse(suggested.isSelected)
+        app.buttons["toastty-card-q-badge-q1-c1"].tap()
+        attachScreenshot(named: "coordinator-question-card-chosen", of: app)
+        XCTAssertTrue(scrollIntoUncoveredTranscript(send, in: app))
+        send.tap()
+        let closed = app.staticTexts["toastty-card-q-badge-closed"]
+        XCTAssertTrue(closed.waitForExistence(timeout: 5))
+        XCTAssertEqual(closed.label, "You answered B, No")
+        XCTAssertFalse(send.exists, "An answered card takes no second answer")
+        XCTAssertFalse(app.alerts.firstMatch.exists, "Send answers asks nothing first")
+        XCTAssertTrue(scrollIntoUncoveredTranscript(closed, in: app))
+        attachScreenshot(named: "coordinator-question-card-answered", of: app)
     }
 
     // MARK: - Offer cards

@@ -39,9 +39,9 @@ struct CoordinatorMessageCardsTests {
     /// A later kind adds its own fields, and this build draws it as a card
     /// of a kind it does not know.
     @Test func anUnknownKindAndUnknownFieldsStayACard() throws {
-        let json = "[" + Self.card(kind: "question", extra: #", "choices": [{"key": "A"}], "suggested": "A""#) + "]"
+        let json = "[" + Self.card(kind: "poll", extra: #", "choices": [{"key": "A"}], "suggested": "A""#) + "]"
         let card = try #require(CoordinatorMessageCardGroup(json: json)?.cards.first)
-        #expect(card.kindName == "question")
+        #expect(card.kindName == "poll")
         #expect(card.kind == nil)
     }
 

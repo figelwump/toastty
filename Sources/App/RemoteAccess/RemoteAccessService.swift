@@ -2507,13 +2507,14 @@ final class RemoteAccessService: ObservableObject {
         }
     }
 
-    /// The coordinator's direct session that ended by itself, with the
-    /// conversation that Resume goes on with: the one of the coordinator's
-    /// terminal, which the resumed agent keeps.
+    /// The coordinator's agent that ended by itself, or whose start failed,
+    /// with the conversation that Resume goes on with: the one of the
+    /// coordinator's terminal, which the resumed agent keeps. A direct
+    /// session and an agent in that terminal are the same here.
     private func coordinatorEndedAgent(_ controller: CoordinatorController) -> RemoteCoordinatorEndedAgent? {
-        guard let reason = controller.endedDirectSessionReason else { return nil }
+        guard let reason = controller.endedAgentReason else { return nil }
         var resumable: RemoteConversationID?
-        if controller.canResumeEndedDirectSession,
+        if controller.canResumeEndedAgentFromDevice,
            let coordinator = store.state.coordinator, let panelID = coordinator.panelID,
            case .terminal(let terminal)? = store.state.workspacesByID[coordinator.workspaceID]?.panelState(for: panelID) {
             resumable = terminal.remoteConversationID
@@ -2602,8 +2603,8 @@ final class RemoteAccessService: ObservableObject {
         }
     }
 
-    /// A paired device's Resume after the coordinator's direct session
-    /// ended by itself. No live session has the conversation then, so the
+    /// A paired device's Resume after the coordinator's agent ended by
+    /// itself. No live session has the conversation then, so the
     /// request names the conversation that Resume goes on with. The gateway
     /// checked the device's send scope. Resume starts an agent on the Mac,
     /// so the device also needs its start permission, as for a new session.
@@ -2617,7 +2618,7 @@ final class RemoteAccessService: ObservableObject {
         guard let resumable = coordinatorEndedAgent(controller)?.resumableConversationID else { return .unchanged }
         guard resumable == request.conversationID else { return .stale }
         guard sessionWritePolicy.isEnabled(for: resumable) else { return .sessionWritesDisabled }
-        return controller.resumeEndedDirectSessionFromDevice() ? .updated : .unchanged
+        return controller.resumeEndedAgentFromDevice() ? .updated : .unchanged
     }
 
     /// Serves paired devices the images attached to the messages of the
@@ -3963,7 +3964,7 @@ final class RemoteAccessService: ObservableObject {
     /// Takes the text that a direct session's agent writes now, for the
     /// paired devices. The text goes into no event and no saved state.
     func noteDirectSessionPartialText(
-        _ text: ClaudeStreamSession.PartialText?,
+        _ text: DirectSessionPartialText?,
         from session: any DirectConversationSession
     ) {
         guard directSessionsByPanelID[session.panelID] === session,

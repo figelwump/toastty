@@ -7,6 +7,39 @@ import XCTest
 @testable import ToasttyMobileApp
 
 final class ToasttyTranscriptVisibilityTests: XCTestCase {
+    func testSavedReadingPositionFallsBackToVisibleNeighborWithItsOwnOffset() throws {
+        let missing = rowID(sequence: 8)
+        let surviving = rowID(sequence: 9)
+        let anchors = [
+            ToasttyTranscriptHandoff.Anchor(rowID: missing, offsetFromViewportTop: -70),
+            ToasttyTranscriptHandoff.Anchor(rowID: surviving, offsetFromViewportTop: 45),
+        ]
+        let firstChunk = ToasttyTranscriptBlockID(rowID: surviving)
+        let lastChunk = ToasttyTranscriptBlockID(rowID: surviving, chunkIndex: 2)
+        let target = try XCTUnwrap(TranscriptHandoffTarget.resolve(anchors, blocks: [firstChunk, lastChunk]))
+        XCTAssertEqual(target.firstBlockID, firstChunk)
+        XCTAssertEqual(target.lastBlockID, lastChunk)
+        XCTAssertEqual(target.contentOffset(firstRowTop: 165, lastRowBottom: 330), 120)
+
+        let otherProjection = ToasttyTranscriptBlockID(rowID: ToasttyTranscriptRowID(
+            projectionRunID: surviving.projectionRunID,
+            projectionGeneration: surviving.projectionGeneration + 1,
+            conversationID: surviving.conversationID,
+            sequence: surviving.sequence
+        ))
+        XCTAssertNil(TranscriptHandoffTarget.resolve(anchors, blocks: [otherProjection]))
+    }
+
+    func testSavedReadingPositionClampsToTheLiveRowExtent() throws {
+        let first = ToasttyTranscriptBlockID(rowID: rowID(sequence: 9))
+        let last = ToasttyTranscriptBlockID(rowID: first.rowID, chunkIndex: 1)
+        let target = try XCTUnwrap(TranscriptHandoffTarget.resolve([
+            .init(rowID: first.rowID, offsetFromViewportTop: -240),
+        ], blocks: [first, last]))
+        XCTAssertEqual(target.contentOffset(firstRowTop: 100, lastRowBottom: 500), 340)
+        XCTAssertEqual(target.contentOffset(firstRowTop: 100, lastRowBottom: 250), 249)
+    }
+
     func testReadyEntryTargetsFirstChunkOfLatestResponseBeforeTrailingActivity() {
         let latestResponseID = rowID(sequence: 3)
         let text = (1...30).map { "## Section \($0)\n\n" + String(repeating: "Response detail. ", count: 30) }

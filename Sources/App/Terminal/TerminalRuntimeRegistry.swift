@@ -2168,7 +2168,8 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
                     cwd: record.cwd,
                     isCoordinator: coordinatorFolder != nil
                 ),
-                inheritedScopedWorkspaceIDs: restoredScopedWorkspaceIDs
+                inheritedScopedWorkspaceIDs: restoredScopedWorkspaceIDs,
+                isAutomaticRestore: true
             )
 
             var commandEnvironment = plan.environment
@@ -2381,6 +2382,10 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
                 continue
             }
 
+            guard sessionLifecycleTracker?.canSubmitRestoredManagedLaunch(sessionID: sessionID, panelID: panelID) != false else {
+                discardPendingRestoredManagedLaunch(for: panelID)
+                return
+            }
             let currentPromptState = promptState(panelID: panelID)
             let shellWasAtPrompt = currentPromptState == .idleAtPrompt
             // The Coordinator waits for its first prompt. Ordinary panes
@@ -2760,6 +2765,12 @@ extension TerminalRuntimeRegistry {
         }
         if case .showChildExited(let exitCode) = intent {
             exitedTerminalPanelIDs.insert(panelID)
+            if sessionLifecycleTracker?.isStartingRestoredSession(panelID: panelID) == true {
+                discardPendingRestoredManagedLaunch(for: panelID)
+                _ = sessionLifecycleTracker?.stopSessionForPanelIfActive(
+                    panelID: panelID, reason: .ghosttyCommandFinished(exitCode: Int(exitCode)), at: Date()
+                )
+            }
             ToasttyLog.debug(
                 "Marked terminal panel as exited",
                 category: .terminal,

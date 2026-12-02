@@ -16,7 +16,7 @@ import RemoteProtocol
 final class RemoteLiveTextBroadcaster {
     private struct Conversation {
         /// The newest text that the session reported.
-        var text: ClaudeStreamSession.PartialText?
+        var text: DirectSessionPartialText?
         /// What the devices have: the last text sent.
         var sent: Sent?
         var sentAt: ContinuousClock.Instant?
@@ -29,14 +29,14 @@ final class RemoteLiveTextBroadcaster {
     }
 
     private struct Sent: Equatable {
-        var id: ClaudeStreamSession.PartialText.ID
+        var id: DirectSessionPartialText.ID
         var wireTextBytes: Int
         var isTruncated: Bool
         var isInConversation: Bool
     }
 
     private struct Stats {
-        var id: ClaudeStreamSession.PartialText.ID
+        var id: DirectSessionPartialText.ID
         var since: ContinuousClock.Instant
         var frames = 0
         var bytes = 0
@@ -66,7 +66,7 @@ final class RemoteLiveTextBroadcaster {
 
     /// Takes the text that the conversation's direct session writes now,
     /// or `nil` when it has none. Called for each piece of the text.
-    func note(_ text: ClaudeStreamSession.PartialText?, for conversationID: RemoteConversationID) {
+    func note(_ text: DirectSessionPartialText?, for conversationID: RemoteConversationID) {
         var conversation = conversations[conversationID] ?? Conversation()
         defer { conversations[conversationID] = conversation.isEmpty ? nil : conversation }
         conversation.text = text
@@ -153,9 +153,7 @@ final class RemoteLiveTextBroadcaster {
             text: .init(
                 id: .init(session: text.id.session, serial: text.id.serial),
                 text: wire.text,
-                rowEventIDs: text.transcriptFingerprints.map {
-                    ConversationProjector.eventID(provider: .claude, fingerprint: $0)
-                },
+                rowEventIDs: text.rowEventIDs,
                 isTruncated: wire.isTruncated
             )
         ))

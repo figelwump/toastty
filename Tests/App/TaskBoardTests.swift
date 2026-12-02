@@ -1536,13 +1536,20 @@ struct TaskBoardTests {
         )
         #expect(try item().stage == .idle)
 
-        // After a relaunch the restored session starts idle under a new
-        // session ID: it does not need the user.
+        // A restored session starts under a new session ID before its agent
+        // reports a prompt.
         let windowID = try #require(fixture.store.state.windows.first?.id)
         fixture.sessionRuntimeStore.stopSession(sessionID: session, at: endedAt.addingTimeInterval(2))
         fixture.sessionRuntimeStore.startSession(
             sessionID: "restored-\(session)", agent: .codex, panelID: panel, windowID: windowID, workspaceID: taskSpace,
-            codexStatusTrackingSource: .externallyReported, cwd: nil, repoRoot: nil, launchReason: .restore, at: endedAt.addingTimeInterval(3)
+            codexStatusTrackingSource: .externallyReported, cwd: nil, repoRoot: nil, launchReason: .restore,
+            isStartingRestore: true, at: endedAt.addingTimeInterval(3)
+        )
+        let starting = try item()
+        #expect(starting.stage == .starting)
+        #expect(TaskBoardPresentation.statusLine(starting) == "Codex · starting")
+        fixture.sessionRuntimeStore.noteManagedLaunchCommandSubmitted(
+            sessionID: "restored-\(session)", shellWasAtPrompt: false, at: endedAt.addingTimeInterval(3)
         )
         fixture.sessionRuntimeStore.updateStatus(
             sessionID: "restored-\(session)", status: SessionStatus(kind: .idle, summary: "Waiting"), at: endedAt.addingTimeInterval(3)

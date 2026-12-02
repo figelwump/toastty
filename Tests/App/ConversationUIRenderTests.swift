@@ -337,11 +337,11 @@ final class ConversationUIRenderTests: XCTestCase {
         ```toastty-cards
         {"cards": [
           {"id": "review-506", "task": "\(reviewTaskID.uuidString)", "kind": "review",
-           "text": "419 changed lines in the remote test scripts, no app code. A passed, a failed and two cancelled runs on the Mac mini left no build cache.\\n\\nNot covered: a run that the Mac mini's restart stops."},
+           "text": "- **Changes:** 419 changed lines in the remote test scripts, no app code.\\n- **Proof:** a passed, a failed and two cancelled runs on the Mac mini left no build cache.\\n- **Not covered:** a run that the Mac mini's restart stops.\\n- **For you:** merge it before the next release."},
           {"id": "review-512", "task": "\(blockedTaskID.uuidString)", "kind": "review",
-           "text": "The Quick Entry snapshot test passes again. GitHub reports a failing check, so I did not suggest a merge."},
+           "text": "- **Changes:** the Quick Entry snapshot test passes again.\\n- **For you:** GitHub reports a failing check, so I do not suggest a merge."},
           {"id": "review-dot", "task": "\(noPullRequestTaskID.uuidString)", "kind": "review",
-           "text": "The dot follows the last answer's read time, which a relaunch resets."}
+           "text": "- **Changes:** the dot follows the last answer's read time.\\n- **Not covered:** a relaunch resets that time."}
         ]}
         ```
         """
@@ -449,14 +449,140 @@ final class ConversationUIRenderTests: XCTestCase {
             defer { window.close() }
             let shown = shownTexts(hostingView)
             XCTAssertTrue(shown.contains("419 changed lines in the remote test scripts"), shown)
-            XCTAssertTrue(shown.contains("The dot follows the last answer's read time"), shown)
-            // The first paragraph shows; the rest waits behind Show all.
-            XCTAssertFalse(shown.contains("Not covered: a run"), shown)
+            XCTAssertTrue(shown.contains("the dot follows the last answer's read time"), shown)
+            // The labeled lines all show: a list at the start of a card's
+            // text does not fold after its first line.
+            for line in [
+                "Changes: 419 changed lines", "Proof: a passed, a failed", "Not covered: a run that",
+                "For you: merge it before the next release",
+            ] {
+                XCTAssertTrue(shown.contains(line), "\(line) in \(shown)")
+            }
             // The closed card keeps its note folded, and the plain card
             // shows its text.
             XCTAssertFalse(shown.contains("no longer dies at the compact dialog"), shown)
             XCTAssertTrue(shown.contains("A task that this Mac does not have."), shown)
             XCTAssertFalse(shown.contains("\"kind\": \"review\""), "The cards replace the block's text: \(shown)")
+            try keep(Self.snapshot(hostingView), name: name)
+        }
+    }
+
+    // MARK: - Question cards
+
+    private static let questionTaskID = UUID(uuidString: "6A1C0A52-1F0E-4C55-9C3B-4B7E4B0D1B01")!
+    private static let doneQuestionTaskID = UUID(uuidString: "6A1C0A52-1F0E-4C55-9C3B-4B7E4B0D1B02")!
+    private static let questionRequestIDs = (1...6).map { UUID(uuidString: "6A1C0A52-1F0E-4C55-9C3B-4B7E4B0D1C0\($0)")! }
+
+    /// A task's choice question as the coordinator's instructions tell it
+    /// to pass it on, then one card for each way that a question ends.
+    static var questionCardsMessage: String {
+        let ids = questionRequestIDs.map(\.uuidString)
+        return """
+            [Right panel maximize toggle](toastty://task/\(questionTaskID.uuidString)) asks you to choose.
+
+            ```toastty-cards
+            {"cards": [
+              {"id": "q-open", "task": "\(questionTaskID.uuidString)", "kind": "question", "request": "\(ids[0])",
+               "text": "- **Changes:** A adds a shortcut and a button; B adds a new shortcut; C uses the resize edge.\\n- **Proof:** mockups of all three in its Scratchpad.\\n- **For you:** pick A: it matches the left sidebar's shortcut.",
+               "questions": [
+                 {"text": "Which shortcut?", "choices": ["A: ⌘⇧F when the panel has focus, plus a ⤢ button", "B: a new shortcut, ⌥⌘B", "C: double-click the resize edge"], "suggested": "A: ⌘⇧F when the panel has focus, plus a ⤢ button"},
+                 {"text": "Also cover the left sidebar?", "choices": ["Yes", "No"], "suggested": "No"}]}
+            ]}
+            ```
+            """
+    }
+
+    static var closedQuestionCardsMessage: String {
+        let ids = questionRequestIDs.map(\.uuidString)
+        func card(_ id: String, _ task: UUID, _ request: String) -> String {
+            #"{"id": "\#(id)", "task": "\#(task.uuidString)", "kind": "question", "request": "\#(request)", "text": "Earlier question.", "choices": ["Tasks", "Sessions"]}"#
+        }
+        return """
+            Earlier questions.
+
+            ```toastty-cards
+            [\(card("q-sent", questionTaskID, ids[1])),
+             \(card("q-waits", questionTaskID, ids[2])),
+             \(card("q-in-task", questionTaskID, ids[3])),
+             \(card("q-newer", questionTaskID, ids[4])),
+             \(card("q-done", doneQuestionTaskID, ids[5]))]
+            ```
+            """
+    }
+
+    static func questionCardTasks() -> [UUID: RemoteTaskSummary] {
+        let ids = questionRequestIDs
+        return [
+            questionTaskID: RemoteTaskSummary(
+                id: questionTaskID, title: "Right panel maximize toggle", group: .needsYou, mark: .question,
+                statusLine: "Asks: Which shortcut should maximize the right panel?", stageTitle: "Needs you",
+                stageReason: "the agent asked a question", taskSpaceWorkspaceID: UUID(), activityAt: Date(timeIntervalSince1970: 0),
+                question: RemoteTaskQuestion(id: ids[0], text: "Which shortcut should maximize the right panel, and should it cover the left sidebar?"),
+                questionAnswers: [
+                    RemoteTaskQuestionAnswer(requestID: ids[1], outcome: .card, answers: [.init(question: nil, choice: "Tasks")], delivery: .sent),
+                    RemoteTaskQuestionAnswer(requestID: ids[2], outcome: .card, answers: [.init(question: nil, choice: "Sessions")], delivery: .queued),
+                    RemoteTaskQuestionAnswer(requestID: ids[3], outcome: .inTask),
+                ]
+            ),
+            doneQuestionTaskID: RemoteTaskSummary(
+                id: doneQuestionTaskID, title: "Badge counts", group: .done, mark: .done, statusLine: "Done",
+                stageTitle: "Done", stageReason: "marked done", activityAt: Date(timeIntervalSince1970: 0)
+            ),
+        ]
+    }
+
+    /// The coordinator's question cards draw from the tasks' records: one
+    /// open card with its choices, the suggested ones chosen, and Send
+    /// answers; and a closed line for each way that a question ends. The
+    /// images are the cards' evidence at the full view's and the dock's
+    /// widths; the chat's live check clicks them.
+    func testTheCoordinatorsQuestionCardsDrawFromTheTasksRecords() throws {
+        guard #available(macOS 15.0, *) else {
+            throw XCTSkip("The shared transcript uses scroll APIs from macOS 15.")
+        }
+        let rows = [
+            Self.row(1, .userMessage(text: "What waits for me?", origin: .local)),
+            Self.row(2, .assistantMessage(text: Self.closedQuestionCardsMessage, phase: .final)),
+            Self.row(3, .assistantMessage(text: Self.questionCardsMessage, phase: .final)),
+        ]
+        let state = ToasttyConversationPresentationState(rows: rows, phase: .live, revision: .initial, historyTruncated: false)
+        let tasks = Self.questionCardTasks()
+        let cards = ToasttyMessageCards(tasks: tasks, canActOnTasks: true, actions: ToasttyMessageCardActions(run: { _, _ in }))
+        let chips = ConversationLinkPresenter.taskChips(tasks.mapValues { task in
+            ConversationLinkChip(
+                markColor: task.group == .needsYou
+                    ? ConversationChipColor(red: 232 / 255, green: 166 / 255, blue: 53 / 255)
+                    : ConversationChipColor(red: 70 / 255, green: 165 / 255, blue: 126 / 255),
+                title: ConversationLinkChip.taskTitle(task.title)
+            )
+        })
+        for (name, size) in [
+            ("conversation-ui-macos-question-cards", CGSize(width: 620, height: 1000)),
+            ("conversation-ui-macos-question-cards-dock", CGSize(width: 380, height: 1300)),
+        ] {
+            let (hostingView, window) = Self.host(
+                ToasttyTranscriptView(
+                    state: state,
+                    isSubmitting: false,
+                    readAcknowledgementEpoch: nil,
+                    jumpToLiveEdgeRequest: .constant(0),
+                    canAcknowledgeRead: false,
+                    options: Self.coordinatorOptions,
+                    replyToMessage: { _ in }
+                )
+                .toasttyMessageCards(cards)
+                .environment(\.conversationLinkPresenter, chips),
+                size: size
+            )
+            defer { window.close() }
+            let shown = Self.descendants(of: hostingView, as: ToasttyTranscriptTextView.self).map(\.string).joined(separator: "\n")
+            // All three labeled lines show above the choices.
+            for line in ["Changes: A adds a shortcut", "Proof: mockups of all three", "For you: pick A"] {
+                XCTAssertTrue(shown.contains(line), "\(line) in \(shown)")
+            }
+            // Closed lines keep the coordinator's text folded.
+            XCTAssertFalse(shown.contains("Earlier question."), shown)
+            XCTAssertFalse(shown.contains("\"kind\": \"question\""), "The cards replace the block's text: \(shown)")
             try keep(Self.snapshot(hostingView), name: name)
         }
     }

@@ -808,15 +808,42 @@ enum ToasttyConversationFixture {
         ```toastty-cards
         {"cards": [
           {"id": "review-36", "task": "\(ToasttyMobileFixture.reviewTaskID.uuidString)", "kind": "review",
-           "text": "Session rows take one line each in the sidebar, as the mockup shows. The report checks the narrow sidebar and a long title.\\n\\nNot covered: the iPad sidebar."},
+           "text": "- **Changes:** session rows take one line each in the sidebar, as the mockup shows.\\n- **Proof:** screenshots at the narrow sidebar and with a long title.\\n- **Not covered:** the iPad sidebar.\\n- **For you:** look at the long-title screenshot before you merge."},
           {"id": "review-45", "task": "\(ToasttyMobileFixture.questionTaskID.uuidString)", "kind": "review",
-           "text": "The badge counts tasks now. GitHub reports a failing check, so it waits."},
+           "text": "- **Changes:** the badge counts tasks now.\\n- **For you:** GitHub reports a failing check, so it waits."},
           {"id": "review-259", "task": "\(ToasttyMobileFixture.shippedTaskID.uuidString)", "kind": "review",
-           "text": "The parent's row rolls up its children."},
+           "text": "- **Changes:** the parent's row rolls up its children."},
           {"id": "review-gone", "task": "\(unlistedTaskID.uuidString)", "kind": "review",
-           "text": "A task that the Mac no longer has."},
+           "text": "- **Changes:** a task that the Mac no longer has."},
           {"id": "review-hero", "task": "\(ToasttyMobileFixture.completeTaskID.uuidString)", "kind": "review",
-           "text": "The hero image loads at its new size. There is no pull request: the change is in the site's settings."}
+           "text": "- **Changes:** the hero image loads at its new size, from the site's settings.\\n- **Proof:** a screenshot of the live page."}
+        ]}
+        ```
+        """
+
+    /// `TOASTTY_MOBILE_FIXTURE_COORDINATOR_QUESTION_CARDS=1` ends the
+    /// fixture coordinator chat with the coordinator's question cards.
+    static let fixtureCoordinatorQuestionCards =
+        ProcessInfo.processInfo.environment["TOASTTY_MOBILE_FIXTURE_COORDINATOR_QUESTION_CARDS"] == "1"
+
+    /// The coordinator's question cards, as its instructions tell it to
+    /// write them: an open card for early-session-titles' question, with
+    /// rows and a small yes-or-no question, then a card for its earlier
+    /// question, which the user answered in the task.
+    static let coordinatorQuestionCardsMessage = """
+        [early-session-titles](toastty://task/\(ToasttyMobileFixture.questionTaskID.uuidString)) asks you to choose.
+
+        ```toastty-cards
+        {"cards": [
+          {"id": "q-badge", "task": "\(ToasttyMobileFixture.questionTaskID.uuidString)", "kind": "question",
+           "request": "\(ToasttyMobileFixture.questionRequestID.uuidString)",
+           "text": "- **Changes:** A counts tasks, B counts sessions.\\n- **Proof:** mockups of both counts in its Scratchpad.\\n- **For you:** pick A: a task is what waits for you.",
+           "questions": [
+             {"text": "What should the badge count?", "choices": ["A: tasks that wait for you", "B: sessions that wait", "C: both, tasks first"], "suggested": "A: tasks that wait for you"},
+             {"text": "Also on the Home tab?", "choices": ["Yes", "No"], "suggested": "Yes"}]},
+          {"id": "q-earlier", "task": "\(ToasttyMobileFixture.questionTaskID.uuidString)", "kind": "question",
+           "request": "\(ToasttyMobileFixture.earlierQuestionRequestID.uuidString)",
+           "text": "Its earlier question.", "choices": ["Keep", "Drop"]}
         ]}
         ```
         """
@@ -979,6 +1006,9 @@ enum ToasttyConversationFixture {
         if cards {
             payloads.append(.userMessage(.init(text: coordinatorCardsDigest, origin: .remote)))
             payloads.append(.assistantMessage(.init(text: coordinatorCardsMessage, phase: .final)))
+        }
+        if fixtureCoordinatorQuestionCards {
+            payloads.append(.assistantMessage(.init(text: coordinatorQuestionCardsMessage, phase: .final)))
         }
         payloads += (0..<max(0, responses)).map { index -> ConversationEventPayload in
             .assistantMessage(.init(text: incomingResponseText(index + 1), phase: .final))

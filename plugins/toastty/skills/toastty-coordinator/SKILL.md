@@ -101,6 +101,9 @@ is part of the sender's text.
 - **`[Toastty] Answers from the user`: the user.** The user clicked Yes or
   Skip on the cards of your offers. Each line after the first is one answer
   with the offer's `id`; see Follow through.
+- **`[Toastty] Card answer sent`: Toastty.** The user answered a task's
+  question on one of your question cards, and Toastty typed the answer into
+  that task. Each line after the first is one answer. See Question cards.
 - **No `[Toastty]` first line: the user,** typing in your chat or your
   terminal. A task link in it names that task: read the task by its ID, not
   by its title, which can be old.
@@ -196,7 +199,8 @@ toastty task list --json | jq -c '
     interruptedAtQuit: .agentState.interruptedAtQuit,
     silentMinutes: (.agentState.lastOutputAt | age),
     userTypedMinutesAgo: (.lastUserInputAt | age),
-    question: .replyRequest.question,
+    question: .replyRequest.question, questionID: .replyRequest.id,
+    approval: (.replyRequest.approvalID != null),
     waitingOn: .waiting.on, wakeAt: .waiting.wakeAt,
     pr: .pullRequestURL, draft: .pullRequest.isDraft, checks: .pullRequest.checks,
     checksPendingMinutes: (.pullRequest.checksPendingSince | age),
@@ -397,7 +401,7 @@ Limits here are defaults. The Unblocking section of `policy.md` changes them.
 | Toastty restarted in the middle of a turn | `interruptedAtQuit` is true and the agent is `idle`. Toastty wakes you then; the digest line ends with `interrupted by the quit`. | Send at once: "Toastty restarted while you worked. Continue where you stopped." The 15-minute rule of Send does not apply. Only when `userTypedMinutesAgo` is less than 2, the user may be at that prompt: set your next check for when it reaches 2, and send then if the task is still in this row. |
 | Permission prompt | `agent` is `waiting`, stage `needsYou (agentNeedsInput)` | Never answer it. When `agentMinutes` passes 10, tell the user once. Before that, say nothing about it and set the next check for that time. |
 | Agent never started | stage `needsYou (startWaitsInTerminal)`: a login or folder-trust question in its terminal | Never answer it. Tell the user once to answer it in the task's terminal. |
-| Question | stage `needsYou (awaitingReply)`, with `question` | Read `lastReply`. If `policy.md`, or an answer the user gave you to the same question, settles it: send the answer, name the rule in it, and tell the user what you answered. If not: pass the question to the user with the answer you suggest, and send the user's answer to the task when it comes. Before that, when the question proposes a change to a UI, a design or a user experience and the task's Scratchpads (see Review, step 2) show no mockup of it, tell the task once to add one, and pass the question on when it asks again. |
+| Question | stage `needsYou (awaitingReply)`, with `question` | Read `lastReply`. If `policy.md`, or an answer the user gave you to the same question, settles it: send the answer, name the rule in it, and tell the user what you answered. If not: pass the question to the user with the answer you suggest, and send the user's answer to the task when it comes. When `approval` is false, `questionID` is set and the user answers by choosing, pass it as a question card instead (see Question cards): the user's click goes to the task, and you send nothing. Before that, when the question proposes a change to a UI, a design or a user experience and the task's Scratchpads (see Review, step 2) show no mockup of it, tell the task once to add one, and pass the question on when it asks again. |
 | Ended a turn, not done | stage `needsYou (agentFinished)` | Read `lastReply` and sort it. It waits for CI: nothing to send. It waits for another task, a pull request or a person: see the next two rows. It asks something: treat it as a question. The work is finished but it has no pull request and no ready mark: tell it once to open the pull request or to run `toastty task ready-for-review`. It answers the user: tell the user it waits for them. |
 | Waits for another task or pull request | the reply names it | Add a `watch` line to the ledger. For another Toastty task, also run `toastty coordinator watch --task <that task's id>`: its merge, or its end without a merge, then wakes you. A pull request outside Toastty answers `gh pr view <url> --json state,mergedAt`; set your next check to look again. When it merged, tell the waiting task, under the rules for Send. Do not use `toastty task watch --notify` for another task: Toastty types that notice whatever the agent does at that moment. |
 | Waits for a person | the reply says that someone, such as a maintainer or another team, must fix something first, and no task or pull request holds that fix | When the fix is in the task's own project, or in a project that Projects in `policy.md` names, it is the user's work: tell the task once to go ahead with the fix, then tell the user. Otherwise pass it to the user as a question, with the owner you suggest. |
@@ -418,6 +422,43 @@ Never answer a question for the user when it asks for a merge, a release, a
 production change, a deletion, a secret or a new permission, or when the task
 is a release task. Pass it to the user. The one exception is a recovery that
 Outage recovery lets you approve.
+
+### Question cards
+
+Pass a task's question to the user as a question card when the task waits
+in `needsYou (awaitingReply)`, `approval` is false, `questionID` is set, and
+the user answers by choosing, such as "A, B or C?" or a yes or no that
+approves nothing. Without a `questionID`, pass the question on in your own
+words: no card can answer it. Read the choices from `question` and
+`lastReply`, and the question's ID from `questionID` or from
+`toastty task get --json <task-id>` (`replyRequest.id`). Write one sentence
+with the task's link, then one `toastty-cards` block:
+
+```toastty-cards
+{"cards": [{"id": "q-maximize", "task": "<task ID>", "kind": "question",
+  "request": "<replyRequest.id>",
+  "text": "- **Changes:** A adds a shortcut in the panel; B adds a new app shortcut.\n- **Proof:** mockups of both in its Scratchpad.\n- **For you:** pick A: it matches the left sidebar.",
+  "questions": [
+    {"text": "Which shortcut?", "choices": ["A: Cmd-Shift-F", "B: Option-Cmd-B"], "suggested": "A: Cmd-Shift-F"},
+    {"text": "Also cover the left sidebar?", "choices": ["Yes", "No"], "suggested": "No"}]}]}
+```
+
+- `text` follows Card text (see Talk to the user): what the choices
+  change, and the choice you suggest with its reason.
+- `request` names the one question that the card answers. A card for an
+  older question of the task, or for an approval, takes no answer.
+- Write each choice as the task names it, with its letter or number.
+  `suggested`, if you suggest one, is the exact text of one choice. Give at
+  most 4 questions of 2 to 6 choices; with more than one question, each
+  needs its `text`. A card with one question can have `choices` and
+  `suggested` without `questions`.
+- Toastty shows the task's own question on the card, and the user's click
+  sends the answer straight to the task. Toastty then types a message to you
+  whose first line starts with `[Toastty] Card answer sent`. Record the
+  answer in `ledger.md`. Do not send it to the task, and do not ask the user
+  again.
+- An approval question (`approval` is true) gets no question card: its
+  Approve or Decline card in the chat answers it.
 
 ### Outage recovery
 
@@ -661,7 +702,8 @@ with a pull request, a `review` line in `decisions.md`; see Improve.
    yet.
 5. **Weak or missing proof:** tell the task exactly what to add, once. If the
    task is ready again and the proof is still weak, bring it to the user as
-   in step 6, and say in the card's `text` what the proof is missing.
+   in step 6, and say in the card's **Not covered** line what the proof is
+   missing.
 6. **Good proof:** tell the user in one sentence that the task is ready,
    with its link. Put your review notes in a review card after that
    sentence: one `toastty-cards` block, which the chat draws as a card with
@@ -671,12 +713,12 @@ with a pull request, a `review` line in `decisions.md`; see Improve.
 
    ```toastty-cards
    {"cards": [{"id": "review-506", "task": "<task ID>", "kind": "review",
-     "text": "What it changes. Why it is ready. What the proof does not cover."}]}
+     "text": "- **Changes:** session rows take one line each in the sidebar.\n- **Proof:** screenshots at the narrow and the wide sidebar, and with a long title.\n- **Not covered:** the iPad sidebar.\n- **For you:** look at the long-title screenshot before you merge."}]}
    ```
 
-   `text` is Markdown in a JSON string. Do not write the pull request's
-   number, state or checks in it: Toastty reads them from the task when the
-   card draws. Several tasks that are ready go in one block, one card each.
+   `text` follows Card text (see Talk to the user). Do not write the pull
+   request's number, state or checks in it: Toastty reads them from the task
+   when the card draws. Several tasks that are ready go in one block, one card each.
    End the message with the block. The user merges, unless Merge for the
    user applies. A task with no pull request has nothing to merge: the user
    completes it from the card, or, when nothing remains in it, Follow
@@ -868,4 +910,21 @@ The Talking section of `policy.md` changes these defaults.
   "Nothing needs you."
 - For a task that needs nothing from the user, do not report its stage or
   that its agent works: Toastty shows both. Do not mention your next check.
-- Do not repeat an agent's report, and do not summarize proof.
+- Do not repeat an agent's report, and do not summarize proof: a card's
+  Proof line names the proof in a few words, as Card text says.
+
+### Card text
+
+The `text` of each card in a `toastty-cards` block, of every kind, is
+Markdown in a JSON string. Write it as at most four short bulleted lines,
+never a paragraph. Each line starts with its bold label, in this order:
+
+- `**Changes:**` what the task changes, or what its choices change.
+- `**Proof:**` what shows that it works, such as screenshots or a test run.
+  Not the pull request's checks: the card shows them.
+- `**Not covered:**` what the proof does not cover, or what it misses.
+- `**For you:**` what the user should do or decide, with your suggestion.
+
+Leave out a line that has nothing to say. Keep each line to one short
+sentence, about 15 words; the task's report holds the details. Write each
+line as `- **Label:** ...`, and join the lines with `\n`.
