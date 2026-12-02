@@ -727,7 +727,25 @@ struct WorkspaceView: View {
         WorkspaceHeaderTitleText(
             workspace: selectedWorkspace,
             taskBoard: taskBoard,
-            sessionRuntimeStore: sessionRuntimeStore
+            sessionRuntimeStore: sessionRuntimeStore,
+            windowWorkspaceIDs: store.window(id: windowID)?.workspaceIDs ?? [],
+            openTask: { taskID in
+                taskBoard.openTask(
+                    taskID: taskID,
+                    from: windowID,
+                    store: store,
+                    sessionRuntimeStore: sessionRuntimeStore,
+                    source: .ui("topbar_task_family")
+                )
+            },
+            showTaskInTasksView: { taskID in
+                taskBoard.showTasksView(
+                    windowID: windowID,
+                    selecting: .task(taskID),
+                    store: store,
+                    source: .ui("topbar_task_family")
+                )
+            }
         )
     }
 
@@ -3615,11 +3633,16 @@ private struct FocusModeViewportChrome: View {
 }
 
 /// Observes the task board, so that a task's new title, from its agent
-/// session's name, redraws the top bar's title.
+/// session's name, redraws the top bar's title, and a change in its family
+/// redraws the task family button after it.
 private struct WorkspaceHeaderTitleText: View {
     let workspace: WorkspaceState?
     @ObservedObject var taskBoard: TaskBoardStore
     let sessionRuntimeStore: SessionRuntimeStore
+    /// The window's workspaces, for the sidebar's order of child tasks.
+    var windowWorkspaceIDs: [UUID] = []
+    var openTask: (UUID) -> Void = { _ in }
+    var showTaskInTasksView: (UUID) -> Void = { _ in }
 
     var body: some View {
         let title = workspace.map { workspace in
@@ -3629,15 +3652,51 @@ private struct WorkspaceHeaderTitleText: View {
                 registry: sessionRuntimeStore.sessionRegistry
             )
         } ?? ""
-        Text(title)
-            .font(ToastyTheme.fontTitle)
-            .foregroundStyle(ToastyTheme.primaryText)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            // The title column stops at `workspaceTitleMaxWidth`; a long
-            // task title shows in full on hover.
-            .help(title)
-            .accessibilityIdentifier("topbar.workspace.title")
+        let taskID = workspace?.taskID
+        let family = taskID.flatMap { taskID in
+            Self.hasFamily(taskID: taskID, taskBoard: taskBoard)
+                ? SidebarSubspacePresentation.taskFamily(
+                    of: taskID, items: taskBoard.items(), workspaceIDs: windowWorkspaceIDs
+                )
+                : nil
+        }
+        // The title shortens first; the button keeps its width. Both stay
+        // inside the title column's `workspaceTitleMaxWidth`.
+        HStack(spacing: 4) {
+            Text(title)
+                .font(ToastyTheme.fontTitle)
+                .foregroundStyle(ToastyTheme.primaryText)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                // The title column stops at `workspaceTitleMaxWidth`; a long
+                // task title shows in full on hover.
+                .help(title)
+                .accessibilityIdentifier("topbar.workspace.title")
+            if let taskID, let family {
+                WorkspaceHeaderTaskFamilyButton(
+                    family: family,
+                    openTask: openTask,
+                    showInTasksView: { showTaskInTasksView(taskID) }
+                )
+                .fixedSize()
+                // Another task's button starts closed, also when the
+                // workspace changes while this one's list is open.
+                .id(taskID)
+            }
+        }
+        // When the tabs leave the title column less room than the button
+        // needs, the column clips it instead of drawing over the first tab.
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipped()
+    }
+
+    /// Whether a task has a parent or child tasks, from the records alone.
+    /// The board's items depend on the whole app state, so only a task with
+    /// a family reads them.
+    private static func hasFamily(taskID: UUID, taskBoard: TaskBoardStore) -> Bool {
+        guard let records = taskBoard.coordinator?.records else { return false }
+        if records.record(id: taskID)?.parentTaskID != nil { return true }
+        return records.records.contains { $0.parentTaskID == taskID && $0.id != taskID }
     }
 }
 

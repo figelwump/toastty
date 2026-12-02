@@ -421,3 +421,86 @@ private struct WorkspaceHeaderMergeButtonStyle: ButtonStyle {
             .onHover { isHovered = $0 }
     }
 }
+
+/// The top bar's task family: one button after a task's title, only for a
+/// task that another task started or that started tasks of its own. It
+/// opens a list of the task that started this one and the tasks this one
+/// started, with their stages, as the task space card lists them. A click
+/// on a task opens it.
+struct WorkspaceHeaderTaskFamilyButton: View {
+    let family: TaskFamily
+    let openTask: (UUID) -> Void
+    /// Opens this task in the Tasks view, for child tasks past what the
+    /// list shows.
+    let showInTasksView: () -> Void
+
+    @State private var isPresented = false
+    @State private var isHovered = false
+
+    static let width: CGFloat = 18
+
+    var body: some View {
+        let isLit = isPresented || isHovered
+        Button {
+            isPresented.toggle()
+        } label: {
+            Image(systemName: "list.bullet.indent")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(isLit ? ToastyTheme.primaryText : ToastyTheme.sidebarSummaryText)
+                .frame(width: Self.width, height: 16)
+                .background(
+                    isLit ? ToastyTheme.sidebarDisclosureBackground : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 4)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 4))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(Self.summary(family))
+        .accessibilityLabel("Task family")
+        .accessibilityValue(Self.summary(family))
+        .accessibilityIdentifier("topbar.workspace.task-family")
+        .background {
+            SidebarSemanticTextBridge(text: "Task family: \(Self.summary(family))")
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+        }
+        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+            TaskFamilyList(
+                parent: family.parent,
+                openChildTasks: family.openChildTasks,
+                finishedChildTasks: family.finishedChildTasks,
+                childProgress: family.childProgress,
+                onSelectTask: { taskID in
+                    isPresented = false
+                    openTask(taskID)
+                },
+                onShowTaskInTasksView: {
+                    isPresented = false
+                    showInTasksView()
+                }
+            )
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(width: 320, alignment: .leading)
+            // The rows' colors are the hover card's, made for its dark
+            // background.
+            .presentationBackground(ToastyTheme.hoverTipBackground)
+            .preferredColorScheme(.dark)
+        }
+    }
+
+    /// What the list holds, for the tooltip and VoiceOver, such as "Started
+    /// by Phone parity · Child tasks: 3 open, 2/6 merged".
+    static func summary(_ family: TaskFamily) -> String {
+        var parts: [String] = []
+        if let parent = family.parent {
+            parts.append("Started by \(parent.title)")
+        }
+        if let progress = family.childProgress {
+            let open = family.openChildTasks.count
+            parts.append(open > 0 ? "Child tasks: \(open) open, \(progress.label)" : "Child tasks: \(progress.label)")
+        }
+        return parts.joined(separator: " · ")
+    }
+}

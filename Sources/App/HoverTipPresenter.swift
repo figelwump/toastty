@@ -322,16 +322,6 @@ struct SubspaceHoverTipCard: View {
     var onShowTaskInTasksView: (() -> Void)? = nil
 
     @State private var hoveredSessionPanelID: UUID?
-    @State private var hoveredChildTaskID: UUID?
-    @State private var showsMoreOpenChildTasks = false
-    @State private var showsFinishedChildTasks = false
-
-    /// Open child tasks the card lists before "N more open".
-    static let childTaskLimit = 5
-    /// The most rows each list of child tasks shows when opened; the open
-    /// ones count the rows shown before "N more open". Past this the rest
-    /// open in the Tasks view, so the card stays on screen.
-    static let expandedChildTaskLimit = 12
 
     private static let railWidth: CGFloat = 12
     private static let railGap: CGFloat = 6
@@ -404,10 +394,28 @@ struct SubspaceHoverTipCard: View {
                 .padding(.bottom, 8)
             }
 
-            if let progress = model.childProgress {
-                childTasksSection(progress)
-                    .padding(.bottom, 8)
-            }
+            // Mounted for the card's life, so an open fold stays open while
+            // the children change under it.
+            TaskFamilyList(
+                openChildTasks: model.openChildTasks,
+                finishedChildTasks: model.finishedChildTasks,
+                childProgress: model.childProgress,
+                onSelectTask: onSelectChildTask.map { onSelectChildTask in
+                    { childTaskID in
+                        let generation = HoverTipPresenter.shared.currentGeneration
+                        onSelectChildTask(childTaskID)
+                        HoverTipPresenter.shared.hide(generation: generation)
+                    }
+                },
+                onShowTaskInTasksView: onShowTaskInTasksView.map { onShowTaskInTasksView in
+                    {
+                        let generation = HoverTipPresenter.shared.currentGeneration
+                        onShowTaskInTasksView()
+                        HoverTipPresenter.shared.hide(generation: generation)
+                    }
+                }
+            )
+            .padding(.bottom, model.childProgress == nil ? 0 : 8)
 
             if model.path != nil || model.spawnerName != nil {
                 Rectangle()
@@ -442,156 +450,6 @@ struct SubspaceHoverTipCard: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
             DispatchQueue.main.async { HoverTipPresenter.shared.fitToContent() }
         }
-    }
-
-    /// The tasks this one started: the open ones, most urgent first, then
-    /// one line for finished children. The heading repeats the row's progress.
-    private func childTasksSection(_ progress: TaskBoard.ChildProgress) -> some View {
-        let open = model.openChildTasks
-        let finished = model.finishedChildTasks
-        return VStack(alignment: .leading, spacing: 1) {
-            HStack(spacing: 6) {
-                Text("Child tasks")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(ToastyTheme.hoverTipMutedText)
-                Spacer(minLength: 6)
-                Text(progress.label)
-                    .font(.system(size: 10, weight: .regular))
-                    .foregroundStyle(ToastyTheme.sidebarChildContextText)
-            }
-            .padding(.bottom, 2)
-            .accessibilityElement(children: .combine)
-            .background {
-                SidebarSemanticTextBridge(text: "Child tasks: \(progress.label)")
-                    .frame(width: 0, height: 0)
-                    .allowsHitTesting(false)
-            }
-
-            ForEach(open.prefix(Self.childTaskLimit), id: \.taskID) { child in
-                selectableChildTaskRow(child, isFinished: false)
-            }
-            if open.count > Self.childTaskLimit {
-                childTaskFold(
-                    Array(open.dropFirst(Self.childTaskLimit)),
-                    title: "\(open.count - Self.childTaskLimit) more open",
-                    noun: "open child",
-                    isExpanded: $showsMoreOpenChildTasks,
-                    limit: Self.expandedChildTaskLimit - Self.childTaskLimit,
-                    isFinished: false
-                )
-            }
-            if finished.isEmpty == false {
-                childTaskFold(
-                    finished,
-                    title: "\(finished.count) \(progress.outcomeLabel)",
-                    noun: "\(progress.outcomeLabel) child",
-                    isExpanded: $showsFinishedChildTasks,
-                    limit: Self.expandedChildTaskLimit,
-                    isFinished: true
-                )
-            }
-        }
-    }
-
-    /// A line that shows or hides more child tasks under it, at most
-    /// `limit` of them.
-    @ViewBuilder
-    private func childTaskFold(
-        _ tasks: [SubspaceHoverTipModel.ChildTask],
-        title: String,
-        noun: String,
-        isExpanded: Binding<Bool>,
-        limit: Int,
-        isFinished: Bool
-    ) -> some View {
-        let plural = tasks.count == 1 ? "task" : "tasks"
-        HoverTipChildTaskFoldButton(
-            title: title,
-            isExpanded: isExpanded.wrappedValue,
-            showsCheckmark: isFinished,
-            accessibilityText: "\(isExpanded.wrappedValue ? "Hide" : "Show") \(tasks.count) \(noun) \(plural)",
-            markWidth: Self.railWidth,
-            markGap: Self.railGap
-        ) {
-            isExpanded.wrappedValue.toggle()
-        }
-        if isExpanded.wrappedValue {
-            ForEach(tasks.prefix(limit), id: \.taskID) { child in
-                selectableChildTaskRow(child, isFinished: isFinished)
-            }
-            let remaining = tasks.count - limit
-            if remaining > 0, let onShowTaskInTasksView {
-                HoverTipChildTaskFoldButton(
-                    title: "\(remaining) more in the Tasks view",
-                    isExpanded: nil,
-                    showsCheckmark: false,
-                    accessibilityText: "Show \(remaining) more \(noun) \(remaining == 1 ? "task" : "tasks") in the Tasks view",
-                    markWidth: Self.railWidth,
-                    markGap: Self.railGap
-                ) {
-                    let generation = HoverTipPresenter.shared.currentGeneration
-                    onShowTaskInTasksView()
-                    HoverTipPresenter.shared.hide(generation: generation)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func selectableChildTaskRow(_ child: SubspaceHoverTipModel.ChildTask, isFinished: Bool) -> some View {
-        if let onSelectChildTask {
-            let project = child.projectTitle.map { " in \($0)" } ?? ""
-            let accessibilityText = "Go to child task \(child.title)\(project), \(child.stage.title)"
-            Button {
-                let generation = HoverTipPresenter.shared.currentGeneration
-                onSelectChildTask(child.taskID)
-                HoverTipPresenter.shared.hide(generation: generation)
-            } label: {
-                childTaskRow(child, isFinished: isFinished)
-                    .padding(.horizontal, Self.rowInset)
-                    .background(
-                        hoveredChildTaskID == child.taskID ? ToastyTheme.hoverTipTagBackground : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 5)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: 5))
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, -Self.rowInset)
-            .onHover { isHovering in
-                if isHovering {
-                    hoveredChildTaskID = child.taskID
-                } else if hoveredChildTaskID == child.taskID {
-                    hoveredChildTaskID = nil
-                }
-            }
-            .accessibilityLabel(accessibilityText)
-            .background {
-                SidebarSemanticTextBridge(text: accessibilityText)
-                    .frame(width: 0, height: 0)
-                    .allowsHitTesting(false)
-            }
-        } else {
-            childTaskRow(child, isFinished: isFinished)
-        }
-    }
-
-    private func childTaskRow(_ child: SubspaceHoverTipModel.ChildTask, isFinished: Bool) -> some View {
-        HStack(spacing: Self.railGap) {
-            TaskStageMark(item: child.item)
-            Text(child.title)
-                .font(.system(size: 11, weight: .regular))
-                .foregroundStyle(ToastyTheme.sidebarSessionAgentText)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 6)
-            if let projectTitle = child.projectTitle {
-                SidebarView.sidebarTaskTag(projectTitle, maximumWidth: 80)
-            }
-            HoverTipStageChip(stage: child.stage, bridgesText: false)
-        }
-        .frame(minHeight: 19)
-        // Merged work steps back, as the sidebar dims a calmer row.
-        .opacity(isFinished ? 0.62 : 1)
     }
 
     @ViewBuilder
@@ -685,6 +543,207 @@ struct SubspaceHoverTipCard: View {
                 }
             }
         }
+    }
+}
+
+/// A task's family as a list: the task that started it under "Started
+/// by", then the tasks it started, the open ones most urgent first and the
+/// finished ones folded into one line. A click on a task opens it. The task
+/// space card lists the child tasks; the top bar's task family lists both.
+struct TaskFamilyList: View {
+    typealias Member = SubspaceHoverTipModel.ChildTask
+
+    var parent: Member? = nil
+    var openChildTasks: [Member] = []
+    var finishedChildTasks: [Member] = []
+    /// `nil` hides the child tasks section.
+    var childProgress: TaskBoard.ChildProgress? = nil
+    /// Opens a task. The caller closes what shows the list.
+    var onSelectTask: ((UUID) -> Void)? = nil
+    /// Opens this task in the Tasks view, for child tasks past what the
+    /// list shows.
+    var onShowTaskInTasksView: (() -> Void)? = nil
+
+    @State private var hoveredTaskID: UUID?
+    @State private var showsMoreOpenChildTasks = false
+    @State private var showsFinishedChildTasks = false
+
+    /// Open child tasks the list shows before "N more open".
+    static let childTaskLimit = 5
+    /// The most rows each list of child tasks shows when opened; the open
+    /// ones count the rows shown before "N more open". Past this the rest
+    /// open in the Tasks view, so the list stays on screen.
+    static let expandedChildTaskLimit = 12
+
+    private static let railWidth: CGFloat = 12
+    private static let railGap: CGFloat = 6
+    /// Room for the row hover fill, taken back outside so text still lines
+    /// up with the heading.
+    private static let rowInset: CGFloat = 4
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let parent {
+                VStack(alignment: .leading, spacing: 1) {
+                    sectionHeading("Started by")
+                    selectableRow(parent, relation: "parent task", isFinished: false)
+                }
+            }
+            if let childProgress {
+                childTasksSection(childProgress)
+            }
+        }
+    }
+
+    private func sectionHeading(_ title: String, detail: String? = nil) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(ToastyTheme.hoverTipMutedText)
+            Spacer(minLength: 6)
+            if let detail {
+                Text(detail)
+                    .font(.system(size: 10, weight: .regular))
+                    .foregroundStyle(ToastyTheme.sidebarChildContextText)
+            }
+        }
+        .padding(.bottom, 2)
+        .accessibilityElement(children: .combine)
+        .background {
+            SidebarSemanticTextBridge(text: detail.map { "\(title): \($0)" } ?? title)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+        }
+    }
+
+    /// The open child tasks, most urgent first, then one line for the
+    /// finished ones. The heading repeats the row's progress.
+    private func childTasksSection(_ progress: TaskBoard.ChildProgress) -> some View {
+        let open = openChildTasks
+        let finished = finishedChildTasks
+        return VStack(alignment: .leading, spacing: 1) {
+            sectionHeading("Child tasks", detail: progress.label)
+
+            ForEach(open.prefix(Self.childTaskLimit), id: \.taskID) { child in
+                selectableRow(child, relation: "child task", isFinished: false)
+            }
+            if open.count > Self.childTaskLimit {
+                childTaskFold(
+                    Array(open.dropFirst(Self.childTaskLimit)),
+                    title: "\(open.count - Self.childTaskLimit) more open",
+                    noun: "open child",
+                    isExpanded: $showsMoreOpenChildTasks,
+                    limit: Self.expandedChildTaskLimit - Self.childTaskLimit,
+                    isFinished: false
+                )
+            }
+            if finished.isEmpty == false {
+                childTaskFold(
+                    finished,
+                    title: "\(finished.count) \(progress.outcomeLabel)",
+                    noun: "\(progress.outcomeLabel) child",
+                    isExpanded: $showsFinishedChildTasks,
+                    limit: Self.expandedChildTaskLimit,
+                    isFinished: true
+                )
+            }
+        }
+    }
+
+    /// A line that shows or hides more child tasks under it, at most
+    /// `limit` of them.
+    @ViewBuilder
+    private func childTaskFold(
+        _ tasks: [Member],
+        title: String,
+        noun: String,
+        isExpanded: Binding<Bool>,
+        limit: Int,
+        isFinished: Bool
+    ) -> some View {
+        let plural = tasks.count == 1 ? "task" : "tasks"
+        HoverTipChildTaskFoldButton(
+            title: title,
+            isExpanded: isExpanded.wrappedValue,
+            showsCheckmark: isFinished,
+            accessibilityText: "\(isExpanded.wrappedValue ? "Hide" : "Show") \(tasks.count) \(noun) \(plural)",
+            markWidth: Self.railWidth,
+            markGap: Self.railGap
+        ) {
+            isExpanded.wrappedValue.toggle()
+        }
+        if isExpanded.wrappedValue {
+            ForEach(tasks.prefix(limit), id: \.taskID) { child in
+                selectableRow(child, relation: "child task", isFinished: isFinished)
+            }
+            let remaining = tasks.count - limit
+            if remaining > 0, let onShowTaskInTasksView {
+                HoverTipChildTaskFoldButton(
+                    title: "\(remaining) more in the Tasks view",
+                    isExpanded: nil,
+                    showsCheckmark: false,
+                    accessibilityText: "Show \(remaining) more \(noun) \(remaining == 1 ? "task" : "tasks") in the Tasks view",
+                    markWidth: Self.railWidth,
+                    markGap: Self.railGap,
+                    action: onShowTaskInTasksView
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func selectableRow(_ task: Member, relation: String, isFinished: Bool) -> some View {
+        if let onSelectTask {
+            let project = task.projectTitle.map { " in \($0)" } ?? ""
+            let accessibilityText = "Go to \(relation) \(task.title)\(project), \(task.stage.title)"
+            Button {
+                onSelectTask(task.taskID)
+            } label: {
+                row(task, isFinished: isFinished)
+                    .padding(.horizontal, Self.rowInset)
+                    .background(
+                        hoveredTaskID == task.taskID ? ToastyTheme.hoverTipTagBackground : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 5)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 5))
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, -Self.rowInset)
+            .onHover { isHovering in
+                if isHovering {
+                    hoveredTaskID = task.taskID
+                } else if hoveredTaskID == task.taskID {
+                    hoveredTaskID = nil
+                }
+            }
+            .accessibilityLabel(accessibilityText)
+            .background {
+                SidebarSemanticTextBridge(text: accessibilityText)
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+            }
+        } else {
+            row(task, isFinished: isFinished)
+        }
+    }
+
+    private func row(_ task: Member, isFinished: Bool) -> some View {
+        HStack(spacing: Self.railGap) {
+            TaskStageMark(item: task.item)
+            Text(task.title)
+                .font(.system(size: 11, weight: .regular))
+                .foregroundStyle(ToastyTheme.sidebarSessionAgentText)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 6)
+            if let projectTitle = task.projectTitle {
+                SidebarView.sidebarTaskTag(projectTitle, maximumWidth: 80)
+            }
+            HoverTipStageChip(stage: task.stage, bridgesText: false)
+        }
+        .frame(minHeight: 19)
+        // Merged work steps back, as the sidebar dims a calmer row.
+        .opacity(isFinished ? 0.62 : 1)
     }
 }
 
