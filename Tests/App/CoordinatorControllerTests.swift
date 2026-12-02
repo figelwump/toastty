@@ -540,6 +540,9 @@ struct CoordinatorControllerTests {
         #expect(fixture.controller.endedAgentName == session.agent.displayName)
         #expect(fixture.controller.canResumeEndedAgent)
         #expect(try fixture.status().startFailure == "\(session.agent.displayName) ended.")
+        // A paired device reads the same end, and may resume it.
+        #expect(fixture.controller.endedAgentReason == "\(session.agent.displayName) ended.")
+        #expect(fixture.controller.canResumeEndedAgentFromDevice)
 
         let resumed = try await fixture.controller.open()
         #expect(resumed.startedAgent)
@@ -578,6 +581,9 @@ struct CoordinatorControllerTests {
         #expect(fixture.sessions.handleCommandFinished(panelID: panelID, exitCode: 1, at: Date()))
         #expect(fixture.controller.endedAgentName != nil)
         #expect(fixture.controller.canResumeEndedAgent == false)
+        // A paired device reads the end, with nothing to resume.
+        #expect(fixture.controller.endedAgentReason != nil)
+        #expect(fixture.controller.canResumeEndedAgentFromDevice == false)
 
         let second = try await fixture.controller.open()
         #expect(second.startedAgent)
