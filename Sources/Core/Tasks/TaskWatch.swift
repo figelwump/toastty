@@ -124,6 +124,7 @@ public enum TaskWatchState: Codable, Equatable, Sendable {
 public enum TaskAgentState: String, Codable, Equatable, Sendable {
     /// No managed agent session runs for the task.
     case notRunning
+    case starting
     case busy
     /// Waiting for an approval or an answer to a question.
     case waiting

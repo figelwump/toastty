@@ -727,7 +727,25 @@ struct WorkspaceView: View {
         WorkspaceHeaderTitleText(
             workspace: selectedWorkspace,
             taskBoard: taskBoard,
-            sessionRuntimeStore: sessionRuntimeStore
+            sessionRuntimeStore: sessionRuntimeStore,
+            windowWorkspaceIDs: store.window(id: windowID)?.workspaceIDs ?? [],
+            openTask: { taskID in
+                taskBoard.openTask(
+                    taskID: taskID,
+                    from: windowID,
+                    store: store,
+                    sessionRuntimeStore: sessionRuntimeStore,
+                    source: .ui("topbar_task_family")
+                )
+            },
+            showTaskInTasksView: { taskID in
+                taskBoard.showTasksView(
+                    windowID: windowID,
+                    selecting: .task(taskID),
+                    store: store,
+                    source: .ui("topbar_task_family")
+                )
+            }
         )
     }
 
@@ -3615,11 +3633,16 @@ private struct FocusModeViewportChrome: View {
 }
 
 /// Observes the task board, so that a task's new title, from its agent
-/// session's name, redraws the top bar's title.
+/// session's name, redraws the top bar's title. A task space's title is a
+/// button that opens the task's details.
 private struct WorkspaceHeaderTitleText: View {
     let workspace: WorkspaceState?
     @ObservedObject var taskBoard: TaskBoardStore
     let sessionRuntimeStore: SessionRuntimeStore
+    /// The window's workspaces, for the sidebar's order of child tasks.
+    var windowWorkspaceIDs: [UUID] = []
+    var openTask: (UUID) -> Void = { _ in }
+    var showTaskInTasksView: (UUID) -> Void = { _ in }
 
     var body: some View {
         let title = workspace.map { workspace in
@@ -3629,15 +3652,37 @@ private struct WorkspaceHeaderTitleText: View {
                 registry: sessionRuntimeStore.sessionRegistry
             )
         } ?? ""
-        Text(title)
-            .font(ToastyTheme.fontTitle)
-            .foregroundStyle(ToastyTheme.primaryText)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            // The title column stops at `workspaceTitleMaxWidth`; a long
-            // task title shows in full on hover.
-            .help(title)
-            .accessibilityIdentifier("topbar.workspace.title")
+        Group {
+            if let taskID = workspace?.taskID,
+               taskBoard.coordinator?.records.record(id: taskID) != nil {
+                WorkspaceHeaderTaskTitleButton(
+                    title: title,
+                    taskID: taskID,
+                    taskBoard: taskBoard,
+                    windowWorkspaceIDs: windowWorkspaceIDs,
+                    openTask: openTask,
+                    showInTasksView: { showTaskInTasksView(taskID) }
+                )
+                // Another task's button starts closed, also when the
+                // workspace changes while this one's details are open.
+                .id(taskID)
+            } else {
+                Text(title)
+                    .font(ToastyTheme.fontTitle)
+                    .foregroundStyle(ToastyTheme.primaryText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    // The title column stops at `workspaceTitleMaxWidth`; a
+                    // long task title shows in full on hover.
+                    .help(title)
+                    .accessibilityIdentifier("topbar.workspace.title")
+            }
+        }
+        // When the tabs leave the title column less room than the ▾ needs,
+        // the column clips it short of the first tab, leaving room for the
+        // hover fill around the title.
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipShape(Rectangle().inset(by: -6))
     }
 }
 

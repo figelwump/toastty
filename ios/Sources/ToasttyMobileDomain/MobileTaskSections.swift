@@ -73,16 +73,9 @@ public struct MobileTaskSections: Equatable, Sendable {
                 tasks: tasks
             )
         }
-        // To ship, Done and Archived tasks keep their lanes and the Done
-        // count, whatever their task space's sessions do.
-        func bucket(_ task: RemoteTaskSummary) -> TaskBucket? {
-            guard let stage = MobileHomeBuckets.bucket(task) else { return nil }
-            guard let taskSpaceID = task.taskSpaceWorkspaceID, let row = taskSpaceRow(taskSpaceID) else { return stage }
-            return min(stage, MobileHomeBuckets.bucket(row))
-        }
         var buckets: [UUID: TaskBucket] = [:]
         for task in board.tasks where buckets[task.id] == nil {
-            buckets[task.id] = bucket(task)
+            buckets[task.id] = bucket(task, taskSpaceRow: taskSpaceRow)
         }
         func entries(_ isListed: (TaskBucket) -> Bool) -> [Entry] {
             grouped(board.tasks.filter { buckets[$0.id].map(isListed) == true })
@@ -108,6 +101,19 @@ public struct MobileTaskSections: Equatable, Sendable {
         sections.idle = entries { $0 == .idle }
         sections.doneCount = board.doneCount
         return sections
+    }
+
+    /// The group a task's own state lists it in: its stage, or, while its
+    /// task space has a row, the more urgent of the stage and that row's
+    /// bucket. `nil` for a To ship, Done or archived task, which keeps its
+    /// lane and the Done count whatever its task space's sessions do.
+    public static func bucket(
+        _ task: RemoteTaskSummary,
+        taskSpaceRow: (UUID) -> MobileSubspaceRow?
+    ) -> TaskBucket? {
+        guard let stage = MobileHomeBuckets.bucket(task) else { return nil }
+        guard let taskSpaceID = task.taskSpaceWorkspaceID, let row = taskSpaceRow(taskSpaceID) else { return stage }
+        return min(stage, MobileHomeBuckets.bucket(row))
     }
 
     public func entries(_ bucket: TaskBucket) -> [Entry] {

@@ -337,11 +337,11 @@ final class ConversationUIRenderTests: XCTestCase {
         ```toastty-cards
         {"cards": [
           {"id": "review-506", "task": "\(reviewTaskID.uuidString)", "kind": "review",
-           "text": "419 changed lines in the remote test scripts, no app code. A passed, a failed and two cancelled runs on the Mac mini left no build cache.\\n\\nNot covered: a run that the Mac mini's restart stops."},
+           "text": "- **Changes:** 419 changed lines in the remote test scripts, no app code.\\n- **Proof:** a passed, a failed and two cancelled runs on the Mac mini left no build cache.\\n- **Not covered:** a run that the Mac mini's restart stops.\\n- **For you:** merge it before the next release."},
           {"id": "review-512", "task": "\(blockedTaskID.uuidString)", "kind": "review",
-           "text": "The Quick Entry snapshot test passes again. GitHub reports a failing check, so I did not suggest a merge."},
+           "text": "- **Changes:** the Quick Entry snapshot test passes again.\\n- **For you:** GitHub reports a failing check, so I do not suggest a merge."},
           {"id": "review-dot", "task": "\(noPullRequestTaskID.uuidString)", "kind": "review",
-           "text": "The dot follows the last answer's read time, which a relaunch resets."}
+           "text": "- **Changes:** the dot follows the last answer's read time.\\n- **Not covered:** a relaunch resets that time."}
         ]}
         ```
         """
@@ -449,9 +449,15 @@ final class ConversationUIRenderTests: XCTestCase {
             defer { window.close() }
             let shown = shownTexts(hostingView)
             XCTAssertTrue(shown.contains("419 changed lines in the remote test scripts"), shown)
-            XCTAssertTrue(shown.contains("The dot follows the last answer's read time"), shown)
-            // The first paragraph shows; the rest waits behind Show all.
-            XCTAssertFalse(shown.contains("Not covered: a run"), shown)
+            XCTAssertTrue(shown.contains("the dot follows the last answer's read time"), shown)
+            // The labeled lines all show: a list at the start of a card's
+            // text does not fold after its first line.
+            for line in [
+                "Changes: 419 changed lines", "Proof: a passed, a failed", "Not covered: a run that",
+                "For you: merge it before the next release",
+            ] {
+                XCTAssertTrue(shown.contains(line), "\(line) in \(shown)")
+            }
             // The closed card keeps its note folded, and the plain card
             // shows its text.
             XCTAssertFalse(shown.contains("no longer dies at the compact dialog"), shown)
@@ -596,7 +602,7 @@ final class ConversationUIRenderTests: XCTestCase {
             ```toastty-cards
             {"cards": [
               {"id": "q-open", "task": "\(questionTaskID.uuidString)", "kind": "question", "request": "\(ids[0])",
-               "text": "It has three options as mockups in its Scratchpad. I suggest A: it matches the left sidebar's shortcut.",
+               "text": "- **Changes:** A adds a shortcut and a button; B adds a new shortcut; C uses the resize edge.\\n- **Proof:** mockups of all three in its Scratchpad.\\n- **For you:** pick A: it matches the left sidebar's shortcut.",
                "questions": [
                  {"text": "Which shortcut?", "choices": ["A: ⌘⇧F when the panel has focus, plus a ⤢ button", "B: a new shortcut, ⌥⌘B", "C: double-click the resize edge"], "suggested": "A: ⌘⇧F when the panel has focus, plus a ⤢ button"},
                  {"text": "Also cover the left sidebar?", "choices": ["Yes", "No"], "suggested": "No"}]}
@@ -693,7 +699,10 @@ final class ConversationUIRenderTests: XCTestCase {
             )
             defer { window.close() }
             let shown = Self.descendants(of: hostingView, as: ToasttyTranscriptTextView.self).map(\.string).joined(separator: "\n")
-            XCTAssertTrue(shown.contains("I suggest A"), shown)
+            // All three labeled lines show above the choices.
+            for line in ["Changes: A adds a shortcut", "Proof: mockups of all three", "For you: pick A"] {
+                XCTAssertTrue(shown.contains(line), "\(line) in \(shown)")
+            }
             // Closed lines keep the coordinator's text folded.
             XCTAssertFalse(shown.contains("Earlier question."), shown)
             XCTAssertFalse(shown.contains("\"kind\": \"question\""), "The cards replace the block's text: \(shown)")

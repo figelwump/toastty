@@ -26,6 +26,8 @@ public struct SessionRecord: Codable, Equatable, Sendable {
     public var parentSessionID: String?
     public var isFlaggedForLater: Bool
     public var usesSessionStatusNotifications: Bool
+    /// Runtime-only. This session owns its pane while its saved agent starts.
+    public var isStartingRestore = false
     public var status: SessionStatus?
     public var statusUpdatedAt: Date?
     /// When the agent itself last reported a status. Toastty's own changes,
