@@ -641,7 +641,9 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertTrue(waitForValue("Expanded", of: fromTask))
         XCTAssertTrue(textView(containing: "Should the old API stay for one release?", in: app).waitForExistence(timeout: 5))
         attachScreenshot(named: "coordinator-chat-sender-open", of: app)
-        fromTask.tap()
+        // Open, the row's element also covers the message under the line:
+        // the tap goes to the line at its top.
+        fromTask.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: 12)).tap()
         XCTAssertTrue(waitForValue("Collapsed", of: fromTask))
         XCTAssertTrue(textView(containing: "Should the old API stay for one release?", in: app).waitForNonExistence(timeout: 5))
 

@@ -187,7 +187,10 @@ public struct ToasttyHostMessagePresentation: Equatable, Sendable {
 
     private static func isShownScalar(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.properties.generalCategory {
-        case .control, .lineSeparator, .paragraphSeparator:
+        case .control:
+            // A tab parts words, as a space does; other controls show nothing.
+            return scalar.properties.isWhitespace
+        case .lineSeparator, .paragraphSeparator:
             return false
         case .format:
             // Text-direction marks and overrides could draw the line in
