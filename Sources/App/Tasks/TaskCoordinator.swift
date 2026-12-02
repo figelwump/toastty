@@ -111,6 +111,8 @@ struct TaskSessionInfo: Equatable {
     var hasBackgroundWork = false
     /// The provider conversation Toastty confirmed for the session.
     var nativeConversationID: String?
+    /// The native conversation the resume observer is looking for.
+    var observedResumeConversationID: String? = nil
     var title: String?
     var status: SessionStatus? = nil
     var statusUpdatedAt: Date? = nil
