@@ -29,9 +29,18 @@ struct CoordinatorTerminalHandoffTests {
           ;;
         *'"type":"user"'*)
           printf '{"type":"system","subtype":"init","session_id":"native-direct","apiKeySource":"none"}\n'
-          if [ ! -f "$directory/signed-in" ]; then
-            printf '{"type":"assistant","message":{"id":"refused","model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"Not logged in"}]},"parent_tool_use_id":null,"session_id":"native-direct","error":"authentication_failed","is_api_error_message":true}\n'
+          id=$(printf '%s' "$line" | sed -n 's/.*"uuid":"\([^"]*\)".*/\1/p')
+          if [ -f "$directory/access-denied" ]; then
+            message='Failed to authenticate. API Error: 403 Access denied'
+            status=403
+          elif [ ! -f "$directory/signed-in" ]; then
+            message='Not logged in · Please run /login'
+            status=null
+          else
+            continue
           fi
+          printf '{"type":"assistant","message":{"id":"refused","model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"%s"}]},"parent_tool_use_id":null,"session_id":"native-direct","error":"authentication_failed","is_api_error_message":true,"user_message_uuid":"%s","api_error_status":%s}\n' "$message" "$id" "$status"
+          printf '{"type":"result","subtype":"success","is_error":true,"session_id":"native-direct","terminal_reason":"api_error","user_message_uuid":"%s","api_error_status":%s}\n' "$id" "$status"
           ;;
       esac
     done
@@ -91,6 +100,10 @@ struct CoordinatorTerminalHandoffTests {
         /// The sign-in is gone, as after a sign-out in another Claude Code.
         func signOutOfClaude() throws {
             try FileManager.default.removeItem(at: bin.appendingPathComponent("signed-in"))
+        }
+
+        func denyClaudeAccess() throws {
+            try Data().write(to: bin.appendingPathComponent("access-denied"))
         }
 
         /// The arguments of each start of the stand-in, oldest first.
@@ -322,6 +335,31 @@ struct CoordinatorTerminalHandoffTests {
         }
         #expect(try fixture.base.status().agentIsDirectSession)
         #expect(try fixture.starts().last?.contains("--resume \(fixture.nativeSessionID)") == true)
+    }
+
+    @Test func accessDenialOffersResumeOfTheSameConversationWithoutSignIn() async throws {
+        let fixture = try Fixture()
+        try await fixture.openAsDirectSession()
+        try fixture.denyClaudeAccess()
+        let direct = try #require(fixture.host.attached.first)
+        #expect(direct.send(text: "Check the tasks", clientRequestID: "original", deliveryMode: .prompt) == .delivered)
+        #expect(direct.send(text: "Also check CI", clientRequestID: "later", deliveryMode: .steer) == .delivered)
+        await fixture.base.waitUntil("the access denial ends the session", timeout: .seconds(10)) {
+            (try? fixture.base.status())?.agentState == .notRunning
+        }
+        let status = try fixture.base.status()
+        #expect(status.startFailure?.contains("HTTP 403") == true)
+        #expect(!status.startFailureNeedsSignIn)
+        #expect(fixture.controller.canResumeEndedAgent)
+
+        let hooks = fixture.reportStartsFromTheHooks()
+        defer { hooks.cancel() }
+        _ = try await fixture.controller.open()
+        #expect(try fixture.base.status().agentIsDirectSession)
+        #expect(try fixture.starts().last?.contains("--resume \(fixture.nativeSessionID)") == true)
+        #expect(fixture.controller.pausedEntries.map(\.text) == ["Also check CI"])
+        #expect(fixture.controller.pausedEntries.first?.attachmentFolders.contains("later") == true)
+        #expect(fixture.router.sendAttemptCount == 0)
     }
 
     /// A direct session that ends by itself has a notice with Resume when

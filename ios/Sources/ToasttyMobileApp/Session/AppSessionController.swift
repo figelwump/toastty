@@ -14,8 +14,17 @@ protocol AppSessionCredentialVault: GatewayCredentialProvider, Sendable {
 
 extension MobileCredentialVault: AppSessionCredentialVault {}
 
+struct CoordinatorPreviewSnapshot: Equatable {
+    let conversationID: UUID?
+    let runID: RemoteProjectionRunID
+    let generation: UInt64?
+}
+
 @MainActor
 protocol AppLiveSessionsControlling: AnyObject {
+    var coordinatorPreviewSnapshot: CoordinatorPreviewSnapshot? { get }
+    func setCoveredBySavedPage(_ covered: Bool)
+    func installCoordinatorPreview(_ cache: CoordinatorPreviewCache)
     var projectionRunID: String? { get }
     var projectionGeneration: UInt64? { get }
     var activeConversationCursor: UInt64? { get }
@@ -43,6 +52,9 @@ extension LiveSessionsController: AppLiveSessionsControlling {
 }
 
 extension AppLiveSessionsControlling {
+    var coordinatorPreviewSnapshot: CoordinatorPreviewSnapshot? { nil }
+    func setCoveredBySavedPage(_ covered: Bool) {}
+    func installCoordinatorPreview(_ cache: CoordinatorPreviewCache) {}
     func installDiagnosticEventHandler(_ handler: @escaping @MainActor (ToasttyConnectionDiagnosticEvent) -> Void) {}
     var activeConversationController: LiveConversationController? { nil }
     var supportsPushNotifications: Bool { false }
@@ -67,6 +79,7 @@ final class AppSessionController {
     private(set) var pairingController: PairingController?
     private(set) var liveController: (any AppLiveSessionsControlling)?
     let homeController: HomeScreenController
+    let coordinatorPreview: CoordinatorPreviewCache
     let pushController: ToasttyPushController?
 
     private let runtimeMode: ToasttyMobileRuntimeMode
@@ -157,6 +170,7 @@ final class AppSessionController {
         initialSnapshot: MobileHomeSnapshot,
         initialConnectionState: MobileConnectionState,
         pushController: ToasttyPushController? = nil,
+        coordinatorPreview: CoordinatorPreviewCache = CoordinatorPreviewCache(),
         initialConnectTimeout: Duration = .seconds(10),
         backgroundExecution: (any BackgroundExecutionHolding)? = nil,
         backgroundHoldCeiling: Duration = ConnectionCoordinator.defaultBackgroundGracePeriod,
@@ -166,6 +180,7 @@ final class AppSessionController {
         self.runtimeMode = runtimeMode
         self.usesFixtureHarness = usesFixtureHarness
         self.credentialVault = credentialVault
+        self.coordinatorPreview = coordinatorPreview
         self.pairingClient = pairingClient
         self.scanner = scanner
         self.deviceName = deviceName
@@ -199,8 +214,10 @@ final class AppSessionController {
 
         switch await credentialVault.restore() {
         case .missing:
+            coordinatorPreview.beginInvalidatingPairing()
             transitionToUnpaired()
         case .available(let credential):
+            coordinatorPreview.restore(credential: credential)
             prepareProjection(for: credential)
             pairedDevice = PairedDevicePresentation(credential: credential)
             state = .paired(initialPairedPresentation)
@@ -233,6 +250,10 @@ final class AppSessionController {
             return
         }
         do {
+            guard await coordinatorPreview.invalidatePairing() else {
+                state = .repairNeeded(.unavailable)
+                return
+            }
             if try await credentialVault.delete(ifCurrent: generation) {
                 transitionToUnpaired()
                 beginPairing()
@@ -245,6 +266,7 @@ final class AppSessionController {
     }
 
     func beginPairing() {
+        coordinatorPreview.beginInvalidatingPairing()
         let controller = PairingController(
             client: pairingClient,
             credentialVault: credentialVault,
@@ -252,6 +274,7 @@ final class AppSessionController {
             deviceName: deviceName,
             onPaired: { [weak self] credential in
                 guard let self else { return }
+                self.coordinatorPreview.install(credential: credential)
                 self.prepareProjection(for: credential)
                 self.pairedDevice = PairedDevicePresentation(credential: credential)
                 self.pairingController = nil
@@ -313,6 +336,7 @@ final class AppSessionController {
 
     func markAuthorizationDenied() {
         guard state.isPaired else { return }
+        coordinatorPreview.beginInvalidatingPairing()
         state = .paired(.authorizationDenied)
         updatePushConnection()
     }
@@ -324,6 +348,11 @@ final class AppSessionController {
         let revokedPairingID = pairedDevice?.device.id
         do {
             if await credentialVault.currentGeneration() == credentialGeneration {
+                guard await coordinatorPreview.invalidatePairing() else {
+                    state = .repairNeeded(.unavailable)
+                    return
+                }
+                guard await credentialVault.currentGeneration() == credentialGeneration else { return }
                 if let pushController, !(await pushController.prepareForUnpair(pairingID: revokedPairingID)) {
                     state = .repairNeeded(.unavailable)
                     updatePushConnection()
@@ -358,6 +387,8 @@ final class AppSessionController {
                   credential.gatewayURL == pairing.gatewayURL, credential.device.id == pairing.device.id,
                   await credentialVault.currentGeneration() == generation else { return false }
         }
+        guard await coordinatorPreview.invalidatePairing(),
+              await credentialVault.currentGeneration() == generation else { return false }
         if let pushController, !(await pushController.prepareForUnpair(pairingID: pairing?.device.id)) { return false }
         await revoke()
         do {
@@ -420,6 +451,7 @@ final class AppSessionController {
                 emit(.gatewayRequestSucceeded)
                 return
             }
+            coordinatorPreview.confirmCurrentDevice(response, gatewayURL: pairedDevice.gatewayURL)
             self.pairedDevice = PairedDevicePresentation(
                 gatewayURL: pairedDevice.gatewayURL,
                 device: response.device,
@@ -614,6 +646,7 @@ final class AppSessionController {
                 case .unreachable:
                     self.state = .paired(.unreachable)
                 }
+                if freshness == .live { self.coordinatorPreview.macHistoryDidUpdate() }
                 self.updatePushConnection()
             }
         )
@@ -621,6 +654,7 @@ final class AppSessionController {
         releaseBackgroundHold()
         liveController?.stopObserving()
         liveController = controller
+        controller.installCoordinatorPreview(coordinatorPreview)
         controller.installDiagnosticEventHandler(onDiagnosticEvent)
         await controller.updateDeviceScopes(credential.device.scopes)
         beginInitialConnectTimeout(sessionID: sessionID)

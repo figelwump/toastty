@@ -233,6 +233,28 @@ For fresh linked worktrees, run `./scripts/dev/bootstrap-worktree.sh` once to sy
 
 For the full runtime-home model, `instance.json` fields, and cleanup conventions, see [Runtime Sandboxing](runtime-sandboxing.md).
 
+### Build and run Release from Terminal
+
+```bash
+TOASTTY_COORDINATOR_CLAUDE_DIRECT_SESSION=1 ./scripts/dev/run-release.sh
+```
+
+The script bootstraps the checkout, builds the `ToasttyApp-Release` scheme
+with `xcodebuild`, and runs the development app in the foreground without a
+debugger. The app is written to
+`artifacts/dev-runs/release/Derived/Build/Products/Release/Toastty.app`.
+Quit the app before rebuilding in the same checkout.
+
+Pass runtime settings as ordinary shell environment variables. For example,
+set `TOASTTY_TERMINAL_PROFILES_PATH` to use your usual terminal profiles.
+Toastty derives its own automation socket, so a run started from a Toastty
+terminal does not inherit that terminal's `TOASTTY_SOCKET_PATH`.
+The default runtime home is `artifacts/dev-runs/worktree-dev-release/runtime-home`
+in this checkout. Set `TOASTTY_RUNTIME_LABEL` to use a different label or
+`TOASTTY_RUNTIME_HOME` to use an explicit directory. Use `ARCH=x86_64` on an
+Intel Mac. If the checkout has no push relay settings, set
+`TUIST_TOASTTY_DISABLE_PUSH=1` for development without iPhone push.
+
 ### Use personal runtime configuration with the local Release scheme
 
 The generated `ToasttyApp-Release` Run scheme keeps normal worktree runtime
