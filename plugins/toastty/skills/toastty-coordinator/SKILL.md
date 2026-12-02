@@ -620,11 +620,12 @@ shows as a task chip on Mac and iPhone. Include each task ID once. Leave
 out existing, mentioned or inferred tasks. Put tasks known to need the user
 first, then keep creation order. For each, give its project, the agent, model
 and effort you passed (or "the default"), and what the task will do. For one
-task, put this in one short paragraph. Leave out routine routing, setup and
-worktree details. Do not answer the request yourself.
+task with no problem to report, fit just this information into one or two
+short sentences. Leave out setup progress and the reasons for your routing,
+agent or worktree choices. Do not answer the request yourself.
 
 `task create` usually returns while setup continues. Say the task was
-created and say its agent started only when the setup state confirms it.
+created. If you report that its agent started, the setup state must confirm it.
 Report a known setup failure or missing workspace with the task's link.
 If the command gives a task ID without a link, get that task's `markdownLink`
 with `toastty task get --json <task-id>`. If no task was created, say what
