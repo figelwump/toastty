@@ -153,9 +153,10 @@ APPROVAL_QUESTION = '''Remove the worktree `toastty-old-crash`?
 I would run `git worktree remove ../toastty-old-crash` and keep its branch.'''
 
 # Two short choices: the old card drew such a task question as a toggle.
-STALE_REPLY = '''Should a message typed during a turn steer by default? Yes or No?
+# The question changes no UI, so the coordinator asks for no mockup first.
+STALE_REPLY = '''Should the test fixture file keep its old name, `fixtures.json`? Yes or No?
 
-I suggest Yes: a message typed during a turn is usually a correction.'''
+I suggest Yes: no caller needs a new name, and a rename only moves history.'''
 
 
 def ask_as_task(run, task, *arguments):
@@ -401,9 +402,9 @@ def run_check(run):
     # 8b. A click for a question of an earlier conversation is refused on
     # the card. Claude's `/clear` starts a new conversation in the same
     # session.
-    stale = run.create_task('Steer by default', status='working')
+    stale = run.create_task('Fixture file name', status='working')
     run.reply(stale, STALE_REPLY)
-    stale_request = ask_as_task(run, stale, '--question', 'Should a message typed during a turn steer by default?')
+    stale_request = ask_as_task(run, stale, '--question', 'Should the test fixture file keep its old name? Yes or No?')
     run.status(stale, 'idle')
     said = run.said(run.new_turns(wake=True, timeout=900))
     stale_cards = [c for c in review.cards_in(said)
