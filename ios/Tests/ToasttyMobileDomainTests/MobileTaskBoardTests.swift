@@ -168,6 +168,45 @@ final class MobileTaskBoardTests: XCTestCase {
         XCTAssertEqual(board.criticalTasks.map(\.state), ["recovery running", "asks you"])
     }
 
+    /// Why a task needs the user and a release's tags are optional: an older
+    /// Mac sends neither, a reason that a newer Mac sends reads as none, and
+    /// a release without its tags reads as none. None of them drops a task.
+    func testATasksReasonAndReleaseAreOptional() throws {
+        let older = UUID(), stopped = UUID(), newerReason = UUID(), released = UUID(), malformed = UUID(), untagged = UUID()
+        func task(_ id: UUID, extra: [String: Any] = [:]) -> [String: Any] {
+            [
+                "id": id.uuidString, "hasRecord": true, "title": "Task", "group": "needs_you",
+                "statusLine": "Line", "stageTitle": "Stage", "stageReason": "Why",
+                "activityAt": "2026-11-06T12:00:00.000Z",
+            ].merging(extra) { _, new in new }
+        }
+        let ids = [older, stopped, newerReason, released, malformed, untagged]
+        let data = try JSONSerialization.data(withJSONObject: ["protocolVersion": "1.0", "snapshot": [
+            "projectionRunID": UUID().uuidString, "conversations": [], "generatedAt": "2026-11-06T12:00:00.000Z",
+            "tasks": [
+                "tasks": [
+                    task(older),
+                    task(stopped, extra: ["attention": "start_waits_in_terminal"]),
+                    task(newerReason, extra: ["attention": "waits_for_a_reboot"]),
+                    task(released, extra: ["group": "done", "release": ["tags": ["v0.10.1", "ios-v0.1.0"]]]),
+                    task(malformed, extra: ["group": "done", "release": ["tags": 42]]),
+                    task(untagged, extra: ["group": "done", "release": [String: Any]()]),
+                ],
+                "needsYou": ids.prefix(3).map { ["taskID": $0.uuidString] },
+                "running": [], "idle": [], "toShip": [], "doneCount": 3, "finishedByProject": [],
+            ],
+        ]])
+        let board = try XCTUnwrap(GatewayCompatibilityDecoder().decodeSessionListResponse(data).presentation().taskBoard)
+        XCTAssertEqual(board.tasks.map(\.id), ids)
+        XCTAssertNil(board.task(id: older)?.attention)
+        XCTAssertEqual(board.task(id: stopped)?.attention, .startWaitsInTerminal)
+        XCTAssertNil(board.task(id: newerReason)?.attention)
+        XCTAssertEqual(board.task(id: released)?.release, RemoteTaskRelease(tags: ["v0.10.1", "ios-v0.1.0"]))
+        XCTAssertNil(board.task(id: malformed)?.release)
+        XCTAssertNil(board.task(id: untagged)?.release)
+        XCTAssertNil(board.task(id: older)?.release)
+    }
+
     /// A lane's full task list is optional: an older Mac omits it, and a
     /// value this phone cannot read reads as none without losing the lane.
     /// The release fields a Mac sent for the removed Release button are
@@ -255,6 +294,51 @@ final class MobileTaskBoardTests: XCTestCase {
         // The checks that a review card shows.
         XCTAssertEqual(board.task(id: known)?.pullRequest?.checks, .passing)
         XCTAssertEqual(board.doneCount, 2)
+    }
+
+    /// The task's open question and how its questions ended reach the
+    /// phone's question cards. A malformed question or answer reads as none
+    /// and keeps the task; an outcome from a newer Mac reads as unknown.
+    func testATasksQuestionAndAnswersReachTheCards() throws {
+        let open = UUID(), broken = UUID(), request = UUID(), answered = UUID()
+        func task(_ id: UUID, extra: [String: Any]) -> [String: Any] {
+            var task: [String: Any] = [
+                "id": id.uuidString, "hasRecord": true, "title": "Task", "group": "needs_you", "mark": "question",
+                "statusLine": "Line", "stageTitle": "Stage", "stageReason": "Why",
+                "activityAt": "2026-12-01T12:00:00.000Z",
+            ]
+            task.merge(extra) { $1 }
+            return task
+        }
+        let data = try JSONSerialization.data(withJSONObject: ["protocolVersion": "1.0", "snapshot": [
+            "projectionRunID": UUID().uuidString, "conversations": [], "generatedAt": "2026-12-01T12:00:00.000Z",
+            "tasks": [
+                "tasks": [
+                    task(open, extra: [
+                        "question": ["id": request.uuidString, "text": "Which name?"],
+                        "questionAnswers": [
+                            ["requestID": answered.uuidString, "outcome": "card",
+                             "answers": [["question": "Which?", "choice": "B: Crumb"]], "delivery": "sent_unconfirmed"],
+                            ["requestID": UUID().uuidString, "outcome": "answered_by_bot", "answers": []],
+                            ["requestID": "nope", "outcome": "card", "answers": []],
+                        ],
+                    ]),
+                    task(broken, extra: ["question": ["id": "nope"], "questionAnswers": "nope"]),
+                ],
+                "needsYou": [["taskID": open.uuidString], ["taskID": broken.uuidString]],
+                "running": [], "idle": [], "toShip": [], "doneCount": 0, "finishedByProject": [],
+            ],
+        ]])
+        let board = try XCTUnwrap(GatewayCompatibilityDecoder().decodeSessionListResponse(data).presentation().taskBoard)
+        let task = try XCTUnwrap(board.task(id: open))
+        XCTAssertEqual(task.question, RemoteTaskQuestion(id: request, text: "Which name?"))
+        XCTAssertEqual(task.questionAnswers.map(\.outcome), [.card, .unknown])
+        XCTAssertEqual(task.questionAnswers.first?.answers, [CoordinatorQuestionCardAnswer(question: "Which?", choice: "B: Crumb")])
+        XCTAssertEqual(task.questionAnswers.first?.delivery, .sentUnconfirmed)
+        XCTAssertEqual(task.questionAnswers.first?.requestID, answered)
+        let kept = try XCTUnwrap(board.task(id: broken))
+        XCTAssertNil(kept.question)
+        XCTAssertEqual(kept.questionAnswers, [])
     }
 
     /// The Merge control and the actions come from the Mac. A newer Mac may

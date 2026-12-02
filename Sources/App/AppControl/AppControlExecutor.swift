@@ -845,7 +845,7 @@ final class AppControlExecutor {
                 throw AutomationSocketError.invalidPayload("terminal surface unavailable for panelID \(resolved.panelID.uuidString)")
             }
 
-        case .taskCreate, .taskRetry, .taskRecoverFable, .taskDelete, .taskSetWorkspace, .taskSetRelease, .taskStartWork, .taskSend, .taskWatch,
+        case .taskCreate, .taskRetry, .taskRestartAgent, .taskRecoverFable, .taskDelete, .taskSetWorkspace, .taskSetRelease, .taskStartWork, .taskSend, .taskWatch,
              .taskUnwatch, .taskMerge, .taskRequestMerge, .taskCancelMerge, .taskCleanUp, .taskReadyForReview, .taskNeedsReply,
              .taskAnswer, .taskWaiting, .taskProductionDown, .taskMarkDone, .taskArchive, .taskReleaseComplete:
             return try runTaskAction(action, args: args)
@@ -932,6 +932,13 @@ final class AppControlExecutor {
         if AppControlActionID.resolve(rawID) == .webhookTest {
             let (service, name) = try withRequestContext(context) { try prepareWebhookTest(args: args) }
             return try await runWebhookTest(service: service, name: name)
+        }
+        if AppControlActionID.resolve(rawID) == .taskRestartAgent {
+            let (coordinator, taskID, conversationID) = try withRequestContext(context) {
+                try validateTabParameter(args, descriptor: AppControlActionID.taskRestartAgent.descriptor)
+                return try prepareTaskRestartAgent(args: args)
+            }
+            return try await finishTaskRestartAgent(coordinator, taskID: taskID, conversationID: conversationID)
         }
         if AppControlActionID.resolve(rawID) == .taskSend {
             let preparation = try withRequestContext(context) {

@@ -222,7 +222,6 @@ class Claude:
     shell_tool = 'Bash'
     api_keys = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')
     has_text_commands = True
-    streams_text = True
     # This profile has no tool for Toastty's CLI, so Claude answers every sender in the chat.
     answers_other_senders_in_the_chat = True
     # Claude's hooks report a resumed terminal session at its start, so Toastty's own send reaches it.
@@ -341,7 +340,6 @@ class Codex:
     api_keys = ('OPENAI_API_KEY', 'CODEX_API_KEY')
     # Codex's commands, such as /model, belong to its terminal program.
     has_text_commands = False
-    streams_text = False
     # Codex works by the coordinator's instructions: it answers a sender that is not the user through
     # `toastty coordinator reply`, and writes no reply for that sender in the chat.
     answers_other_senders_in_the_chat = False
@@ -1613,7 +1611,7 @@ def run(check, agent_type, frames, only=()):
                 f'The terminal started another conversation: {files} before, {agent.conversations()} after')
         require('TERMINAL-OK' in active.read_text(),
                 f'The terminal went on with another conversation than {active.name}')
-        if agent.streams_text:
+        if not agent.types_into_the_terminal:
             # Without Codex's hooks, Toastty does not follow a terminal Codex session before its first turn.
             terminal_reply = find(lambda e: e['kind'] == 'assistant_message'
                                   and 'TERMINAL-OK' in e['payload'].get('text', ''), "the terminal reply's event",
@@ -1760,17 +1758,60 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(agent.cli)}
         step('after the sign-in the coordinator started by itself and went on with its conversation',
              resumed=resumed['process']['command'][-200:], plan=resumed['log'].get('plan'))
 
-    # 18. Streamed text. The app runs once more, in automation mode, which can draw its window into a
-    #     file, with a new coordinator whose chat is on screen. The chat shows Claude's answer while
-    #     Claude writes it, in several draws, and the answer's row takes its place. A sentence before
-    #     a tool call becomes a note. A stop keeps the text so far as a note of the stopped turn. The
-    #     end of the process takes the unfinished text away. Paired phones listen on the gateway's stream
+    def replay_streamed_text():
+        if agent.name != 'codex':
+            return
+        # Both launches use the normal saved workspace. The capture mode below starts a fresh workspace.
+        conversation_id = conversation()['conversationID']
+        session_id = status()['sessionID']
+        adoption = next(r for r in reversed(log_records("Started the coordinator's agent as a direct session"))
+                        if r.get('session_id') == session_id)
+        native_thread_id = adoption['native_session_id']
+        mark = 'DIRECT-REPLAY-END'
+        device = DeviceStream(port, steer.TOKEN)
+        try:
+            _, _, answer = ask('Use no tools. Write one paragraph of about 100 words about a lighthouse '
+                               f'keeper and finish with exactly {mark}.', mark)
+            row_id = answer['eventID']
+            def frames_with_row():
+                frames = device.taken()
+                return frames if any(f['type'] == 'conversation_events' and row_id in f['eventIDs'] for f in frames) else None
+
+            frames = wait_for('the live text and its completed row', frames_with_row, timeout=30)
+            handoff = next((f for f in frames if f['type'] == 'conversation_live_text'
+                            and row_id in f['rowEventIDs']), None)
+            require(handoff is not None, 'The live text did not name the replay item')
+            require(any(f['type'] == 'conversation_live_text' and f.get('id') == handoff['id']
+                        and f.get('text') and not f['rowEventIDs'] for f in frames),
+                    'The device had no partial text before the replay item completed')
+            wire = live_text_facts(frames, handoff['id'])
+        finally:
+            device.close()
+
+        kill_app(child_deadline=30)
+        mark_log()
+        launch(direct)
+        resumed = started_direct(resumes=True)
+        require(resumed['adopted']['native_session_id'] == native_thread_id, f'Relaunch changed the Codex thread: {resumed}')
+        require(conversation()['conversationID'] == conversation_id, 'Relaunch changed the conversation ID')
+        find(lambda e: e['eventID'] == row_id, 'the replayed story row', timeout=60)
+        story_rows = [e['eventID'] for e in events() if e['kind'] == 'assistant_message'
+                      and mark in e['payload'].get('text', '')]
+        require(story_rows == [row_id], f'Replay changed or duplicated the story row: {story_rows}')
+        rollout_ids = [f"codex:msg:{item.get('id')}" for record in transcript_records()
+                       if record.get('type') == 'response_item'
+                       and (item := record.get('payload') or {}).get('role') == 'assistant']
+        require(rollout_ids.count(row_id) == 1, 'The story row did not match one saved Codex item')
+        step('rollout replay showed the same streamed item once', nativeThreadID=native_thread_id,
+             rowEventID=row_id, wire=wire)
+
+    # Streamed text. The app runs once more, in automation mode, which can draw its window into a
+    #     file, with the coordinator's chat on screen. The chat updates several times as the agent
+    #     writes. Each completed item replaces its live text. Stop leaves the rows reported by the
+    #     provider. The end of the process takes unfinished text away. Paired phones listen on the gateway's stream
     #     through all of it: each gets the text as live text frames, hears which row takes the text's place
     #     before it gets that row, and hears when a text ends with no row.
     def streamed_text():
-        if not agent.streams_text:
-            step(f'skipped: {agent.display} gives its text one whole message at a time')
-            return
         shows = "The chat shows the coordinator's answer while its agent writes it"
         ends = "The chat stopped showing the coordinator's live answer"
         frames = check.artifacts / f'{check.prefix}-frames'
@@ -1779,7 +1820,7 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(agent.cli)}
 
         def capture(name, live=None):
             """Draws the window into a file. With `live`, also says whether that live answer still showed
-            after the picture was taken: a picture of the text while Claude writes it must not show its row."""
+            after the picture was taken: a picture of the text while the agent writes it must omit its row."""
             response = state['instance'].request('automation.capture_screenshot', dict(step=name))
             path = (response.get('result') or {}).get('path')
             taken = dict(step=name, ok=response.get('ok'), path=path,
@@ -1858,6 +1899,10 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(agent.cli)}
         wait_for('the direct session to take messages', lambda: log_records('A direct session takes messages'),
                  timeout=180, interval=1)
         wait_for('the open prompt', prompt_open, timeout=120)
+        adoption = wait_for('the coordinator to take the session',
+                            lambda: log_records("Started the coordinator's agent as a direct session"),
+                            timeout=120)[-1]
+        agent.note_start(adoption)
         capture('streamed-text-0-before')
         # Two paired phones listen from here on.
         phones.extend([DeviceStream(port, steer.TOKEN, 'first phone'), DeviceStream(port, SECOND_TOKEN, 'second phone')])
@@ -1870,7 +1915,7 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(agent.cli)}
         cpu_start, wall_start = main_thread_cpu(), time.time()
         got, shown = live_answer(story + 'DIRECT-STORY-END')
         time.sleep(1)
-        first = capture('streamed-text-1-while-claude-writes', live=shown)
+        first = capture('streamed-text-1-while-agent-writes', live=shown)
         require(first.get('liveAnswerStillShowed'), f'The answer was complete before the first picture: {first}')
         # A phone that connects while Claude writes gets the text so far at once.
         connected_at = time.time()
@@ -1895,7 +1940,7 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(agent.cli)}
         wait_for('the prompt to open again', prompt_open, timeout=120)
         time.sleep(1)
         capture('streamed-text-3-the-finished-answer')
-        step('the chat showed the answer while Claude wrote it, and its row took its place', live=end,
+        step('the chat showed the answer while the agent wrote it, and its row took its place', live=end,
              answerCharacters=len(answer['payload'].get('text', '')), phase=answer['payload'].get('phase'),
              mainThreadCPUSeconds=cpu, wallSeconds=wall, mainThreadCPUSecondsOfFiveIdleSeconds=idle)
         step('the phones got the answer as live text, and the name of its row before the row', wire=wire,
@@ -1918,16 +1963,26 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(agent.cli)}
         # background all the same, Claude Code starts one more turn by itself when the command ends: its
         # text is not a text of this turn.
         ended_before = len(log_records(ends))
-        got, shown = live_answer('First write one sentence that says you will wait two seconds. Then run `sleep 2` with '
-                                 'the Bash tool, in the foreground: do not run it in the background. Then reply with '
-                                 'exactly: DIRECT-NOTE-END')
+        if agent.name == 'codex':
+            note_prompt = (
+                'This is a check of this disposable session. First write a brief commentary paragraph saying '
+                'you will wait two seconds. Then use the shell to run `sleep 2` in the foreground. After it finishes, '
+                'write a paragraph of about 100 words about a lighthouse and end with DIRECT-NOTE-END.'
+            )
+        else:
+            note_prompt = ('First write one sentence that says you will wait two seconds. Then run `sleep 2` with '
+                           'the Bash tool, in the foreground: do not run it in the background. Then reply with '
+                           'exactly: DIRECT-NOTE-END')
+        got, shown = live_answer(note_prompt)
         last = reply('DIRECT-NOTE-END', after=got)
         wait_for('the prompt to open again', prompt_open, timeout=120)
         texts = [e for e in events() if e['kind'] == 'assistant_message'
                  and got['sequence'] < e['sequence'] <= last['sequence']]
         note_ends = wait_for('both live texts to end', lambda: len(log_records(ends)) >= ended_before + 2
                              and log_records(ends)[ended_before:ended_before + 2], timeout=30, interval=0.2)
-        require([e['payload'].get('phase') for e in texts] == ['commentary', 'final'],
+        expected_final_phase = ('final', 'unknown') if agent.name == 'codex' else ('final',)
+        require(len(texts) == 2 and texts[0]['payload'].get('phase') == 'commentary'
+                and texts[1]['payload'].get('phase') in expected_final_phase,
                 f'Expected a note and an answer: {brief(texts)}')
         require(all(r.get('reason') == 'row' for r in note_ends) and len({r.get('serial') for r in note_ends}) == 2,
                 f'Each text must end with its own row: {note_ends}')
@@ -1951,12 +2006,17 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(agent.cli)}
         time.sleep(1)
         capture('streamed-text-6-after-the-stop')
         notes = [e for e in events() if e['kind'] == 'assistant_message' and e['sequence'] > got['sequence']]
-        require(len(notes) == 1 and notes[0]['payload'].get('phase') == 'commentary'
-                and 'SHOULD-NOT-FINISH-STORY' not in notes[0]['payload'].get('text', ''),
-                f'The stopped text is not one note of the stopped turn: {brief(notes)}')
-        require(end.get('reason') == 'row', f'The stopped text did not end with its note\'s row: {end}')
-        step('a stop kept the text so far as a note of the stopped turn', live=end,
-             noteCharacters=len(notes[0]['payload'].get('text', '')), wire=on_the_wire(shown))
+        require(not any('SHOULD-NOT-FINISH-STORY' in e['payload'].get('text', '') for e in notes),
+                f'The stopped turn ran to its last word: {brief(notes)}')
+        if agent.name == 'claude':
+            require(len(notes) == 1 and notes[0]['payload'].get('phase') == 'commentary',
+                    f'The stopped text is not one note of the stopped turn: {brief(notes)}')
+            require(end.get('reason') == 'row', f'The stopped text did not end with its note\'s row: {end}')
+        else:
+            require(len(notes) <= 1 and end.get('reason') == ('row' if notes else 'no_text'),
+                    f'The stopped text must follow the completed item, if any: {end} {brief(notes)}')
+        step('Stop ended the live answer and kept the rows the agent completed', live=end,
+             rows=brief(notes), wire=on_the_wire(shown, ends_with='row' if notes else 'ended'))
 
         # The process ends while the text streams, as in a crash of Claude Code. No message holds the
         # text, so the chat stops showing it, and no row comes for it.
@@ -2045,7 +2105,8 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(agent.cli)}
         parts = (phone_message, mac_message, idle_wake, busy_turn, steered_turn, stopped_turn, permission_request,
                  question, text_command, compaction, continue_in_terminal, back_to_a_direct_session,
                  closed_workspace, crash_at_the_prompt, crash_during_a_turn, phone_after_a_quit,
-                 phone_queue_when_the_agent_ends, phone_queue_in_a_terminal, terminal_again, sign_in, streamed_text)
+                 phone_queue_when_the_agent_ends, phone_queue_in_a_terminal, terminal_again, sign_in,
+                 replay_streamed_text, streamed_text)
         unknown = set(only) - {body.__name__ for body in parts}
         require(not unknown, f'No such part: {sorted(unknown)}')
         for body in parts:

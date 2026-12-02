@@ -39,12 +39,14 @@ struct ToasttyMobileAppConfiguration: Equatable, Sendable {
     let sharedDraftStore: ToasttySharedDraftStore?
     let pushConfiguration: ToasttyPushConfiguration?
 #if DEBUG
+    let coordinatorReopenFixture: ToasttyCoordinatorReopenFixture?
     let pushFixtureMode: ToasttyPushFixtureMode?
     let entryLoadFixture: ToasttyConversationFixture.EntryLoad?
     /// The fixture Mac sends a task board, as one with the task system does:
     /// "1" for one with work in every state, "quiet" for one where nothing
     /// needs the user, "long-names" for one whose names are long, "families"
-    /// for parent tasks that wait on other tasks with their nested tasks.
+    /// for parent tasks that wait on other tasks with their nested tasks,
+    /// "family-sheet" for a three-level family for the task details sheet.
     let taskFixture: String?
     /// The fixture Mac has a coordinator workspace, and its session is in
     /// this state: "quiet", "working", "unread", "approval", "error", or
@@ -70,12 +72,14 @@ struct ToasttyMobileAppConfiguration: Equatable, Sendable {
         let appGroupStore = ToasttySharedDraftStore(appGroupID: infoDictionary["ToasttyMobileAppGroup"] as? String)
         // Fixtures use the App Group too, so a UI test can share through the
         // real extension, and fall back to a temporary folder without one.
-        sharedDraftStore = runtimeMode == .fixture
+        let defaultDraftStore = runtimeMode == .fixture
             ? appGroupStore ?? ToasttySharedDraftStore(directory: FileManager.default.temporaryDirectory
                 .appending(path: "ToasttyFixtureSharedDrafts", directoryHint: .isDirectory))
             : appGroupStore
         pushConfiguration = ToasttyPushConfiguration(infoDictionary: infoDictionary)
 #if DEBUG
+        coordinatorReopenFixture = ToasttyCoordinatorReopenFixture(environment: environment)
+        sharedDraftStore = coordinatorReopenFixture?.sharedDraftStore ?? defaultDraftStore
         pushFixtureMode = runtimeMode == .fixture
             ? environment["TOASTTY_MOBILE_FIXTURE_NOTIFICATIONS"].flatMap(ToasttyPushFixtureMode.init(rawValue:)) : nil
         entryLoadFixture = runtimeMode == .fixture
@@ -84,6 +88,8 @@ struct ToasttyMobileAppConfiguration: Equatable, Sendable {
         coordinatorFixture = runtimeMode == .fixture ? environment["TOASTTY_MOBILE_FIXTURE_COORDINATOR"] : nil
         showsNotificationTapButtons = runtimeMode == .fixture
             && environment["TOASTTY_MOBILE_FIXTURE_NOTIFICATION_TAPS"] == "1"
+#else
+        sharedDraftStore = defaultDraftStore
 #endif
         if runtimeMode == .fixture {
             fixtureScenario = environment["TOASTTY_MOBILE_FIXTURE_SCENARIO"]
@@ -170,6 +176,7 @@ struct ToasttyMobileAppConfiguration: Equatable, Sendable {
         if taskFixture == "pick-workspace" { return ToasttyMobileFixture.pickWorkspaceTaskHome }
         if taskFixture == "long-names" { return ToasttyMobileFixture.longNamesTaskHome }
         if taskFixture == "families" { return ToasttyMobileFixture.familiesTaskHome }
+        if taskFixture == "family-sheet" { return ToasttyMobileFixture.familySheetTaskHome }
         if taskFixture == "critical" { return ToasttyMobileFixture.criticalTaskHome }
         return runtimeMode == .fixture && coordinatorFixture != nil ? ToasttyMobileFixture.home : nil
     }
@@ -193,6 +200,9 @@ struct ToasttyMobileAppConfiguration: Equatable, Sendable {
     @MainActor
     func makeSessionController(pushBridge: ToasttyPushNotificationBridge? = nil) -> AppSessionController {
 #if DEBUG
+        if let coordinatorReopenFixture {
+            return coordinatorReopenFixture.makeSessionController(runtimeMode: runtimeMode)
+        }
         if let fixtureScenario {
             let scanner: FixturePairingScanner
             switch fixtureScenario {

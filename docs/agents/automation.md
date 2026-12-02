@@ -651,6 +651,11 @@ ChatGPT plan sign-in, and the same parts in the same order. What differs:
   `codex app-server` process of the app.
 - The `/model` part is skipped: Codex has no command that answers with text
   outside its terminal program.
+- The streamed-text part checks the same Mac and paired-device surfaces.
+  On Stop it checks Codex's completed item if one arrives and otherwise
+  checks that the live text disappears. The `replay_streamed_text` part
+  checks that a live answer's completed row keeps its ID when the normal
+  app relaunches and reads Codex's rollout.
 - After the kill of the app during a turn, the relaunched app finds the
   cut-off message in Codex's rollout file, by the message's ID.
 - The relaunch part resumes the conversation in Codex's terminal program
@@ -860,9 +865,11 @@ screen unlocked, and takes about 10 minutes.
 
 A task with an open pull request and good proof goes to review. The check
 proves that the coordinator brings it with a valid `toastty-cards` block for
-the task (see [Review cards](../tasks.md#review-cards)), and then, through the
+the task (see [Review cards](../tasks.md#review-cards)) whose text is up to
+four bulleted lines with the skill's bold labels, and then, through the
 real UI with `ax-drive.swift`, that the chat draws the card without the
-block's data and without Open PR; Reply quotes the message; the card's task
+block's data and without Open PR and shows each labeled line without Show
+all; Reply quotes the message; the card's task
 chip opens the task's space with the chat in the dock; Merge PR in the dock
 sends the task's agent the merge request and the card shows the merge under
 way; the merged pull request closes the card to one line; a second task,
@@ -873,6 +880,73 @@ writes `result.json`, the app log, Claude's transcripts and the task agent's
 events under `remote-coordinator-review-card-check` (or `…-direct`) in the
 run's artifacts. A build that can capture its window outside automation mode
 also writes PNG frames under `frames/`.
+
+### Coordinator stopped cards, notes and the count of cards that wait
+
+```bash
+sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-stopped-card-check.py --gui-session'
+sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-stopped-card-check.py --gui-session --direct-session'
+```
+
+This check mutates one disposable Toastty instance on the dedicated
+validation Mac, with a throwaway runtime home and user home, as the review
+card check above does, and uses the same real Claude coordinator, fake task
+agents and fake `gh`. It needs the remote Mac's screen unlocked, and takes
+about 15 minutes.
+
+A task whose agent never starts its first prompt, a task with an open pull
+request and good proof, and a task that the user asks for in the chat's
+composer. The check proves that the coordinator brings them as a `stopped`,
+a `review` and a `note` card (see
+[Stopped cards, released cards and notes](../tasks.md#stopped-and-released-cards)),
+and then, through the real UI with `ax-drive.swift`, that the stopped card
+says why and offers Show Terminal and no task action; the count says that two
+cards wait and its click shows the oldest; the note is one line that opens
+and stays after its task is done; Show Terminal opens the task's space with
+the chat in the dock; the task's start closes the stopped card to
+"Resolved" and the count to one; a relaunch draws the same; and the ready
+task's merge closes its card and hides the count. It writes `result.json`,
+the app log, Claude's transcripts and the task agents' events under
+`remote-coordinator-stopped-card-check` (or `…-direct`) in the run's
+artifacts, and PNG frames under `frames/` when the build can capture its
+window.
+
+### Coordinator question card
+
+```bash
+sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-question-card-check.py --gui-session'
+sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-question-card-check.py --gui-session --direct-session'
+```
+
+This check mutates one disposable Toastty instance on the dedicated
+validation Mac, with a throwaway runtime home and user home; the installed
+production app is not touched. It reuses the review card check's setup, with
+one difference: the task's agent is the real, authenticated Claude CLI too,
+in a throwaway project that the check trusts for the run and untrusts after.
+Both use subscription usage. `--direct-session` runs the coordinator's
+Claude Code as a direct session. It needs the remote Mac's screen unlocked,
+and takes about 15 minutes.
+
+The task's agent asks the user to choose a name with `task needs-reply`
+(no `--approval`). The check proves that the coordinator passes the question
+on as a `question` card that names the task's question ID and whose text
+is labeled bulleted lines (see
+[Question cards](../tasks.md#question-cards)); that the chat draws it with
+the task's own question, each labeled line, the choices, Send answers and
+Reply, in the full
+view and, after a click on the task's chip, in the dock; that a choice that
+is not the suggested one and Send answers in the dock send the task's agent
+one message with Toastty's card-answer first line, which the agent acts on
+as the user's answer; that the card closes to "You answered …"; that the
+coordinator gets the `[Toastty] Card answer sent` note and neither passes the
+answer on nor asks again; and that a relaunch keeps the card closed. It
+writes `result.json`, the app log, both Claude transcripts and PNG frames
+under `remote-coordinator-question-card-check` (or `…-direct`) in the run's
+artifacts.
 
 ### Coordinator composer attachments
 

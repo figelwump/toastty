@@ -6,8 +6,9 @@ import Testing
 
 /// What a paired device's chat says about the coordinator's direct session
 /// after a quit, and what it can do about it: the turn that was cut off, a
-/// message that the coordinator never took, an agent that ended by itself,
-/// and a device's own waiting message. Through the gateway's own request
+/// message that the coordinator never took, an agent that ended by itself
+/// (also in the coordinator's terminal), and a device's own waiting
+/// message. Through the gateway's own request
 /// handler, with the real controller, chat and `RemoteAccessService`.
 @Suite(.serialized)
 struct CoordinatorDeviceNoticeTests {
@@ -222,7 +223,7 @@ struct CoordinatorDeviceNoticeTests {
             conversationID: RemoteConversationID(rawValue: UUID()), action: .coordinatorResumeAgent
         ), credential: credential)
         #expect(other.result == (savedConversation ? .stale : .unchanged))
-        #expect(fixture.controller.endedDirectSessionReason != nil)
+        #expect(fixture.controller.endedAgentReason != nil)
 
         // Resume starts an agent on the Mac: a device that may not start
         // sessions is refused, and nothing starts.
@@ -233,7 +234,7 @@ struct CoordinatorDeviceNoticeTests {
         ), credential: credential)
         #expect(refused.result == .startNotAllowed)
         #expect(fixture.controller.status?.agentState == .notRunning)
-        #expect(fixture.controller.endedDirectSessionReason != nil)
+        #expect(fixture.controller.endedAgentReason != nil)
         conversations.service.setDeviceSessionStart(true, for: device.id)
 
         let resume = try conversations.gatewayQueueUpdate(RemoteConversationQueueUpdateRequest(
@@ -242,12 +243,11 @@ struct CoordinatorDeviceNoticeTests {
         #expect(resume.result == (savedConversation ? .updated : .unchanged))
         guard savedConversation else { return }
         // The Mac started the agent. This fixture has no launcher, so the
-        // start fails, without an alert on the Mac. That start was not of a
-        // direct session here, so the queue says nothing more of an agent.
-        try await fixture.waitUntil("the start that Resume made") { fixture.controller.endedDirectSessionReason == nil }
-        #expect(fixture.controller.startFailure != nil)
+        // start fails, without an alert on the Mac. The device reads why,
+        // with nothing to resume.
+        let failure = try await Self.waitForFailedStartAfterResume(fixture)
         let afterStart = try #require(try conversations.gatewayCoordinatorQueue(credential: credential).queue)
-        #expect(afterStart.endedAgent == nil)
+        #expect(afterStart.endedAgent == RemoteCoordinatorEndedAgent(reason: failure))
         let again = try conversations.gatewayQueueUpdate(RemoteConversationQueueUpdateRequest(
             conversationID: conversationID, action: .coordinatorResumeAgent
         ), credential: credential)
@@ -311,15 +311,17 @@ struct CoordinatorDeviceNoticeTests {
         ), credential: credential)
         #expect(resume.result == .unchanged)
         #expect(fixture.controller.status?.agentState == .notRunning)
-        #expect(fixture.controller.endedDirectSessionReason == reason)
+        #expect(fixture.controller.endedAgentReason == reason)
     }
 
-    /// The agent of a coordinator in a terminal ends by itself. The Mac's
-    /// chat keeps its rows and offers Resume, but a device keeps today's
-    /// behavior: the queue says nothing of the agent, and a device's
-    /// Resume changes nothing.
+    /// The agent of a coordinator in a terminal ends by itself. As for a
+    /// direct session, a device reads why with the queue, and the
+    /// conversation that Resume goes on with: the one the device knows.
+    /// Resume from the device starts the agent as Resume in the Mac's chat
+    /// does; `CoordinatorControllerTests` checks that this start resumes
+    /// the conversation in the same terminal.
     @MainActor
-    @Test func aTerminalCoordinatorsEndIsNotADevicesToResume() async throws {
+    @Test func aDeviceReadsThatATerminalCoordinatorsAgentEndedAndResumesIt() async throws {
         let fixture = try CoordinatorChatFixture(
             pairsNativeDevice: true, savesWorkspaceRecord: true, agent: .claude,
             initialUserMessages: ["Check the open pull requests"]
@@ -337,24 +339,62 @@ struct CoordinatorDeviceNoticeTests {
             if case .sessionBindingChanged = row.content { return false }
             return true
         } }
+        let credential = conversations.nativeCredential
+        let running = try #require(try conversations.gatewayCoordinatorQueue(credential: credential).queue)
+        #expect(running.endedAgent == nil)
+
+        // What the end of the agent in the terminal does.
         #expect(conversations.store.send(.updateTerminalPanelResumeRecord(panelID: fixture.panelID, resumeRecord: nil)))
         conversations.sessionRuntimeStore.stopSession(sessionID: conversations.sessionID, at: Date())
         try await fixture.waitUntil("the agent's end") { fixture.controller.status?.agentState == .notRunning }
         #expect(fixture.controller.canResumeEndedAgent)
-        #expect(fixture.controller.endedDirectSessionReason == nil)
 
-        let credential = conversations.nativeCredential
-        let queue = try await fixture.waitFor("the queue without a live conversation") {
+        let ended = try await fixture.waitFor("the queue without a live conversation") {
             (try? conversations.gatewayCoordinatorQueue(credential: credential).queue).flatMap {
                 $0.conversationID == nil ? $0 : nil
             }
         }
-        #expect(queue.endedAgent == nil)
+        #expect(ended.endedAgent == RemoteCoordinatorEndedAgent(
+            reason: "Claude Code ended.", resumableConversationID: conversationID
+        ))
+        #expect(ended.revision != running.revision)
+        #expect(Self.coordinatorRevision(conversations) == ended.revision)
+
+        // A Resume that names another conversation resumes nothing.
+        let other = try conversations.gatewayQueueUpdate(RemoteConversationQueueUpdateRequest(
+            conversationID: RemoteConversationID(rawValue: UUID()), action: .coordinatorResumeAgent
+        ), credential: credential)
+        #expect(other.result == .stale)
+        #expect(fixture.controller.endedAgentName == "Claude Code")
+
+        // A device that may not start sessions is refused.
+        let device = try #require(conversations.service.devices.first { $0.authKind == .native })
+        conversations.service.setDeviceSessionStart(false, for: device.id)
+        let refused = try conversations.gatewayQueueUpdate(RemoteConversationQueueUpdateRequest(
+            conversationID: conversationID, action: .coordinatorResumeAgent
+        ), credential: credential)
+        #expect(refused.result == .startNotAllowed)
+        #expect(fixture.controller.endedAgentName == "Claude Code")
+        conversations.service.setDeviceSessionStart(true, for: device.id)
+
         let resume = try conversations.gatewayQueueUpdate(RemoteConversationQueueUpdateRequest(
             conversationID: conversationID, action: .coordinatorResumeAgent
         ), credential: credential)
-        #expect(resume.result == .unchanged)
-        #expect(fixture.controller.status?.agentState == .notRunning)
+        #expect(resume.result == .updated)
+        // This fixture has no launcher, so the start fails, without an
+        // alert on the Mac. The device reads why, with nothing to resume.
+        let failure = try await Self.waitForFailedStartAfterResume(fixture)
+        let afterStart = try #require(try conversations.gatewayCoordinatorQueue(credential: credential).queue)
+        #expect(afterStart.endedAgent == RemoteCoordinatorEndedAgent(reason: failure))
+    }
+
+    /// Waits for the end of the start that a device's Resume made, which
+    /// fails in these fixtures, and returns its reason.
+    @MainActor
+    private static func waitForFailedStartAfterResume(_ fixture: CoordinatorChatFixture) async throws -> String {
+        try await fixture.waitFor("the start that Resume made") {
+            fixture.controller.endedAgentName == nil ? fixture.controller.endedAgentReason : nil
+        }
     }
 
     // MARK: - A device's own waiting message

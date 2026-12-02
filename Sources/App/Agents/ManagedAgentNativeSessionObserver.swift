@@ -863,6 +863,33 @@ actor ManagedAgentNativeSessionFileScanner: ManagedAgentNativeSessionScanning {
         await scan(for: observation).candidates
     }
 
+    /// Looks up an explicit provider ID for a task saved before Toastty kept
+    /// the conversation with the task. A working directory alone is never
+    /// enough to identify a transcript.
+    func savedTaskConversation(agent: AgentKind, id: UUID, cwd: String) -> ManagedAgentResumeRecord? {
+        let nativeID = id.uuidString.lowercased()
+        let path: String
+        switch agent {
+        case .codex:
+            let matches = codexSessionMetadataMatching(sessionID: nativeID)
+                .filter { $0.cwd == normalizedPath(cwd) }
+            guard matches.count == 1, let match = matches.first else { return nil }
+            path = match.sessionFilePath
+        case .claude:
+            let project = claudeProjectsDirectory.appendingPathComponent(claudeProjectDirectoryName(for: cwd))
+            let file = project.appendingPathComponent(nativeID + ".jsonl")
+            guard jsonObjects(fromPrefixOf: file, maxLines: 20).contains(where: {
+                ($0["sessionId"] as? String).flatMap(UUID.init(uuidString:)) == id
+                    && normalizedPath($0["cwd"] as? String) == normalizedPath(cwd)
+            }) else { return nil }
+            path = file.path
+        default:
+            return nil
+        }
+        return ManagedAgentResumeRecord(agent: agent, nativeSessionID: nativeID,
+                                        sessionFilePath: path, cwd: cwd, capturedAt: Date())
+    }
+
     func scan(for observation: ManagedAgentNativeSessionObservationContext) async -> ManagedAgentNativeSessionScanResult {
         switch observation.agent {
         case .codex:

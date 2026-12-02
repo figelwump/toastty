@@ -367,10 +367,6 @@ final class CoordinatorController: ObservableObject {
         /// Open can go on with that agent's conversation: Toastty has its
         /// transcript.
         var canResume = false
-        /// The agent that ended, or the start that failed, was a direct
-        /// session's. A paired device says only a direct session's end
-        /// (`endedDirectSessionReason`).
-        var isDirectSession = false
     }
 
     /// Waits for the end of the sign-in command in the coordinator's
@@ -458,7 +454,7 @@ final class CoordinatorController: ObservableObject {
             guard byUser else { return false }
             switch CoordinatorMessageHeader.kind(of: text) {
             case .plain, .reply, .answers: return true
-            case .digest, .fromSender, .quickEntry: return false
+            case .digest, .fromSender, .quickEntry, .cardAnswerSent: return false
             }
         }
     }
@@ -996,27 +992,28 @@ final class CoordinatorController: ObservableObject {
 
     // MARK: - What a paired device's chat says
 
-    /// Why no direct session runs, while none starts: its process ended by
-    /// itself, or its last start failed. It is what the chat's notice says,
-    /// also on a paired device. `nil` for a coordinator in a terminal.
-    var endedDirectSessionReason: String? {
-        guard session == nil, isStarting == false, let failedStart, failedStart.workspaceID == location?.workspaceID,
-              failedStart.isDirectSession else { return nil }
+    /// Why the coordinator's agent does not run, while none starts: it
+    /// ended by itself, as a direct session's process or in the
+    /// coordinator's terminal, or its last start failed. It is what the
+    /// chat's notice says, also on a paired device.
+    var endedAgentReason: String? {
+        guard session == nil, isStarting == false, let failedStart,
+              failedStart.workspaceID == location?.workspaceID else { return nil }
         return failedStart.reason
     }
 
-    /// A paired device's Resume goes on with the conversation: the direct
-    /// session ended by itself, and Toastty has its transcript.
+    /// A paired device's Resume goes on with the conversation: the agent
+    /// ended by itself, and Toastty has its transcript.
     ///
     /// Not after a lost sign-in: a start without the sign-in fails again,
     /// and the Mac offers Sign In in its place.
-    var canResumeEndedDirectSession: Bool {
-        endedDirectSessionReason != nil && canResumeEndedAgent && startFailureNeedsSignIn == false
+    var canResumeEndedAgentFromDevice: Bool {
+        endedAgentReason != nil && canResumeEndedAgent && startFailureNeedsSignIn == false
     }
 
     /// Sends when what a paired device's chat says beyond the queue may
     /// have changed: the cut-off turn, or the end and the start of the
-    /// direct session.
+    /// coordinator's agent.
     var deviceNoticeChanges: AnyPublisher<Void, Never> {
         Publishers.Merge3(
             $cutOffMessage.dropFirst().map { _ in () },
@@ -1030,8 +1027,8 @@ final class CoordinatorController: ObservableObject {
     /// nobody may sit at the Mac, and the chat's notice says why the start
     /// failed. Returns false when there is nothing to resume.
     @discardableResult
-    func resumeEndedDirectSessionFromDevice() -> Bool {
-        guard canResumeEndedDirectSession else { return false }
+    func resumeEndedAgentFromDevice() -> Bool {
+        guard canResumeEndedAgentFromDevice else { return false }
         perform(
             .resume,
             presentFailure: { title, message in
@@ -1093,10 +1090,11 @@ final class CoordinatorController: ObservableObject {
     var status: Status? {
         guard let location else { return nil }
         let session = session
-        let isStarting = isStarting || (session == nil && awaitsRestore(location))
+        let isStarting = isStarting || session?.isStartingRestore == true || (session == nil && awaitsRestore(location))
         return Status(
             location: location,
-            agentState: session != nil ? .running : (isStarting ? .starting : .notRunning),
+            agentState: session?.isStartingRestore == true || session == nil && isStarting
+                ? .starting : (session != nil ? .running : .notRunning),
             session: session,
             startFailure: session == nil && isStarting == false ? startFailure : nil,
             startFailureNeedsSignIn: session == nil && isStarting == false && startFailureNeedsSignIn,
@@ -1299,6 +1297,20 @@ final class CoordinatorController: ObservableObject {
             store: store,
             sessionRuntimeStore: sessionRuntimeStore
         )
+    }
+
+    /// A stopped card's Show Terminal: the terminal that waits, in its own
+    /// window and task space, with the keyboard, and the chat beside it in
+    /// the dock. One navigation to the panel itself, so no other unread
+    /// panel of the task space is opened and marked read on the way.
+    @discardableResult
+    func showTaskTerminalFromChat(panelID: UUID) -> Bool {
+        if let location {
+            _ = store.send(.setCoordinatorDockVisible(windowID: location.windowID, visible: true))
+        }
+        guard store.focusPanel(containing: panelID) else { return false }
+        terminals?.takeKeyboardFocus(panelID: panelID)
+        return true
     }
 
     // MARK: - Open and restart
@@ -1696,8 +1708,7 @@ final class CoordinatorController: ObservableObject {
                 failedStart = FailedStart(
                     workspaceID: workspaceID,
                     reason: reason,
-                    needsSignIn: (error as? CoordinatorError)?.needsSignIn == true,
-                    isDirectSession: startsDirectSession
+                    needsSignIn: (error as? CoordinatorError)?.needsSignIn == true
                 )
             }
             ToasttyLog.warning("The coordinator's agent did not start", category: .tasks, metadata: [
@@ -2194,11 +2205,11 @@ final class CoordinatorController: ObservableObject {
         let deadline = ContinuousClock.now + directSessionStartTimeout
         while true {
             if let reason = session.endReason {
-                throw CoordinatorError(reason, needsSignIn: session.failedForMissingSignIn)
+                throw CoordinatorError(reason, needsSignIn: session.stoppingClaudeFailure == .signedOut)
             }
             switch session.phase {
             case .failed(let reason):
-                throw CoordinatorError(reason, needsSignIn: session.failedForMissingSignIn)
+                throw CoordinatorError(reason, needsSignIn: session.stoppingClaudeFailure == .signedOut)
             case .ready where (session.agent != .claude
                                || sessionRuntimeStore.hasStartReportFromHook(sessionID: session.sessionID))
                 && sessionRuntimeStore.nativeSessionBindingConfirmation(for: session.sessionID) != nil:
@@ -2290,7 +2301,7 @@ final class CoordinatorController: ObservableObject {
         guard isStarting == false else { return }
         // Before the session leaves the conversation list, so that the
         // chat keeps its rows when it reads the change.
-        noteDirectSessionEnded(reason: reason, agent: session.agent, needsSignIn: session.failedForMissingSignIn)
+        noteDirectSessionEnded(reason: reason, agent: session.agent, needsSignIn: session.stoppingClaudeFailure == .signedOut)
         directSession = nil
         directSessionHost?.detachDirectSession(session)
         sessionRuntimeStore.stopSession(sessionID: sessionID, at: now())
@@ -2313,8 +2324,7 @@ final class CoordinatorController: ObservableObject {
             endedAgentName: agent.displayName,
             canResume: directSessionToResume(
                 panelID: location.panelID, workspaceID: location.workspaceID, agent: agent
-            ) != nil,
-            isDirectSession: true
+            ) != nil
         )
     }
 
@@ -2322,6 +2332,7 @@ final class CoordinatorController: ObservableObject {
     /// reported it. The turn names the messages that it answered, so the
     /// message that started it is known exactly.
     private func noteDirectTurnEnd(_ end: DirectSessionTurnEnd, sessionID: String) {
+        guard directSession?.sessionID == sessionID else { return }
         if end.interrupted {
             sessionRuntimeStore.noteDirectSessionTurnInterrupted(sessionID: sessionID, at: now())
         } else {
@@ -2332,13 +2343,25 @@ final class CoordinatorController: ObservableObject {
                 at: now()
             )
         }
+        if let failure = end.claudeFailure {
+            var metadata = ["session_id": sessionID, "failure": failure.kind]
+            switch failure {
+            case .accessDenied(let status), .transient(.some(let status)):
+                metadata["http_status"] = String(status)
+            case .quotaExhausted(.some(let resetsAt)):
+                metadata["resets_at"] = resetsAt.ISO8601Format()
+            default:
+                break
+            }
+            ToasttyLog.info("Claude reported a failed coordinator turn", category: .tasks, metadata: metadata)
+        }
         saveDirectSessionRecord(sessionID: sessionID)
-        var startedByKey: String?
-        if let index = promptsAwaitingTurnEnd.lastIndex(where: {
-            $0.sessionID == sessionID && end.clientRequestIDs.contains($0.messageID)
-        }) {
-            startedByKey = promptsAwaitingTurnEnd[index].key
-            promptsAwaitingTurnEnd.removeFirst(index + 1)
+        let answered = Set(end.clientRequestIDs)
+        let startedByKey = promptsAwaitingTurnEnd.last {
+            $0.sessionID == sessionID && answered.contains($0.messageID)
+        }?.key
+        promptsAwaitingTurnEnd.removeAll {
+            $0.sessionID == sessionID && answered.contains($0.messageID)
         }
         onTurnEnd?(TurnEnd(sessionID: sessionID, failed: end.failed, startedByKey: startedByKey))
     }
@@ -2948,6 +2971,7 @@ final class CoordinatorController: ObservableObject {
         // During a restart the running agent is about to end.
         guard isStarting == false,
               let session,
+              !session.isStartingRestore,
               session.status?.kind != .needsApproval,
               ProviderTranscriptSupport.isManagedProvider(session.agent),
               // The host checks the same before it types.
@@ -3434,7 +3458,7 @@ final class CoordinatorController: ObservableObject {
         // During a restart the agent that still runs is about to end with
         // its terminal: text typed there would be lost. The start drains
         // the queue when it ends.
-        guard isStarting == false else {
+        guard !isStarting, session?.isStartingRestore != true else {
             return .held(.agentStarting, recheckAt: nil)
         }
         if session?.status?.claudeFableQuota != nil, !entry.byUser {
