@@ -156,11 +156,9 @@ final class TaskSteerSender {
     ) async -> Result<TaskSteerDelivery, TaskSteerFailure> {
         // Nothing follows conversations: the message waits for the prompt
         // that the agent's hooks report.
-        guard let access else { return .success(.mustWait) }
+        guard access != nil else { return .success(.mustWait) }
         guard let sessionID = agent(panelID)?.sessionID else { return .failure(.unavailable) }
-        if subscriptions[panelID] == nil {
-            subscriptions[panelID] = access.subscribeToConversation(inPanel: panelID)
-        }
+        follow(panelID: panelID)
         // One ID for every try: a try that types marks it as done, so no
         // later try can type the message again.
         let message = Message(id: UUID().uuidString, text: text, sessionID: sessionID)
@@ -179,6 +177,12 @@ final class TaskSteerSender {
                 guard ContinuousClock.now < deadline, Task.isCancelled == false else { return .success(.mustWait) }
                 try? await Task.sleep(for: Self.settlePollInterval)
             }
+        }
+    }
+
+    func follow(panelID: UUID) {
+        if subscriptions[panelID] == nil {
+            subscriptions[panelID] = access?.subscribeToConversation(inPanel: panelID)
         }
     }
 
@@ -209,6 +213,7 @@ final class TaskSteerSender {
               agent.sessionID == message.sessionID else {
             return .failed(.unavailable)
         }
+        guard agent.state != .starting else { return .mustWait }
         // The conversation knows of typing in the terminal only from the
         // time Toastty followed the panel. Text typed before that, and
         // after the agent's latest turn started, can still be in the

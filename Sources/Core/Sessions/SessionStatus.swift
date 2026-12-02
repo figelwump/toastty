@@ -149,6 +149,7 @@ public struct WorkspaceSessionStatus: Equatable, Sendable {
     public var parentSessionID: String?
     public var agent: AgentKind
     public var status: SessionStatus
+    public var isStartingRestore = false
     public var projection: SessionStatusProjection
     /// What the session waits on; present only while `projection` is
     /// `.waitingOnChildren`.
@@ -184,6 +185,7 @@ public struct WorkspaceSessionStatus: Equatable, Sendable {
         parentSessionID: String? = nil,
         agent: AgentKind,
         status: SessionStatus,
+        isStartingRestore: Bool = false,
         projection: SessionStatusProjection = .none,
         waitingSummary: SessionWaitingSummary? = nil,
         children: [SessionChildRow] = [],
@@ -205,6 +207,7 @@ public struct WorkspaceSessionStatus: Equatable, Sendable {
         self.parentSessionID = Self.normalizedOptionalText(parentSessionID)
         self.agent = agent
         self.status = status
+        self.isStartingRestore = isStartingRestore
         self.projection = projection
         self.waitingSummary = waitingSummary
         self.children = children

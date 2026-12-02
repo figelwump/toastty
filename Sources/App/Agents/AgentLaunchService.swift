@@ -954,11 +954,13 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
 
     func prepareRestoredManagedLaunch(
         _ request: ManagedAgentLaunchRequest,
-        inheritedScopedWorkspaceIDs: Set<UUID>? = nil
+        inheritedScopedWorkspaceIDs: Set<UUID>?,
+        isAutomaticRestore: Bool
     ) throws -> ManagedAgentLaunchPlan {
         try managedLaunchPlanner.prepareRestoredManagedLaunch(
             request,
-            inheritedScopedWorkspaceIDs: inheritedScopedWorkspaceIDs
+            inheritedScopedWorkspaceIDs: inheritedScopedWorkspaceIDs,
+            isAutomaticRestore: isAutomaticRestore
         )
     }
 

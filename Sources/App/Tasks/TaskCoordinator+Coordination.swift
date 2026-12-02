@@ -84,7 +84,8 @@ extension TaskCoordinator {
         guard let session = liveAgentSession(of: record) else {
             return TaskAgentStatus(activity: .notRunning, session: nil)
         }
-        return TaskAgentStatus(activity: TaskAgentState(statusKind: session.status?.kind), session: session)
+        let activity = session.isStartingRestore ? .starting : TaskAgentState(statusKind: session.status?.kind)
+        return TaskAgentStatus(activity: activity, session: session)
     }
 
     func lastReply(of record: TaskRecord) -> TaskAgentReply? {
@@ -116,7 +117,7 @@ extension TaskCoordinator {
     /// not move.
     func send(taskID: UUID, text: String, from: String) async throws -> TaskSteerSendOutcome {
         let (record, session) = try sendTarget(taskID: taskID, text: text)
-        if record.waitingMessages.contains(where: \.isSteer) == false,
+        if !session.isStartingRestore, record.waitingMessages.contains(where: \.isSteer) == false,
            let typed = try await typeNow(record: record, session: session, text: text) {
             return typed
         }
@@ -179,7 +180,7 @@ extension TaskCoordinator {
         let sessionID = session.sessionID
         let result = await sessions?.deliverSteering(text, panelID: session.panelID) { [weak self] target in
             guard let self, let record = self.records.record(id: taskID),
-                  let current = self.liveAgentSession(of: record), current.sessionID == sessionID,
+                  let current = self.liveAgentSession(of: record), current.sessionID == sessionID, !current.isStartingRestore,
                   record.waitingMessages.contains(where: \.isSteer) == false else { return false }
             switch target {
             case .openPrompt: return self.automaticPromptTurnEnd(for: current, rest: .shownByConversation) != nil
@@ -597,7 +598,7 @@ extension TaskCoordinator {
         rest: TaskPromptRest = .reported,
         confirmedEmptyDraft: Bool = false
     ) -> Date? {
-        guard let sessions, rest.holds(for: session.status?.kind),
+        guard let sessions, rest.holds(for: session.status?.kind), sessions.canUsePrompt(in: session),
               !recoveringFableTaskPanels.values.contains(session.panelID) else { return nil }
         if let occupant = promptOccupant(of: session), occupant != .typedText || !confirmedEmptyDraft {
             return nil
@@ -713,6 +714,18 @@ extension TaskCoordinator {
                 try? await Task.sleep(for: .seconds(delay))
             }
         }
+    }
+
+    /// A due wake may have started following this terminal to open the
+    /// resumed prompt. Recheck once the prompt is ready instead of waiting
+    /// through the full retry interval again.
+    func recheckWakeAfterResume(sessionID: String, workspaceID: UUID) {
+        guard let task = task(inWorkspace: workspaceID), task.waiting?.hasPendingWake == true,
+              liveAgentSession(of: task, ownAgentOnly: true)?.sessionID == sessionID,
+              wakeRetryAt.removeValue(forKey: task.id) != nil else { return }
+        wakeMonitor?.cancel()
+        wakeMonitor = nil
+        startWakeMonitorIfNeeded()
     }
 
     /// Starts the wake of each waiting task whose time came, and returns

@@ -185,6 +185,7 @@ final class TerminalWorkspaceMaintenanceServiceTests: XCTestCase {
             cwd: nil,
             repoRoot: nil,
             launchReason: .restore,
+            isStartingRestore: true,
             at: fixture.launchedAt
         )
         let submittedAt = fixture.launchedAt.addingTimeInterval(5)
@@ -204,10 +205,17 @@ final class TerminalWorkspaceMaintenanceServiceTests: XCTestCase {
         fixture.service.applyPromptState(.idleAtPrompt, panelID: panelID, at: submittedAt.addingTimeInterval(4))
         XCTAssertTrue(isActive())
 
-        // The resume command runs, and the agent later exits.
+        // The shell becoming busy cannot confirm which program it started.
         fixture.service.applyPromptState(.busy, panelID: panelID, at: submittedAt.addingTimeInterval(5))
         XCTAssertTrue(isActive())
         fixture.service.applyPromptState(.idleAtPrompt, panelID: panelID, at: submittedAt.addingTimeInterval(6))
+        XCTAssertTrue(isActive())
+        fixture.sessionRuntimeStore.updateStatus(
+            sessionID: "sess-restored", status: SessionStatus(kind: .idle, summary: "Waiting"),
+            at: submittedAt.addingTimeInterval(7)
+        )
+        // A shell prompt after the provider's report means the agent exited.
+        fixture.service.applyPromptState(.idleAtPrompt, panelID: panelID, at: submittedAt.addingTimeInterval(8))
         XCTAssertFalse(isActive())
     }
 }

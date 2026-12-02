@@ -231,6 +231,8 @@ public enum TaskStage: Equatable, Sendable {
             return .needsYou(.agentError)
         case .working:
             return .running
+        case .starting:
+            return .starting
         case .finished, .idle, .none:
             break
         }
@@ -369,6 +371,7 @@ public struct TaskStageFacts: Equatable, Sendable {
 public enum TaskAgentActivity: Equatable, Sendable {
     /// No agent session in the task space.
     case none
+    case starting
     /// At the prompt with no unread turn: just started or restored, or the
     /// user has read the turn it finished.
     case idle

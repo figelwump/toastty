@@ -967,7 +967,7 @@ session that continues in the worktree, `conversationConfirmed`,
 `sourceKeptReason`). A task created with `fork` has `fork`:
 `sourceSessionID`, `sourceConversationID`, and `conversationConfirmed`, which is
 `true` once the fork reported a conversation of its own. `task.get` also has `agentState` (`state`: `notRunning`,
-`busy`, `waiting`, `idle`, or `error`; `sessionID`, `panelID`, `summary`,
+`starting`, `busy`, `waiting`, `idle`, or `error`; `sessionID`, `panelID`, `summary`,
 `changedAt`, when the agent entered that state, `lastTurnEndedAt`,
 `interruptedAtQuit`, which is `true` when the agent was in a turn when Toastty
 quit or crashed and has not started one since, and `lastOutputAt`, when its
@@ -975,6 +975,7 @@ transcript last changed) and `lastReply` (`text`, cut at
 16 KB, `truncated`, and `at`), which is `null` until Toastty has confirmed the
 session's transcript. `lastUserInputAt` is when a person last typed into a
 terminal in the task space or sent its agent a message from Toastty Mobile.
+`starting` means Toastty is resuming the saved agent after a relaunch. Messages wait for its prompt.
 `pullRequest` is `null`, or GitHub's last answer: `state` (`open`, `closed` or
 `merged`), `isDraft`, `mergeStateStatus`, `checks` (`pending`, `failing`,
 `passing` or `null`) and `checksPendingSince`. See
