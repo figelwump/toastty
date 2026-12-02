@@ -22,7 +22,7 @@ struct CoordinatorComposerView: View {
     @ObservedObject var attachments: DraftAttachments
     @ObservedObject var dictation: CoordinatorDictation
     var dictationAvailable = true
-    var onDictation: (String) -> Void = { _ in }
+    var onDictation: @MainActor (String) -> Void = { _ in }
     /// The coordinator's message that this message replies to.
     var reply: CoordinatorReplyTarget?
     /// ✕ on the reply, or Escape in an empty field.
