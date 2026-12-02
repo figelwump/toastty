@@ -1,3 +1,4 @@
+import Combine
 import CoreState
 import Foundation
 import Testing
@@ -34,7 +35,19 @@ struct TaskRecordStoreTests {
         #expect(reloaded?.setup == .started)
         #expect(reloaded?.title == "renamed later")
 
+        let second = record("second")
+        var secondRecordBeforePublication: [TaskRecord?] = []
+        let observer = store.objectWillChange.sink { _ in
+            secondRecordBeforePublication.append(store.record(id: second.id))
+        }
+        defer { observer.cancel() }
+        try store.insert(second)
+        #expect(store.record(id: second.id) == second)
         try store.remove(id: first.id)
+        #expect(store.record(id: first.id) == nil)
+        #expect(store.record(id: second.id) == second)
+        try store.remove(id: second.id)
+        #expect(secondRecordBeforePublication == [nil, second, second])
         #expect(TaskRecordStore(fileURL: fileURL).records.isEmpty)
     }
 
