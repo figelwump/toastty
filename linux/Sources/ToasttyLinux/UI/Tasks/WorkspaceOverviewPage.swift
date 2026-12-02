@@ -237,6 +237,15 @@ final class WorkspaceOverviewPage {
             drawn = nil
         }
         self.workspaceID = workspaceID
+        if isShown == false, let preview {
+            // The page is out of view: its Scratchpad preview's web process
+            // goes, and showing the page again draws it anew.
+            preview.close()
+            Gtk.unparentIfAttached(preview.root)
+            self.preview = nil
+            previewDocument = nil
+            drawn = nil
+        }
         guard isShown, let workspaceID,
               let model = WorkspaceOverviewModel.make(workspaceID: workspaceID, service: ui.logic.workspaceOverview) else { return }
         browserPins.render(workspaceID: workspaceID, pins: ui.logic.workspaceOverview.browserPins(forWorkspace: workspaceID))

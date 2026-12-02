@@ -16,7 +16,27 @@ import Foundation
 @MainActor
 public final class WebPanelHost: RightPanelContentHosting, WindowCommandHandling {
     public let services: any WebPanelServices
+    /// The built pages, by panel ID. A panel whose page is released keeps
+    /// its slot (`slots`) and has no entry here.
     public private(set) var controllers: [UUID: WebPanelController] = [:]
+    private struct Slot {
+        let ref: GObjectRef
+        var panel: PanelState
+        var windowID: UUID
+    }
+    private var slots: [UUID: Slot] = [:]
+    /// Pages built off screen for automation (`loadPage(offscreen:)`) and
+    /// not shown since.
+    private var offscreenPanelIDs: Set<UUID> = []
+    /// Whether a workspace is a task space whose task is done, merged or
+    /// archived. The tasks UI sets it.
+    public var isWorkspaceFinished: @MainActor (UUID) -> Bool = { _ in false }
+    /// Called after `releaseHiddenPages` released a page: the panel, its
+    /// workspace and whether its task had finished (for the log).
+    public var onPageReleased: (@MainActor (UUID, UUID, Bool) -> Void)?
+    /// A panel's slot left the screen (`LinuxAppController` reruns
+    /// `releaseHiddenPages`).
+    public var onSlotUnmapped: (@MainActor () -> Void)?
     private var decorationObservers: [@MainActor (UUID) -> Void] = []
     private var styleObserver: gulong = 0
 
@@ -46,16 +66,58 @@ public final class WebPanelHost: RightPanelContentHosting, WindowCommandHandling
 
     // MARK: PanelContentHosting
 
+    /// Returns the panel's slot: a box that stays the panel's widget for as
+    /// long as the panel exists (the `PanelContentHosting` contract). The
+    /// page itself, a `WebKitWebView` with its own web process, is built in
+    /// the slot only when the slot is shown (`map`), or off screen for
+    /// automation (`loadPage(panelID:offscreen:)`), and is released again by
+    /// `releaseHiddenPages(_:)`.
     public func contentWidget(for panelID: UUID, panel: PanelState, workspaceID: UUID, windowID: UUID) -> WidgetPtr {
-        if let existing = controllers[panelID] {
-            if case .web(let web) = panel { existing.update(web, windowID: windowID) }
-            return existing.root
+        if var slot = slots[panelID] {
+            slot.panel = panel
+            slot.windowID = windowID
+            slots[panelID] = slot
+            if let existing = controllers[panelID], case .web(let web) = panel { existing.update(web, windowID: windowID) }
+            return slot.ref.widgetPointer
         }
-        guard case .web(let web) = panel else {
+        guard case .web = panel else {
             // Not a web panel: an empty box keeps the frame valid.
             let box = Gtk.vbox()
             return box
         }
+        let box = Gtk.vbox(classes: ["web-panel-slot", "panel-content"])
+        Gtk.expand(box)
+        Gtk.setName(box, "web-panel-slot-\(panelID.uuidString)")
+        slots[panelID] = Slot(ref: GObjectRef(sinking: box), panel: panel, windowID: windowID)
+        Signal.connect(box, "map") { [weak self] in
+            guard let self else { return }
+            // A page that is on screen is the user's: it is no longer kept
+            // only for automation.
+            self.offscreenPanelIDs.remove(panelID)
+            self.loadPage(panelID: panelID)
+        }
+        // A finished task's page goes as soon as it leaves the screen.
+        Signal.connect(box, "unmap") { [weak self] in self?.onSlotUnmapped?() }
+        return box
+    }
+
+    private func isOnScreen(panelID: UUID) -> Bool {
+        guard let slot = slots[panelID] else { return false }
+        return gtk_widget_get_mapped(slot.ref.widgetPointer) != 0
+    }
+
+    /// Whether the panel's page is built (its web process runs).
+    public func isPageLoaded(panelID: UUID) -> Bool { controllers[panelID] != nil }
+
+    /// Builds the panel's page in its slot, if it is not built yet. With
+    /// `offscreen`, the page is built for automation while nobody sees it:
+    /// it stays loaded while its workspace is hidden, until its task
+    /// finishes (`releaseHiddenPages`).
+    @discardableResult
+    public func loadPage(panelID: UUID, offscreen: Bool = false) -> WebPanelController? {
+        if let existing = controllers[panelID] { return existing }
+        guard let slot = slots[panelID], case .web(let web) = slot.panel else { return nil }
+        let windowID = services.state.workspaceSelection(containingPanelID: panelID)?.windowID ?? slot.windowID
         let controller: WebPanelController
         switch web.definition {
         case .browser:
@@ -72,11 +134,57 @@ public final class WebPanelHost: RightPanelContentHosting, WindowCommandHandling
             self?.decorationObservers.forEach { $0(id) }
         }
         controllers[panelID] = controller
+        if offscreen, gtk_widget_get_mapped(slot.ref.widgetPointer).bool == false {
+            offscreenPanelIDs.insert(panelID)
+        }
+        Gtk.append(slot.ref.widgetPointer, controller.root)
         (services as? StoreWebPanelServices)?.hooks.panelDidAttach?(panelID, controller)
-        return controller.root
+        decorationObservers.forEach { $0(panelID) }
+        return controller
+    }
+
+    /// Releases the panel's page and its web process, and keeps its slot:
+    /// the page is built again when the slot shows. Nothing is released
+    /// while the page holds unsaved work (a local document's draft).
+    @discardableResult
+    public func releasePage(panelID: UUID) -> Bool {
+        guard let controller = controllers[panelID], controller.closeConfirmationMessage == nil else { return false }
+        controllers.removeValue(forKey: panelID)
+        offscreenPanelIDs.remove(panelID)
+        (services as? StoreWebPanelServices)?.hooks.panelWillDetach?(panelID, controller)
+        controller.close()
+        decorationObservers.forEach { $0(panelID) }
+        return true
+    }
+
+    /// Releases the pages of workspaces that are out of view: a workspace
+    /// is in view while it is the selected workspace of its window. A page
+    /// that automation built off screen stays while its task runs. Once the
+    /// task is done, merged or archived (`isWorkspaceFinished`), every page
+    /// of its workspace goes except the one on screen, which goes when it
+    /// leaves the screen. Pages are not cached: one shown again is built
+    /// again.
+    public func releaseHiddenPages(_ state: AppState) {
+        for panelID in Array(controllers.keys) {
+            guard let selection = state.workspaceSelection(containingPanelID: panelID) else { continue }
+            let finished = isWorkspaceFinished(selection.workspaceID)
+            if state.window(id: selection.windowID)?.selectedWorkspaceID == selection.workspaceID {
+                // In view: a running task keeps its pages, so switching tabs
+                // keeps a browser's history. A finished task keeps only the
+                // page on screen, until it leaves the screen.
+                guard finished, isOnScreen(panelID: panelID) == false else { continue }
+            } else if offscreenPanelIDs.contains(panelID), finished == false {
+                continue
+            }
+            if releasePage(panelID: panelID) {
+                onPageReleased?(panelID, selection.workspaceID, finished)
+            }
+        }
     }
 
     public func update(panelID: UUID, panel: PanelState) {
+        // A released page is built again from the latest state.
+        slots[panelID]?.panel = panel
         guard let controller = controllers[panelID], case .web(let web) = panel else { return }
         let windowID = services.state.workspaceSelection(containingPanelID: panelID)?.windowID ?? controller.windowID
         if web != controller.webState || windowID != controller.windowID || web.definition == .localDocument {
@@ -89,9 +197,14 @@ public final class WebPanelHost: RightPanelContentHosting, WindowCommandHandling
     }
 
     public func close(panelID: UUID) {
-        guard let controller = controllers.removeValue(forKey: panelID) else { return }
-        (services as? StoreWebPanelServices)?.hooks.panelWillDetach?(panelID, controller)
-        controller.close()
+        offscreenPanelIDs.remove(panelID)
+        if let controller = controllers.removeValue(forKey: panelID) {
+            (services as? StoreWebPanelServices)?.hooks.panelWillDetach?(panelID, controller)
+            controller.close()
+        }
+        if let slot = slots.removeValue(forKey: panelID) {
+            Gtk.detachFromParent(slot.ref.widgetPointer)
+        }
     }
 
     public func perform(commandID: String, panelID: UUID) -> Bool {
@@ -228,6 +341,7 @@ extension LinuxAppController {
         hosts.web = host
         hosts.rightPanel = host
         hosts.windowCommandHandlers.append(host)
+        host.onSlotUnmapped = { [weak self] in self?.releaseHiddenWebPagesSoon() }
         WebPanelAutomation.install(host: host)
         installDesktopAutomation()
         return host
