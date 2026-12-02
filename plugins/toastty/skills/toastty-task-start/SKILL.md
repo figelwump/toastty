@@ -492,16 +492,25 @@ rule only for a reason specific to the work, and say why in the brief.
 
 ## Wait for other tasks
 
-Do not poll in a shell loop. To continue when another task reaches a point,
-run `toastty task watch <task-id> --until <condition>` and end your
-turn. Toastty sends you one line, starting `[Toastty watch`, when the condition
-holds or can never hold. Conditions: `idle` (its agent finished a turn after
-you started watching), `waiting` (it waits for an approval or an answer),
-`ready-for-review`, `merged`, `to-ship`, `done`, or `archived`.
+Do not poll in a shell loop. When you need Toastty to tell you that another
+task reached a condition, run `toastty task watch <task-id> --until <condition>`
+and end your turn. Toastty sends you one line, starting `[Toastty watch`, when
+the condition holds or can never hold. Conditions: `idle` (its agent finished
+a turn after you started watching), `waiting` (it waits for an approval or an
+answer), `ready-for-review`, `merged`, `to-ship`, `done`, or `archived`.
 
 Toastty can send that line only to a task's agent. In a session that is not
 a task, add `--wait --timeout <seconds>` instead: the command then waits for
 the condition and returns its result.
+
+Choose one wake-up for each child handoff. If you ask the child to send a
+report with the PR and evidence, wait for that report. The parent can show
+in Needs you while its finished turn is unread, then in Idle. A pending
+watch keeps an otherwise idle parent in Running. Use a watch when the task's
+stage is the signal you need, such as a later merge. If you already handled a
+milestone from a direct report, cancel the outstanding watch for that milestone
+with `toastty task unwatch <watch-id>` before ending your turn. Keep watches for
+other milestones that you still need.
 
 To wait on something outside Toastty, such as an email reply, a person
 outside Toastty, or a date, run
@@ -515,10 +524,10 @@ ends if the task still waits. When the wait is over, run
 `toastty task waiting --clear`, or mark the work ready for review.
 
 To ask another task's agent something, run `toastty task send <task-id>
-"<question>"`, then watch it `--until idle` and read the answer with
-`toastty task get <task-id>`, under `lastReply`. A milestone that is not a
-stage, such as "the API is defined", is a `task send` from the task that
-reaches it.
+"<question>"`. If you expect the answer in that task's chat, watch it
+`--until idle` and read `lastReply` with `toastty task get <task-id>`. A
+milestone that is not a stage, such as "the API is defined", is a `task send`
+from the task that reaches it.
 
 ## Ask the coordinator
 
