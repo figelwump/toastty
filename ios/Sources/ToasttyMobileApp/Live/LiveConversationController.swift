@@ -50,6 +50,7 @@ final class LiveConversationController {
     /// The chat's header shows the connection from this phase too.
     @ObservationIgnored
     var onPhaseChange: @MainActor () -> Void = {}
+    var onCoveredHistoryReady: @MainActor () -> Void = {}
     private(set) var runtimePhase: ConversationRuntimePhase = .idle
     private(set) var change: LiveConversationChange = .initial
     private(set) var cursor: ConversationEventCursor?
@@ -106,6 +107,19 @@ final class LiveConversationController {
     /// The entries of the coordinator's own queue whose last Remove the
     /// Mac answered `failed`: their rows say that they still wait.
     private(set) var coordinatorRemoveFailures: Set<String> = []
+    /// The request IDs of this phone's sends that the Mac brought back
+    /// under a new ID after a quit (`RemoteCoordinatorQueueEntry.originalID`).
+    /// The row of the coordinator's queue is that message, so the send's
+    /// own record does not show, and its receipt is dismissed.
+    private var recoveredSendIDs: Set<String> = []
+    /// The recovered sends whose receipt this controller asked to dismiss.
+    private var dismissedRecoveredSendIDs: Set<String> = []
+    /// The cut-off turn whose last Send Again or Dismiss from this phone
+    /// did not reach the Mac or failed there, by its ID.
+    private var cutOffActionFailure: (id: String, message: String)?
+    /// The cut-off turn that this phone's Send Again or Dismiss is on its
+    /// way to the Mac for.
+    private var cutOffActionInFlight: String?
     /// The user's answers to the coordinator's offers, for the offer cards
     /// of the coordinator's chat: those in the conversation and those of
     /// the messages that wait. Empty in other chats.
@@ -145,6 +159,21 @@ final class LiveConversationController {
     /// The app is active. The chat is on screen while this controller
     /// exists: it closes when another screen covers it.
     private var isSceneActive = true
+    private var isCoveredBySavedPage = false
+    private(set) var pageConfirmedAt: Date?
+    private(set) var resnapshotCount: UInt64 = 0
+    var hasRequestedResnapshot: Bool {
+        if case .resnapshotRequired = runtimePhase { return true }
+        return false
+    }
+    var confirmedConnectionGeneration: UInt64 { connectionGeneration }
+
+    func setCoveredBySavedPage(_ covered: Bool) {
+        guard isCoveredBySavedPage != covered else { return }
+        isCoveredBySavedPage = covered
+        if !covered { chatReading.userCameBack() }
+        updateChatReading()
+    }
     private var chatReadReportTask: Task<Void, Never>?
     /// Reads of messages that arrive together go to the Mac together.
     static let chatReadReportDelay: Duration = .seconds(1)
@@ -350,6 +379,49 @@ final class LiveConversationController {
         refreshTranscriptPresentation()
     }
 
+    /// The turn of the coordinator's chat that a quit cut off, as the Mac
+    /// last said with its queue. `nil` in other chats, when there is none,
+    /// and with an older Mac.
+    var cutOffNotice: ToasttyCoordinatorCutOffNotice? {
+        guard isCoordinatorChat, let turn = coordinatorQueue?.cutOffTurn else { return nil }
+        return ToasttyCoordinatorCutOffNotice(
+            id: turn.id,
+            message: turn.message,
+            agentName: turn.agentName ?? CoordinatorCutOffText.defaultAgentName,
+            canAct: mayChangeCoordinatorQueue,
+            isActing: cutOffActionInFlight == turn.id,
+            failure: cutOffActionFailure?.id == turn.id ? cutOffActionFailure?.message : nil
+        )
+    }
+
+    /// Send Again or Dismiss on the cut-off turn's notice, as the Mac
+    /// chat's buttons: the Mac sends the same text as a new message, or
+    /// stops saying that the turn was cut off. The request names the notice
+    /// that this phone shows. The notice goes with the Mac's next queue.
+    func actOnCutOffTurn(_ action: ToasttyCoordinatorCutOffAction) async {
+        guard let notice = cutOffNotice, notice.canAct, cutOffActionInFlight == nil else { return }
+        cutOffActionInFlight = notice.id
+        cutOffActionFailure = nil
+        let response = try? await updateQueueAction(RemoteConversationQueueUpdateRequest(
+            conversationID: RemoteConversationID(rawValue: conversationID),
+            action: action == .sendAgain ? .coordinatorSendCutOffAgain : .coordinatorDismissCutOff,
+            clientRequestID: notice.id
+        ))
+        cutOffActionInFlight = nil
+        switch response?.result {
+        case .updated, .unchanged, .stale:
+            // Unchanged or stale: the Mac's notice changed since this phone
+            // read it, and the next read shows it.
+            break
+        case .failed:
+            cutOffActionFailure = (notice.id, "The Mac could not send the message again.")
+        case .sessionWritesDisabled:
+            cutOffActionFailure = (notice.id, "Remote input is off for the coordinator. Enable it on the Mac.")
+        case .conversationNotFound, .startNotAllowed, nil:
+            cutOffActionFailure = (notice.id, "The Mac did not answer. Try again.")
+        }
+    }
+
     /// A message that waits in the Mac's queue, as this phone sent it. Its
     /// bubble can show other text, such as a reply without its quote.
     func queuedMessageText(_ clientRequestID: String) -> String? {
@@ -468,6 +540,9 @@ final class LiveConversationController {
         // A failed Remove is said on its row while the row shows.
         let shown = Set(queue?.entries.map(\.id) ?? [])
         coordinatorRemoveFailures.formIntersection(shown)
+        if cutOffActionFailure?.id != queue?.cutOffTurn?.id { cutOffActionFailure = nil }
+        recoveredSendIDs.formUnion(queue?.entries.compactMap(\.originalID) ?? [])
+        dismissRecoveredSendReceipts()
         guard isCoordinatorChat else { return }
         change = .metadataOnly
         refreshTranscriptPresentation()
@@ -508,7 +583,7 @@ final class LiveConversationController {
     /// Readable retained content is not permission to write during the
     /// foreground probe. The view observes readiness to retry its live edge.
     var canAcknowledgeRead: Bool {
-        connectionPhase == .live && phase == .live
+        !isCoveredBySavedPage && connectionPhase == .live && phase == .live
     }
 
     /// Called by the view after it has established that the selected sheet is
@@ -640,6 +715,8 @@ final class LiveConversationController {
             return
         }
 
+        pageConfirmedAt = state.pageConfirmedAt
+        resnapshotCount = state.resnapshotCount
         let contentChanged = !hasConsumedState || state.events != events
             || state.projectionRunID != projectionRunID
             || state.projectionGeneration != projectionGeneration
@@ -712,6 +789,34 @@ final class LiveConversationController {
         // takes the live text's place.
         updateLiveMessage()
         reconcileInteractionAnswerStates()
+        if isCoveredBySavedPage, phase == .live, pageConfirmedAt != nil {
+            onCoveredHistoryReady()
+        }
+    }
+
+    /// The sends that the Mac brought back under new IDs, as every read of
+    /// the coordinator's queue named them, also while this chat was closed:
+    /// a row that left the queue before the chat opened still has its
+    /// message in the transcript under the new ID.
+    func consumeRecoveredSendIDs(_ ids: Set<String>) {
+        guard ids.isSubset(of: recoveredSendIDs) == false else { return }
+        recoveredSendIDs.formUnion(ids)
+        dismissRecoveredSendReceipts()
+        change = .metadataOnly
+        refreshTranscriptPresentation()
+    }
+
+    /// Dismisses the receipt of each send that the Mac brought back under a
+    /// new ID, once the receipt is final: the Mac's row is the message now.
+    /// Without this, the receipt would show again when the row leaves the
+    /// queue, after Resume or Remove.
+    private func dismissRecoveredSendReceipts() {
+        for record in sendReconciliation.records
+        where recoveredSendIDs.contains(record.clientRequestID) && record.deliveryState.isDismissible
+            && dismissedRecoveredSendIDs.insert(record.clientRequestID).inserted {
+            let clientRequestID = record.clientRequestID
+            Task { [dismissSendReceiptAction] in await dismissSendReceiptAction(clientRequestID) }
+        }
     }
 
     // MARK: - The answer as the agent writes it
@@ -747,6 +852,7 @@ final class LiveConversationController {
         }
         let stateChanged = sendReconciliation != state
         sendReconciliation = state
+        dismissRecoveredSendReceipts()
         if stateChanged && lastSendGateFailure == .tooManyUnresolvedSends {
             lastSendGateFailure = nil
         }
@@ -924,7 +1030,7 @@ final class LiveConversationController {
     /// live rows count, as on the Mac, where rows that are still being read
     /// from the transcript do not.
     private func updateChatReading() {
-        guard readsCoordinatorChat else {
+        guard readsCoordinatorChat && !isCoveredBySavedPage else {
             if coordinatorNewMessages != nil { coordinatorNewMessages = nil }
             return
         }
@@ -963,7 +1069,7 @@ final class LiveConversationController {
     }
 
     private func sendChatReadReport() async -> Bool {
-        guard let report = chatReading.report(in: transcriptPresentation.rows) else { return true }
+        guard !isCoveredBySavedPage, let report = chatReading.report(in: transcriptPresentation.rows) else { return false }
         do {
             guard try await readCoordinatorChatAction(chatReadRequest(report)) != nil else { return false }
             // The Mac moved its read point, had it, or cannot take it.
@@ -979,7 +1085,7 @@ final class LiveConversationController {
     private func flushChatReadReport() {
         chatReadReportTask?.cancel()
         chatReadReportTask = nil
-        guard readsCoordinatorChat, let report = chatReading.report(in: transcriptPresentation.rows) else { return }
+        guard !isCoveredBySavedPage, readsCoordinatorChat, let report = chatReading.report(in: transcriptPresentation.rows) else { return }
         let request = chatReadRequest(report)
         let action = readCoordinatorChatAction
         Task { _ = try? await action(request) }
@@ -1090,7 +1196,8 @@ final class LiveConversationController {
             return sendReconciliation
         }
         return SendReconciliationState(records: sendReconciliation.records.compactMap { record in
-            guard canonicalRequestIDs.contains(record.clientRequestID) == false else {
+            guard canonicalRequestIDs.contains(record.clientRequestID) == false,
+                  recoveredSendIDs.contains(record.clientRequestID) == false else {
                 return nil
             }
             guard case .confirmed = record.deliveryState else { return record }

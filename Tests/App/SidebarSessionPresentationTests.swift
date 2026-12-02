@@ -118,6 +118,18 @@ final class SidebarSessionPresentationTests: XCTestCase {
         XCTAssertEqual(SidebarSessionPresentation.abbreviatedPathLabel("relative"), "relative")
     }
 
+    func testFrontTrimmedPathLabelsDropWholeFoldersFromTheFront() {
+        XCTAssertEqual(SidebarSessionPresentation.frontTrimmedPathLabels("~/GiantThings/repos/toastty-fix"), [
+            "~/GiantThings/repos/toastty-fix",
+            ".../GiantThings/repos/toastty-fix",
+            ".../repos/toastty-fix",
+            ".../toastty-fix",
+        ])
+        XCTAssertEqual(SidebarSessionPresentation.frontTrimmedPathLabels("/repo/app"), ["/repo/app", ".../app"])
+        XCTAssertEqual(SidebarSessionPresentation.frontTrimmedPathLabels("/"), ["/"])
+        XCTAssertEqual(SidebarSessionPresentation.frontTrimmedPathLabels("relative"), ["relative"])
+    }
+
     func testSessionCustomTabTitleRequiresExplicitNameEvenInSingleTabWorkspace() throws {
         var workspace = makeWorkspace(title: "Workspace")
         let tabID = try XCTUnwrap(workspace.selectedTabID)

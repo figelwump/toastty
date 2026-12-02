@@ -1,7 +1,7 @@
 import Foundation
 import RemoteProtocol
 
-enum ToasttyConversationScrollTarget: Hashable {
+enum ToasttyConversationScrollTarget: Hashable, Sendable {
     case transcript(ToasttyTranscriptBlockID)
     case responseContext(ToasttyTranscriptBlockID)
     case turnWork(ToasttyTranscriptRowID)

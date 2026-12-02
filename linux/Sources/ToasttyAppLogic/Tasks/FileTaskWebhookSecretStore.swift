@@ -8,7 +8,7 @@ import Foundation
 /// `task-webhooks.json`, readable by the user only (0600). An edit of
 /// `task-webhooks.json` still cannot approve a webhook by itself, since the
 /// approved digest lives here. Unlike the Keychain, another process of the
-/// same user can read this file. The Secret Service (GNOME Keyring) gives no
+/// same user can read and modify both files. The Secret Service (GNOME Keyring) gives no
 /// per-app isolation either, so a file costs no protection that Linux
 /// offers. See docs/linux.md "Task webhooks".
 final class FileTaskWebhookSecretStore: TaskWebhookSecretStoring, @unchecked Sendable {
@@ -46,8 +46,11 @@ final class FileTaskWebhookSecretStore: TaskWebhookSecretStoring, @unchecked Sen
     }
 
     private func load() throws -> [String: TaskWebhookKeychainItem] {
-        guard let data = try? Data(contentsOf: fileURL) else { return [:] }
-        return try JSONDecoder().decode([String: TaskWebhookKeychainItem].self, from: data)
+        do {
+            return try JSONDecoder().decode([String: TaskWebhookKeychainItem].self, from: Data(contentsOf: fileURL))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return [:]
+        }
     }
 
     private func save(_ items: [String: TaskWebhookKeychainItem]) throws {

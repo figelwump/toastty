@@ -25,18 +25,24 @@ The workflow, scopes, decision tree and handoff apply to both apps. The toastty-
 3. List the scenarios a user could hit for the changed behavior, not only the main path: state combinations, relaunch and restore, interruption and cancellation, failure and retry paths, concurrent or repeated actions, boundary inputs, and interaction with adjacent features such as other panels, sessions, or the iOS client. Add any "Scenarios to verify" from a second-opinion review.
 4. Choose checks from the decision tree below that together cover each scenario with a real impact. Prefer deterministic tests and smoke scripts; use live GUI checks or Computer Use for scenarios only the real surface shows. When a scenario fails, fix the root cause instead of adding guards.
 5. Run commands through `sv exec --` whenever the documented wrapper needs secret-backed or service-injected environment, especially remote GUI/test wrappers. Do not probe `TOASTTY_REMOTE_GUI_HOST` outside `sv exec`; the remote GUI/test environment is injected there.
-6. Report the exact command family, scope, execution target, any explicit local authorization, result, and artifact paths. List the scenarios and say which checks covered them, and which were not covered and why.
-7. Always open the verification report in a Toastty Scratchpad (`toastty-scratchpad` skill), with a short summary in the reply. Publish it as its own Scratchpad (`--additional`) and reuse that document for later reruns. Outside a Toastty-managed session (no `TOASTTY_SESSION_ID`), say so and give the report in the reply.
+6. Report the result, and the scenarios that the checks covered and did not cover, in the short form that the user's instructions and `toastty-task-start` give. Put the exact command family, scope, execution target, any explicit local authorization, and artifact paths in the report's collapsed details.
+7. Publish the verification report in the task’s Toastty Scratchpad, reusing the same report for later runs.
 
 ## CI Coverage
 
-On every PR, `Toastty CI` runs workflow tests and Ghostty-backed desktop
-builds, tests and smoke on GitHub-hosted macOS 26, Ubuntu 24.04 and Ubuntu
-26.04. The required **CI gate** depends on all desktop jobs. Full iOS, script
-and web-panel jobs also run on manual dispatch. Use toastty-mini for
-agent-driven macOS and focused iOS checks and for interactions that hosted
-smoke does not cover. See `docs/agents/automation.md` for local script and
-web-panel commands. For push-worker changes, run `npm run check` in
+`Toastty CI` always runs the workflow tests and the required **CI gate**.
+On pull requests the changed-path plan selects desktop jobs and any portable
+suites. A selected Linux job uses a single `ubuntu-latest` runner. The selected
+Mac job builds and smokes with GhosttyKit on macOS 26. A PR that changes no
+macOS tests or fixtures runs the CoreState, CLI and reconciliation XCTest
+suites only, not the full `ToasttyAppTests` suite. A docs-only PR runs neither
+desktop build. The gate requires exactly the jobs selected by that plan.
+
+Main pushes and full manual dispatches keep the full desktop checks, including
+Ubuntu 24.04 and 26.04. Full native iOS still runs by manual dispatch only.
+Use toastty-mini for agent-driven macOS and focused iOS checks and behaviors
+not covered by hosted smoke. See `docs/agents/automation.md` for exact tiers
+and portable commands. For push-worker changes, run `npm run check` in
 `workers/push`.
 
 The toastty-mini Xcode can differ from the pinned hosted Xcode in

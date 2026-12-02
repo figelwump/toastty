@@ -76,6 +76,7 @@ enum AppControlActionID: String, CaseIterable, Sendable {
     case sessionExitAfterTurn = "session.exit-after-turn"
     case taskCreate = "task.create"
     case taskRetry = "task.retry"
+    case taskRestartAgent = "task.restart-agent"
     case taskRecoverFable = "task.recover-fable"
     case taskDelete = "task.delete"
     case taskSetWorkspace = "task.set-workspace"
@@ -631,6 +632,17 @@ enum AppControlActionID: String, CaseIterable, Sendable {
                 summary: "Run setup again for a task whose setup failed, or a move into a worktree that failed. It continues from the last step that finished. A task that still needs a workspace or an agent fills them again: from triage when [triage] has a command, otherwise from [defaults], and without a workspace it waits for one.",
                 selectors: [],
                 parameters: [.taskID(required: true)]
+            )
+        case .taskRestartAgent:
+            return .init(
+                id: rawValue,
+                kind: .action,
+                summary: "Resume a started task's saved conversation in its task space. Refuses a running agent, an occupied terminal, or a missing conversation. The result confirms that Toastty submitted the resume command. The coordinator may supply an exact provider conversation ID to recover older Claude Code or Codex tasks that lack saved resume metadata.",
+                selectors: [],
+                parameters: [
+                    .taskID(required: true),
+                    .init(name: "conversationID", summary: "Exact provider conversation UUID for older tasks (coordinator only).", valueType: .string, required: false),
+                ]
             )
         case .taskRecoverFable:
             return .init(

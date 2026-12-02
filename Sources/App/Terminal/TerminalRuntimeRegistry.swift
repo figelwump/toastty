@@ -78,6 +78,8 @@ final class TerminalRuntimeRegistry: ObservableObject {
         LocalFileLinkResolver.UnresolvedLocalDocumentIssue
     ) -> Void
 
+    private static let backgroundRestoreBatchSize = 8
+    private static let backgroundRestoreBatchInterval: Duration = .milliseconds(250)
     private static let restoredManagedLaunchSubmitTimeout: TimeInterval = 5.0
     private static let restoredCoordinatorLaunchSubmitTimeout: TimeInterval = 30.0
     private static let restoredManagedLaunchSubmitRetryDelayNanoseconds: UInt64 = 100_000_000
@@ -116,6 +118,9 @@ final class TerminalRuntimeRegistry: ObservableObject {
     private static let restoreNoticeFinishWindow: TimeInterval = 30
     private var restoredManagedLaunchesByPanelID: [UUID: RestoredManagedLaunch] = [:]
     private var restoredManagedLaunchSubmitTasksByPanelID: [UUID: Task<Void, Never>] = [:]
+    private var batchesBackgroundRestores = false
+    private var queuedBackgroundRestorePanelIDs: [UUID] = []
+    private var backgroundRestoreBatchTask: Task<Void, Never>?
     private var uncertainRestoredManagedLaunchPanelIDs: Set<UUID> = []
     private var profiledTerminalPanelIDsAwaitingStartupTitleCleanup: Set<UUID> = []
     private var launchedProfiledPanelIDs: Set<UUID> = []
@@ -144,6 +149,7 @@ final class TerminalRuntimeRegistry: ObservableObject {
     #endif
 
     deinit {
+        backgroundRestoreBatchTask?.cancel()
         for task in searchDispatchTaskByPanelID.values {
             task.cancel()
         }
@@ -307,8 +313,10 @@ final class TerminalRuntimeRegistry: ObservableObject {
 
     func setTerminalProfileProvider(
         _ terminalProfileProvider: any TerminalProfileProviding,
-        restoredTerminalPanelIDs: Set<UUID>
+        restoredTerminalPanelIDs: Set<UUID>,
+        restoredBackgroundAgentCount: Int = 0
     ) {
+        batchesBackgroundRestores = restoredBackgroundAgentCount > Self.backgroundRestoreBatchSize
         self.terminalProfileProvider = terminalProfileProvider
         restoredTerminalPanelIDsAwaitingLaunch = restoredTerminalPanelIDs
         profiledTerminalPanelIDsAwaitingStartupTitleCleanup = restoredTerminalPanelIDs
@@ -522,6 +530,17 @@ final class TerminalRuntimeRegistry: ObservableObject {
         let livePanelIDs = liveTerminalPanelIDs(in: state)
         launchedProfiledPanelIDs = launchedProfiledPanelIDs.intersection(livePanelIDs)
         restoredTerminalPanelIDsAwaitingLaunch = restoredTerminalPanelIDsAwaitingLaunch.intersection(livePanelIDs)
+        if !queuedBackgroundRestorePanelIDs.isEmpty {
+            queuedBackgroundRestorePanelIDs.removeAll { !livePanelIDs.contains($0) }
+            let coordinatorPanelID = state.coordinator?.panelID
+            let selectedPanelID = state.selectedWorkspaceSelection()?.workspace.focusedPanelID
+            for case let panelID? in [coordinatorPanelID, selectedPanelID] {
+                if let index = queuedBackgroundRestorePanelIDs.firstIndex(of: panelID) {
+                    queuedBackgroundRestorePanelIDs.remove(at: index)
+                    startRestoredManagedLaunchSubmission(for: panelID, isCoordinator: panelID == coordinatorPanelID)
+                }
+            }
+        }
         uncertainRestoredManagedLaunchPanelIDs.formIntersection(livePanelIDs)
         restoreNoticeQueuedAtByPanelID = restoreNoticeQueuedAtByPanelID.filter { livePanelIDs.contains($0.key) }
         for (panelID, launch) in restoredManagedLaunchesByPanelID where livePanelIDs.contains(panelID) == false {
@@ -2100,6 +2119,7 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
         guard let launch = restoredManagedLaunchesByPanelID.removeValue(forKey: panelID) else {
             return
         }
+        queuedBackgroundRestorePanelIDs.removeAll { $0 == panelID }
         restoredManagedLaunchSubmitTasksByPanelID.removeValue(forKey: panelID)?.cancel()
         restoredManagedLaunchPlanner?.discardManagedLaunch(sessionID: launch.sessionID)
     }
@@ -2160,7 +2180,8 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
                     cwd: record.cwd,
                     isCoordinator: coordinatorFolder != nil
                 ),
-                inheritedScopedWorkspaceIDs: restoredScopedWorkspaceIDs
+                inheritedScopedWorkspaceIDs: restoredScopedWorkspaceIDs,
+                isAutomaticRestore: true
             )
 
             var commandEnvironment = plan.environment
@@ -2292,12 +2313,37 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
     }
 
     private func scheduleRestoredManagedLaunchSubmission(for panelID: UUID) {
-        guard restoredManagedLaunchSubmitTasksByPanelID[panelID] == nil,
-              let launch = restoredManagedLaunchesByPanelID[panelID] else {
-            return
-        }
-        let sessionID = launch.sessionID
         let isCoordinator = store?.state.coordinator?.panelID == panelID
+        if batchesBackgroundRestores && !isCoordinator &&
+            store?.state.selectedWorkspaceSelection()?.workspace.focusedPanelID != panelID {
+            guard restoredManagedLaunchSubmitTasksByPanelID[panelID] == nil,
+                  !queuedBackgroundRestorePanelIDs.contains(panelID) else { return }
+            queuedBackgroundRestorePanelIDs.append(panelID)
+            scheduleBackgroundRestoreBatch()
+        } else {
+            startRestoredManagedLaunchSubmission(for: panelID, isCoordinator: isCoordinator)
+        }
+    }
+
+    private func scheduleBackgroundRestoreBatch() {
+        guard backgroundRestoreBatchTask == nil, !queuedBackgroundRestorePanelIDs.isEmpty else { return }
+        backgroundRestoreBatchTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.backgroundRestoreBatchInterval)
+            guard !Task.isCancelled, let self else { return }
+            backgroundRestoreBatchTask = nil
+            let batch = queuedBackgroundRestorePanelIDs.prefix(Self.backgroundRestoreBatchSize)
+            queuedBackgroundRestorePanelIDs.removeFirst(batch.count)
+            for panelID in batch {
+                startRestoredManagedLaunchSubmission(for: panelID, isCoordinator: false)
+            }
+            scheduleBackgroundRestoreBatch()
+        }
+    }
+
+    private func startRestoredManagedLaunchSubmission(for panelID: UUID, isCoordinator: Bool) {
+        guard restoredManagedLaunchSubmitTasksByPanelID[panelID] == nil,
+              let launch = restoredManagedLaunchesByPanelID[panelID] else { return }
+        let sessionID = launch.sessionID
         let timeout = isCoordinator ? Self.restoredCoordinatorLaunchSubmitTimeout : Self.restoredManagedLaunchSubmitTimeout
         let deadline = Date().addingTimeInterval(timeout)
         restoredManagedLaunchSubmitTasksByPanelID[panelID] = Task { @MainActor [weak self] in
@@ -2348,6 +2394,10 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
                 continue
             }
 
+            guard sessionLifecycleTracker?.canSubmitRestoredManagedLaunch(sessionID: sessionID, panelID: panelID) != false else {
+                discardPendingRestoredManagedLaunch(for: panelID)
+                return
+            }
             let currentPromptState = promptState(panelID: panelID)
             let shellWasAtPrompt = currentPromptState == .idleAtPrompt
             // The Coordinator waits for its first prompt. Ordinary panes
@@ -2410,10 +2460,14 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
         if let restoredManagedLaunchSubmitterForTesting {
             return restoredManagedLaunchSubmitterForTesting(Self.restoredAgentInput, panelID)
         }
+        // A delayed resume can arrive after the user has started typing.
+        // Send it to its PTY without moving the keyboard to a background pane.
+        let isBackground = batchesBackgroundRestores &&
+            store?.state.selectedWorkspaceSelection()?.workspace.focusedPanelID != panelID
         return sendManagedAgentCommandResult(
             Self.restoredAgentInput,
             panelID: panelID,
-            focusPolicy: .focusTarget
+            focusPolicy: isBackground ? .preserveFirstResponder : .focusTarget
         )
     }
     #endif
@@ -2725,6 +2779,12 @@ extension TerminalRuntimeRegistry {
         }
         if case .showChildExited(let exitCode) = intent {
             exitedTerminalPanelIDs.insert(panelID)
+            if sessionLifecycleTracker?.isStartingRestoredSession(panelID: panelID) == true {
+                discardPendingRestoredManagedLaunch(for: panelID)
+                _ = sessionLifecycleTracker?.stopSessionForPanelIfActive(
+                    panelID: panelID, reason: .ghosttyCommandFinished(exitCode: Int(exitCode)), at: Date()
+                )
+            }
             ToasttyLog.debug(
                 "Marked terminal panel as exited",
                 category: .terminal,

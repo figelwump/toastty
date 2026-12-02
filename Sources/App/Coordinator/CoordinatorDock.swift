@@ -122,7 +122,11 @@ struct CoordinatorDockView: View {
             headerButton(
                 symbol: "arrow.up.left.and.arrow.down.right",
                 label: "Open Full View",
-                help: "Open the coordinator's workspace, with its chat and terminal",
+                // A direct session's terminal is a plain shell. The full
+                // view keeps the terminal when it shows there.
+                help: controller.status?.agentIsDirectSession == true && store.coordinatorShowsTerminal == false
+                    ? "Open the coordinator's workspace, with its chat"
+                    : "Open the coordinator's workspace, with its chat and terminal",
                 identifier: "coordinator.dock.open-full-view"
             ) {
                 controller.openFullView()

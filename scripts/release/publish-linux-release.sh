@@ -12,7 +12,7 @@
 # creates the tag and the release, draft or published; this script only adds
 # assets to it. It refuses when:
 #   - the packages were built from a dirty tree,
-#   - the tag on origin does not point at the commit the packages were built
+#   - the tag in the upload repository does not point at the commit the packages were built
 #     from (TOASTTY_LINUX_SOURCE_COMMIT),
 #   - the release does not exist yet,
 #   - an asset with the same name exists (pass --clobber to replace it).
@@ -54,6 +54,7 @@ metadata="$release_dir/package-metadata.env"
 source "$metadata"
 [[ "${TOASTTY_LINUX_VERSION:-}" == "$version" ]] || fail "metadata version ${TOASTTY_LINUX_VERSION:-?} is not $version"
 [[ "${TOASTTY_LINUX_SOURCE_DIRTY:-1}" == "0" ]] || fail "the packages were built from a dirty tree; rebuild from a clean checkout of the release commit"
+[[ "${TOASTTY_LINUX_SOURCE_VERIFIED:-0}" == "1" ]] || fail "unverified package inputs; rebuild the pinned Ghostty and package without --no-build"
 commit="${TOASTTY_LINUX_SOURCE_COMMIT:?}"
 
 if [[ -z "$repo" ]]; then
@@ -66,6 +67,8 @@ if [[ -z "$repo" ]]; then
   [[ -n "$repo" ]] || fail "could not determine the GitHub repository from origin; pass --repo"
 fi
 tag="${tag:-v$version}"
+[[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "--repo must be OWNER/REPO"
+git check-ref-format "refs/tags/$tag" || fail "invalid release tag"
 
 assets=()
 for key in TOASTTY_LINUX_DEB TOASTTY_LINUX_APPIMAGE TOASTTY_LINUX_APPIMAGE_ZSYNC; do
@@ -78,10 +81,10 @@ sums="$release_dir/SHA256SUMS-linux.txt"
 (cd "$release_dir" && sha256sum "${assets[@]##*/}") > "$sums"
 assets+=("$sums")
 
-# The tag on origin must name the commit the packages were built from.
-remote_commit="$(git -C "$repo_root" ls-remote origin "refs/tags/$tag^{}" | awk '{print $1}')"
-[[ -n "$remote_commit" ]] || remote_commit="$(git -C "$repo_root" ls-remote origin "refs/tags/$tag" | awk '{print $1}')"
-[[ -n "$remote_commit" ]] || fail "tag $tag does not exist on origin; publish the macOS release first (toastty-publish)"
+# Verify the same GitHub repository that receives the artifacts, including annotated tags.
+tag_refs="$(git ls-remote "https://github.com/$repo.git" "refs/tags/$tag" "refs/tags/$tag^{}")"
+remote_commit="$(awk -v ref="refs/tags/$tag" '$2 == ref { direct=$1 } $2 == ref "^{}" { peeled=$1 } END { print (peeled ? peeled : direct) }' <<<"$tag_refs")"
+[[ -n "$remote_commit" ]] || fail "tag $tag does not exist in $repo; publish the macOS release first (toastty-publish)"
 [[ "$remote_commit" == "$commit" ]] || fail "tag $tag is $remote_commit but the packages were built from $commit"
 
 release_json="$(gh release view "$tag" --repo "$repo" --json isDraft,url,assets 2>/dev/null)" \

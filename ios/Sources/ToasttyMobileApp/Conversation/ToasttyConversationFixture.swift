@@ -655,9 +655,13 @@ enum ToasttyConversationFixture {
     /// as long as the Mac sends. With `hasInterruptedMessage`, Toastty on
     /// the Mac quit while it typed the quick entry message: after the
     /// relaunch it waits, held and marked, and the others wait behind it.
+    /// With `hasNotTakenMessage`, Toastty or Claude Code quit before the
+    /// coordinator took that message: it waits the same way under its own
+    /// mark.
     static func coordinatorOwnQueue(
         hasLongMessage: Bool,
-        hasInterruptedMessage: Bool = false
+        hasInterruptedMessage: Bool = false,
+        hasNotTakenMessage: Bool = false
     ) -> [RemoteCoordinatorQueueEntry] {
         let long = String(repeating: "Look at the flaky upload test and the retry budget. ", count: 60)
         let quickEntry: String = hasLongMessage
@@ -669,8 +673,9 @@ enum ToasttyConversationFixture {
                 text: quickEntry,
                 isTextShortened: hasLongMessage,
                 fileNames: ["notes.txt", "sketch.png"],
-                isHeld: hasInterruptedMessage,
-                typingWasInterrupted: hasInterruptedMessage
+                isHeld: hasInterruptedMessage || hasNotTakenMessage,
+                typingWasInterrupted: hasInterruptedMessage,
+                quitBeforeTaken: hasNotTakenMessage
             ),
             RemoteCoordinatorQueueEntry(
                 id: "fixture-own-2",
@@ -694,12 +699,16 @@ enum ToasttyConversationFixture {
         attachedImages: CoordinatorAttachedImages = .none,
         wakeTurns: Int = 0,
         offers: Bool = false,
+        cards: Bool = false,
+        stoppedCards: Bool = false,
         responses: Int = 0
     ) -> ToasttyConversationPresentationState {
         ToasttyConversationPresentationAdapter.makeState(
             events: coordinatorEvents(
                 for: conversationID, hasLongMessage: hasLongMessage, quietTurns: quietTurns,
-                attachedImages: attachedImages != .none, wakeTurns: wakeTurns, offers: offers, responses: responses
+                attachedImages: attachedImages != .none, wakeTurns: wakeTurns, offers: offers, cards: cards,
+                stoppedCards: stoppedCards,
+                responses: responses
             )
                 .map(CompatibleConversationEvent.known),
             projectionRunID: RemoteProjectionRunID(rawValue: projectionRunID),
@@ -783,6 +792,100 @@ enum ToasttyConversationFixture {
         Answer on the cards, or ask me about one.
         """
 
+    /// The wake for the tasks that the review cards name.
+    static let coordinatorCardsDigest = """
+        \(CoordinatorMessageHeader.digestPrefix): this message is from Toastty, not from the user.
+        - [compact-session-rows](toastty://task/\(ToasttyMobileFixture.reviewTaskID.uuidString)): needsYou (review) at 2026-08-11T16:10:00Z
+        Read `toastty task list` for details.
+        """
+
+    /// The coordinator's review cards, as its instructions tell it to write
+    /// them: one with the Merge of its task, one whose pull request GitHub
+    /// holds, one whose pull request merged, one for a task that the Mac
+    /// does not have, and, last, one for a task with no pull request, whose
+    /// button is Complete Task. The last card holds the message's Copy.
+    static let coordinatorCardsMessage = """
+        [compact-session-rows](toastty://task/\(ToasttyMobileFixture.reviewTaskID.uuidString)) is ready for your review.
+
+        ```toastty-cards
+        {"cards": [
+          {"id": "review-36", "task": "\(ToasttyMobileFixture.reviewTaskID.uuidString)", "kind": "review",
+           "text": "- **Changes:** session rows take one line each in the sidebar, as the mockup shows.\\n- **Proof:** screenshots at the narrow sidebar and with a long title.\\n- **Not covered:** the iPad sidebar.\\n- **For you:** look at the long-title screenshot before you merge."},
+          {"id": "review-45", "task": "\(ToasttyMobileFixture.questionTaskID.uuidString)", "kind": "review",
+           "text": "- **Changes:** the badge counts tasks now.\\n- **For you:** GitHub reports a failing check, so it waits."},
+          {"id": "review-259", "task": "\(ToasttyMobileFixture.shippedTaskID.uuidString)", "kind": "review",
+           "text": "- **Changes:** the parent's row rolls up its children."},
+          {"id": "review-gone", "task": "\(unlistedTaskID.uuidString)", "kind": "review",
+           "text": "- **Changes:** a task that the Mac no longer has."},
+          {"id": "review-hero", "task": "\(ToasttyMobileFixture.completeTaskID.uuidString)", "kind": "review",
+           "text": "- **Changes:** the hero image loads at its new size, from the site's settings.\\n- **Proof:** a screenshot of the live page."}
+        ]}
+        ```
+        """
+
+    /// The wake for the tasks that the stopped cards name.
+    static let coordinatorStoppedCardsDigest = """
+        \(CoordinatorMessageHeader.digestPrefix): this message is from Toastty, not from the user.
+        - [Composer blank line](toastty://task/\(ToasttyMobileFixture.setupFailedTaskID.uuidString)): needsYou (setupFailed) at 2026-08-11T16:20:00Z
+        - [Gateway test flake](toastty://task/\(ToasttyMobileFixture.cleanupStoppedTaskID.uuidString)): needsYou (cleanupStopped) at 2026-08-11T16:21:00Z
+        Read `toastty task list` for details.
+        """
+
+    /// The coordinator's other kinds, as its instructions tell it to write
+    /// them: three notes, which share one box, the stopped cards of a
+    /// failed setup, a stopped cleanup and an agent that waits in its
+    /// terminal, and, last, a released card, which holds the message's
+    /// Copy.
+    static let coordinatorStoppedCardsMessage = """
+        [Composer blank line](toastty://task/\(ToasttyMobileFixture.setupFailedTaskID.uuidString)) stopped: its setup failed twice. [Gateway test flake](toastty://task/\(ToasttyMobileFixture.cleanupStoppedTaskID.uuidString)) merged, and its cleanup stopped. [compact-session-rows](toastty://task/\(ToasttyMobileFixture.reviewTaskID.uuidString)) waits in its terminal.
+
+        ```toastty-cards
+        {"cards": [
+          {"id": "note-259", "task": "\(ToasttyMobileFixture.shippedTaskID.uuidString)", "kind": "note",
+           "text": "PR 259 merged. [Parent task rollup](toastty://task/\(ToasttyMobileFixture.shippedTaskID.uuidString)) waits for a release."},
+          {"id": "note-parser", "task": "\(ToasttyMobileFixture.startingTaskID.uuidString)", "kind": "note",
+           "text": "New task: Claude, Opus 5.5, high."},
+          {"id": "note-yes", "task": "\(ToasttyMobileFixture.questionTaskID.uuidString)", "kind": "note",
+           "text": "Your yes went to [early-session-titles](toastty://task/\(ToasttyMobileFixture.questionTaskID.uuidString)).\\n\\nIt counts tasks, not sessions."},
+          {"id": "stopped-setup", "task": "\(ToasttyMobileFixture.setupFailedTaskID.uuidString)", "kind": "stopped",
+           "text": "Setup failed twice: `create_hook` exited 1 because `tuist install` failed. Retry once the network is back."},
+          {"id": "stopped-cleanup", "task": "\(ToasttyMobileFixture.cleanupStoppedTaskID.uuidString)", "kind": "stopped",
+           "text": "The cleanup after the merge stopped: the worktree has uncommitted changes."},
+          {"id": "stopped-terminal", "task": "\(ToasttyMobileFixture.reviewTaskID.uuidString)", "kind": "stopped",
+           "text": "Claude waits for your answer in its terminal."},
+          {"id": "released-0101", "task": "\(ToasttyMobileFixture.releaseTaskID.uuidString)", "kind": "released",
+           "text": "Shipped [Parent task rollup](toastty://task/\(ToasttyMobileFixture.shippedTaskID.uuidString)) and two more tasks."}
+        ]}
+        ```
+        """
+
+    /// `TOASTTY_MOBILE_FIXTURE_COORDINATOR_QUESTION_CARDS=1` ends the
+    /// fixture coordinator chat with the coordinator's question cards.
+    static let fixtureCoordinatorQuestionCards =
+        ProcessInfo.processInfo.environment["TOASTTY_MOBILE_FIXTURE_COORDINATOR_QUESTION_CARDS"] == "1"
+
+    /// The coordinator's question cards, as its instructions tell it to
+    /// write them: an open card for early-session-titles' question, with
+    /// rows and a small yes-or-no question, then a card for its earlier
+    /// question, which the user answered in the task.
+    static let coordinatorQuestionCardsMessage = """
+        [early-session-titles](toastty://task/\(ToasttyMobileFixture.questionTaskID.uuidString)) asks you to choose.
+
+        ```toastty-cards
+        {"cards": [
+          {"id": "q-badge", "task": "\(ToasttyMobileFixture.questionTaskID.uuidString)", "kind": "question",
+           "request": "\(ToasttyMobileFixture.questionRequestID.uuidString)",
+           "text": "- **Changes:** A counts tasks, B counts sessions.\\n- **Proof:** mockups of both counts in its Scratchpad.\\n- **For you:** pick A: a task is what waits for you.",
+           "questions": [
+             {"text": "What should the badge count?", "choices": ["A: tasks that wait for you", "B: sessions that wait", "C: both, tasks first"], "suggested": "A: tasks that wait for you"},
+             {"text": "Also on the Home tab?", "choices": ["Yes", "No"], "suggested": "Yes"}]},
+          {"id": "q-earlier", "task": "\(ToasttyMobileFixture.questionTaskID.uuidString)", "kind": "question",
+           "request": "\(ToasttyMobileFixture.earlierQuestionRequestID.uuidString)",
+           "text": "Its earlier question.", "choices": ["Keep", "Drop"]}
+        ]}
+        ```
+        """
+
     /// The fixture coordinator chat's quiet wake turns.
     enum CoordinatorQuietTurns: Equatable {
         case none
@@ -835,6 +938,8 @@ enum ToasttyConversationFixture {
         attachedImages: Bool = false,
         wakeTurns: Int = 0,
         offers: Bool = false,
+        cards: Bool = false,
+        stoppedCards: Bool = false,
         responses: Int = 0
     ) -> [ConversationEvent] {
         // Event `n` is `n - 1` times two minutes after the first.
@@ -936,6 +1041,17 @@ enum ToasttyConversationFixture {
         if offers {
             payloads.append(.userMessage(.init(text: coordinatorOffersDigest, origin: .remote)))
             payloads.append(.assistantMessage(.init(text: coordinatorOffersMessage, phase: .final)))
+        }
+        if cards {
+            payloads.append(.userMessage(.init(text: coordinatorCardsDigest, origin: .remote)))
+            payloads.append(.assistantMessage(.init(text: coordinatorCardsMessage, phase: .final)))
+        }
+        if stoppedCards {
+            payloads.append(.userMessage(.init(text: coordinatorStoppedCardsDigest, origin: .remote)))
+            payloads.append(.assistantMessage(.init(text: coordinatorStoppedCardsMessage, phase: .final)))
+        }
+        if fixtureCoordinatorQuestionCards {
+            payloads.append(.assistantMessage(.init(text: coordinatorQuestionCardsMessage, phase: .final)))
         }
         payloads += (0..<max(0, responses)).map { index -> ConversationEventPayload in
             .assistantMessage(.init(text: incomingResponseText(index + 1), phase: .final))

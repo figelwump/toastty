@@ -108,6 +108,9 @@ struct ToasttyFinishedTasks: Equatable {
         summaries[id]
     }
 
+    /// Every finished task as its detail sheet shows it, by ID.
+    var summariesByID: [UUID: RemoteTaskSummary] { summaries }
+
     /// A finished task has no task space to open and no action on the
     /// phone: the Mac offers its actions only for the tasks on the board.
     static func summary(_ task: RemoteFinishedTask) -> RemoteTaskSummary {
@@ -121,7 +124,10 @@ struct ToasttyFinishedTasks: Equatable {
             stageReason: task.stageReason,
             projectTitle: task.projectTitle,
             pullRequest: task.pullRequest,
-            activityAt: .distantPast
+            activityAt: .distantPast,
+            release: task.release,
+            // A question card keeps "You answered" after the task space closes.
+            questionAnswers: task.questionAnswers ?? []
         )
     }
 }

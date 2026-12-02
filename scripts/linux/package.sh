@@ -56,11 +56,29 @@ stage="$work/stage"
 
 log() { printf '[package] %s\n' "$*"; }
 
+source_commit="$(git -C "$repo_root" rev-parse HEAD)"
+source_dirty=0
+[[ -z "$(git -C "$repo_root" status --porcelain)" ]] || source_dirty=1
+source_verified=0
+ghostty_prefix="${TOASTTY_GHOSTTY_PREFIX:-$repo_root/linux/.deps/ghostty}"
+ghostty_builder="$repo_root/linux/ghostty/build-libghostty.sh"
+ghostty_pin="$(sed -nE 's/^GHOSTTY_COMMIT="([0-9a-f]{40})"$/\1/p' "$ghostty_builder")"
+ghostty_hash="$( { echo "$ghostty_pin"; cat "$repo_root"/linux/ghostty/patches/*.patch; } | sha256sum | cut -d' ' -f1)"
+
 # --- Build and stage ---------------------------------------------------------
 
 if [[ "$build" == "1" ]]; then
   log "Release build"
   "$repo_root/scripts/linux/build.sh" --release --product toastty-linux --product toastty --product toastty-agent-shim
+  if [[ -n "$ghostty_pin" && -f "$ghostty_prefix/ghostty-metadata.env" ]] &&
+    grep -qxF "GHOSTTY_COMMIT=$ghostty_pin" "$ghostty_prefix/ghostty-metadata.env" &&
+    grep -qxF "GHOSTTY_SOURCE_HASH=$ghostty_hash" "$ghostty_prefix/ghostty-metadata.env"; then
+    source_verified=1
+  else
+    log "Ghostty provenance is unavailable; these packages cannot be published"
+  fi
+else
+  log "Using existing binaries without release provenance; these packages cannot be published"
 fi
 
 log "Staging /usr into $stage"
@@ -238,8 +256,12 @@ done
 {
   echo "TOASTTY_LINUX_VERSION=$version"
   echo "TOASTTY_LINUX_BUILD_NUMBER=$build_number"
-  echo "TOASTTY_LINUX_SOURCE_COMMIT=$(git -C "$repo_root" rev-parse HEAD)"
-  echo "TOASTTY_LINUX_SOURCE_DIRTY=$([[ -n "$(git -C "$repo_root" status --porcelain)" ]] && echo 1 || echo 0)"
+  echo "TOASTTY_LINUX_SOURCE_COMMIT=$source_commit"
+  if [[ "$(git -C "$repo_root" rev-parse HEAD)" != "$source_commit" || -n "$(git -C "$repo_root" status --porcelain)" ]]; then
+    source_dirty=1
+  fi
+  echo "TOASTTY_LINUX_SOURCE_DIRTY=$source_dirty"
+  echo "TOASTTY_LINUX_SOURCE_VERIFIED=$source_verified"
   echo "TOASTTY_LINUX_GLIBC=$(ldd --version | head -n1 | awk '{print $NF}')"
   for format in "${!produced[@]}"; do
     echo "TOASTTY_LINUX_${format^^}=${produced[$format]#"$repo_root/"}"

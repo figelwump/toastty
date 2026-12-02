@@ -74,6 +74,8 @@ public struct ClaudeStreamSession: DirectSessionDriver {
     public typealias PartialText = DirectSessionPartialText
 
     public private(set) var phase: Phase = .starting
+    /// Why the process had to stop, when Claude reported a provider failure.
+    public private(set) var stoppingFailure: ClaudeStreamFailure?
     public private(set) var account: Account?
     /// Claude's own ID of the conversation, from its first turn.
     public private(set) var nativeSessionID: String?
@@ -98,6 +100,9 @@ public struct ClaudeStreamSession: DirectSessionDriver {
     private var parser = ClaudeTranscriptParser()
     private var sentMessages: [String: SentMessage] = [:]
     private var sentMessageOrder: [String] = []
+    private var finishedMessageIDs: Set<String> = []
+    private var recentResultIDs: [String] = []
+    private var failureEvidence = ClaudeStreamFailureEvidence()
     private var pendingRequests: [PendingRequest] = []
     /// Assistant text whose place in the turn is not known yet; see
     /// `flushHeldText`.
@@ -198,7 +203,9 @@ public struct ClaudeStreamSession: DirectSessionDriver {
         sentMessages[messageID] = SentMessage(clientRequestID: clientRequestID, deliveryMode: deliveryMode)
         sentMessageOrder.append(messageID)
         if sentMessageOrder.count > Self.rememberedSentMessages {
-            sentMessages.removeValue(forKey: sentMessageOrder.removeFirst())
+            let forgottenID = sentMessageOrder.removeFirst()
+            sentMessages.removeValue(forKey: forgottenID)
+            finishedMessageIDs.remove(forgottenID)
         }
         return Self.line([
             "type": "user",
@@ -315,8 +322,12 @@ public struct ClaudeStreamSession: DirectSessionDriver {
         case "user", "assistant":
             return receiveMessage(object, at: date)
         case "result":
-            let isFinal = object["stop_reason"] as? String == "end_turn"
-            return flushHeldText(as: isFinal ? .final : .commentary) + receiveResult(object, at: date)
+            return receiveResult(object, at: date)
+        case "rate_limit_event":
+            if isTurnRunning, isCurrentRootFrame(object, at: date) {
+                failureEvidence.observeLimit(object, at: date)
+            }
+            return []
         case "control_request":
             return flushHeldText(as: .commentary) + receiveControlRequest(object, at: date)
         case "control_cancel_request":
@@ -325,8 +336,6 @@ public struct ClaudeStreamSession: DirectSessionDriver {
             receivePartialMessage(object)
             return []
         default:
-            // Rate limits, command lifecycle: not needed for the
-            // conversation or its state.
             return []
         }
     }
@@ -351,6 +360,7 @@ public struct ClaudeStreamSession: DirectSessionDriver {
         )
         self.account = account
         if requirements.requiresPlanSignIn, account.subscriptionType == nil {
+            stoppingFailure = .signedOut
             return fail(
                 "Claude Code started without a Claude plan sign-in, so its work would be billed another way or would fail. "
                     + "Toastty sent it no message. Sign in with `claude auth login`, then start the coordinator again."
@@ -393,6 +403,11 @@ public struct ClaudeStreamSession: DirectSessionDriver {
             let status = Self.nonEmpty(object["status"])
             isCompacting = status == "compacting"
             return status == nil ? [] : turnStartedOutputs(at: date)
+        case "api_retry":
+            if isTurnRunning, isCurrentRootFrame(object, at: date), object["error_status"] as? Int == 403 {
+                failureEvidence.deniedOnRetry = true
+            }
+            return []
         case "compact_boundary":
             let recordID = Self.nonEmpty(object["uuid"]) ?? "\(identity):\(nextLifecycleNumber())"
             return [.observations([ProviderTranscriptObservation(
@@ -412,7 +427,17 @@ public struct ClaudeStreamSession: DirectSessionDriver {
         // a background subagent can write them while no root turn runs.
         let isRootMessage = Self.nonEmpty(object["parent_tool_use_id"]) == nil
         let recordedAt = ClaudeTranscriptParser.streamTimestamp(object["timestamp"]) ?? date
-        if isRootMessage, recordedAt >= startedAt {
+        let isProviderError = object["type"] as? String == "assistant"
+            && object["is_api_error_message"] as? Bool == true
+        if isProviderError {
+            if isCurrentRootFrame(object, at: date) {
+                let messageIDs = Self.answeredMessageIDs(object)
+                if !isFinished(messageIDs) {
+                    outputs += turnStartedOutputs(at: date)
+                    failureEvidence.observeAssistant(object, messageIDs: messageIDs, at: date)
+                }
+            }
+        } else if isRootMessage, recordedAt >= startedAt {
             outputs += turnStartedOutputs(at: date)
         }
         let message = object["message"] as? [String: Any]
@@ -453,7 +478,17 @@ public struct ClaudeStreamSession: DirectSessionDriver {
     }
 
     private mutating func receiveResult(_ object: [String: Any], at date: Date) -> [Output] {
-        var outputs: [Output] = []
+        guard isCurrentRootFrame(object, at: date) else { return [] }
+        let resultIDs = Self.answeredMessageIDs(object)
+        guard !isFinished(resultIDs) else { return [] }
+        if let id = Self.nonEmpty(object["uuid"]) {
+            guard !recentResultIDs.contains(id) else { return [] }
+            recentResultIDs.append(id)
+            if recentResultIDs.count > Self.rememberedSentMessages { recentResultIDs.removeFirst() }
+        }
+
+        let isFinal = object["stop_reason"] as? String == "end_turn"
+        var outputs = flushHeldText(as: isFinal ? .final : .commentary)
         // A command that Claude answers by itself, such as `/context`, can
         // give its result with no earlier sign of a turn. The message that
         // asked for it used the prompt, so the prompt must open again.
@@ -466,10 +501,12 @@ public struct ClaudeStreamSession: DirectSessionDriver {
         let endedWithError = object["is_error"] as? Bool == true || (subtype != nil && subtype != "success")
         let interrupted = endedWithError && (interruptRequested || deniedRequestInTurn)
         let failed = endedWithError && interrupted == false
-        var answeredIDs = (object["user_message_uuids"] as? [String]) ?? []
-        if answeredIDs.isEmpty, let single = object["user_message_uuid"] as? String {
-            answeredIDs = [single]
-        }
+        let assistant = failed ? failureEvidence.assistant(answering: resultIDs) : nil
+        let failure = failed ? failureEvidence.failure(for: object, assistant: assistant, at: date) : nil
+        let answeredIDs = resultIDs.isEmpty ? (assistant?.messageIDs.sorted() ?? []) : resultIDs
+        let newlyAnswered = answeredIDs.filter { !finishedMessageIDs.contains($0) }
+        finishedMessageIDs.formUnion(newlyAnswered.filter { sentMessages[$0] != nil })
+        failureEvidence = ClaudeStreamFailureEvidence()
         isTurnRunning = false
         isCompacting = false
         interruptRequested = false
@@ -480,18 +517,46 @@ public struct ClaudeStreamSession: DirectSessionDriver {
         // also the text that a stop cut off. Text without a message is in
         // no transcript.
         dropPartialTextOutsideTranscript()
-        outputs.append(.observations([lifecycleObservation(
-            .turnEnded(turnID: nil, reason: interrupted ? .aborted : .completed),
-            label: "turn_ended",
-            at: date
-        )]))
+        let stopsSession = requirements.requiresPlanSignIn && failure?.stopsPlanSession == true
+        if !stopsSession {
+            outputs.append(.observations([lifecycleObservation(
+                .turnEnded(turnID: nil, reason: interrupted ? .aborted : .completed),
+                label: "turn_ended",
+                at: date
+            )]))
+        }
         outputs.append(.turnEnded(TurnEnd(
-            clientRequestIDs: answeredIDs.compactMap { sentMessages[$0]?.clientRequestID },
+            clientRequestIDs: newlyAnswered.compactMap { sentMessages[$0]?.clientRequestID },
             failed: failed,
             interrupted: interrupted,
-            queuedTurnCount: (object["queued_turn_count"] as? Int) ?? 0
+            queuedTurnCount: (object["queued_turn_count"] as? Int) ?? 0,
+            errorMessage: failure?.message,
+            claudeFailure: failure
         )))
+        if stopsSession, let failure {
+            stoppingFailure = failure
+            outputs += fail(failure.message)
+        }
         return outputs
+    }
+
+    private func isCurrentRootFrame(_ object: [String: Any], at date: Date) -> Bool {
+        guard phase == .ready,
+              object["parent_tool_use_id"] == nil || object["parent_tool_use_id"] is NSNull,
+              object["isReplay"] as? Bool != true,
+              (ClaudeTranscriptParser.streamTimestamp(object["timestamp"]) ?? date) >= startedAt else { return false }
+        guard let sessionID = Self.nonEmpty(object["session_id"]), let nativeSessionID else { return true }
+        return sessionID == nativeSessionID
+    }
+
+    private func isFinished(_ messageIDs: [String]) -> Bool {
+        !messageIDs.isEmpty && messageIDs.allSatisfy { finishedMessageIDs.contains($0) }
+    }
+
+    private static func answeredMessageIDs(_ object: [String: Any]) -> [String] {
+        var ids = (object["user_message_uuids"] as? [String]) ?? []
+        if let id = nonEmpty(object["user_message_uuid"]), !ids.contains(id) { ids.append(id) }
+        return ids
     }
 
     private mutating func receiveControlRequest(_ object: [String: Any], at date: Date) -> [Output] {
@@ -634,7 +699,7 @@ public struct ClaudeStreamSession: DirectSessionDriver {
             // The text before is in the transcript: this is a new one.
             partialTextSerial += 1
             partialText = PartialText(
-                id: .init(session: identity, serial: partialTextSerial), text: "", transcriptFingerprints: []
+                provider: .claude, id: .init(session: identity, serial: partialTextSerial), text: "", transcriptFingerprints: []
             )
             partialTextNeedsBreak = false
         }

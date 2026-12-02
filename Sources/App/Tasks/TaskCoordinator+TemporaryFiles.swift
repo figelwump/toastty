@@ -53,9 +53,11 @@ struct TaskTemporaryFileLocations: Sendable {
 struct TaskTemporaryFilesJob: Sendable {
     var taskID: UUID
     var createdAt: Date
+    var inferenceEnd: Date?
     var worktreePath: String?
     var projectDirectories: [String]
     var conversationIDs: Set<String>
+    var conversationIDsClaimedByOtherTasks: Set<String>
 }
 
 extension TaskCoordinator {
@@ -95,10 +97,25 @@ extension TaskCoordinator {
             return TaskAttachmentRetention.isFinished(record, releaseTagsConfigured: releaseTagsConfigured)
                 || isDoneThroughChildren(record)
         }
+        let allRecords = records.records
+        let conversationOwners = allRecords.reduce(into: [String: Set<UUID>]()) { owners, record in
+            for conversationID in TaskTemporaryFiles.ownConversationIDs(record) {
+                owners[conversationID, default: []].insert(record.id)
+            }
+        }
         var jobs: [TaskTemporaryFilesJob] = []
         for taskID in taskIDs.sorted(by: { $0.uuidString < $1.uuidString }) {
             guard let record = records.record(id: taskID), isFinishedAndClosed(record) else { continue }
             let worktreePath = record.operation.worktree?.path
+            let reusedAt = worktreePath.flatMap { path in
+                allRecords.lazy.filter { other in
+                    other.id != taskID && other.createdAt >= record.createdAt
+                        && other.operation.worktree?.path == path
+                }.map(\.createdAt).min()
+            }
+            let finishedAt = [record.doneAt, record.mergedAt, record.shippedAt, record.archivedAt]
+                .compactMap { $0 }.filter { $0 >= record.createdAt }.min()
+            let inferenceEnd = finishedAt.map { min($0, reusedAt ?? $0) }
             var projectDirectories: [String] = []
             for directory in [worktreePath, record.projectRoot, record.operation.worktree?.checkoutRoot].compactMap({ $0 })
             where projectDirectories.contains(directory) == false {
@@ -107,9 +124,13 @@ extension TaskCoordinator {
             jobs.append(TaskTemporaryFilesJob(
                 taskID: record.id,
                 createdAt: record.createdAt,
+                inferenceEnd: inferenceEnd,
                 worktreePath: worktreePath,
                 projectDirectories: projectDirectories,
-                conversationIDs: TaskTemporaryFiles.ownConversationIDs(record)
+                conversationIDs: TaskTemporaryFiles.ownConversationIDs(record),
+                conversationIDsClaimedByOtherTasks: Set(conversationOwners.compactMap { id, owners in
+                    owners.contains(where: { $0 != record.id }) ? id : nil
+                })
             ))
         }
         guard jobs.isEmpty == false else { return }
@@ -238,23 +259,26 @@ struct TaskTemporaryFilesRemover {
             guard isOwnedDirectory(claudeRoot) else { continue }
             for directory in job.projectDirectories {
                 let project = TaskTemporaryFiles.join(claudeRoot, TaskTemporaryFiles.claudeProjectName(forDirectory: directory))
-                for conversationID in job.conversationIDs.sorted() {
+                guard isOwnedDirectory(project) else { continue }
+                for conversationID in job.conversationIDs.subtracting(job.conversationIDsClaimedByOtherTasks).sorted() {
                     add(TaskTemporaryFiles.join(project, conversationID))
                 }
             }
             // Conversations the record does not name, such as a restarted
             // agent's, count when their transcript ran in the worktree and
-            // the folder changed after the task began: a folder older than
-            // the task is from an earlier worktree at the same path.
-            guard let worktreePath = job.worktreePath, let transcripts = locations.claudeProjectsDirectory else { continue }
+            // the folder last changed during this task's lifetime, before a
+            // later task could have reused the same worktree path.
+            guard let worktreePath = job.worktreePath, let end = job.inferenceEnd,
+                  let transcripts = locations.claudeProjectsDirectory else { continue }
             let projectName = TaskTemporaryFiles.claudeProjectName(forDirectory: worktreePath)
             let project = TaskTemporaryFiles.join(claudeRoot, projectName)
             guard isOwnedDirectory(project),
                   let names = try? fileManager.contentsOfDirectory(atPath: project) else { continue }
-            for name in names.sorted() where TaskTemporaryFiles.isSafeName(name) {
+            for name in names.sorted() where TaskTemporaryFiles.isSafeName(name)
+                && !job.conversationIDsClaimedByOtherTasks.contains(name) {
                 let path = TaskTemporaryFiles.join(project, name)
                 guard let modified = (try? fileManager.attributesOfItem(atPath: path))?[.modificationDate] as? Date,
-                      modified >= job.createdAt else { continue }
+                      modified >= job.createdAt, modified < end else { continue }
                 let transcript = TaskTemporaryFiles.join(TaskTemporaryFiles.join(transcripts, projectName), name + ".jsonl")
                 guard let prefix = Self.readPrefix(transcript),
                       TaskTemporaryFiles.transcriptRan(in: worktreePath, transcriptPrefix: prefix) else { continue }
@@ -391,9 +415,8 @@ enum TaskOpenPaths {
             process.terminate()
             return nil
         }
-        // lsof exits 1 when some processes could not be read; the rest is
-        // still a full list of what it could read.
-        guard process.terminationStatus == 0 || process.terminationStatus == 1 else { return nil }
+        // A nonzero status can mean part of the list was unreadable.
+        guard process.terminationReason == .exit, process.terminationStatus == 0 else { return nil }
         return String(decoding: reader.get(), as: UTF8.self)
             .split(whereSeparator: \.isNewline)
             .compactMap { $0.first == "n" && $0.dropFirst().first == "/" ? String($0.dropFirst()) : nil }

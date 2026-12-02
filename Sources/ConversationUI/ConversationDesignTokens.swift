@@ -37,6 +37,10 @@ public enum ConversationDesignTokens {
     public static let userBubbleBorder = Color(red: 90 / 255, green: 62 / 255, blue: 27 / 255)
     public static let userBubbleText = Color(red: 240 / 255, green: 232 / 255, blue: 216 / 255)
     public static let interactionSurface = Color(red: 24 / 255, green: 21 / 255, blue: 9 / 255)
+    /// The review stage's mark: a pull request, or work marked ready, waits
+    /// for the user. The Mac's sidebar and the phone's task rows draw the
+    /// stage in this color.
+    public static let taskReview = Color(red: 110 / 255, green: 159 / 255, blue: 230 / 255)
 
     /// Corner scale: cards and bubbles, and inset controls.
     public static let cardCornerRadius: CGFloat = 14

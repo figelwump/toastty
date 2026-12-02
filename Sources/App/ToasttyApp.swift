@@ -970,7 +970,8 @@ struct ToasttyApp: App {
         terminalRuntimeRegistry.bind(sessionLifecycleTracker: sessionRuntimeStore)
         terminalRuntimeRegistry.setTerminalProfileProvider(
             terminalProfileStore,
-            restoredTerminalPanelIDs: bootstrap.restoredTerminalPanelIDs
+            restoredTerminalPanelIDs: bootstrap.restoredTerminalPanelIDs,
+            restoredBackgroundAgentCount: bootstrap.restoredBackgroundAgentCount
         )
         terminalRuntimeRegistry.setAgentCatalogProvider(agentCatalogStore)
         terminalRuntimeRegistry.setCoordinatorDirectory(runtimePaths.coordinatorDirectoryURL)

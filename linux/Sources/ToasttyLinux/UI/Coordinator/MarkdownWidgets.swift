@@ -51,11 +51,12 @@ enum MarkdownWidgets {
             return line
         case .blockQuote:
             return label(markup(block.content, linkPresenter: linkPresenter), classes: ["md-quote"], onLink: onLink)
-        case .code, .offers:
+        case .code, .offers, .cards:
             let frame = Gtk.vbox(spacing: 2, classes: ["md-code"])
             let language: String? = switch block.style {
             case .code(let language): language
             case .offers: CoordinatorOfferGroup.codeLanguage
+            case .cards: CoordinatorMessageCardGroup.codeLanguage
             default: nil
             }
             if let language, language.isEmpty == false {

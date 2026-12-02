@@ -38,7 +38,7 @@ Read `.agents/skills/toastty-verify/SKILL.md` before the first validation comman
 
 - Keep detailed smoke, remote, test, and local-helper command semantics in `docs/agents/automation.md`.
 - Do not probe `TOASTTY_REMOTE_GUI_HOST` outside `sv exec`; remote GUI/test env is injected there.
-- Cheap source checks and read-only inspection may run locally. If toastty-mini is unavailable, wait or report the blocked native checks; do not switch to local execution. Use `--require-remote` for `validate.sh`.
+- Cheap source checks and read-only inspection may run locally. If toastty-mini is unavailable, wait or report the blocked macOS and iOS checks; do not switch those checks to local execution. Follow the Linux Port section for local Linux validation. Use `--require-remote` for `validate.sh`.
 - In handoffs, name the execution target and any explicitly requested local run.
 - Artifacts are stored in `artifacts/` (gitignored). Manual captures go in `artifacts/manual/`. Committed planning docs belong in `docs/plans/`, not `artifacts/`.
 
@@ -49,7 +49,7 @@ Use `.agents/skills/toastty-dev-run/SKILL.md` for live Toastty dev/debug app ins
 - Use runtime isolation and per-run filesystem paths for local dev/debug/test runs.
 - Preserve `TOASTTY_DEV_WORKTREE_ROOT=$(SRCROOT)` in the Tuist-generated `ToasttyApp` and `ToasttyApp-Release` Run schemes.
 - Treat `instance.json` as authoritative for PID, paths, logs, and socket targeting.
-- Do not launch a local Toastty app or drive its GUI for validation unless the user explicitly asks for that local run. Use `sv exec -- scripts/remote/validate.sh --require-remote ...` or `.agents/skills/toastty-computer-use/SKILL.md` instead. Read-only socket inspection of an existing local instance is fine.
+- On macOS, do not launch a local Toastty app or drive its GUI for validation unless the user explicitly asks for that local run. Use `sv exec -- scripts/remote/validate.sh --require-remote ...` or `.agents/skills/toastty-computer-use/SKILL.md` instead. On Linux, follow the isolated offscreen and real-window rules under Linux Port. Read-only socket inspection of an existing local instance is fine.
 
 ## Release Workflow
 

@@ -78,7 +78,7 @@ struct WorkspaceTaskContext: Codable, Equatable, Sendable {
 /// `~/.toastty/workspace-overview.json`: kept Scratchpads, browser pins,
 /// synopses, task outcomes and task contexts. Dates use Foundation's default
 /// encoding, so a reread equals what was written. Written whole on every
-/// change; a file it cannot read starts empty and is left in place until the next write.
+/// change. An unreadable file remains untouched until it can be read again.
 final class WorkspaceOverviewStore {
     struct Contents: Codable, Equatable {
         var version = 1
@@ -114,6 +114,7 @@ final class WorkspaceOverviewStore {
     let fileURL: URL
     private(set) var contents: Contents
     private let fileManager: FileManager
+    private var needsReload = false
 
     convenience init(runtimePaths: ToasttyRuntimePaths) {
         self.init(fileURL: runtimePaths.configDirectoryURL.appendingPathComponent(Self.fileName))
@@ -122,25 +123,31 @@ final class WorkspaceOverviewStore {
     init(fileURL: URL, fileManager: FileManager = .default) {
         self.fileURL = fileURL
         self.fileManager = fileManager
-        contents = Self.read(fileURL) ?? Contents()
+        do {
+            contents = try Self.read(fileURL)
+        } catch {
+            contents = Contents()
+            needsReload = true
+            ToasttyLog.warning("Could not read the workspace overview file", category: .store,
+                               metadata: ["path": fileURL.path, "error": error.localizedDescription])
+        }
     }
 
-    private static func read(_ url: URL) -> Contents? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        let decoder = JSONDecoder()
+    private static func read(_ url: URL) throws -> Contents {
         do {
-            return try decoder.decode(Contents.self, from: data)
-        } catch {
-            ToasttyLog.warning(
-                "Could not read the workspace overview file",
-                category: .store,
-                metadata: ["path": url.path, "error": error.localizedDescription]
-            )
-            return nil
+            let value = try JSONDecoder().decode(Contents.self, from: Data(contentsOf: url))
+            guard value.version == 1 else { throw CocoaError(.fileReadUnknown) }
+            return value
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return Contents()
         }
     }
 
     func update(_ change: (inout Contents) -> Void) throws {
+        if needsReload {
+            contents = try Self.read(fileURL)
+            needsReload = false
+        }
         var next = contents
         change(&next)
         guard next != contents else { return }

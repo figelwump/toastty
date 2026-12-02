@@ -50,6 +50,13 @@ final class CoordinatorChatModel: ObservableObject {
     enum Notice: Equatable {
         /// No agent runs in the coordinator's terminal.
         case agentNotRunning(reason: String?)
+        /// A direct session did not start, or ended, because Claude Code
+        /// has no Claude plan sign-in. `reason` says which, and whether a
+        /// message went to it. Sign In runs the sign-in in the terminal.
+        case agentNeedsSignIn(reason: String)
+        /// The sign-in command runs in the coordinator's terminal. The
+        /// agent starts again when it ends.
+        case awaitingSignIn
         /// The coordinator's agent ended by itself (`reason`): a direct
         /// session's process, or the agent in the coordinator's terminal.
         /// Toastty can go on with its conversation. Resume does; Restart
@@ -122,6 +129,9 @@ final class CoordinatorChatModel: ObservableObject {
     /// The answers in the conversation alone, as of the last change of its
     /// events.
     private var conversationOfferAnswers = ToasttyOfferAnswers()
+    /// The tasks that the coordinator's cards in the conversation name. The
+    /// chat reads only these tasks' records for the cards.
+    @Published private(set) var cardTaskIDs: Set<UUID> = []
     /// The files attached to the composer's message, kept here with the
     /// text. Their changes are the model's changes.
     let attachmentDraft: DraftAttachments
@@ -205,7 +215,7 @@ final class CoordinatorChatModel: ObservableObject {
     /// Shows the notice again once `startGrace` is over for this session.
     private var startGraceWake: (sessionID: String, task: Task<Void, Never>)?
     /// The newest text that the direct session in `panelID` reported.
-    private var livePartial: (panelID: UUID, text: ClaudeStreamSession.PartialText)?
+    private var livePartial: (panelID: UUID, text: DirectSessionPartialText)?
     /// Shows that text at the chat's pace, until its row is in the
     /// transcript. The iPhone's chat uses the same rules.
     private lazy var livePresenter = ToasttyLiveMessagePresenter(
@@ -634,6 +644,8 @@ final class CoordinatorChatModel: ObservableObject {
         let rows = loaded.map { self.rows(for: events, runID: $0.projectionRunID, generation: $0.projectionGeneration) } ?? []
         conversationOfferAnswers = ToasttyOfferAnswers(events: loaded == nil ? [] : events)
         updateOfferAnswers()
+        let cardTaskIDs = ToasttyMarkdownBlock.cardTaskIDs(in: loaded == nil ? [] : events)
+        if cardTaskIDs != self.cardTaskIDs { self.cardTaskIDs = cardTaskIDs }
         presentation = ToasttyConversationPresentationState(
             rows: rows,
             sendItems: sendItems(),
@@ -770,8 +782,7 @@ final class CoordinatorChatModel: ObservableObject {
 
     /// On a paused message that a direct session's process got before
     /// Toastty quit, and that Claude's transcript does not have.
-    static let quitBeforeTakenWarning = "Not sent: Toastty or Claude Code quit before the coordinator took this message, "
-        + "so the conversation does not have it. Send it, edit it, or remove it."
+    static let quitBeforeTakenWarning = CoordinatorCutOffText.notSent + " Send it, edit it, or remove it."
 
     /// The files that a waiting message names, as Toastty wrote them.
     static func attachmentCount(of text: String) -> Int {
@@ -826,6 +837,12 @@ final class CoordinatorChatModel: ObservableObject {
         guard let controller, let status = controller.status else { return nil }
         switch status.agentState {
         case .notRunning:
+            if status.awaitsSignIn { return .awaitingSignIn }
+            // Before Resume: a start with no sign-in fails again, and the
+            // start after Sign In goes on with the same conversation.
+            if status.startFailureNeedsSignIn, let reason = status.startFailure {
+                return .agentNeedsSignIn(reason: reason)
+            }
             if controller.canResumeEndedAgent, let reason = status.startFailure {
                 return .agentEnded(reason: reason)
             }
@@ -1090,6 +1107,24 @@ final class CoordinatorChatModel: ObservableObject {
             return
         }
         replyTarget = CoordinatorReplyTarget(request)
+        requestComposerFocus()
+    }
+
+    /// Reply on a task's approval card: the composer's message answers
+    /// the task's question, which the reply quotes with the task's link, so
+    /// the coordinator reads which task and question the user means.
+    func reply(toApprovalOf taskID: UUID, title: String, question: String) {
+        guard isSendingFiles == false else { return }
+        guard CoordinatorMessageHeader.hasOtherHeader(draft) == false else {
+            transientNotice = .failure(Self.otherHeaderReplyRefusal)
+            return
+        }
+        replyTarget = CoordinatorReplyTarget(
+            text: CoordinatorMessageHeader.quoteText(
+                CoordinatorMessageHeader.approvalQuote(taskID: taskID, title: title, question: question)
+            ),
+            time: nil
+        )
         requestComposerFocus()
     }
 
@@ -1407,7 +1442,7 @@ final class CoordinatorChatModel: ObservableObject {
     // MARK: - The answer as the agent writes it
 
     // A direct session reports the text of the coordinator's answer while
-    // Claude writes it. The text is no part of the conversation: the chat
+    // its agent writes it. The text is no part of the conversation: the chat
     // draws it after the last row, as it will draw the answer's row, until
     // that row is in the transcript. `ToasttyLiveMessagePresenter` holds
     // the rules, which the iPhone's chat shares: the pace of the draws,
@@ -1415,7 +1450,7 @@ final class CoordinatorChatModel: ObservableObject {
 
     /// Takes the text that the direct session in `panelID` writes now, or
     /// `nil` when it has none. Called for each piece of the text.
-    func noteDirectSessionPartialText(_ partial: ClaudeStreamSession.PartialText?, panelID: UUID) {
+    func noteDirectSessionPartialText(_ partial: DirectSessionPartialText?, panelID: UUID) {
         if let partial {
             livePartial = (panelID, partial)
         } else if let live = livePartial, live.panelID == panelID {
@@ -1437,9 +1472,7 @@ final class CoordinatorChatModel: ObservableObject {
             ToasttyLiveMessagePresenter.Text(
                 id: .init(session: live.text.id.session, serial: live.text.id.serial),
                 text: live.text.text,
-                rowEventIDs: live.text.transcriptFingerprints.map {
-                    ConversationProjector.eventID(provider: .claude, fingerprint: $0)
-                }
+                rowEventIDs: live.text.rowEventIDs
             )
         }
         livePresenter.update()

@@ -114,6 +114,47 @@ final class ManagedAgentLaunchPlannerTests: XCTestCase {
         XCTAssertEqual(terminalState.remoteConversationID, remoteConversationID)
     }
 
+    /// The end of an agent's session clears the panel's resume record. A
+    /// caller that resumes the conversation it saved for the panel says so,
+    /// and the panel keeps the identity that paired devices know the
+    /// conversation by. Without the caller's word, the same launch is a new
+    /// conversation for them, as before.
+    func testResumeAfterTheSessionEndedKeepsTheRemoteConversationOnlyOnTheCallersWord() throws {
+        let nativeSessionID = "01900000-aaaa-7000-8000-000000000001"
+        for callerContinues in [true, false] {
+            let remoteConversationID = RemoteConversationID()
+            let fixture = try makePlannerFixture(terminalState: TerminalPanelState(
+                title: "Agent",
+                shell: "zsh",
+                cwd: "/tmp/repo",
+                resumeRecord: nil,
+                remoteConversationID: remoteConversationID
+            ))
+            var request = ManagedAgentLaunchRequest(
+                agent: .codex,
+                panelID: fixture.panelID,
+                argv: ["codex", "resume", nativeSessionID],
+                cwd: "/tmp/repo"
+            )
+            request.continuesPanelConversation = callerContinues
+            let plan = try fixture.planner.prepareManagedLaunch(request)
+            defer { fixture.sessionRuntimeStore.stopSession(sessionID: plan.sessionID, at: Date()) }
+
+            guard case .terminal(let terminalState)? = fixture.store.state
+                .workspaceSelection(containingPanelID: fixture.panelID)?
+                .workspace
+                .panelState(for: fixture.panelID) else {
+                XCTFail("Expected terminal panel")
+                return
+            }
+            XCTAssertEqual(
+                terminalState.remoteConversationID,
+                callerContinues ? remoteConversationID : nil,
+                "caller continues: \(callerContinues)"
+            )
+        }
+    }
+
     func testCodexLaunchWithoutSkillsPostsActionableUnavailableNotice() throws {
         let fixture = try makePlannerFixture()
         let recorder = CodexSkillsUnavailableNoticeRecorder()

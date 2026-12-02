@@ -30,6 +30,11 @@ final class CodexDaemonOptOutProbe: @unchecked Sendable {
         self.timeout = timeout
     }
 
+    func cachedSupport(runtime: CodexIntegrationRuntime) -> Bool {
+        let key = identityKey(for: runtime.executableURL)
+        return lock.withLock { cache[key] ?? false }
+    }
+
     func supportsNoDaemon(runtime: CodexIntegrationRuntime) -> Bool {
         let key = identityKey(for: runtime.executableURL)
         if let cached = lock.withLock({ cache[key] }) {

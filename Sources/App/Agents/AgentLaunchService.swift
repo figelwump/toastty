@@ -335,6 +335,7 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         codexDeveloperInstructions: String? = nil,
         isCoordinator: Bool = false,
         resume: ManagedAgentResumeRecord? = nil,
+        settleFirstPromptAfterResume: Bool = false,
         beforeDispatch: (@MainActor () throws -> Void)? = nil
     ) async throws -> AgentLaunchResult {
         let preparation = try makeLaunchPreparation(
@@ -365,6 +366,9 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         )
         var plan: ManagedAgentLaunchPlan
         if let resume {
+            // Restored preparation registers the new managed session
+            // synchronously. Check the previous owner before it does.
+            try beforeDispatch?()
             plan = try plannedResume(of: resume, preparation: preparation, profileID: profileID)
         } else {
             plan = try await managedLaunchPlanner.prepareManagedLaunchAsync(
@@ -380,13 +384,16 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         }
         // The caller's last check runs here, after the final suspension, so
         // nothing can change between it and the command reaching the shell.
-        if let beforeDispatch {
+        if resume == nil, let beforeDispatch {
             do {
                 try beforeDispatch()
             } catch {
                 managedLaunchPlanner.discardManagedLaunch(sessionID: plan.sessionID)
                 throw error
             }
+        }
+        if settleFirstPromptAfterResume {
+            sessionRuntimeStore?.markFirstPromptForResumeStabilization(sessionID: plan.sessionID)
         }
         return try completeLaunch(preparation, plan: plan)
     }
@@ -453,18 +460,55 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         guard let argv = ManagedAgentResumeResolver.argv(preparation.request.argv, resuming: conversation) else {
             throw AgentLaunchError.launchOverrideUnsupported(parameter: "resume", profileID: profileID)
         }
+        var request = ManagedAgentLaunchRequest(
+            agent: preparation.request.agent,
+            panelID: preparation.request.panelID,
+            argv: argv,
+            cwd: preparation.request.cwd,
+            environment: preparation.request.environment,
+            isCoordinator: preparation.request.isCoordinator
+        )
+        // The caller resumes the conversation that it saved for this panel.
+        // The panel's own resume record can be gone by now: the end of the
+        // last agent's session clears it.
+        request.continuesPanelConversation = true
         return try managedLaunchPlanner.prepareRestoredManagedLaunch(
-            ManagedAgentLaunchRequest(
-                agent: preparation.request.agent,
-                panelID: preparation.request.panelID,
-                argv: argv,
-                cwd: preparation.request.cwd,
-                environment: preparation.request.environment,
-                isCoordinator: preparation.request.isCoordinator
-            ),
+            request,
             inheritedScopedWorkspaceIDs: scopedWorkspaceIDs
         )
     }
+
+    /// Types the sign-in command of the profile's Claude Code into the
+    /// panel's shell: the profile's command, with any wrapper before it,
+    /// and `auth login`. It is no agent launch, so it gets no managed
+    /// session: Toastty's launcher for agent commands passes it on.
+    func typeClaudeSignInCommand(profileID: String, panelID: UUID) throws {
+        guard let terminalCommandRouter else {
+            throw AgentLaunchError.serviceUnavailable
+        }
+        guard let launchProfile = resolvedLaunchProfile(profileID: profileID),
+              AgentKind(rawValue: launchProfile.id) == .claude, launchProfile.argv.isEmpty == false else {
+            throw AgentLaunchError.profileNotFound(profileID: profileID, availableProfileIDs: availableProfileIDs())
+        }
+        try ensurePanelAppearsInteractive(panelID: panelID, terminalCommandRouter: terminalCommandRouter)
+        let commandIndex = ManagedAgentCommandResolver.launchInsertionIndex(for: .claude, argv: launchProfile.argv)
+        let commandLine = ShellCommandRenderer.render(
+            argv: Array(launchProfile.argv.prefix(commandIndex + 1)) + Self.claudeSignInArguments,
+            environment: [ToasttyLaunchContextEnvironment.managedAgentShimBypassKey: "1"]
+        )
+        switch terminalCommandRouter.sendManagedAgentCommandResult(commandLine, panelID: panelID, focusPolicy: .focusTarget) {
+        case .delivered:
+            break
+        case .unavailable:
+            throw AgentLaunchError.terminalUnavailable(panelID: panelID)
+        case .uncertain:
+            throw AgentLaunchError.commandDeliveryUncertain(panelID: panelID)
+        }
+    }
+
+    /// What Claude Code 2.1.332 offers for a sign-in outside a session:
+    /// `claude auth login`, which uses the Claude plan by default.
+    static let claudeSignInArguments = ["auth", "login"]
 
     /// Prepare the new CLI before retiring the old process. Recheck the
     /// caller's turn and input facts after the last suspension. No input
@@ -706,15 +750,17 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
                 message: "profile \(profileID) cannot resume a \(record.agent.displayName) conversation"
             )
         }
+        var request = ManagedAgentLaunchRequest(
+            agent: preparation.request.agent,
+            panelID: preparation.request.panelID,
+            argv: argv,
+            cwd: preparation.request.cwd,
+            environment: preparation.request.environment,
+            isCoordinator: preparation.request.isCoordinator
+        )
+        request.continuesPanelConversation = true
         return try managedLaunchPlanner.prepareRestoredManagedLaunch(
-            ManagedAgentLaunchRequest(
-                agent: preparation.request.agent,
-                panelID: preparation.request.panelID,
-                argv: argv,
-                cwd: preparation.request.cwd,
-                environment: preparation.request.environment,
-                isCoordinator: preparation.request.isCoordinator
-            ),
+            request,
             inheritedScopedWorkspaceIDs: record.scopedWorkspaceIDs
         )
     }
@@ -908,11 +954,13 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
 
     func prepareRestoredManagedLaunch(
         _ request: ManagedAgentLaunchRequest,
-        inheritedScopedWorkspaceIDs: Set<UUID>? = nil
+        inheritedScopedWorkspaceIDs: Set<UUID>?,
+        isAutomaticRestore: Bool
     ) throws -> ManagedAgentLaunchPlan {
         try managedLaunchPlanner.prepareRestoredManagedLaunch(
             request,
-            inheritedScopedWorkspaceIDs: inheritedScopedWorkspaceIDs
+            inheritedScopedWorkspaceIDs: inheritedScopedWorkspaceIDs,
+            isAutomaticRestore: isAutomaticRestore
         )
     }
 

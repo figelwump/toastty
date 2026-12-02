@@ -3,14 +3,24 @@ import CoreState
 import SwiftUI
 
 /// The switch in the header of the coordinator's panel: the chat, or the
-/// terminal the agent runs in.
+/// terminal the agent runs in. A direct session has no Terminal here; see
+/// `CoordinatorController.panelHeaderOffersModeToggle`.
 struct CoordinatorPanelModeToggle: View {
     /// Observed: it publishes which one shows.
     @ObservedObject var store: AppStore
-    let controller: CoordinatorController
+    /// Observed: it publishes the start and the end of a direct session.
+    @ObservedObject var controller: CoordinatorController
+    /// Observed: it publishes the end of a session that the controller
+    /// learns of only from the session registry.
+    @ObservedObject var sessionRuntimeStore: SessionRuntimeStore
 
     var body: some View {
-        let showsTerminal = store.coordinatorShowsTerminal
+        if controller.panelHeaderOffersModeToggle {
+            toggle(showsTerminal: store.coordinatorShowsTerminal)
+        }
+    }
+
+    private func toggle(showsTerminal: Bool) -> some View {
         Button {
             if showsTerminal {
                 // The chat's field takes the keyboard when the chat shows.
@@ -45,8 +55,10 @@ struct CoordinatorPanelModeToggle: View {
 
 /// "…" in the header of the coordinator's panel: a menu that shows the
 /// coordinator's policy, ledger or friction notes in the right panel, or
-/// restarts the coordinator. The chip matches Dock and Terminal; the menu
-/// is an `NSMenu`, as on the Scratchpad's and the browser's "…" buttons.
+/// restarts the coordinator. For a coordinator that is a direct session it
+/// also has Continue in Terminal. The chip matches Dock and Terminal; the
+/// menu is an `NSMenu`, as on the Scratchpad's and the browser's "…"
+/// buttons.
 struct CoordinatorPanelActionsButton: View {
     let controller: CoordinatorController
 
@@ -59,7 +71,9 @@ struct CoordinatorPanelActionsButton: View {
                     TaskActions.presentFailure(document.openFailureTitle, error.localizedDescription)
                 }
             },
-            restart: { controller.perform(.restart) }
+            restart: { controller.perform(.restart) },
+            offersContinueInTerminal: { controller.offersContinueInTerminal },
+            continueInTerminal: { controller.perform(.continueInTerminal) }
         )
         .frame(width: 22, height: 16)
         .background(
@@ -75,6 +89,11 @@ struct CoordinatorPanelActionsButton: View {
 struct CoordinatorActionsMenuButton: NSViewRepresentable {
     let openDocument: (CoordinatorDocument) -> Void
     let restart: () -> Void
+    /// Asked each time the menu opens: whether the coordinator's agent is
+    /// a direct session that runs. Only then the menu has Continue in
+    /// Terminal.
+    var offersContinueInTerminal: () -> Bool = { false }
+    var continueInTerminal: () -> Void = {}
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -102,12 +121,18 @@ struct CoordinatorActionsMenuButton: NSViewRepresentable {
     func updateNSView(_ button: NSButton, context: Context) {
         context.coordinator.openDocument = openDocument
         context.coordinator.restart = restart
+        context.coordinator.offersContinueInTerminal = offersContinueInTerminal
+        context.coordinator.continueInTerminal = continueInTerminal
     }
 
     @MainActor
     final class Coordinator: NSObject {
         var openDocument: ((CoordinatorDocument) -> Void)?
         var restart: (() -> Void)?
+        var offersContinueInTerminal: (() -> Bool)?
+        var continueInTerminal: (() -> Void)?
+
+        static let continueInTerminalTitle = "Continue in Terminal"
 
         @objc func showMenu(_ sender: NSButton) {
             menu().popUp(
@@ -117,8 +142,8 @@ struct CoordinatorActionsMenuButton: NSViewRepresentable {
             )
         }
 
-        /// One item for each of the coordinator's files, then Restart
-        /// Coordinator.
+        /// One item for each of the coordinator's files, then Continue in
+        /// Terminal for a direct session, then Restart Coordinator.
         func menu() -> NSMenu {
             let menu = NSMenu()
             for document in CoordinatorDocument.allCases {
@@ -132,6 +157,16 @@ struct CoordinatorActionsMenuButton: NSViewRepresentable {
                 menu.addItem(item)
             }
             menu.addItem(.separator())
+            if offersContinueInTerminal?() == true {
+                let item = NSMenuItem(
+                    title: Self.continueInTerminalTitle,
+                    action: #selector(continueCoordinatorInTerminal(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.toolTip = "End the coordinator's direct session and go on with the same conversation in a Claude Code in its terminal"
+                menu.addItem(item)
+            }
             let restart = NSMenuItem(title: "Restart Coordinator", action: #selector(restartCoordinator(_:)), keyEquivalent: "")
             restart.target = self
             menu.addItem(restart)
@@ -145,6 +180,10 @@ struct CoordinatorActionsMenuButton: NSViewRepresentable {
 
         @objc private func restartCoordinator(_ sender: NSMenuItem) {
             restart?()
+        }
+
+        @objc private func continueCoordinatorInTerminal(_ sender: NSMenuItem) {
+            continueInTerminal?()
         }
     }
 }

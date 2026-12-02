@@ -141,6 +141,12 @@ final class HomeScreenController {
     /// Whether the connected Mac takes task actions from this device. The
     /// Mac's per-device Task actions switch is checked per request.
     var hostSupportsTaskActions: Bool
+    /// The coordinator's agent that ended by itself, as the Mac last said
+    /// with its queue. `nil` while an agent runs or starts, and with a Mac
+    /// that does not say.
+    var coordinatorEndedAgent: ToasttyCoordinatorEndedAgent?
+    @ObservationIgnored
+    var sendCoordinatorResume: (@MainActor (RemoteConversationID) async -> ToasttyCoordinatorResumeOutcome)?
     /// Tasks with an action on its way to the Mac.
     var tasksWithActionInFlight: Set<UUID> = []
     @ObservationIgnored
@@ -242,6 +248,7 @@ final class HomeScreenController {
         hostSupportsConversationClose = runtimeMode == .fixture
         hostSupportsLocalFilePreview = runtimeMode == .fixture && Self.fixtureSupportsLocalFilePreview
         hostSupportsTasks = runtimeMode != .fixture || Self.fixtureSupportsTasks
+        coordinatorEndedAgent = runtimeMode == .fixture ? Self.fixtureCoordinatorEndedAgent : nil
         hostSupportsTaskActions = runtimeMode == .fixture
         finishedTasks = runtimeMode == .fixture ? Self.fixtureFinishedTasks : ToasttyFinishedTasks()
         self.connectionState = connectionState
@@ -766,6 +773,30 @@ final class HomeScreenController {
         hostSupportsTasks == false && freshness == .live && snapshot.taskBoard == nil
     }
 
+    /// `TOASTTY_MOBILE_FIXTURE_COORDINATOR_ENDED` plays a Mac whose
+    /// coordinator's agent ended by itself: `resumable` with a conversation
+    /// to go on with, `read-only` the same on a phone without send access,
+    /// and `restart-only` without a transcript. Use it with the
+    /// `not-running` coordinator fixture.
+    private static var fixtureCoordinatorEndedAgent: ToasttyCoordinatorEndedAgent? {
+#if DEBUG
+        let reason = "Claude Code ended (status 9)."
+        let conversation = RemoteConversationID(rawValue: ToasttyMobileFixture.coordinatorConversationID)
+        return switch ProcessInfo.processInfo.environment["TOASTTY_MOBILE_FIXTURE_COORDINATOR_ENDED"] {
+        case "resumable":
+            ToasttyCoordinatorEndedAgent(reason: reason, resumableConversationID: conversation, mayResume: true)
+        case "read-only":
+            ToasttyCoordinatorEndedAgent(reason: reason, resumableConversationID: conversation, mayResume: false)
+        case "restart-only":
+            ToasttyCoordinatorEndedAgent(reason: reason, resumableConversationID: nil, mayResume: true)
+        default:
+            nil
+        }
+#else
+        nil
+#endif
+    }
+
     /// `unsupported` plays a Mac from before tasks.
     private static var fixtureSupportsTasks: Bool {
 #if DEBUG
@@ -806,7 +837,11 @@ final class HomeScreenController {
             for index in finished.tasks.indices { finished.tasks[index].doneAt = nil }
             return ToasttyFinishedTasks(finished)
         default:
-            return ToasttyFinishedTasks(ToasttyMobileFixture.finishedTasks)
+            var finished = ToasttyMobileFixture.finishedTasks
+            if ToasttyMobileRootView.fixtureCoordinatorStoppedCards {
+                finished.tasks.append(ToasttyMobileFixture.releaseFinishedTask)
+            }
+            return ToasttyFinishedTasks(finished)
         }
 #else
         ToasttyFinishedTasks()

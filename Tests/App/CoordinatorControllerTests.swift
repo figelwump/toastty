@@ -57,8 +57,12 @@ struct CoordinatorControllerTests {
 
         /// `trustFolder` is the app's step that tells the agent that the
         /// coordinator's folder is trusted.
+        /// With `directSession`, the setting for a direct session is on, as
+        /// `CoordinatorDirectSessionSetting` turns it on in the app, and the
+        /// controller saves where the coordinator lives.
         init(
             readinessTimeout: Duration = .seconds(3),
+            directSession: Bool = false,
             directSessionEnabled: @escaping (AgentKind) -> Bool = { _ in false },
             trustFolder: @escaping @MainActor (_ profileID: String, _ directory: String) async -> Void = { _, _ in }
         ) throws {
@@ -79,6 +83,9 @@ struct CoordinatorControllerTests {
                 directoryURL: directory,
                 folder: folder,
                 queueFileURL: queueFileURL,
+                workspaceFileURL: directSession
+                    ? tasks.root.appendingPathComponent("runtime-home/coordinator-workspace.json")
+                    : nil,
                 configLoader: { [unowned tasks] in
                     if let configError = tasks.configError { throw configError }
                     return tasks.config
@@ -96,7 +103,8 @@ struct CoordinatorControllerTests {
                 },
                 terminalReadinessTimeout: readinessTimeout,
                 defaults: defaults,
-                directSessionEnabled: directSessionEnabled
+                directSessionEnabled: { directSession || directSessionEnabled($0) },
+                directSessionStartTimeout: .seconds(10)
             )
             tasks.coordinator.coordinatorController = controller
             terminals.setAutomationSendTextHandlerForTesting { [unowned self] text, submit, panelID, _ in
@@ -510,6 +518,7 @@ struct CoordinatorControllerTests {
         let first = try await fixture.openAtPrompt()
         let panelID = try #require(first.location.panelID)
         let session = try fixture.session()
+        #expect(fixture.sessions.awaitsResumePromptStabilization(sessionID: session.sessionID) == false)
         let binding = try #require(fixture.sessions.nativeSessionBindingConfirmation(for: session.sessionID))
         try Data("{}\n".utf8).write(to: URL(filePath: binding.sessionFilePath))
         // A real agent's native session ID is a UUID: the launch keeps the
@@ -534,10 +543,15 @@ struct CoordinatorControllerTests {
         #expect(fixture.controller.endedAgentName == session.agent.displayName)
         #expect(fixture.controller.canResumeEndedAgent)
         #expect(try fixture.status().startFailure == "\(session.agent.displayName) ended.")
+        // A paired device reads the same end, and may resume it.
+        #expect(fixture.controller.endedAgentReason == "\(session.agent.displayName) ended.")
+        #expect(fixture.controller.canResumeEndedAgentFromDevice)
 
         let resumed = try await fixture.controller.open()
         #expect(resumed.startedAgent)
         #expect(resumed.location == first.location)
+        let resumedSessionID = try #require(resumed.sessionID)
+        #expect(fixture.sessions.awaitsResumePromptStabilization(sessionID: resumedSessionID))
         let typed = try #require(fixture.tasks.router.sentTextByPanelID[panelID])
         let resumeArguments = session.agent == .codex ? "resume \(record.nativeSessionID)" : "--resume \(record.nativeSessionID)"
         #expect(typed.contains(resumeArguments), "\(typed)")
@@ -570,6 +584,9 @@ struct CoordinatorControllerTests {
         #expect(fixture.sessions.handleCommandFinished(panelID: panelID, exitCode: 1, at: Date()))
         #expect(fixture.controller.endedAgentName != nil)
         #expect(fixture.controller.canResumeEndedAgent == false)
+        // A paired device reads the end, with nothing to resume.
+        #expect(fixture.controller.endedAgentReason != nil)
+        #expect(fixture.controller.canResumeEndedAgentFromDevice == false)
 
         let second = try await fixture.controller.open()
         #expect(second.startedAgent)
@@ -885,10 +902,13 @@ struct CoordinatorControllerTests {
         let button = CoordinatorActionsMenuButton.Coordinator()
         var opened: [CoordinatorDocument] = []
         var restarts = 0
+        var handoffs = 0
         button.openDocument = { opened.append($0) }
         button.restart = { restarts += 1 }
+        button.continueInTerminal = { handoffs += 1 }
 
-        let menu = button.menu()
+        // A coordinator that runs in its terminal: the menu is as it was.
+        var menu = button.menu()
         #expect(menu.items.map(\.title) == [
             "Open Policy", "Open Ledger", "Open Friction Notes", "", "Restart Coordinator",
         ])
@@ -897,6 +917,18 @@ struct CoordinatorControllerTests {
         }
 
         #expect(opened == [.policy, .ledger, .friction])
+        #expect(restarts == 1)
+        #expect(handoffs == 0)
+
+        // A coordinator that is a direct session: Continue in Terminal
+        // comes before Restart Coordinator.
+        button.offersContinueInTerminal = { true }
+        menu = button.menu()
+        #expect(menu.items.map(\.title) == [
+            "Open Policy", "Open Ledger", "Open Friction Notes", "", "Continue in Terminal", "Restart Coordinator",
+        ])
+        menu.performActionForItem(at: 4)
+        #expect(handoffs == 1)
         #expect(restarts == 1)
     }
     #endif

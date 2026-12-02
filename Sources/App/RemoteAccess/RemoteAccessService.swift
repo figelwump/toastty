@@ -620,7 +620,6 @@ final class RemoteAccessService: ObservableObject {
     }
 
     private let panelMetadataCache = RemotePanelMetadataCache()
-    private let localServerPreviews: RemoteLocalServerPreviews
     private var panelMetadataPollTask: Task<Void, Never>?
     private let previewScratchpadDirectory: URL
     private let store: AppStore
@@ -703,7 +702,11 @@ final class RemoteAccessService: ObservableObject {
     private var coordinatorQueueObserver: AnyCancellable?
     private var coordinator = RemoteInputCoordinator()
     /// Messages held for the next open prompt, per conversation.
-    private var sendQueue = RemoteSendQueue()
+    private var sendQueue = RemoteSendQueue() {
+        didSet { noteCoordinatorDeviceQueue() }
+    }
+    /// What `noteCoordinatorDeviceQueue` last gave the coordinator.
+    private var reportedCoordinatorDeviceMessages: [CoordinatorController.DeviceQueuedMessage] = []
     /// Staged attachment directories owned by queued entries, so a removed or
     /// expired entry can release its files.
     private var stagedAttachmentsByQueuedRequestID: [String: RemoteMessageAttachmentStore.Staged] = [:]
@@ -776,6 +779,10 @@ final class RemoteAccessService: ObservableObject {
     }
     private var promptStabilizationWorkByConversationID: [
         RemoteConversationID: PromptStabilizationWork
+    ] = [:]
+
+    private var resumePromptStabilizationByConversationID: [
+        RemoteConversationID: (confirmation: ManagedNativeSessionBindingConfirmation, task: Task<Void, Never>)
     ] = [:]
 
     private struct PendingSendConfirmationKey: Hashable {
@@ -903,15 +910,10 @@ final class RemoteAccessService: ObservableObject {
                 configureIfNeeded: configureIfNeeded
             )
         },
-        localServerPreviews: RemoteLocalServerPreviews? = nil,
         gatewayServerFactory: (RemoteGatewayRequestHandler) -> any RemoteAccessGatewayServing = {
             RemoteAccessGatewayServer(handler: $0)
         }
     ) {
-        self.localServerPreviews = localServerPreviews ?? RemoteLocalServerPreviews(
-            fileURL: runtimePaths.remoteAccessDirectoryURL.appending(
-                path: "local-server-previews.json", directoryHint: .notDirectory)
-        )
         let attachmentStoreDirectoryURL = runtimePaths.remoteAccessDirectoryURL.appendingPathComponent("attachments", isDirectory: true)
         self.attachmentStoreDirectoryURL = attachmentStoreDirectoryURL
         self.attachmentStore = RemoteMessageAttachmentStore(root: attachmentStoreDirectoryURL)
@@ -1194,7 +1196,6 @@ final class RemoteAccessService: ObservableObject {
             }
         } else {
             invalidateTailnetSetup()
-            localServerPreviews.removeMappings()
             let shouldAudit = activationState != .off
             activationState = .off
             for task in pushTasksByEventID.values { task.cancel() }
@@ -1217,7 +1218,6 @@ final class RemoteAccessService: ObservableObject {
     private func failActivation(_ failure: RemoteAccessListenerFailure) {
         guard activationState != .off else { return }
         invalidateTailnetSetup()
-        localServerPreviews.removeMappings()
         activationState = .failed(
             message: failure.recoveryMessage(port: port)
         )
@@ -2168,14 +2168,12 @@ final class RemoteAccessService: ObservableObject {
             scratchpadDirectory: previewScratchpadDirectory
         ))
         panelMetadataCache.requestRefresh()
-        localServerPreviews.removeMappings(except: RemoteLocalServerPreviews.previewablePorts(in: store.state))
     }
 
     private func updatePanelMetadataPolling() {
         guard isEnabled, connectedNativeClientCount > 0 else {
             panelMetadataPollTask?.cancel()
             panelMetadataPollTask = nil
-            localServerPreviews.removeMappings()
             return
         }
         refreshPanelMetadata()
@@ -2248,30 +2246,9 @@ final class RemoteAccessService: ObservableObject {
         do {
             let captured = try previewContext(target: operation.request.target)
             context = captured
-            // A browser on a loopback server is previewed through a tailnet
-            // mapping of its port; the recheck below still compares the
-            // panel's own URL.
-            var readContext = captured
-            if case .web(let url) = captured.source, RemoteLocalServerPreviews.loopbackPort(of: url) != nil {
-                do {
-                    readContext.source = .web(try await localServerPreviews.phoneURL(for: url))
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    ToasttyLog.warning(
-                        "Could not map a local server onto the tailnet for a phone preview",
-                        category: .automation,
-                        metadata: [
-                            "underlying_error": (error as? TailscaleServeSetupError)?.title
-                                ?? String(reflecting: type(of: error)),
-                        ]
-                    )
-                    throw RemotePreviewError.unsupported
-                }
-            }
             stage = .read
-            let work = Task.detached(priority: .utility) { [readContext] in
-                try RemotePreviewProvider.response(operation: operation, context: readContext)
+            let work = Task.detached(priority: .utility) {
+                try RemotePreviewProvider.response(operation: operation, context: captured)
             }
             let response = try await withTaskCancellationHandler {
                 try await work.value
@@ -2461,12 +2438,14 @@ final class RemoteAccessService: ObservableObject {
         // `@Published` sends before the change; the broadcast reads the
         // settled queue a turn later. It goes also while the Mac's chat is
         // closed.
-        coordinatorQueueObserver = Publishers.Merge3(
-            controller.$queuedEntries.map { _ in () },
-            controller.$pausedEntries.map { _ in () },
-            controller.$heldSetToken.map { _ in () }
+        coordinatorQueueObserver = Publishers.Merge(
+            Publishers.Merge3(
+                controller.$queuedEntries.dropFirst().map { _ in () },
+                controller.$pausedEntries.dropFirst().map { _ in () },
+                controller.$heldSetToken.dropFirst().map { _ in () }
+            ),
+            controller.deviceNoticeChanges
         )
-        .dropFirst(3)
         .sink { [weak self] in
             guard let self, self.isEnabled else { return }
             self.scheduleSessionListBroadcast()
@@ -2482,6 +2461,28 @@ final class RemoteAccessService: ObservableObject {
         return conversationID
     }
 
+    /// Gives the coordinator the messages that paired devices queued for
+    /// its conversation, at each change of them. This queue is in memory:
+    /// the coordinator saves its copy, so that a quit of Toastty does not
+    /// lose a device's message (`CoordinatorController.noteDeviceQueuedMessages`).
+    /// By the conversation of the coordinator's panel now. After a Restart
+    /// moved the coordinator to another panel, the messages that waited for
+    /// the old conversation are not this one's: the list is then empty, and
+    /// the coordinator's copy of them goes when the old queue is emptied.
+    private func noteCoordinatorDeviceQueue() {
+        guard let controller = coordinatorQueueController else { return }
+        let conversationID = store.state.coordinator?.panelID.flatMap { conversationIDByPanelID[$0] }
+        let entries = conversationID.map { sendQueue.entries(for: $0) } ?? []
+        var messages: [CoordinatorController.DeviceQueuedMessage] = []
+        for entry in entries {
+            guard case .device = entry.origin else { continue }
+            messages.append(.init(id: entry.clientRequestID, text: entry.deliveredText ?? entry.request.text))
+        }
+        guard messages != reportedCoordinatorDeviceMessages else { return }
+        reportedCoordinatorDeviceMessages = messages
+        controller.noteDeviceQueuedMessages(messages)
+    }
+
     /// The coordinator's own queue now, for a device's read. The Stop's
     /// token goes with it only while that Stop holds messages, in either of
     /// the coordinator's queues.
@@ -2494,8 +2495,37 @@ final class RemoteAccessService: ObservableObject {
             held: controller.pausedEntries,
             waiting: controller.queuedEntries,
             conversationID: conversationID,
-            heldSetToken: exposedHeldSetToken(controller, conversationID: conversationID)
+            heldSetToken: exposedHeldSetToken(controller, conversationID: conversationID),
+            cutOffTurn: coordinatorCutOffTurn(controller, conversationID: conversationID),
+            endedAgent: coordinatorEndedAgent(controller)
         )
+    }
+
+    /// The cut-off turn of the coordinator's live conversation, while the
+    /// Mac's chat says so.
+    private func coordinatorCutOffTurn(
+        _ controller: CoordinatorController,
+        conversationID: RemoteConversationID?
+    ) -> RemoteCoordinatorCutOffTurn? {
+        guard conversationID != nil else { return nil }
+        return controller.cutOffMessage.map {
+            RemoteCoordinatorQueueProjection.cutOffTurn($0, agent: controller.directSessionAgent)
+        }
+    }
+
+    /// The coordinator's agent that ended by itself, or whose start failed,
+    /// with the conversation that Resume goes on with: the one of the
+    /// coordinator's terminal, which the resumed agent keeps. A direct
+    /// session and an agent in that terminal are the same here.
+    private func coordinatorEndedAgent(_ controller: CoordinatorController) -> RemoteCoordinatorEndedAgent? {
+        guard let reason = controller.endedAgentReason else { return nil }
+        var resumable: RemoteConversationID?
+        if controller.canResumeEndedAgentFromDevice,
+           let coordinator = store.state.coordinator, let panelID = coordinator.panelID,
+           case .terminal(let terminal)? = store.state.workspacesByID[coordinator.workspaceID]?.panelState(for: panelID) {
+            resumable = terminal.remoteConversationID
+        }
+        return RemoteCoordinatorEndedAgent(reason: reason, resumableConversationID: resumable)
     }
 
     /// The revision that the coordinator's workspace carries, or `nil` on a
@@ -2507,7 +2537,9 @@ final class RemoteAccessService: ObservableObject {
             held: controller.pausedEntries,
             waiting: controller.queuedEntries,
             conversationID: conversationID,
-            heldSetToken: exposedHeldSetToken(controller, conversationID: conversationID)
+            heldSetToken: exposedHeldSetToken(controller, conversationID: conversationID),
+            cutOffTurn: coordinatorCutOffTurn(controller, conversationID: conversationID),
+            endedAgent: coordinatorEndedAgent(controller)
         )
     }
 
@@ -2557,9 +2589,42 @@ final class RemoteAccessService: ObservableObject {
             }
             controller.resumeQueue()
             return .updated
-        case .remove, .resume:
+        case .coordinatorSendCutOffAgain, .coordinatorDismissCutOff:
+            // As the two buttons of the Mac chat's notice. The request
+            // names the notice it saw: a later one is another message's.
+            guard let cutOff = controller.cutOffMessage else { return .unchanged }
+            guard request.clientRequestID == cutOff.messageID else { return .stale }
+            if request.action == .coordinatorDismissCutOff {
+                controller.dismissCutOffMessage()
+                return .updated
+            }
+            do {
+                try controller.sendCutOffMessageAgain()
+                return .updated
+            } catch {
+                return .failed
+            }
+        case .remove, .resume, .coordinatorResumeAgent:
             return .unchanged
         }
+    }
+
+    /// A paired device's Resume after the coordinator's agent ended by
+    /// itself. No live session has the conversation then, so the
+    /// request names the conversation that Resume goes on with. The gateway
+    /// checked the device's send scope. Resume starts an agent on the Mac,
+    /// so the device also needs its start permission, as for a new session.
+    private func resumeCoordinatorAgent(
+        _ request: RemoteConversationQueueUpdateRequest,
+        device: RemoteDeviceRecord
+    ) -> RemoteConversationQueueUpdateResult {
+        guard let controller = coordinatorQueueController else { return .conversationNotFound }
+        guard device.canStartSessions else { return .startNotAllowed }
+        // An agent runs or starts already, or only a restart on the Mac helps.
+        guard let resumable = coordinatorEndedAgent(controller)?.resumableConversationID else { return .unchanged }
+        guard resumable == request.conversationID else { return .stale }
+        guard sessionWritePolicy.isEnabled(for: resumable) else { return .sessionWritesDisabled }
+        return controller.resumeEndedAgentFromDevice() ? .updated : .unchanged
     }
 
     /// Serves paired devices the images attached to the messages of the
@@ -2940,6 +3005,7 @@ final class RemoteAccessService: ObservableObject {
                 bootstrappedPromptAuthorityByConversationID.removeValue(
                     forKey: candidate.conversationID
                 )
+                resumePromptStabilizationByConversationID.removeValue(forKey: candidate.conversationID)?.task.cancel()
             }
             if let activeSessionID = candidate.activeSessionID {
                 if previousActiveSessionID != activeSessionID {
@@ -3077,7 +3143,8 @@ final class RemoteAccessService: ObservableObject {
                let confirmation = candidate.nativeBindingConfirmation,
                candidate.registryState == .ready,
                confirmation.managedSessionID == activeSessionID,
-               opensAsLocalDraft || sessionRuntimeStore.isNativeSessionBindingInputClean(confirmation) {
+               opensAsLocalDraft || sessionRuntimeStore.isNativeSessionBindingInputClean(confirmation),
+               resumePromptHasSettled(for: candidate.conversationID, confirmation: confirmation) {
                 let emitted = projectionStore.bootstrapConfirmedOpenPrompt(
                     for: candidate.conversationID,
                     at: confirmation.confirmedAt
@@ -3192,6 +3259,40 @@ final class RemoteAccessService: ObservableObject {
             source: "provider_projection",
             previous: previous
         )
+    }
+
+    /// SessionStart identifies the resumed launch while its terminal composer
+    /// can still be starting. Wait before authorizing its first send. Keep
+    /// the wait tied to the launch even if its feed rebuilds the projection.
+    private func resumePromptHasSettled(
+        for conversationID: RemoteConversationID,
+        confirmation: ManagedNativeSessionBindingConfirmation
+    ) -> Bool {
+        guard sessionRuntimeStore.awaitsResumePromptStabilization(sessionID: confirmation.managedSessionID) else {
+            return true
+        }
+        if resumePromptStabilizationByConversationID[conversationID]?.confirmation == confirmation {
+            return false
+        }
+        resumePromptStabilizationByConversationID.removeValue(forKey: conversationID)?.task.cancel()
+        let delay = claudePromptStabilizationDelay
+        let task = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            guard let self, Task.isCancelled == false,
+                  self.resumePromptStabilizationByConversationID[conversationID]?.confirmation == confirmation else {
+                return
+            }
+            self.resumePromptStabilizationByConversationID.removeValue(forKey: conversationID)
+            guard self.sessionRuntimeStore.completeResumePromptStabilization(confirmation) else { return }
+            // Read the current runtime, prompt state and local input again.
+            self.syncConversations()
+        }
+        resumePromptStabilizationByConversationID[conversationID] = (confirmation, task)
+        return false
     }
 
     /// Claude's completion hook precedes the terminal composer's final reset.
@@ -3447,6 +3548,7 @@ final class RemoteAccessService: ObservableObject {
 
     private func removeConversationState(_ conversationID: RemoteConversationID) {
         promptStabilizationWorkByConversationID.removeValue(forKey: conversationID)?.task.cancel()
+        resumePromptStabilizationByConversationID.removeValue(forKey: conversationID)?.task.cancel()
         cancelPendingSendConfirmations(for: conversationID)
         if projectionStore.isConversationRegistered(conversationID) {
             publishResnapshotRequired(for: conversationID)
@@ -3859,14 +3961,25 @@ final class RemoteAccessService: ObservableObject {
         if let conversationID = conversationIDByPanelID[session.panelID] {
             directSessionSyncByConversationID.removeValue(forKey: conversationID)
             liveTextBroadcaster.forget(conversationID)
+            // The conversation can go on in the panel's terminal, as after
+            // Continue in Terminal. A terminal agent's turn end is a report
+            // again, and its prompt needs the time to settle.
+            projectionStore.setHostReadsTurnState(false, for: conversationID)
         }
         syncConversations()
+    }
+
+    /// Whether the panel's conversation takes each turn's start and end
+    /// from a direct session's process; see
+    /// `ConversationProjector.hostReadsTurnState`.
+    func hostReadsTurnState(inPanel panelID: UUID) -> Bool {
+        conversationIDByPanelID[panelID].flatMap { projectionStore.projectorState(for: $0) }?.hostReadsTurnState == true
     }
 
     /// Takes the text that a direct session's agent writes now, for the
     /// paired devices. The text goes into no event and no saved state.
     func noteDirectSessionPartialText(
-        _ text: ClaudeStreamSession.PartialText?,
+        _ text: DirectSessionPartialText?,
         from session: any DirectConversationSession
     ) {
         guard directSessionsByPanelID[session.panelID] === session,
@@ -3888,6 +4001,16 @@ final class RemoteAccessService: ObservableObject {
             return nil
         }
         return session
+    }
+
+    /// The panel's agent is a direct session, and its process is not
+    /// attached now: between the end of the process and the start of the
+    /// agent that follows it, as during Continue in Terminal. A message for
+    /// it must not go to the panel's terminal, which is a plain shell.
+    private func lacksItsDirectSession(panelID: UUID) -> Bool {
+        guard directSession(forPanel: panelID) == nil,
+              let active = sessionRuntimeStore.sessionRegistry.activeSession(for: panelID) else { return false }
+        return sessionRuntimeStore.isDirectSession(sessionID: active.sessionID)
     }
 
     /// Takes what a direct session observed. The observations go into the
@@ -4021,6 +4144,7 @@ final class RemoteAccessService: ObservableObject {
         if let session = directSession(forPanel: panelID) {
             return session.send(text: text, clientRequestID: clientRequestID, deliveryMode: deliveryMode)
         }
+        guard lacksItsDirectSession(panelID: panelID) == false else { return .unavailable }
         return terminalRuntimeRegistry.sendRemoteText(
             text,
             submit: true,
@@ -4307,6 +4431,8 @@ final class RemoteAccessService: ObservableObject {
         let isSurfaceReadyForInput: Bool
         if let session = directSession(forPanel: panelID) {
             isSurfaceReadyForInput = session.acceptsInput
+        } else if lacksItsDirectSession(panelID: panelID) {
+            isSurfaceReadyForInput = false
         } else {
             let promptState = terminalRuntimeRegistry.promptState(panelID: panelID)
             isSurfaceReadyForInput = promptState != .unavailable && promptState != .exited
@@ -4330,9 +4456,21 @@ final class RemoteAccessService: ObservableObject {
         return RemoteInputCoordinator.DeliveryContext(
             deviceHasSendScope: deviceHasSendScope,
             sessionWritesEnabled: sessionWritesEnabled,
-            isBoundToLiveSurface: activeSessionIDByConversationID[conversationID] != nil,
+            isBoundToLiveSurface: followsThePanelsSession(conversationID, panelID: panelID),
             isSurfaceReadyForInput: isSurfaceReadyForInput
         )
+    }
+
+    /// Whether the conversation's projection follows the managed session
+    /// that is the panel's active one. An agent that starts in the panel
+    /// replaces that session at once, and the projection follows when the
+    /// registry's change has settled. In between, the prompt state is the
+    /// old session's and says nothing about the new agent: after Continue
+    /// in Terminal it is the direct session's open prompt, while Claude
+    /// Code is not up in the terminal yet.
+    private func followsThePanelsSession(_ conversationID: RemoteConversationID, panelID: UUID) -> Bool {
+        guard let sessionID = activeSessionIDByConversationID[conversationID] else { return false }
+        return sessionRuntimeStore.sessionRegistry.activeSession(for: panelID)?.sessionID == sessionID
     }
 
     // MARK: - Queue, steer, and stop
@@ -4470,15 +4608,19 @@ final class RemoteAccessService: ObservableObject {
 
     func performQueueUpdate(
         _ request: RemoteConversationQueueUpdateRequest,
-        device _: RemoteDeviceRecord
+        device: RemoteDeviceRecord
     ) -> RemoteConversationQueueUpdateResult {
         let conversationID = request.conversationID
-        guard isReady, panelIDByConversationID[conversationID] != nil else {
+        // No live session has the conversation that a Resume of the
+        // coordinator's ended agent names.
+        guard isReady, panelIDByConversationID[conversationID] != nil || request.action == .coordinatorResumeAgent else {
             return .conversationNotFound
         }
         let result: RemoteConversationQueueUpdateResult
         switch request.action {
-        case .coordinatorRemove, .coordinatorResume:
+        case .coordinatorResumeAgent:
+            result = resumeCoordinatorAgent(request, device: device)
+        case .coordinatorRemove, .coordinatorResume, .coordinatorSendCutOffAgain, .coordinatorDismissCutOff:
             result = performCoordinatorQueueUpdate(request)
         case .remove:
             if let clientRequestID = request.clientRequestID,
@@ -4838,13 +4980,24 @@ final class RemoteAccessService: ObservableObject {
         staged: RemoteMessageAttachmentStore.Staged? = nil,
         recordedDeliveryMode: RemoteMessageDeliveryMode = .prompt
     ) -> RemoteMessageSendResult {
-        performSend(
+        let result = performSend(
             request,
             origin: .device(device),
             deliveredText: deliveredText,
             staged: staged,
             recordedDeliveryMode: recordedDeliveryMode
         )
+        // The user goes on from a cut-off turn of the coordinator with a new
+        // message, as from the Mac's chat: its notice has done its work.
+        switch result {
+        case .accepted, .queued:
+            if request.conversationID == coordinatorLiveConversationID() {
+                coordinatorQueueController?.dismissCutOffMessage()
+            }
+        default:
+            break
+        }
+        return result
     }
 
     /// The one send path for a paired device and for the Mac. The origin

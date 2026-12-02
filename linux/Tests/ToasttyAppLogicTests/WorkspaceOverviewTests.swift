@@ -10,6 +10,39 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct WorkspaceOverviewTests {
+    @Test func unreadableOrNewerOverviewFilesSurviveWrites() throws {
+        let fixture = try WorkspaceOverviewFixture()
+        let path = fixture.tempURL.appendingPathComponent("unreadable-overview.json")
+        for original in [Data("not JSON".utf8), Data(#"{"version":99}"#.utf8)] {
+            try original.write(to: path)
+            let overview = WorkspaceOverviewStore(fileURL: path)
+            #expect(throws: (any Error).self) { try overview.update { $0.contexts["new"] = .init(text: "scratch", at: .now) } }
+            #expect(try Data(contentsOf: path) == original)
+        }
+    }
+
+    @Test func scopedCallerCannotUseAKeptScratchpadFromAClosedWorkspace() throws {
+        let fixture = try WorkspaceOverviewFixture()
+        _ = try fixture.setContent("<p>Private</p>", title: "Private")
+        let kept = try fixture.run(.workspaceScratchpadKeep, ["sessionID": .string(fixture.sessionID)])
+        let copyID = try documentUUID(kept)
+        let closedOwner = UUID()
+        try fixture.service.overviewStore.update { $0.scratchpads[0].workspaceID = closedOwner }
+        #expect(fixture.sessionRuntimeStore.setScope(sessionID: fixture.sessionID, workspaceIDs: [fixture.taskSpaceID]))
+        let args: [String: AutomationJSONValue] = ["documentID": .string(copyID.uuidString), "workspaceID": .string(fixture.taskSpaceID.uuidString)]
+        for action in [AppControlActionID.workspaceScratchpadOpen, .workspaceScratchpadExport, .workspaceScratchpadDelete] {
+            do {
+                _ = try fixture.executor.runAction(id: action.rawValue, args: args, context: .init(
+                    callerSessionID: fixture.sessionID, commandName: action.rawValue
+                ))
+                Issue.record("The closed owner's Scratchpad was accessible")
+            } catch AutomationSocketError.scopeDenied(let workspaceID) {
+                #expect(workspaceID == closedOwner)
+            }
+        }
+        #expect(try fixture.documentStore.load(documentID: copyID) != nil)
+    }
+
     @Test func keepingCopiesTheScratchpadIntoTheTopLevelWorkspaceOnce() throws {
         let fixture = try WorkspaceOverviewFixture()
         let source = try fixture.setContent("<p>Plan v1</p>", title: "Plan")

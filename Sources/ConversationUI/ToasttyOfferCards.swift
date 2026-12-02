@@ -199,6 +199,38 @@ struct ToasttyOfferGroupView: View {
         .background(ConversationDesignTokens.codeHeaderSurface)
     }
 
+    /// A message as its accessibility label says it: the text around the
+    /// offers and cards, and their count in place of their data. A message
+    /// without offers or cards is its text.
+    static func spokenText(of text: String) -> String {
+        guard ToasttyLiveMessage.cardFenceMarkers.contains(where: { text.contains($0) }) else { return text }
+        let blocks = ToasttyMarkdownText.blocks(text)
+        guard blocks.contains(where: { block in
+            switch block.style {
+            case .offers, .cards: true
+            default: false
+            }
+        }) else { return text }
+        return blocks.compactMap { block in
+            switch block.style {
+            case .offers(let group):
+                if group.offers.isEmpty { return nil }
+                return group.offers.count == 1 ? "1 offer" : "\(group.offers.count) offers"
+            case .cards(let group):
+                return group.cards.count == 1 ? "1 card" : "\(group.cards.count) cards"
+            default:
+                return String(block.content.characters)
+            }
+        }.joined(separator: "\n")
+    }
+
+    static func footerText(takesAnswers: Bool, pending: Int, answered: Int, total: Int) -> String {
+        guard takesAnswers else { return "A newer list has the offers that are open now." }
+        if pending > 0 { return pending == 1 ? "1 answer not sent" : "\(pending) answers not sent" }
+        if answered == 0 { return "No answers yet" }
+        return answered >= total ? "All \(total) answered" : "\(answered) of \(total) answered"
+    }
+
     // MARK: Folded offers
 
     private func foldLine<Trailing: View>(

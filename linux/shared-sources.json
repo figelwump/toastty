@@ -55,6 +55,10 @@
     },
     "ConversationUITests": {
       "source": "Tests/ConversationUI",
+      "exclude": [
+        "ToasttyMessageCardsTests.swift",
+        "ToasttyQuestionCardsTests.swift"
+      ],
       "implicitImports": [
         "ToasttyFoundationShim"
       ]
@@ -116,6 +120,7 @@
         "Coordinator/CoordinatorTerminalKeyLog.swift",
         "Coordinator/CoordinatorChatView.swift",
         "Coordinator/CoordinatorComposerView.swift",
+        "Coordinator/CoordinatorMessageCardHost.swift",
         "Coordinator/CoordinatorDock.swift",
         "Coordinator/CoordinatorMentions.swift",
         "Coordinator/CoordinatorPanelChrome.swift",
@@ -353,7 +358,6 @@
         "RemoteAccessServiceSafetyTests.swift",
         "RemoteAccessSettingsPresentationTests.swift",
         "RemotePanelMetadataCacheTests.swift",
-        "RemoteLocalServerPreviewsTests.swift",
         "RemotePreviewProviderTests.swift",
         "RemotePushMacPresenceTests.swift",
         "RemotePushRelayClientTests.swift",

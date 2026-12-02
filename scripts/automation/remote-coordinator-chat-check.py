@@ -222,7 +222,7 @@ def broker_request(directory, arguments):
     return result['code'], result['output']
 
 
-def run_in_gui_session(arguments, name=NAME, script=__file__):
+def run_in_gui_session(arguments, name=NAME, script=__file__, timeout=2400):
     """Reruns the check `script` from Terminal in the GUI session, and serves
     its clicks and keys from this process, which Accessibility trusts."""
     artifacts = Path(os.environ['TOASTTY_ARTIFACTS_DIR']).resolve()
@@ -236,7 +236,7 @@ def run_in_gui_session(arguments, name=NAME, script=__file__):
     if 'TOASTTY_EVIDENCE_CAPTURE' in os.environ:
         environment['TOASTTY_EVIDENCE_CAPTURE'] = os.environ['TOASTTY_EVIDENCE_CAPTURE']
     with gui_session(name, script, arguments, environment) as (done, output):
-        deadline = time.time() + 2400
+        deadline = time.time() + timeout
         while not done.exists():
             require(time.time() < deadline, 'The GUI-session check did not finish')
             for request in sorted(broker.glob('*.request')):

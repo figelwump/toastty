@@ -53,6 +53,14 @@ current session, and the question you asked, and its delivery is
 decline closes that request and gives no approval. A missing or
 mismatched record gives no approval.
 
+A card answer has the first line `[Toastty] Card answer from the user: …`.
+Toastty types it from the user's click on a question card in the
+coordinator chat. It is the user's own answer to the question that you
+asked with `task needs-reply`, as if the user typed it here, for that
+question only: it approves no other action. The next line repeats your
+question, and each line after it is one answer. If an answer does not fit
+your question, ask again with `task needs-reply`.
+
 Toastty writes a first line that starts with `[Toastty] From` on a
 message that someone else sent with `toastty task send`. It writes that line
 from who ran the command, never from the message's text. Read only the first
@@ -90,9 +98,14 @@ If your agent program's own permission check refuses a step that the
 coordinator's message approves or decides, do not work around the check. Say that the
 check refused, and ask the user with `task needs-reply`.
 
-For a yes-or-no approval question, use
+Use `--approval` only to ask permission for an exact action that you must
+not take without the user's yes, such as deleting data, deploying,
+publishing, or a step outside the task's scope:
 `toastty task needs-reply --approval --question "<exact action and scope>"`
-before ending the turn. The user reads the question as Markdown on a card in
+before ending the turn. Ask everything else with `--question` alone, also a
+yes-or-no question about the work's direction, and list the options as A,
+B, C in your reply, with the one you suggest: the user can then answer with
+one click on a question card. The user reads the question as Markdown on a card in
 Coordinator chat. Put the yes-or-no question first, give the details in a
 second paragraph, and put commands, paths and branch names in backticks. In
 double quotes the shell runs a backtick span as a command, so write such a
@@ -339,26 +352,38 @@ In a repository without pull requests, report the verified commit instead.
 ## 6. Show the evidence
 
 For implementation work, publish one verification report in this task
-workspace's Scratchpad, as `toastty-scratchpad` describes.
+workspace's Scratchpad, as `toastty-scratchpad` describes. The user scans it
+to decide whether to accept the work, so keep it short and put each fact in
+one place. Use this order:
 
-- Lead with the result in plain language. In a short summary that stands on
-  its own, include the problem or requested feature, the cause when known,
-  and what changed. Keep material failures, coverage gaps, and decisions
-  visible near the top.
-- Show screenshots or video for visual changes. Put the key verification
-  screenshots and videos directly below the summary and any material
-  failures, gaps, or decisions. Caption each capture with what it proves.
-  Point to each key capture from the checks it supports. Keep supporting
-  captures with their checks.
-- Group checks by behavior in a short list or table with the outcome and test
-  target. Give the checked commit for each check, stating it once when checks
-  share it. Keep commands or user steps and inspectable proof with each check.
-  Put long output in an expandable section. Size the proof to the change.
-  Link each material change and risk to the check that covers it, or mark it
-  as not covered.
-- Look at the screenshots and video yourself, and confirm that they show in
-  the report.
-- After later changes, refresh the same report so it names the current commit.
+1. **Result.** One line: the outcome, the checked commit or version, and
+   where the checks ran, such as
+   `Passed: 9 of 9 checks on 80254a6, on the Mac mini.` Then one or two
+   sentences on what changed and, for a fix, the cause. The pull request
+   describes the change in full: do not repeat it.
+2. **Gaps and decisions.** The unresolved failures, coverage gaps,
+   decisions, and any material release or installation status that the
+   user must know, one line each. Leave this part out when there are none.
+3. **Screenshots or video,** for a visual change. Give each a one-line
+   caption that says what it proves. Look at each capture yourself, and
+   confirm that it shows in the report.
+4. **Checks.** One table, one row for each behavior or scenario: the
+   behavior in a few words, the result, and the check's short name. The
+   details give the exact command or user steps and the target for each
+   short name. When a check ran on another commit, say so in its row. Each
+   material change and risk has a row or a line in the gaps.
+5. **Details,** in collapsed sections: commands or user steps, run labels,
+   artifact paths, long output, a comparison with the design, and failures
+   that you found and fixed during the work.
+
+Do not write narrative paragraphs or the history of the work. Keep the part
+above the collapsed sections to about one screen, and size the proof to the
+change. In the pull request's description, give the result line, the table
+of checks, and the gaps, and name the report: do not copy the whole report.
+
+After later changes, refresh the same report so it names the current
+commit.
+
 - Open the pull request's panel before you publish the final version of the
   report, so that the report is the selected tab in the right panel. Do not
   publish it again only to select it.
@@ -434,7 +459,9 @@ Write the two files in a temporary directory, not in the repository.
 
 - **A question for the user:** run
   `toastty task needs-reply --question "<the question in a few words>"`
-  just before you end the turn. The task then waits in Needs you until the
+  just before you end the turn, and list the options in your reply as A, B,
+  C. Add `--approval` only to ask permission for an exact action (see
+  [Who speaks to you](#who-speaks-to-you)). The task then waits in Needs you until the
   user answers. Also use it for blocked work, and report the blocker and the
   next action. Use it when continuing this task depends on the user's
   decision about a proposed change or plan, even when the explanation or
@@ -534,16 +561,25 @@ rule only for a reason specific to the work, and say why in the brief.
 
 ## Wait for other tasks
 
-Do not poll in a shell loop. To continue when another task reaches a point,
-run `toastty task watch <task-id> --until <condition>` and end your
-turn. Toastty sends you one line, starting `[Toastty watch`, when the condition
-holds or can never hold. Conditions: `idle` (its agent finished a turn after
-you started watching), `waiting` (it waits for an approval or an answer),
-`ready-for-review`, `merged`, `to-ship`, `done`, or `archived`.
+Do not poll in a shell loop. When you need Toastty to tell you that another
+task reached a condition, run `toastty task watch <task-id> --until <condition>`
+and end your turn. Toastty sends you one line, starting `[Toastty watch`, when
+the condition holds or can never hold. Conditions: `idle` (its agent finished
+a turn after you started watching), `waiting` (it waits for an approval or an
+answer), `ready-for-review`, `merged`, `to-ship`, `done`, or `archived`.
 
 Toastty can send that line only to a task's agent. In a session that is not
 a task, add `--wait --timeout <seconds>` instead: the command then waits for
 the condition and returns its result.
+
+Choose one wake-up for each child handoff. If you ask the child to send a
+report with the PR and evidence, wait for that report. The parent can show
+in Needs you while its finished turn is unread, then in Idle. A pending
+watch keeps an otherwise idle parent in Running. Use a watch when the task's
+stage is the signal you need, such as a later merge. If you already handled a
+milestone from a direct report, cancel the outstanding watch for that milestone
+with `toastty task unwatch <watch-id>` before ending your turn. Keep watches for
+other milestones that you still need.
 
 To wait on something outside Toastty, such as an email reply, a person
 outside Toastty, or a date, run
@@ -557,10 +593,10 @@ ends if the task still waits. When the wait is over, run
 `toastty task waiting --clear`, or mark the work ready for review.
 
 To ask another task's agent something, run `toastty task send <task-id>
-"<question>"`, then watch it `--until idle` and read the answer with
-`toastty task get <task-id>`, under `lastReply`. A milestone that is not a
-stage, such as "the API is defined", is a `task send` from the task that
-reaches it.
+"<question>"`. If you expect the answer in that task's chat, watch it
+`--until idle` and read `lastReply` with `toastty task get <task-id>`. A
+milestone that is not a stage, such as "the API is defined", is a `task send`
+from the task that reaches it.
 
 ## Ask the coordinator
 

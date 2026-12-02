@@ -84,17 +84,24 @@ public struct ToasttyOfferAnswers: Equatable, Sendable {
     }
 }
 
-/// The agent's message that a block of offers is in.
+/// The agent's message that a block of offers or cards is in.
 struct ToasttyOfferRow: Equatable {
     var rowID: ToasttyTranscriptRowID
     var timestamp: Date
+    /// The whole message, for Reply on a card, also when the transcript
+    /// draws the message as several rows.
+    var text = ""
+    /// The message's Copy and Reply, when the message ends with a block of
+    /// the coordinator's cards: its last card holds them.
+    var endButtons: ToasttyMessageCardEndButtons?
 }
 
 // MARK: - What the reader chose and opened
 
 /// The choices that the user made on offer cards and did not send yet, and
-/// the cards and folds that are open. The transcript holds one, so the
-/// choices stay while a card's row is off screen.
+/// the cards and folds that are open, also of the coordinator's other
+/// cards. The transcript holds one, so the choices stay while a card's row
+/// is off screen.
 @MainActor @Observable
 final class ToasttyOfferSelections {
     struct Key: Hashable {
@@ -106,6 +113,49 @@ final class ToasttyOfferSelections {
     var openOffers: Set<Key> = []
     var groupsShowingMore: Set<ToasttyTranscriptRowID> = []
     var groupsShowingSkips: Set<ToasttyTranscriptRowID> = []
+
+    /// One of the coordinator's cards (`ToasttyMessageCardView`).
+    struct CardKey: Hashable {
+        var rowID: ToasttyTranscriptRowID
+        var cardID: String
+    }
+
+    /// The open cards that show all of their text.
+    var cardsShowingAll: Set<CardKey> = []
+    /// The one-line cards, closed cards and notes, that show the
+    /// coordinator's text.
+    var closedCardsShowingNote: Set<CardKey> = []
+
+    /// One question of a coordinator's question card. The task's question
+    /// ID is part of it: two blocks of one message can give two cards the
+    /// same ID.
+    struct QuestionKey: Hashable {
+        var card: CardKey
+        var requestID: UUID
+        var question: Int
+    }
+
+    /// The choices that the user picked on question cards and did not send
+    /// yet, by question. A question without one has the coordinator's
+    /// suggestion.
+    var questionChoices: [QuestionKey: Int] = [:]
+
+    /// One question card: the card and the task's question that it answers.
+    struct QuestionCardKey: Hashable {
+        var card: CardKey
+        var requestID: UUID
+    }
+
+    /// The host's note about a question card's answers that it did not
+    /// take, by card. The open card shows it under its buttons until the
+    /// user chooses again or sends again.
+    var questionRefusals: [QuestionCardKey: String] = [:]
+    /// The question cards whose answers are on their way to the host: Send
+    /// waits for the host's answer.
+    var questionCardsSending: Set<QuestionCardKey> = []
+    /// How often the user changed a question card's choices, so that a
+    /// late note about earlier choices does not show under newer ones.
+    var questionChoiceRevisions: [QuestionCardKey: Int] = [:]
 
     /// A click on Yes or Skip chooses it. A click on the chosen one takes
     /// the choice back.
@@ -225,4 +275,12 @@ enum ToasttyOfferGroupPresentation {
         if answered == 0 { return "No answers yet" }
         return answered >= total ? "All \(total) answered" : "\(answered) of \(total) answered"
     }
+}
+
+/// The message's own Copy and Reply, which the last card holds when the
+/// message ends with a block of cards. They show there in place of the
+/// buttons under the message.
+struct ToasttyMessageCardEndButtons: Equatable {
+    var copies: Bool
+    var replies: Bool
 }

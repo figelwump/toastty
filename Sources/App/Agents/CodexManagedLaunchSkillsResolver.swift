@@ -156,7 +156,7 @@ final class CodexManagedLaunchSkillsResolver: CodexManagedLaunchSkillsResolving,
         return CodexManagedLaunchSkillsDecision(
             configuration: manager.cachedLaunchConfiguration(runtime: runtime),
             status: nil,
-            supportsNoDaemon: daemonOptOutProbe.supportsNoDaemon(runtime: runtime)
+            supportsNoDaemon: daemonOptOutProbe.cachedSupport(runtime: runtime)
         )
     }
 
@@ -225,21 +225,21 @@ private extension CodexManagedLaunchSkillsResolver {
         let unsupported = unsupportedLock.withLock {
             unsupportedRuntimeKeys.contains(key)
         }
-        guard unsupported == false else {
-            return CodexManagedLaunchSkillsDecision(
-                configuration: nil,
-                status: nil,
-                supportsNoDaemon: daemonOptOutProbe.supportsNoDaemon(runtime: runtime)
-            )
-        }
-
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async { [self] in
+                let supportsNoDaemon = daemonOptOutProbe.supportsNoDaemon(runtime: runtime)
+                if unsupported {
+                    continuation.resume(returning: CodexManagedLaunchSkillsDecision(
+                        configuration: nil, status: nil, supportsNoDaemon: supportsNoDaemon
+                    ))
+                    return
+                }
                 continuation.resume(
                     returning: decision(
                         preparing: prepare,
                         runtime: runtime,
-                        unsupportedKey: key
+                        unsupportedKey: key,
+                        supportsNoDaemon: supportsNoDaemon
                     )
                 )
             }
@@ -260,18 +260,19 @@ private extension CodexManagedLaunchSkillsResolver {
             return CodexManagedLaunchSkillsDecision(
                 configuration: nil,
                 status: nil,
-                supportsNoDaemon: daemonOptOutProbe.supportsNoDaemon(runtime: runtime)
+                supportsNoDaemon: daemonOptOutProbe.cachedSupport(runtime: runtime)
             )
         }
-        return decision(preparing: prepare, runtime: runtime, unsupportedKey: key)
+        return decision(preparing: prepare, runtime: runtime, unsupportedKey: key,
+                        supportsNoDaemon: daemonOptOutProbe.cachedSupport(runtime: runtime))
     }
 
     func decision(
         preparing prepare: (CodexIntegrationRuntime) throws -> CodexSkillsPreparation,
         runtime: CodexIntegrationRuntime,
-        unsupportedKey key: String
+        unsupportedKey key: String,
+        supportsNoDaemon: Bool
     ) -> CodexManagedLaunchSkillsDecision {
-        let supportsNoDaemon = daemonOptOutProbe.supportsNoDaemon(runtime: runtime)
         do {
             let preparation = try prepare(runtime)
             return CodexManagedLaunchSkillsDecision(

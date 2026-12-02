@@ -272,14 +272,16 @@ enum TaskBoard {
     /// The most urgent thing a task space's agents are doing. A session that
     /// waits on its sub-agents or is resuming is working. Only a finished
     /// turn the user has not read counts as finished, as the sidebar's ready
-    /// mark shows it: once the user reads it, or after a relaunch, which
-    /// restores every session idle, the agent is idle.
+    /// mark shows it: once the user reads it, the agent is idle.
     static func agentActivity(_ statuses: [WorkspaceSessionStatus], in workspace: WorkspaceState?) -> TaskAgentActivity {
         guard statuses.isEmpty == false else { return .none }
         let kinds = Set(statuses.map(\.status.kind))
         if kinds.contains(.needsApproval) { return .needsInput }
         if kinds.contains(.error) { return .error }
-        if kinds.contains(.working) || statuses.contains(where: { $0.projection != .none }) { return .working }
+        if statuses.contains(where: { !$0.isStartingRestore && ($0.status.kind == .working || $0.projection != .none) }) {
+            return .working
+        }
+        if statuses.contains(where: \.isStartingRestore) { return .starting }
         return hasUnreadTurn(statuses, in: workspace) ? .finished : .idle
     }
 
@@ -508,7 +510,7 @@ enum TaskBoard {
               record.mergedAt == nil,
               pullRequestState?.state != .merged else { return nil }
         switch agent {
-        case .working:
+        case .working, .starting:
             return .checking
         case .idle, .finished:
             let lastStatus = statuses.compactMap(\.statusUpdatedAt).max() ?? .distantPast

@@ -4,6 +4,7 @@ import Foundation
 struct AppBootstrapResult {
     let state: AppState
     let restoredTerminalPanelIDs: Set<UUID>
+    let restoredBackgroundAgentCount: Int
     let automationConfig: AutomationConfig?
     let automationLifecycle: AutomationLifecycle?
     let disableAnimations: Bool
@@ -32,6 +33,7 @@ enum AppBootstrap {
             let layoutPersistenceContext = WorkspaceLayoutPersistenceContext.resolve(processInfo: processInfo)
             var state: AppState
             let restoredTerminalPanelIDs: Set<UUID>
+            var restoredBackgroundAgentCount = 0
             let layoutProfileIDsRepresentedByState: Set<String>
             if let restored = layoutPersistenceContext.loadState() {
                 state = restored.state
@@ -67,7 +69,12 @@ enum AppBootstrap {
                     category: .bootstrap,
                     metadata: restoreMetadata
                 )
+                let selectedPanelID = state.selectedWorkspaceSelection()?.workspace.focusedPanelID
+                let coordinatorPanelID = state.coordinator?.panelID
                 for entry in restoredStateLayout.managedAgentResumeRecordLogEntries {
+                    if entry.panelID != selectedPanelID && entry.panelID != coordinatorPanelID {
+                        restoredBackgroundAgentCount += 1
+                    }
                     var metadata = entry.metadata
                     metadata["requested_profile_id"] = layoutPersistenceContext.profileID
                     metadata["resolved_profile_id"] = restored.resolvedProfileID
@@ -99,6 +106,7 @@ enum AppBootstrap {
             return AppBootstrapResult(
                 state: state,
                 restoredTerminalPanelIDs: restoredTerminalPanelIDs,
+                restoredBackgroundAgentCount: restoredBackgroundAgentCount,
                 automationConfig: nil,
                 automationLifecycle: nil,
                 disableAnimations: false,
@@ -148,6 +156,7 @@ enum AppBootstrap {
         return AppBootstrapResult(
             state: state,
             restoredTerminalPanelIDs: [],
+            restoredBackgroundAgentCount: 0,
             automationConfig: automationConfig,
             automationLifecycle: AutomationLifecycle(config: automationConfig, startupError: startupError),
             disableAnimations: automationConfig.disableAnimations,
