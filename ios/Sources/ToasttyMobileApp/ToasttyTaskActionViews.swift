@@ -266,15 +266,48 @@ struct ToasttyTaskBar: View {
             Spacer(minLength: 4)
             if let control = task.mergeControl {
                 ToasttyTaskMergeControlView(control: control, task: task, controller: controller)
+            } else {
+                ToasttyTaskBarActionsMenu(task: task, controller: controller)
             }
         }
     }
 }
 
-/// The Mac's Merge control in one of its states, with its ▼ menu. Without a
-/// runner, or while the phone cannot act on tasks, it shows the state
-/// without acting, so older Macs and devices without the permission still
-/// see where the task stands.
+/// The task's actions in a menu of their own, for a task bar without a Merge
+/// control: from an older Mac, or with a control this phone does not know.
+struct ToasttyTaskBarActionsMenu: View {
+    let task: RemoteTaskSummary
+    let controller: HomeScreenController
+    @Environment(\.toasttyTaskActionRunner) private var runner
+
+    var body: some View {
+        if runner != nil, controller.canActOnTasks, task.actions.isEmpty == false {
+            Menu {
+                ToasttyTaskActionMenuItems(task: task, controller: controller)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(ToasttyDesignTokens.primaryText)
+                    .frame(width: 34, height: 28)
+                    .background(
+                        ToasttyDesignTokens.chipSurface,
+                        in: RoundedRectangle(cornerRadius: ToasttyDesignTokens.chipCornerRadius, style: .continuous)
+                    )
+            }
+            .disabled(controller.isTaskActionInFlight(task.id))
+            .fixedSize()
+            .accessibilityLabel("Task actions")
+            .accessibilityIdentifier("toastty-task-bar-actions")
+        }
+    }
+}
+
+/// The Mac's Merge control in one of its states, with its ▼ menu. The menu
+/// also lists the task's other actions that the control does not offer,
+/// such as Mark Done or Delete, since the task bar is where a task session
+/// offers them. Without a runner, or while the phone cannot act on tasks,
+/// it shows the state without acting, so older Macs and devices without the
+/// permission still see where the task stands.
 struct ToasttyTaskMergeControlView: View {
     let control: RemoteTaskMergeControl
     let task: RemoteTaskSummary
@@ -293,6 +326,18 @@ struct ToasttyTaskMergeControlView: View {
 
     private var isBusy: Bool {
         controller.isTaskActionInFlight(task.id)
+    }
+
+    /// The task's actions that the control offers neither by tap nor in
+    /// its own menu: the Mac's control for a task without a pull request
+    /// has no menu, and its task menu has more.
+    private var otherActions: [RemoteTaskActionItem] {
+        let offered = control.offeredActions
+        return task.actions.filter { offered.contains($0.action) == false }
+    }
+
+    private var hasMenu: Bool {
+        control.menu.isEmpty == false || otherActions.isEmpty == false
     }
 
     var body: some View {
@@ -366,7 +411,7 @@ struct ToasttyTaskMergeControlView: View {
     /// the Mac's menu has items, a ▼ that opens it.
     private func splitButton(icon: String, tone: Tone, primary: @escaping () -> Void) -> some View {
         let isActive = control.kind == .openPullRequest || canAct
-        let showsMenu = canAct && control.menu.isEmpty == false
+        let showsMenu = canAct && hasMenu
         return HStack(spacing: 1) {
             Button(action: primary) {
                 HStack(spacing: 4) {
@@ -412,7 +457,7 @@ struct ToasttyTaskMergeControlView: View {
     /// alone without a menu or while the phone cannot act.
     @ViewBuilder
     private func menuLabel(@ViewBuilder _ label: () -> some View) -> some View {
-        if canAct, control.menu.isEmpty == false {
+        if canAct, hasMenu {
             Menu {
                 menuItems
             } label: {
@@ -440,6 +485,20 @@ struct ToasttyTaskMergeControlView: View {
     private var menuItems: some View {
         ForEach(control.menu, id: \.self) { item in
             Button(item.title, systemImage: ToasttyTaskActionStyle.symbol(item.action)) { run(item) }
+        }
+        let others = otherActions
+        if others.isEmpty == false {
+            Section {
+                ForEach(others, id: \.self) { item in
+                    Button(
+                        item.title,
+                        systemImage: ToasttyTaskActionStyle.symbol(item.action),
+                        role: item.action == .delete ? .destructive : nil
+                    ) {
+                        run(item)
+                    }
+                }
+            }
         }
     }
 

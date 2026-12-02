@@ -2,7 +2,8 @@ import XCTest
 
 /// Task actions from a fixture Mac that runs the task system: the Merge
 /// control in each state under a task session's title, the confirmation
-/// before a merge, the archive sheet, and the task detail's actions.
+/// before a merge, the archive sheet, and the actions in the control's menu
+/// and in the task detail.
 final class ToasttyMobileTaskActionUITests: XCTestCase {
     private struct ControlState {
         let name: String
@@ -120,17 +121,18 @@ final class ToasttyMobileTaskActionUITests: XCTestCase {
         attachScreenshot(named: "task-archive-sheet-blocked", of: app)
     }
 
-    func testTaskDetailOffersTheMacsActions() {
+    func testTheTaskBarsMenuAndTheTaskDetailOfferTheMacsActions() {
         let app = launchTaskFixture()
-        // ⓘ in a task session opens the detail with the task's actions.
+        // A task session offers the task's actions in the task bar's ▾
+        // menu: the control's own menu first.
         openSession(of: states[4], in: app)
-        let info = app.buttons["toastty-conversation-task-detail"]
-        XCTAssertTrue(info.waitForExistence(timeout: 5))
-        info.tap()
-        let cleanUp = app.buttons["toastty-task-action-clean_up"]
+        let menu = app.buttons["toastty-task-merge-control-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        let cleanUp = app.buttons["Clean Up"]
         XCTAssertTrue(cleanUp.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["toastty-task-action-keep_as_is"].exists)
-        attachScreenshot(named: "task-detail-cleanup-actions", of: app)
+        XCTAssertTrue(app.buttons["Keep As Is"].exists)
+        attachScreenshot(named: "task-bar-menu-cleanup-actions", of: app)
 
         // Clean Up runs without asking; the fixture Mac refuses it and the
         // phone says why.
@@ -140,7 +142,30 @@ final class ToasttyMobileTaskActionUITests: XCTestCase {
         XCTAssertTrue(failure.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "uncommitted changes")).firstMatch.exists)
         attachScreenshot(named: "task-action-refused", of: app)
         failure.buttons["OK"].tap()
-        app.navigationBars["Task"].buttons["Done"].tap()
+        goBackToHome(in: app)
+
+        // A control without a menu of its own gains one with the task's
+        // other actions: Archive Task… with Mark Done, which asks first.
+        openSession(of: states[7], in: app)
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        let markDone = app.buttons["Mark Done"]
+        XCTAssertTrue(markDone.waitForExistence(timeout: 5))
+        attachScreenshot(named: "task-bar-menu-archive-control", of: app)
+        markDone.tap()
+        let complete = app.alerts["Complete \u{201C}Spike: zmx sessions\u{201D}?"]
+        XCTAssertTrue(complete.waitForExistence(timeout: 5))
+        complete.buttons["Cancel"].tap()
+        goBackToHome(in: app)
+
+        // Complete Task with Archive….
+        openSession(of: states[3], in: app)
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        XCTAssertTrue(app.buttons["Archive\u{2026}"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Mark Done"].exists)
+        attachScreenshot(named: "task-bar-menu-complete-control", of: app)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)).tap()
         goBackToHome(in: app)
 
         // A task whose setup failed offers Retry and Delete; Delete asks.

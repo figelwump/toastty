@@ -739,23 +739,30 @@ only each lane's newest tasks.
 
 A session that belongs to a task space shows a task bar under its title: the
 task's stage, its pull request, and the same Merge control as the Mac's top
-bar. **ⓘ** opens the task's detail. The control has the Mac's states and ▼
-menus:
+bar. A tap on the title opens the task's details in a half sheet: the full
+title, the task's status mark with its stage and why, its project and path (a
+tap copies the path), what only the Mac can do, then **Started by** with the
+task that started it and **Child tasks** with the tasks it started. Open child
+tasks come most urgent first, merged ones fold under a count, and archived
+ones are left out. A tap on a task there opens it. Other sessions keep the
+session details. The control has the Mac's states and ▼ menus:
 
 | Control | When | Tap | ▼ menu |
 | --- | --- | --- | --- |
 | **Merge PR #N** | The pull request is open and GitHub reports no blocker | Asks, then merges | Archive Task… |
 | **Open PR #N** | GitHub reports a blocker, such as failing checks | Opens the pull request | Merge PR #N, Archive Task… |
 | **Merging PR #N…** | The agent checks, or Toastty waits for checks, merges, or cleans up | Nothing | Cancel Merge, while the agent checks or Toastty waits |
-| **Complete Task** | No pull request, and the agent marked the work ready | Asks, then marks the task done and closes its task space | None |
+| **Complete Task** | No pull request, and the agent marked the work ready | Asks, then marks the task done and closes its task space | Archive… |
 | **Cleanup Stopped · PR #N** | The cleanup after the merge stopped | Opens the menu | Clean Up, Keep As Is |
 | **Done · PR #N** or **Done** | The task finished and its task space is still open | Opens the menu | Archive Task… |
-| **Archive Task…** | Any other stage without a pull request | Opens the archive sheet | None |
+| **Archive Task…** | Any other stage without a pull request | Opens the archive sheet | The task's other actions, such as Mark Done |
 
 Unlike the Mac, the phone asks before it merges. Merge then starts the same
 merge as the Mac's button: the task's agent checks the pull request and
-merges it, unless `tasks.toml` says `merge = "direct"`. The task's detail
-and the task rows' context menus offer the Mac's other task actions: **Mark
+merges it, unless `tasks.toml` says `merge = "direct"`. The ▼ menu also lists
+each task action that the control does not offer itself, so the task bar
+offers all of the task's actions. The task's detail and the task rows' context
+menus offer the Mac's task actions too: **Mark
 Done**, **Archive…**, **Cancel Merge**, **Clean Up**, **Keep As Is**,
 **Retry**, and **Delete Task**. Mark Done and Delete ask first.
 

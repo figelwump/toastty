@@ -45,7 +45,8 @@ struct ToasttyMobileAppConfiguration: Equatable, Sendable {
     /// The fixture Mac sends a task board, as one with the task system does:
     /// "1" for one with work in every state, "quiet" for one where nothing
     /// needs the user, "long-names" for one whose names are long, "families"
-    /// for parent tasks that wait on other tasks with their nested tasks.
+    /// for parent tasks that wait on other tasks with their nested tasks,
+    /// "family-sheet" for a three-level family for the task details sheet.
     let taskFixture: String?
     /// The fixture Mac has a coordinator workspace, and its session is in
     /// this state: "quiet", "working", "unread", "approval", "error", or
@@ -175,6 +176,7 @@ struct ToasttyMobileAppConfiguration: Equatable, Sendable {
         if taskFixture == "pick-workspace" { return ToasttyMobileFixture.pickWorkspaceTaskHome }
         if taskFixture == "long-names" { return ToasttyMobileFixture.longNamesTaskHome }
         if taskFixture == "families" { return ToasttyMobileFixture.familiesTaskHome }
+        if taskFixture == "family-sheet" { return ToasttyMobileFixture.familySheetTaskHome }
         if taskFixture == "critical" { return ToasttyMobileFixture.criticalTaskHome }
         return runtimeMode == .fixture && coordinatorFixture != nil ? ToasttyMobileFixture.home : nil
     }
