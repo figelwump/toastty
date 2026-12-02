@@ -260,6 +260,8 @@ def run_check(run):
     run.check('the card gives the three names as choices',
               len(questions) >= 1 and all(any(name in c for c in questions[0].get('choices', []))
                                           for name in ('Toast', 'Crumb', 'Butter')), questions)
+    run.check('the card\'s text is short labeled bullets, as Card text asks', not review.card_text_problems(card.get('text', '')),
+              dict(problems=review.card_text_problems(card.get('text', '')), text=card.get('text')))
     run.check('the coordinator sends the task nothing', not any(t.startswith(FROM_COORDINATOR) for t in run.task_texts()),
               run.task_texts()[-3:])
     run.step('the coordinator passed the question on as a card', card=card, said=said[-1500:])
@@ -278,6 +280,9 @@ def run_check(run):
         run.check(f'the card has its {part}', ui.exists(f'{prefix}-{part}'), part)
     shown = run.texts(f'{prefix}-task-question')
     run.check('the card shows the task\'s own question', 'mascot' in shown.lower(), shown)
+    run.check('the card shows each labeled line, with no Show all',
+              not review.card_labels_shown(card.get('text', ''), run.texts(prefix)) and not ui.exists(f'{prefix}-show-all'),
+              dict(missing=review.card_labels_shown(card.get('text', ''), run.texts(prefix)), card=run.texts(prefix)[:800]))
     chat = ui.chat()
     run.check('the chat shows the card, not the block\'s data', '"kind"' not in chat and '```toastty-cards' not in chat,
               chat[-1500:])

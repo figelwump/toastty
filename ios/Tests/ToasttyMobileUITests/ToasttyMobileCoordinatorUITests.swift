@@ -1491,6 +1491,11 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertTrue(scrollIntoUncoveredTranscript(merge, in: app))
         XCTAssertTrue(app.buttons["toastty-card-review-36-reply"].exists)
         XCTAssertFalse(app.buttons["toastty-card-review-36-open-pr"].exists, "The chip opens the task: no Open PR")
+        // The coordinator's labeled lines all show, with no Show all.
+        for line in ["Changes: session rows", "Proof: screenshots", "Not covered: the iPad sidebar", "For you: look at"] {
+            XCTAssertTrue(textView(containing: line, in: app).exists, line)
+        }
+        XCTAssertFalse(app.buttons["toastty-card-review-36-show-all"].exists)
         attachScreenshot(named: "coordinator-review-card", of: app)
 
         // GitHub holds the next one: no Merge, and the card says why. Reply
@@ -1607,6 +1612,10 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertFalse(other.isSelected)
         XCTAssertTrue(app.buttons["toastty-card-q-badge-q1-c0"].isSelected)
         XCTAssertTrue(app.buttons["toastty-card-q-badge-reply"].exists)
+        for line in ["Changes: A counts tasks", "Proof: mockups", "For you: pick A"] {
+            XCTAssertTrue(textView(containing: line, in: app).exists, line)
+        }
+        XCTAssertFalse(app.buttons["toastty-card-q-badge-show-all"].exists)
         attachScreenshot(named: "coordinator-question-card", of: app)
 
         // The earlier question ended in the task: its card is one line.
