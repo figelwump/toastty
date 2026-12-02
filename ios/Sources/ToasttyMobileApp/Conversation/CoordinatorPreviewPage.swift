@@ -122,7 +122,7 @@ struct CoordinatorPreviewPage: Equatable, Sendable {
     private static func isPrivateHeader(_ text: String) -> Bool {
         switch CoordinatorMessageHeader.kind(of: text) {
         case .quickEntry, .reply: false
-        case .digest, .fromSender, .answers, .plain: true
+        case .digest, .fromSender, .answers, .cardAnswerSent, .plain: true
         }
     }
 
@@ -137,7 +137,7 @@ struct CoordinatorPreviewPage: Equatable, Sendable {
                 return nil
             }
             body = CoordinatorMessageHeader.displayParts(of: message.text).text
-        case .digest, .fromSender, .answers:
+        case .digest, .fromSender, .answers, .cardAnswerSent:
             return nil
         }
         // Older gateway events can contain RemoteMessageSendRequest.displayText
