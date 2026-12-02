@@ -594,13 +594,12 @@ extension AppControlExecutor {
                 "reset": .bool(args.taskString("changedSince") != nil && changes.reset),
             ]
         case .taskWorkspaceChoices:
-            let taskID = try args.taskString("taskID").map { raw -> UUID in
+            if let raw = args.taskString("taskID") {
                 guard let id = UUID(uuidString: raw), let record = coordinator.records.record(id: id), callerMaySee(record) else {
                     throw AutomationSocketError.invalidPayload("No task has ID \(raw).")
                 }
-                return id
             }
-            var snapshot = workspaceChoicesSnapshot(coordinator.workspaceChoices(taskID: taskID))
+            var snapshot = workspaceChoicesSnapshot(coordinator.workspaceChoices())
             if let name = args.taskString("name") {
                 let isScoped = requestContext().callerSessionID.map(callerIsWorkspaceScoped(sessionID:)) ?? false
                 let matches = coordinator.projectMatches(named: name, workspaceScope: isScoped ? { self.callerMayAutomateWorkspace($0) } : nil)
@@ -963,24 +962,7 @@ extension AppControlExecutor {
                 "closedAt": .string(ISO8601DateFormatter().string(from: item.closedAt)),
             ])
         }
-        var snapshot: [String: AutomationJSONValue] = ["open": .array(open), "recent": .array(recent)]
-        if let suggested = choices.suggested {
-            var object: [String: AutomationJSONValue] = [
-                "title": .string(suggested.title),
-                "rootDirectory": .string(suggested.rootDirectory),
-            ]
-            // The task.set-workspace argument that places the task there.
-            switch suggested.choice {
-            case .open(let id):
-                if callerMayAutomateWorkspace(id) { object["workspace"] = .string(id.uuidString) }
-            case .recent(let id):
-                if isScoped == false { object["recentWorkspace"] = .string(id.uuidString) }
-            case .directory(let path):
-                if isScoped == false { object["rootDirectory"] = .string(path) }
-            }
-            snapshot["suggested"] = .object(object)
-        }
-        return snapshot
+        return ["open": .array(open), "recent": .array(recent)]
     }
 
     private func visibleTask(args: [String: AutomationJSONValue], coordinator: TaskCoordinator) throws -> TaskRecord {
@@ -1159,10 +1141,9 @@ extension AppControlExecutor {
             "model": optional(record.resolved?.model),
             "effort": optional(record.resolved?.effort),
             "prompt": optional(record.resolved?.prompt),
-            "triageNote": optional(record.triageNote),
-            "suggestedWorkspace": record.suggestedWorkspace.map {
-                .object(["title": .string($0.title), "rootDirectory": .string($0.rootDirectory)])
-            } ?? .null,
+            // Preserve the keys for existing socket clients.
+            "triageNote": .null,
+            "suggestedWorkspace": .null,
             "files": .array(record.attachments.map { .string($0.path) }),
             "filesRemovedAt": date(record.attachmentsRemovedAt),
             "setup": .object(setup),
