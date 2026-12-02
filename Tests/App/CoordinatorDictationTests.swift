@@ -217,6 +217,18 @@ struct CoordinatorDictationTests {
 }
 
 struct OpenAIDictationClientTests {
+    @Test func transportCollectsAJSONReplyAndRejectsOversizedOrUnauthorizedReplies() async throws {
+        let clip = Data([1, 2, 3])
+        let stub: [AnyClass] = [DictationReplyStub.self]
+        #expect(try await OpenAIDictationClient.transcribe(clip, key: "test-key", protocolClasses: stub) == "A draft.")
+        await #expect(throws: CoordinatorDictationError.keyRejected) {
+            try await OpenAIDictationClient.transcribe(clip, key: "stub-unauthorized", protocolClasses: stub)
+        }
+        await #expect(throws: CoordinatorDictationError.serviceUnavailable) {
+            try await OpenAIDictationClient.transcribe(clip, key: "stub-oversized", protocolClasses: stub)
+        }
+    }
+
     @Test func requestUsesThePublicAudioEndpointAndOnlyIncludesTheClipAndModel() throws {
         let clip = Data([1, 255, 3])
         let request = try OpenAIDictationClient.request(for: clip, key: "test-project-key")
@@ -265,4 +277,26 @@ struct OpenAIDictationClientTests {
         #expect(throws: CoordinatorDictationError.rateLimited) { try OpenAIDictationClient.checkStatus(429) }
         #expect(throws: CoordinatorDictationError.serviceUnavailable) { try OpenAIDictationClient.checkStatus(307) }
     }
+}
+
+private final class DictationReplyStub: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let key = request.value(forHTTPHeaderField: "Authorization")
+        let status = key == "Bearer stub-unauthorized" ? 401 : 200
+        let response = HTTPURLResponse(
+            url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if key == "Bearer stub-oversized" {
+            client?.urlProtocol(self, didLoad: Data(count: 65 * 1024))
+        } else {
+            client?.urlProtocol(self, didLoad: Data(#"{"text":"A draft."}"#.utf8))
+        }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }

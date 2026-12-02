@@ -1,12 +1,12 @@
 import Foundation
-import Security
 
 enum CoordinatorDictationError: Error, LocalizedError, Equatable {
     case keyInvalid
-    case keychainUnavailable
+    case keyStoreUnavailable
     case keyRejected
     case microphoneDenied
     case captureFailed
+    case captureUnavailable
     case noAudio
     case clipTooLarge
     case noSpeech
@@ -17,10 +17,11 @@ enum CoordinatorDictationError: Error, LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .keyInvalid: "Enter a valid OpenAI API key."
-        case .keychainUnavailable: "Toastty couldn’t access the API key in the Mac Keychain."
+        case .keyStoreUnavailable: "Toastty couldn’t access the saved OpenAI API key."
         case .keyRejected: "OpenAI rejected the API key or its permissions. Check the key and try again."
         case .microphoneDenied: "Allow Toastty to use the microphone in System Settings → Privacy & Security → Microphone."
         case .captureFailed: "Toastty couldn’t record audio. Check your microphone and try again."
+        case .captureUnavailable: "Linux dictation needs GStreamer audio tools. Install gstreamer1.0-tools and gstreamer1.0-plugins-good."
         case .noAudio: "No audio was recorded. Try again."
         case .clipTooLarge: "The recording is too large. Try a shorter clip."
         case .noSpeech: "No speech was transcribed. Try again."
@@ -37,46 +38,34 @@ enum OpenAIDictationClient {
     static let maximumClipBytes = 5 * 1024 * 1024
     private static let maximumResponseBytes = 64 * 1024
 
-    private static let session: URLSession = {
+    enum Format {
+        case m4a, wav
+
+        var extensionName: String { self == .m4a ? "m4a" : "wav" }
+        var mimeType: String { self == .m4a ? "audio/mp4" : "audio/wav" }
+    }
+
+    static func transcribe(
+        _ clip: Data, key: String, format: Format = .m4a, protocolClasses: [AnyClass]? = nil
+    ) async throws -> String {
+        let request = try request(for: clip, key: key, format: format)
+        let receiver = ReplyReceiver()
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
         config.timeoutIntervalForRequest = 45
         config.timeoutIntervalForResource = 90
-        return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
-    }()
-
-    static func transcribe(_ clip: Data, key: String) async throws -> String {
-        let request = try request(for: clip, key: key)
-        let result: (URLSession.AsyncBytes, URLResponse)
-        do {
-            result = try await session.bytes(for: request)
-        } catch {
-            try Task.checkCancellation()
-            throw CoordinatorDictationError.unreachable
+        if let protocolClasses { config.protocolClasses = protocolClasses }
+        let session = URLSession(configuration: config, delegate: receiver, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let task = session.dataTask(with: request)
+        let data = try await withTaskCancellationHandler {
+            try await receiver.receive(task)
+        } onCancel: {
+            task.cancel()
         }
-        let (bytes, response) = result
-        defer { bytes.task.cancel() }
-        guard let http = response as? HTTPURLResponse, http.url == endpoint else {
-            throw CoordinatorDictationError.serviceUnavailable
-        }
-        try checkStatus(http.statusCode)
-
-        var data = Data()
-        do {
-            for try await byte in bytes {
-                guard data.count < maximumResponseBytes else {
-                    throw CoordinatorDictationError.serviceUnavailable
-                }
-                data.append(byte)
-            }
-        } catch let error as CoordinatorDictationError {
-            throw error
-        } catch {
-            try Task.checkCancellation()
-            throw CoordinatorDictationError.unreachable
-        }
+        try Task.checkCancellation()
         return try transcript(from: data)
     }
 
@@ -88,7 +77,7 @@ enum OpenAIDictationClient {
         return key
     }
 
-    static func request(for clip: Data, key: String) throws -> URLRequest {
+    static func request(for clip: Data, key: String, format: Format = .m4a) throws -> URLRequest {
         guard !clip.isEmpty else { throw CoordinatorDictationError.noAudio }
         guard clip.count <= maximumClipBytes else { throw CoordinatorDictationError.clipTooLarge }
         guard let key = cleanedKey(key) else { throw CoordinatorDictationError.keyInvalid }
@@ -96,8 +85,8 @@ enum OpenAIDictationClient {
         let boundary = UUID().uuidString
         var body = Data((
             "--\(boundary)\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\ngpt-transcribe\r\n"
-            + "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"dictation.m4a\"\r\n"
-            + "Content-Type: audio/mp4\r\n\r\n"
+            + "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"dictation.\(format.extensionName)\"\r\n"
+            + "Content-Type: \(format.mimeType)\r\n\r\n"
         ).utf8)
         body.append(clip)
         body.append(contentsOf: "\r\n--\(boundary)--\r\n".utf8)
@@ -131,7 +120,76 @@ enum OpenAIDictationClient {
         return text
     }
 
-    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    /// One request per delegate. URLSession serializes the response callbacks;
+    /// the lock protects the handoff to/from the async caller.
+    private final class ReplyReceiver: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private var waiter: CheckedContinuation<Data, any Error>?
+        private var completed: Result<Data, any Error>?
+        private var data = Data()
+        private var failure: CoordinatorDictationError?
+
+        func receive(_ task: URLSessionDataTask) async throws -> Data {
+            try await withCheckedThrowingContinuation { waiter in
+                let result: Result<Data, any Error>? = lock.withLock {
+                    if let completed { return completed }
+                    self.waiter = waiter
+                    return nil
+                }
+                if let result {
+                    waiter.resume(with: result)
+                } else {
+                    task.resume()
+                }
+            }
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            dataTask: URLSessionDataTask,
+            didReceive response: URLResponse,
+            completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
+        ) {
+            do {
+                guard let http = response as? HTTPURLResponse, http.url == OpenAIDictationClient.endpoint else {
+                    throw CoordinatorDictationError.serviceUnavailable
+                }
+                try OpenAIDictationClient.checkStatus(http.statusCode)
+                completionHandler(.allow)
+            } catch {
+                failure = error as? CoordinatorDictationError ?? .serviceUnavailable
+                completionHandler(.cancel)
+            }
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+            guard failure == nil else { return }
+            guard chunk.count <= OpenAIDictationClient.maximumResponseBytes - data.count else {
+                failure = .serviceUnavailable
+                dataTask.cancel()
+                return
+            }
+            data.append(chunk)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+            let result: Result<Data, any Error>
+            if let failure {
+                result = .failure(failure)
+            } else if error != nil {
+                result = .failure(CoordinatorDictationError.unreachable)
+            } else {
+                result = .success(data)
+            }
+            let waiter = lock.withLock {
+                completed = result
+                let waiter = self.waiter
+                self.waiter = nil
+                return waiter
+            }
+            waiter?.resume(with: result)
+        }
+
         func urlSession(
             _ session: URLSession,
             task: URLSessionTask,
@@ -149,52 +207,4 @@ protocol DictationKeyStoring {
     func read() throws -> String?
     func save(_ key: String) throws
     func remove() throws
-}
-
-/// A per-user Keychain item, separate from agent sign-ins and webhook credentials.
-/// Runtime-isolated runs never access the production item.
-struct DictationKeychain: DictationKeyStoring {
-    let service: String
-
-    private var query: [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: "openai",
-        ]
-    }
-
-    func read() throws -> String? {
-        var lookup = query
-        lookup[kSecReturnData as String] = true
-        lookup[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(lookup as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess,
-              let data = result as? Data, let key = String(data: data, encoding: .utf8) else {
-            throw CoordinatorDictationError.keychainUnavailable
-        }
-        return key
-    }
-
-    func save(_ key: String) throws {
-        let data = Data(key.utf8)
-        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-        if status == errSecSuccess { return }
-        guard status == errSecItemNotFound else { throw CoordinatorDictationError.keychainUnavailable }
-        var item = query
-        item[kSecValueData as String] = data
-        item[kSecAttrLabel as String] = "Toastty coordinator dictation"
-        guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else {
-            throw CoordinatorDictationError.keychainUnavailable
-        }
-    }
-
-    func remove() throws {
-        let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw CoordinatorDictationError.keychainUnavailable
-        }
-    }
 }

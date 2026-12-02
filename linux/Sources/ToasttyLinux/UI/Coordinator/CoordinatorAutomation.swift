@@ -15,6 +15,8 @@ extension LinuxAppController {
     ///     coordinator reply                # Reply on the visible chat's first agent message
     ///     coordinator scroll-top           # move the visible chat's scrollbar to the top
     ///     coordinator jump                 # press Jump to latest in the visible chat
+    ///     coordinator dictation            # press the visible composer's microphone
+    ///     coordinator cancel-dictation-setup
     ///     expect coordinatorDock=shown coordinatorCover=chat coordinatorIntro=true
     func installCoordinatorAutomation(ui: TasksUI) {
         AutomationScript.extensionCommands["coordinator"] = { [weak ui] app, argument, script in
@@ -41,6 +43,14 @@ extension LinuxAppController {
                 _ = chat
             case "focus-dock":
                 _ = ui.tasks.coordinatorController?.focusDockComposer(in: window.windowID)
+            case "dictation", "cancel-dictation-setup":
+                let name = parts[0] == "dictation"
+                    ? "coordinator.chat.dictation" : "coordinator.chat.dictation.key.cancel"
+                guard let chat, let button = Gtk.find(named: name, in: chat.root),
+                      gtk_widget_get_mapped(button).bool, gtk_widget_activate(button).bool else {
+                    script.reportFailure("coordinator \(argument): no usable button on screen")
+                    return
+                }
             case "reply":
                 guard let chat, let button = Gtk.find(named: "coordinator.chat.reply", in: chat.root) else {
                     script.reportFailure("coordinator reply: no Reply button on screen")
@@ -93,6 +103,7 @@ extension CoordinatorWindowUI {
             "coordinatorComposerEmpty": String((visibleChat?.automationComposerText ?? "").isEmpty),
             "coordinatorRunning": String(automationController?.location != nil),
             "coordinatorReplying": String(model?.replyTarget != nil),
+            "coordinatorDictationSetup": String(visibleChat?.composer.isDictationSetupVisible ?? false),
         ]
         if let chat = visibleChat {
             // The narrowest the chat can be. Long text that cannot wrap or

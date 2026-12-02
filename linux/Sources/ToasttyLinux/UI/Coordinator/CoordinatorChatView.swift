@@ -129,6 +129,7 @@ final class CoordinatorChatView {
     private func attach(_ model: CoordinatorChatModel) {
         composer.attach(to: model)
         subscriptions.append(model.objectWillChange.sink { [weak self] _ in self?.scheduleRender() })
+        subscriptions.append(model.dictation.objectWillChange.sink { [weak self] _ in self?.scheduleRender() })
         subscriptions.append(ui.board.objectWillChange.sink { [weak self] _ in self?.scheduleRender() })
         composer.onShowTerminal = { [weak self] in self?.showTerminal() }
     }

@@ -97,6 +97,9 @@ declare -A failed=()
 # bundles. Their own dependencies come in through those packages.
 deb_depends() {
   local -A packages=()
+  # Dictation runs this tool and loads its audio-source plugins at runtime.
+  packages["gstreamer1.0-tools"]=1
+  packages["gstreamer1.0-plugins-good"]=1
   local -A bundled=()
   local file name path package installed
   for file in "$libdir"/lib/*.so*; do bundled["$(basename "$file")"]=1; done

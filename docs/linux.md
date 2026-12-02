@@ -109,6 +109,15 @@ place through `#filePath`, which `#sourceLocation` points at the original tree.
 
 ## Runtime paths on Linux
 
+### Coordinator dictation
+
+Dictation uses the system-selected microphone through GStreamer. On Ubuntu,
+install `gstreamer1.0-tools` and `gstreamer1.0-plugins-good` if they are not
+already present. Toastty holds recorded audio in memory on Linux. The OpenAI
+API key is saved separately as `coordinator-dictation-key` in the active
+Toastty config directory, in a user-only file (0600). Isolated runs do not
+use the normal profile's key.
+
 User configuration stays in `~/.toastty` exactly as on macOS: `config`,
 `agents.toml`, terminal profiles, hooks, skills, history, scratchpad
 documents, remote-access state, and the agent shim `bin/`. Runtime isolation
