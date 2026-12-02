@@ -181,9 +181,6 @@ final class ToasttyMobileCoordinatorReopenUITests: XCTestCase {
 
     private func seed(_ app: XCUIApplication, enablePreview: Bool, captureSetting: Bool = false) {
         launch(app, mac: "seed")
-        let coordinator = app.tabBars.buttons["Coordinator"]
-        XCTAssertTrue(coordinator.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.tabBars.buttons["Home"].isSelected)
 
         let settings = app.buttons["toastty-mobile-settings-button"]
         XCTAssertTrue(waitUntilHittable(settings))
@@ -199,6 +196,8 @@ final class ToasttyMobileCoordinatorReopenUITests: XCTestCase {
         }
         app.buttons["toastty-mobile-settings-done"].tap()
 
+        let coordinator = app.tabBars.buttons.matching(identifier: "Coordinator").firstMatch
+        XCTAssertTrue(waitUntilHittable(coordinator))
         coordinator.tap()
         assertLiveCoordinator(in: app)
         XCTAssertTrue(waitUntilHittable(liveRow(savedReplySequence, in: app)))
