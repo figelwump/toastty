@@ -28,14 +28,21 @@ public enum TaskTriage {
         public var rootDirectory: String
         /// `guidelines` from the workspace's section in tasks.toml.
         public var guidelines: String?
+        /// What the workspace is for and its recent work, from its
+        /// workspace page (Linux). `nil` when it has none.
+        public var synopsis: String?
 
-        public init(id: UUID, title: String, rootDirectory: String, guidelines: String? = nil) {
+        public init(id: UUID, title: String, rootDirectory: String, guidelines: String? = nil, synopsis: String? = nil) {
             self.id = id
             self.title = title
             self.rootDirectory = rootDirectory
             self.guidelines = guidelines
+            self.synopsis = synopsis
         }
     }
+
+    /// How much of a workspace's synopsis triage reads.
+    public static let synopsisCharacters = 1_500
 
     /// A project that is not open: a recently closed workspace, or a
     /// `[workspace."<root>"]` section in tasks.toml. Triage may suggest one;
@@ -130,8 +137,9 @@ public enum TaskTriage {
     "effort": "<effort, or null>", "first_prompt": "<text, or null>", "title": "<title>", "slug": "<slug>", \
     "reason": "<one sentence>"}
     Rules:
-    - Choose a workspace only when the task clearly belongs to it. When none fits, set workspace to null \
-    and say why in reason.
+    - Choose a workspace only when the task clearly belongs to it. Match the task against each workspace's \
+    title and, when it has one, its synopsis: what the workspace is for and its recent work. When none fits, \
+    set workspace to null and say why in reason.
     - closed_workspaces are projects that are not open. When no open workspace fits and the task clearly \
     belongs to one of them, set workspace to its root. Toastty suggests it to the user and does not open it.
     - Choose the agent from agents. Use null for model or effort to keep the agent's default; give them only \
@@ -175,6 +183,10 @@ public enum TaskTriage {
                 "root": workspace.rootDirectory,
             ]
             if let guidelines = workspace.guidelines { object["guidelines"] = guidelines }
+            if let synopsis = workspace.synopsis?.trimmingCharacters(in: .whitespacesAndNewlines), synopsis.isEmpty == false {
+                object["synopsis"] = synopsis.count > synopsisCharacters
+                    ? String(synopsis.prefix(synopsisCharacters)) + "…" : synopsis
+            }
             return object
         }
         // Only while the workspace is still to choose.

@@ -7,10 +7,18 @@ import Foundation
 struct WorkspaceOverviewModel {
     struct Synopsis: Equatable {
         var text: String
-        /// An agent wrote it (`workspace.synopsis.set`); otherwise Toastty
-        /// made it from the workspace's tasks.
+        /// An agent wrote it (`workspace.synopsis.set`, or the agent Toastty
+        /// runs for a workspace without one); otherwise Toastty made it from
+        /// the workspace's tasks.
         var isWritten: Bool
         var updatedAt: Date?
+        /// An agent is writing it now; `text` is the one made from the tasks.
+        var isBuilding = false
+        /// Why the agent could not write one, for this run of the app.
+        var buildFailure: String?
+
+        /// `workspace.overview`'s `source`.
+        var source: String { isWritten ? "agent" : isBuilding ? "building" : "toastty" }
     }
 
     struct RecentTask {
@@ -93,11 +101,19 @@ struct WorkspaceOverviewModel {
         let finished = items.filter(isFinished).count
         let synopsis: Synopsis = service.synopsis(forWorkspace: workspaceID).map {
             Synopsis(text: $0.text, isWritten: true, updatedAt: $0.updatedAt)
-        } ?? Synopsis(
-            text: generatedSynopsis(title: workspace.title, projectRoot: root, items: items, finished: finished),
-            isWritten: false,
-            updatedAt: nil
-        )
+        } ?? {
+            var generated = Synopsis(
+                text: generatedSynopsis(title: workspace.title, projectRoot: root, items: items, finished: finished),
+                isWritten: false,
+                updatedAt: nil
+            )
+            switch service.synopsisBuild(forWorkspace: workspaceID) {
+            case .building: generated.isBuilding = true
+            case .failed(let message): generated.buildFailure = message
+            case nil: break
+            }
+            return generated
+        }()
         return WorkspaceOverviewModel(
             workspaceID: workspaceID,
             title: workspace.title,

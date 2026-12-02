@@ -501,7 +501,7 @@ toastty task get <task-id>      # one task, with its setup state
 toastty task list               # every task, oldest first
 toastty task retry <task-id>    # run setup, or a move into a worktree, again after it failed
 toastty task delete <task-id>   # delete the task and its attached files
-toastty task workspace-choices [<task-id>]  # open and recently closed workspaces
+toastty task workspace-choices [<task-id>]  # open (with each synopsis on Linux) and recently closed workspaces
 toastty task workspace-choices --name <project>  # also the project directories with that name
 toastty task set-workspace <task-id> --workspace <id>   # place a waiting task
 toastty task set-workspace <task-id> --recent <id>      # reopen a closed one
@@ -3633,7 +3633,8 @@ your login shell's `PATH` and without the variables that tie a process to a
 Toastty session, and stops it after `timeout_seconds`. It writes instructions
 and a JSON description of the choices to stdin: the task text and file names,
 the open top-level workspaces (with the `guidelines` from their
-`[workspace."…"]` sections), the projects that are not open
+`[workspace."…"]` sections and, on Linux, the synopsis from their workspace
+page), the projects that are not open
 (`closed_workspaces`), the installed agent profiles that can take a first
 prompt, `[triage] guidelines` (or the contents of `guidelines_file`, a path
 that is absolute, under `~`, or relative to `~/.toastty`), and the values

@@ -30,6 +30,8 @@ struct TaskWorkspaceChoices: Equatable {
         var id: UUID
         var title: String
         var rootDirectory: String?
+        /// What the workspace is for, from its workspace page (Linux).
+        var synopsis: String? = nil
     }
 
     /// The project triage suggested, and how to choose it now: it may have

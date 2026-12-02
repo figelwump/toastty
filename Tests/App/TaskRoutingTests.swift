@@ -98,6 +98,10 @@ struct TaskRoutingTests {
             reason: "A composer bug in toastty."
         )))
 
+        // The workspace page's synopsis (Linux) goes to triage with the title.
+        fixture.coordinator.workspaceSynopsis = { [workspaceID = fixture.workspaceID] id in
+            id == workspaceID ? "A terminal for coding agents. Recent work: the composer." : nil
+        }
         let created = try await fixture.coordinator.create(TaskCreateRequest(
             text: "composer keeps a blank line after send, on mac and iphone"
         ))
@@ -134,8 +138,8 @@ struct TaskRoutingTests {
         #expect(skillLine.upperBound < triagePrompt.lowerBound)
         #expect(sent.contains("composer keeps a blank line after send, on mac and iphone"))
 
-        // Triage saw the task, the open workspace with its root and
-        // guidelines, and the installed agents.
+        // Triage saw the task, the open workspace with its root, guidelines
+        // and synopsis, and the installed agents.
         let prompt = try #require(fixture.triage.prompts.first)
         #expect(fixture.triage.prompts.count == 1)
         let input = try inputJSON(prompt)
@@ -146,7 +150,9 @@ struct TaskRoutingTests {
             "title": "toastty",
             "root": fixture.projectRoot,
             "guidelines": "Read AGENTS.md first.",
+            "synopsis": "A terminal for coding agents. Recent work: the composer.",
         ]])
+        #expect(prompt.contains("title and, when it has one, its synopsis"))
         #expect((input["agents"] as? [[String: Any]])?.compactMap { $0["id"] as? String } == ["claude", "codex"])
     }
 
