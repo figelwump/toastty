@@ -129,7 +129,8 @@ enum RemoteTaskBoardProjection {
                 // As the Mac's own mention list reads it
                 // (`CoordinatorMentionCandidate.candidates(from:)`).
                 doneAt: item.record?.doneAt ?? item.activityAt,
-                release: release(item.record)
+                release: release(item.record),
+                questionAnswers: item.record?.questionAnswers?.map(\.remote)
             )
         }
     }
@@ -195,8 +196,22 @@ enum RemoteTaskBoardProjection {
             macStep: macStep(item),
             critical: item.critical,
             attention: attention(item.stage),
-            release: release(item.record)
+            release: release(item.record),
+            question: question(item),
+            questionAnswers: item.record?.questionAnswers?.map(\.remote) ?? []
         )
+    }
+
+    /// The task's open question, with an ID, while the task is not
+    /// finished. A coordinator's question card answers one without
+    /// `--approval`; the Mac checks the same again when a card answers it
+    /// (`TaskCoordinator.answerQuestion`).
+    static func question(_ item: TaskBoardItem) -> RemoteTaskQuestion? {
+        guard let request = item.record?.replyRequest, let id = request.id else { return nil }
+        switch item.stage.group {
+        case .toShip, .done, .archived: return nil
+        default: return RemoteTaskQuestion(id: id, text: request.question, isApproval: request.approvalID != nil)
+        }
     }
 
     static let pickWorkspaceMacStep =

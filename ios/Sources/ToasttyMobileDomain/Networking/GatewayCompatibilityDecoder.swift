@@ -221,7 +221,13 @@ public struct GatewayCompatibilityDecoder: Sendable {
             // as none.
             release: object.lossyObject("release")
                 .flatMap { try? $0.requiredStringArray("tags") }
-                .map(RemoteTaskRelease.init(tags:))
+                .map(RemoteTaskRelease.init(tags:)),
+            // Absent from older Macs. A malformed question or answer reads
+            // as none and keeps the task: its question cards draw closed.
+            question: object.lossyObject("question").flatMap { try? decode(RemoteTaskQuestion.self, from: $0) },
+            questionAnswers: ((try? object.requiredArray("questionAnswers")) ?? []).compactMap {
+                try? decode(RemoteTaskQuestionAnswer.self, from: $0)
+            }
         )
     }
 

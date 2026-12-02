@@ -24,6 +24,9 @@ public struct CoordinatorMessageCard: Equatable, Sendable, Identifiable {
         /// Tells the user one thing about a task and asks nothing. It draws
         /// as one line.
         case note
+        /// A task's question that offers choices; the user's click answers
+        /// the task (`CoordinatorQuestionCards.swift`).
+        case question
     }
 
     /// The coordinator's name for the card, unique in its block.
@@ -35,12 +38,19 @@ public struct CoordinatorMessageCard: Equatable, Sendable, Identifiable {
     /// The coordinator's words for the card, as Markdown. Empty when it
     /// wrote none.
     public var text: String
+    /// A `question` card's choices. `nil` for another kind, and for a
+    /// question card whose fields break a rule: it draws without buttons.
+    public var question: CoordinatorQuestionCardContent?
 
-    public init(id: String, taskID: UUID, kindName: String, text: String = "") {
+    public init(
+        id: String, taskID: UUID, kindName: String, text: String = "",
+        question: CoordinatorQuestionCardContent? = nil
+    ) {
         self.id = id
         self.taskID = taskID
         self.kindName = kindName
         self.text = text
+        self.question = question
     }
 
     /// `nil` for a kind that this build does not know.
@@ -96,7 +106,7 @@ public struct CoordinatorMessageCardGroup: Equatable, Sendable {
                 text: wire.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             ))
         }
-        self.cards = cards
+        self.cards = Self.addingQuestions(to: cards, json: data)
     }
 
     private struct WireGroup: Decodable {

@@ -339,6 +339,14 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
     /// A release task's finished release. Absent on other tasks, before the
     /// release reported, and from older hosts.
     public var release: RemoteTaskRelease?
+    /// The task's open question that a coordinator's question card can
+    /// answer (`RemoteTaskQuestion`). Absent otherwise, and from older
+    /// hosts.
+    public var question: RemoteTaskQuestion?
+    /// How the task's latest questions ended, newest last, for the cards
+    /// that answered them (`RemoteTaskQuestionAnswer`). Empty from older
+    /// hosts.
+    public var questionAnswers: [RemoteTaskQuestionAnswer]
 
     public init(
         id: UUID,
@@ -365,7 +373,9 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
         macStep: String? = nil,
         critical: TaskCritical? = nil,
         attention: RemoteTaskAttention? = nil,
-        release: RemoteTaskRelease? = nil
+        release: RemoteTaskRelease? = nil,
+        question: RemoteTaskQuestion? = nil,
+        questionAnswers: [RemoteTaskQuestionAnswer] = []
     ) {
         self.id = id
         self.hasRecord = hasRecord
@@ -394,6 +404,8 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
         }
         self.attention = attention
         self.release = release
+        self.question = question
+        self.questionAnswers = Array(questionAnswers.suffix(RemoteTaskQuestionAnswer.maximumCount))
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -402,6 +414,7 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
         case releaseAfterMergeRequestedAt, parentTaskID, parentTaskTitle, childProgress, macStep, critical
         case attention
         case release
+        case question, questionAnswers
     }
 
     public init(from decoder: any Decoder) throws {
@@ -429,9 +442,12 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
         childProgress = try container.decodeIfPresent(RemoteTaskChildProgress.self, forKey: .childProgress)
         macStep = try container.decodeIfPresent(String.self, forKey: .macStep)
         critical = try container.decodeIfPresent(TaskCritical.self, forKey: .critical)
-        // A reason or a release that this build cannot read reads as none.
+        // A reason, a release, a question or an answer that this build
+        // cannot read reads as none: its cards then draw closed or plain.
         attention = (try? container.decodeIfPresent(String.self, forKey: .attention)).flatMap(RemoteTaskAttention.init(rawValue:))
         release = try? container.decodeIfPresent(RemoteTaskRelease.self, forKey: .release)
+        question = (try? container.decodeIfPresent(RemoteTaskQuestion.self, forKey: .question)) ?? nil
+        questionAnswers = (try? container.decodeIfPresent([RemoteTaskQuestionAnswer].self, forKey: .questionAnswers)) ?? []
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -461,6 +477,8 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
         try container.encodeIfPresent(critical, forKey: .critical)
         try container.encodeIfPresent(attention, forKey: .attention)
         try container.encodeIfPresent(release, forKey: .release)
+        try container.encodeIfPresent(question, forKey: .question)
+        if questionAnswers.isEmpty == false { try container.encode(questionAnswers, forKey: .questionAnswers) }
     }
 
     /// What the task does now, in the words a critical row and bar use;

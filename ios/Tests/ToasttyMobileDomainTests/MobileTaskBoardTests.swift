@@ -296,6 +296,51 @@ final class MobileTaskBoardTests: XCTestCase {
         XCTAssertEqual(board.doneCount, 2)
     }
 
+    /// The task's open question and how its questions ended reach the
+    /// phone's question cards. A malformed question or answer reads as none
+    /// and keeps the task; an outcome from a newer Mac reads as unknown.
+    func testATasksQuestionAndAnswersReachTheCards() throws {
+        let open = UUID(), broken = UUID(), request = UUID(), answered = UUID()
+        func task(_ id: UUID, extra: [String: Any]) -> [String: Any] {
+            var task: [String: Any] = [
+                "id": id.uuidString, "hasRecord": true, "title": "Task", "group": "needs_you", "mark": "question",
+                "statusLine": "Line", "stageTitle": "Stage", "stageReason": "Why",
+                "activityAt": "2026-12-01T12:00:00.000Z",
+            ]
+            task.merge(extra) { $1 }
+            return task
+        }
+        let data = try JSONSerialization.data(withJSONObject: ["protocolVersion": "1.0", "snapshot": [
+            "projectionRunID": UUID().uuidString, "conversations": [], "generatedAt": "2026-12-01T12:00:00.000Z",
+            "tasks": [
+                "tasks": [
+                    task(open, extra: [
+                        "question": ["id": request.uuidString, "text": "Which name?"],
+                        "questionAnswers": [
+                            ["requestID": answered.uuidString, "outcome": "card",
+                             "answers": [["question": "Which?", "choice": "B: Crumb"]], "delivery": "sent_unconfirmed"],
+                            ["requestID": UUID().uuidString, "outcome": "answered_by_bot", "answers": []],
+                            ["requestID": "nope", "outcome": "card", "answers": []],
+                        ],
+                    ]),
+                    task(broken, extra: ["question": ["id": "nope"], "questionAnswers": "nope"]),
+                ],
+                "needsYou": [["taskID": open.uuidString], ["taskID": broken.uuidString]],
+                "running": [], "idle": [], "toShip": [], "doneCount": 0, "finishedByProject": [],
+            ],
+        ]])
+        let board = try XCTUnwrap(GatewayCompatibilityDecoder().decodeSessionListResponse(data).presentation().taskBoard)
+        let task = try XCTUnwrap(board.task(id: open))
+        XCTAssertEqual(task.question, RemoteTaskQuestion(id: request, text: "Which name?"))
+        XCTAssertEqual(task.questionAnswers.map(\.outcome), [.card, .unknown])
+        XCTAssertEqual(task.questionAnswers.first?.answers, [CoordinatorQuestionCardAnswer(question: "Which?", choice: "B: Crumb")])
+        XCTAssertEqual(task.questionAnswers.first?.delivery, .sentUnconfirmed)
+        XCTAssertEqual(task.questionAnswers.first?.requestID, answered)
+        let kept = try XCTUnwrap(board.task(id: broken))
+        XCTAssertNil(kept.question)
+        XCTAssertEqual(kept.questionAnswers, [])
+    }
+
     /// The Merge control and the actions come from the Mac. A newer Mac may
     /// add control kinds and actions: an unknown kind shows no control, and
     /// an unknown action is left out of its list and menu.

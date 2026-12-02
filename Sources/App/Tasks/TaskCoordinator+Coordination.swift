@@ -524,6 +524,7 @@ extension TaskCoordinator {
         // message starts would clear the question. A `task send` message
         // was meant for the agent's turn, so it goes before a watch's line.
         deliverApprovalAnswers(at: at)
+        deliverQuestionAnswers(at: at)
         deliverQueuedMessages(at: at, steer: true, releasingDraft: releasingDraft)
         // Building the board walks every task, so only a pass with a pending
         // watch that needs it does so, and only once. Archived is read from
@@ -677,11 +678,14 @@ extension TaskCoordinator {
         }
     }
 
-    /// Whether a watch or a queued message still has a line to type.
+    /// Whether a watch or a queued message still has a line to type, or a
+    /// question card's answer or its note to the coordinator waits.
     private var hasActiveWatches: Bool {
-        waitWatches.isEmpty == false
+        let at = now()
+        return waitWatches.isEmpty == false
             || records.records.contains {
                 $0.activeWatches.isEmpty == false || $0.waitingMessages.isEmpty == false || $0.lastApprovalAnswer?.delivery == .queued
+                    || $0.questionAnswers?.contains { $0.delivery == .queued || $0.awaitsCoordinatorNote(at: at) } == true
             }
     }
 

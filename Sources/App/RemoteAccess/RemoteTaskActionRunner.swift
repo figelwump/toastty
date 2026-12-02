@@ -104,6 +104,12 @@ final class RemoteTaskActionRunner {
         // each wait, so neither a revoked device nor a stale request acts.
         func stillAllowed() throws {
             guard deviceMayAct(deviceID) else { throw Refusal(reason: .permissionDenied) }
+            // No list offers an answer: `answerQuestion` checks that the
+            // task still waits for the card's question.
+            if request.action == .answerQuestion {
+                guard currentTask(request.taskID)?.summary.hasRecord == true else { throw Refusal(reason: .taskNotFound) }
+                return
+            }
             if case .failure(let refusal) = offered(
                 request.action, taskID: request.taskID, expectedPullRequestNumber: request.expectedPullRequestNumber
             ) {
@@ -160,6 +166,13 @@ final class RemoteTaskActionRunner {
                 try coordinator.retry(taskID: taskID)
             case .delete:
                 try coordinator.delete(taskID: taskID)
+            case .answerQuestion:
+                guard let question = request.question, question.isValid else {
+                    return .rejected(reason: .invalidRequest, message: nil)
+                }
+                try coordinator.answerQuestion(
+                    taskID: taskID, requestID: question.requestID, cardID: question.cardID, answers: question.answers
+                )
             }
         } catch let refusal as Refusal {
             return .rejected(reason: refusal.reason, message: refusal.message)
