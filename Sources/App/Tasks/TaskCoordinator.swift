@@ -923,6 +923,10 @@ final class TaskCoordinator: ObservableObject {
         var pending = record
         pending.pinned.workspaceID = workspaceID
         pending.workspaceID = workspaceID
+        // A reserved worktree keeps this task tied to its project.
+        if pending.operation.base == nil && pending.operation.worktree == nil {
+            pending.projectRoot = nil
+        }
         pending.resolved = nil
         try finishPendingSetup(pending)
         ToasttyLog.info("Placed a task in a chosen workspace", category: .tasks, metadata: [

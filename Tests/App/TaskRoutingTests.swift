@@ -97,6 +97,34 @@ struct TaskRoutingTests {
         #expect(started.resolved?.effort == nil)
     }
 
+    @Test func aFailedWorkspacePickClearsTheOldProjectAndRetryUsesTheNewOne() async throws {
+        let fixture = try makeFixture()
+        let previous = TaskRecord(
+            createdAt: Date(), text: "Fix the composer", title: "Fix the composer", slug: "fix-the-composer",
+            source: .cli, workspaceID: fixture.workspaceID, projectRoot: fixture.projectRoot,
+            setup: .setupFailed(reason: "The agent did not start.")
+        )
+        try fixture.coordinator.records.insert(previous)
+
+        let otherRoot = fixture.root.appendingPathComponent("other", isDirectory: true)
+        try FileManager.default.createDirectory(at: otherRoot, withIntermediateDirectories: true)
+        fixture.configError = TasksConfigParseError(line: 1, message: "unknown setting")
+        try fixture.coordinator.setWorkspace(taskID: previous.id, choice: .directory(otherRoot.path))
+
+        let failed = try #require(fixture.record(previous.id))
+        #expect(failed.workspaceID != fixture.workspaceID)
+        #expect(failed.projectRoot == nil)
+        #expect(failed.setup == .setupFailed(reason: "tasks.toml line 1: unknown setting"))
+
+        fixture.configError = nil
+        try fixture.coordinator.retry(taskID: previous.id)
+        await fixture.waitForSetup(previous.id)
+        let started = try #require(fixture.record(previous.id))
+        #expect(started.setup == .started)
+        #expect(started.workspaceID == failed.workspaceID)
+        #expect(started.projectRoot == otherRoot.path)
+    }
+
     /// A project the user names is found among the directories Toastty
     /// knows, then among the git repositories next to them. Each directory
     /// shows once, under the first source that has it.

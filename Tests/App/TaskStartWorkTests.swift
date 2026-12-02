@@ -1143,7 +1143,16 @@ struct TaskStartWorkTests {
             try fixture.coordinator.setWorkspace(taskID: created.id, choice: .recent(recent.id))
         }
 
-        // The same project is fine: setup continues in the same worktree.
+        // A failed pick in the same project must keep the worktree tied to it.
+        fixture.config.defaults.agent = "missing"
+        try fixture.coordinator.setWorkspace(taskID: created.id, choice: .open(fixture.workspaceID))
+        #expect(fixture.record(created.id)?.projectRoot == fixture.repository.project)
+        #expect(throws: TaskError.self) {
+            try fixture.coordinator.setWorkspace(taskID: created.id, choice: .open(otherWorkspace.id))
+        }
+
+        // The same project can continue in its existing worktree.
+        fixture.config.defaults.agent = nil
         FileManager.default.createFile(atPath: "\(worktree.path)/ready", contents: Data())
         try fixture.coordinator.setWorkspace(taskID: created.id, choice: .open(fixture.workspaceID))
         await fixture.waitUntil("the task starts") { fixture.record(created.id)?.setup == .started }
