@@ -120,6 +120,7 @@ final class ToasttyTaskActionPresentation {
 /// cannot show anything over it.
 struct ToasttyTaskActionPresenterModifier: ViewModifier {
     let controller: HomeScreenController
+    let onPresentationChange: ((Bool) -> Void)?
     @State private var presentation = ToasttyTaskActionPresentation()
 
     func body(content: Content) -> some View {
@@ -162,12 +163,21 @@ struct ToasttyTaskActionPresenterModifier: ViewModifier {
             )) { selection in
                 ToasttyTaskArchiveSheet(item: selection.item, task: selection.task, controller: controller)
             }
+            .onChange(of: isPresenting) { _, isPresenting in
+                onPresentationChange?(isPresenting)
+            }
+    }
+
+    private var isPresenting: Bool {
+        presentation.confirmation != nil || presentation.failure != nil || presentation.archive != nil
     }
 }
 
 extension View {
-    func toasttyTaskActionPresenter(_ controller: HomeScreenController) -> some View {
-        modifier(ToasttyTaskActionPresenterModifier(controller: controller))
+    func toasttyTaskActionPresenter(
+        _ controller: HomeScreenController, onPresentationChange: ((Bool) -> Void)? = nil
+    ) -> some View {
+        modifier(ToasttyTaskActionPresenterModifier(controller: controller, onPresentationChange: onPresentationChange))
     }
 }
 

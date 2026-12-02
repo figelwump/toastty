@@ -212,6 +212,41 @@ final class ToasttyCoordinatorChatReadingTests: XCTestCase {
         XCTAssertEqual(all.map(\.eventID), ["event-3", "event-4"])
     }
 
+    func testPreparingLiveHistoryUnderSavedPageReadsNothingUntilHandoff() async throws {
+        let sharedReads = ChatReadRecorder()
+        let edgeRead = expectation(description: "live edge after handoff")
+        let subject = LiveConversationController(
+            conversationID: conversationID.rawValue,
+            runtime: ConversationRuntime(conversationID: conversationID),
+            acknowledgeRead: { _ in
+                edgeRead.fulfill()
+                return RemoteConversationReadAcknowledgementResponse(result: .acknowledged)
+            },
+            readCoordinatorChat: { request in await sharedReads.record(request) }
+        )
+        subject.setCoveredBySavedPage(true)
+        subject.consumeIsCoordinatorChat(true)
+        subject.consumeCoordinatorChatRead(isSupported: true, readPoint: nil)
+        subject.consumeConnectionPhase(.live)
+        subject.consume(liveState([assistantEvent(1)]))
+        subject.acknowledgeVisibleTranscript(presentationStatus: .ready)
+        subject.consumeSceneActivity(isActive: false)
+        subject.consumeSceneActivity(isActive: true)
+        XCTAssertFalse(subject.canAcknowledgeRead)
+        XCTAssertNil(subject.chatReading.phoneReadPoint)
+        try await Task.sleep(for: .milliseconds(1_300))
+        let coveredReads = await sharedReads.requests()
+        XCTAssertTrue(coveredReads.isEmpty)
+
+        subject.setCoveredBySavedPage(false)
+        XCTAssertTrue(subject.canAcknowledgeRead)
+        subject.acknowledgeVisibleTranscript(presentationStatus: .ready)
+        await fulfillment(of: [edgeRead], timeout: 2)
+        let sent = try await sharedReads.waitForRequests(count: 1)
+        XCTAssertEqual(sent.map(\.eventID), ["event-1"])
+        subject.stop()
+    }
+
     func testAnInactiveAppReadsNothingUntilTheUserComesBack() async throws {
         let recorder = ChatReadRecorder()
         let subject = LiveConversationController(

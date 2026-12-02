@@ -19,7 +19,7 @@ extension ClaudeStreamSessionTests {
         var streamOutputs = session.receive(line: Self.streamEvent(#"{"type":"message_start","message":{"id":"msg_1"}}"#), at: Self.start)
         streamOutputs += session.receive(line: Self.blockStart(index: 0, type: "text"), at: Self.start)
         streamOutputs += session.receive(line: Self.textDelta("The sky ", index: 0), at: Self.start)
-        #expect(session.partialText == .init(id: .init(session: "test", serial: 1), text: "The sky ", transcriptFingerprints: []))
+        #expect(session.partialText == .init(provider: .claude, id: .init(session: "test", serial: 1), text: "The sky ", transcriptFingerprints: []))
         let revision = session.partialTextRevision
         streamOutputs += session.receive(line: Self.textDelta("is blue.", index: 0), at: Self.start)
         #expect(session.partialText?.text == "The sky is blue.")
@@ -49,7 +49,7 @@ extension ClaudeStreamSessionTests {
         }
         #expect(payload.text == "The sky is blue.")
         #expect(payload.phase == .final)
-        #expect(session.partialText == .init(id: .init(session: "test", serial: 1), text: "The sky is blue.", transcriptFingerprints: rows.map(\.fingerprint)
+        #expect(session.partialText == .init(provider: .claude, id: .init(session: "test", serial: 1), text: "The sky is blue.", transcriptFingerprints: rows.map(\.fingerprint)
         ))
         // The conversation's event has the fingerprint in its ID.
         Self.ingest(ended, into: &projector)
@@ -74,7 +74,7 @@ extension ClaudeStreamSessionTests {
             ),
             at: Self.start
         )
-        #expect(session.partialText == .init(id: .init(session: "test", serial: 1), text: "I will list the files.", transcriptFingerprints: []))
+        #expect(session.partialText == .init(provider: .claude, id: .init(session: "test", serial: 1), text: "I will list the files.", transcriptFingerprints: []))
 
         let toolCall = session.receive(
             line: Self.assistantToolUse(callID: "toolu_1", uuid: "a-2", messageID: "msg_1"), at: Self.start
@@ -101,7 +101,7 @@ extension ClaudeStreamSessionTests {
         #expect(session.partialText?.id.serial == 1)
         _ = session.receive(line: Self.blockStart(index: 1, type: "text"), at: Self.start)
         _ = session.receive(line: Self.textDelta("Two files.", index: 1), at: Self.start)
-        #expect(session.partialText == .init(id: .init(session: "test", serial: 2), text: "Two files.", transcriptFingerprints: []))
+        #expect(session.partialText == .init(provider: .claude, id: .init(session: "test", serial: 2), text: "Two files.", transcriptFingerprints: []))
     }
 
     @Test func aStopKeepsTheTextSoFarAsANoteOfTheStoppedTurn() throws {
@@ -124,7 +124,7 @@ extension ClaudeStreamSessionTests {
         #expect(payload.text == "Once upon a time")
         #expect(payload.phase == .commentary)
         _ = session.receive(line: Self.result(subtype: "error_during_execution", answering: []), at: Self.start)
-        #expect(session.partialText == .init(id: .init(session: "test", serial: 1), text: "Once upon a time", transcriptFingerprints: [note.fingerprint]
+        #expect(session.partialText == .init(provider: .claude, id: .init(session: "test", serial: 1), text: "Once upon a time", transcriptFingerprints: [note.fingerprint]
         ))
     }
 

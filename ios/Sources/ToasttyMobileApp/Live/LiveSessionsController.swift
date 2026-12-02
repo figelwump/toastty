@@ -413,6 +413,29 @@ final class LiveSessionsController {
     private(set) var activeConversationController: LiveConversationController?
     /// Whether the app is active, for the conversation that opens next.
     private var isSceneActive = true
+    private var isCoveredBySavedPage = false
+
+    var coordinatorPreviewSnapshot: CoordinatorPreviewSnapshot? {
+        guard [.awaitingSocket, .awaitingFreshSnapshot, .live].contains(sessionsState.phase),
+              sessionsState.connectionGeneration == coordinatorState.connectionGeneration,
+              let snapshot = sessionsState.snapshot else { return nil }
+        let id = homeController.snapshot.coordinatorConversation?.id
+        let conversation = snapshot.conversations.first { $0.conversationID.rawValue == id }
+        return CoordinatorPreviewSnapshot(conversationID: conversation?.conversationID.rawValue,
+                                          runID: snapshot.projectionRunID,
+                                          generation: conversation?.projectionGeneration)
+    }
+
+    @ObservationIgnored private weak var coordinatorPreview: CoordinatorPreviewCache?
+
+    func installCoordinatorPreview(_ cache: CoordinatorPreviewCache) {
+        coordinatorPreview = cache
+    }
+
+    func setCoveredBySavedPage(_ covered: Bool) {
+        isCoveredBySavedPage = covered
+        activeConversationController?.setCoveredBySavedPage(covered)
+    }
 
     var activeConversationCursor: UInt64? {
         activeConversationController?.cursor?.afterSequence
@@ -801,6 +824,11 @@ final class LiveSessionsController {
             guard let self, let controller, self.activeConversationController === controller else { return }
             self.applyChatConnection()
         }
+        controller.onCoveredHistoryReady = { [weak self, weak controller] in
+            guard let self, let controller, activeConversationController === controller else { return }
+            coordinatorPreview?.macHistoryDidUpdate()
+        }
+        controller.setCoveredBySavedPage(isCoveredBySavedPage)
         controller.consumeConnectionState(coordinatorState)
         controller.consumeInputControl(inputControl(for: conversationID))
         controller.consumeIsCoordinatorChat(isCoordinatorConversation(conversationID))

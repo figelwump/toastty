@@ -1668,6 +1668,11 @@ The notice has Sign In where the notice of a process that ended for
 another reason has Resume: a start with no sign-in would fail again, and
 the start after the sign-in goes on with the same conversation.
 
+A Claude access denial, such as HTTP 403, ends the direct session and
+offers Resume when Toastty has saved the conversation. Claude can report
+the same error code for a denial and for a missing sign-in. The Sign In
+button appears when Claude confirms that the sign-in is missing.
+
 #### Continue in Terminal
 
 **Continue in Terminal** is in the "…" menu of the coordinator's panel
@@ -1772,6 +1777,10 @@ What Codex does as Claude does:
   so, which it does at once.
 - **A message during a turn goes into that turn.** If the turn ends before
   Codex reads the message, the message starts a turn of its own.
+- **Assistant text appears as Codex writes it.** The coordinator chat on
+  the Mac and paired iPhone shows the text until the completed item takes
+  its place. When a turn ends without a completed item, its unfinished
+  text goes away. Codex's rollout file provides the history on relaunch.
 - **A request for an approval or a question is a request with an ID.** It
   takes one answer: the first that fits, from the Mac or a paired iPhone.
   A command's request offers Allow once, Deny, and Codex's own rule when it
