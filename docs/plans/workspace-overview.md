@@ -38,11 +38,15 @@ until the page closes.
   the open count and the Scratchpad count; **Terminal** (the workspace's own
   tabs) and **New Task** (quick entry, as the Tasks view's button).
 - **About:** the synopsis. An agent writes it with `workspace.synopsis.set`,
-  and the caption reads *Written by an agent · <age>*. Without one, Toastty
-  makes it from the tasks: *“<title> works in <folder>. It has had N tasks:
-  a open and b finished. Latest: “t1”, “t2”, “t3”.”*, with the caption *Made
-  from the tasks. Ask an agent to describe this workspace and it writes one
-  here.*
+  and the caption reads *Written by an agent · <age>*. When the page opens
+  on a workspace without one, Toastty runs an agent once to write it (see
+  *Building a synopsis*); meanwhile the card shows a spinner and *Building a
+  synopsis…*. Without that agent, or when it fails, Toastty makes one from
+  the tasks: *“<title> works in <folder>. It has had N tasks: a open and b
+  finished. Latest: “t1”, “t2”, “t3”.”*, with the caption *Made from the
+  tasks. Ask an agent to describe this workspace and it writes one here.*,
+  or, after a failure, *Made from the tasks. The agent could not write a
+  synopsis: <reason>.*
 - **Recent:** the five tasks with the latest activity, newest first.
 - **Past Tasks:** the rest of the workspace's tasks, also newest first.
   Both sections use the Tasks view's stage marks and status lines. A row's
@@ -113,6 +117,26 @@ with `updatedAt`, the writing session and `projectRoot` (for the same
 reopen rule). Empty text clears it. The page's About card shows it, and
 `workspace.overview` returns it.
 
+**Building a synopsis.** Only for a workspace with no synopsis, when its
+page opens. Toastty runs `[triage] command` from tasks.toml, else
+`claude -p --model haiku --tools ''`, as triage runs its command (an empty
+temporary folder, the login shell's `PATH`, no Toastty session variables,
+stopped after 120 seconds). Its stdin holds instructions and JSON: the
+workspace's title and folder, the opening of its README, its git remote,
+and its latest eight tasks with their requests and last replies. Its
+stdout is the synopsis: plain text, also read from a code fence, a
+`{"synopsis": …}` object or `claude -p --output-format json`. It is saved as
+a synopsis without a session. A synopsis an agent writes meanwhile wins. A
+failure is not retried until Toastty restarts or the synopsis is set or
+cleared. Automation runs leave it off; `TOASTTY_WORKSPACE_SYNOPSIS_COMMAND`
+names another command for tests, and `off` turns it off.
+
+**Placing new tasks.** Each open workspace's synopsis goes with its title
+to triage (`synopsis` in its input, clipped to 1,500 characters) and to
+`task.workspace-choices` (`synopsis` on each open workspace), which the
+coordinator reads. Both choose the workspace whose title and synopsis the
+task belongs to.
+
 **Synopsis shape.** The `toastty-task-start` skill has each task's agent
 rewrite the synopsis when its task finishes (*Record what the task did*):
 two to four sentences on the workspace's purpose and current state, then
@@ -164,7 +188,7 @@ workspace's project folder.
 | `workspace.synopsis.set` | action | Sets or clears (`text=`) the synopsis. |
 | `workspace.task-context.set` | action | Sets or clears (`text=`) a task's context; without `taskID`, the caller's own task. |
 | `workspace.task-context` | query | The task's context (`text`, `updatedAt`, `sessionID`) and `continuation`, the file Continue as New Task attaches (`fileName`, `text`, `hasWrittenContext`). |
-| `workspace.overview` | query | Workspace data: title, `projectRoot`, synopsis with its `source` (`agent` or `toastty`), counts, `recent` with `outcome` and `outcomeSource` (`reply` or `request`), `tasks`, and `scratchpads`. |
+| `workspace.overview` | query | Workspace data: title, `projectRoot`, synopsis with its `source` (`agent`, `building` or `toastty`), counts, `recent` with `outcome` and `outcomeSource` (`reply` or `request`), `tasks`, and `scratchpads`. |
 
 A workspace selector that names a task space means its top-level workspace.
 A managed agent that names none means its own workspace. Workspace-scoped

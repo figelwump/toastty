@@ -238,7 +238,7 @@ extension AppControlExecutor {
             "projectRoot": model.projectRoot.map { .string($0) } ?? .null,
             "synopsis": .object([
                 "text": .string(model.synopsis.text),
-                "source": .string(model.synopsis.isWritten ? "agent" : "toastty"),
+                "source": .string(model.synopsis.source),
                 "updatedAt": date(model.synopsis.updatedAt),
             ]),
             "openTaskCount": .int(model.openCount),

@@ -483,6 +483,23 @@ public final class LinuxAppLogic {
             board: tasks.board
         )
         WorkspaceOverviewService.current = workspaceOverview
+        // A workspace without a synopsis gets one from an agent when its page
+        // opens: `[triage] command`, else Claude Code. Off in automation runs
+        // unless a test names its own command; `off` turns it off.
+        let synopsisCommandOverride = environment["TOASTTY_WORKSPACE_SYNOPSIS_COMMAND"].flatMap { $0.isEmpty ? nil : $0 }
+        if synopsisCommandOverride != "off", usesPersistentPreferences || synopsisCommandOverride != nil {
+            workspaceOverview.synopsisWriter = WorkspaceLiveSynopsisWriter()
+            workspaceOverview.synopsisCommandLine = { [weak coordinator = tasks.coordinator] in
+                synopsisCommandOverride
+                    ?? (try? coordinator?.configLoader())?.triage?.command
+                    ?? WorkspaceSynopsisPrompt.defaultCommand
+            }
+        }
+        // Triage and task.workspace-choices place new tasks by each
+        // workspace's title and synopsis.
+        tasks.coordinator.workspaceSynopsis = { [weak workspaceOverview] workspaceID in
+            workspaceOverview?.synopsis(forWorkspace: workspaceID)?.text
+        }
         // Continue as New Task: New Task with the finished task's context.
         tasks.board.continueAsNewTask = { [weak workspaceOverview, weak quickEntry = tasks.quickEntry] taskID in
             guard let workspaceOverview, let quickEntry,

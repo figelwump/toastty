@@ -691,7 +691,11 @@ workspace you just made.
 Differences from macOS:
 
 - A project card's title opens the workspace page: an About card with the
-  synopsis, Recent and Past Tasks, and its kept Scratchpads.
+  synopsis, Recent and Past Tasks, and its kept Scratchpads. A workspace
+  without a synopsis gets one from an agent when its page opens (`[triage]
+  command`, else `claude -p`), and the card shows it building. Triage and
+  `task workspace-choices` give each workspace's synopsis with its title, to
+  place new tasks.
   On macOS the title selects the workspace's own tab. Kept Scratchpads,
   synopses, task outcomes and task contexts live in
   `workspace-overview.json`. A finished task offers **Continue as New Task**

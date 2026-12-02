@@ -483,6 +483,17 @@ struct TaskAppControlTests {
         ])]))
         #expect(choices["recent"] == .array([]))
         #expect(choices["suggested"] == nil)
+        // With a synopsis (the workspace page, Linux), the coordinator can
+        // place the task by what the workspace is for.
+        fixture.coordinator.workspaceSynopsis = { _ in "A terminal for coding agents." }
+        let described = try executor.runQuery(id: "task.workspace-choices", args: [:])
+        #expect(described["open"] == .array([.object([
+            "workspaceID": .string(fixture.workspaceID.uuidString),
+            "title": .string("toastty"),
+            "rootDirectory": .string(fixture.projectRoot),
+            "synopsis": .string("A terminal for coding agents."),
+        ])]))
+        fixture.coordinator.workspaceSynopsis = nil
 
         await expectInvalidPayload("pass one of workspace, recentWorkspace or rootDirectory") {
             _ = try executor.runAction(id: "task.set-workspace", args: ["taskID": .string(id.uuidString)], context: context())

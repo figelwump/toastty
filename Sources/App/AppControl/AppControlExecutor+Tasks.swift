@@ -925,6 +925,7 @@ extension AppControlExecutor {
         let open = choices.open.filter { callerMayAutomateWorkspace($0.id) }.map { workspace -> AutomationJSONValue in
             var object: [String: AutomationJSONValue] = ["workspaceID": .string(workspace.id.uuidString), "title": .string(workspace.title)]
             if let root = workspace.rootDirectory { object["rootDirectory"] = .string(root) }
+            if let synopsis = workspace.synopsis { object["synopsis"] = .string(synopsis) }
             return .object(object)
         }
         let recent = isScoped ? [] : choices.recent.map { item -> AutomationJSONValue in
