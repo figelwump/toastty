@@ -1036,6 +1036,14 @@ Opening the app from a link, notification, or shared draft opens that destinatio
   last card's corner.
   The Mac shares the state of the pull request's checks with the task;
   an older Mac does not, and the card then shows no checks.
+- **Stopped and released cards, notes, and the count of cards that wait.**
+  As in the Mac's chat (see
+  [Stopped cards, released cards and notes](tasks.md#stopped-and-released-cards)).
+  Retry and Clean Up run as in the task's menu; Archive opens the archive
+  sheet. A stop that waits in the agent's terminal has no button on the
+  phone: it is answered on the Mac. The Mac shares why a task needs you (`attention`) and a release
+  task's tags (`release`) with each task; with an older Mac, a stopped card
+  shows as one line and a released card as a plain box.
 - **Question cards.** A task's choice question shows as a card, as in the
   Mac's chat (see [Question cards](tasks.md#question-cards)). Tap a row to
   choose, then **Send answers**: the phone asks the Mac to run the task

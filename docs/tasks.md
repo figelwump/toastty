@@ -1503,6 +1503,24 @@ relaunch resumes does not show it.
   block that is not valid shows as its text. A paired iPhone shows the same
   cards, and asks before it merges or completes a task, as its task bar
   does.
+- <a id="stopped-and-released-cards"></a>**Stopped cards, released cards and
+  notes.** A task that stopped and needs you, such as a failed setup, an
+  agent that waits in its terminal, an agent error or a stopped cleanup,
+  shows as a card with a red band: the task's chip, why it stopped, and the
+  coordinator's words. Its button is the task's own for the stop: **Retry**
+  for a failed setup, move or triage, **Clean Up** for a stopped cleanup,
+  **Archive…** for a task whose task space closed, or, on the Mac, **Show
+  Terminal**, which opens the task's space, for a stop that waits in the
+  agent's terminal. A button shows only while the task offers it, and Toastty checks
+  the task again when you click. When the task no longer stops, the card
+  closes to one line, "Resolved". A finished release shows as a card with a
+  violet band and the tags that the release reported. A note, which only
+  tells you something about a task, such as a merge or a new task, shows as
+  one line with an icon from the task's stage; a click opens the
+  coordinator's words. One-line cards next to each other share one box.
+  **N cards wait for you** over the bottom of the chat counts the review,
+  stopped and open question cards that still wait for you, once for each
+  task and kind; a click shows the oldest. It hides when none waits.
 - <a id="question-cards"></a>**Question cards.** When a task asks you to
   choose, such as "A, B or C?" or a yes or no that approves nothing, the
   coordinator can pass the question on as a card with an amber band. The

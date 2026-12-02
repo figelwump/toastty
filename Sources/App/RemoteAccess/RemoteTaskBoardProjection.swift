@@ -129,6 +129,7 @@ enum RemoteTaskBoardProjection {
                 // As the Mac's own mention list reads it
                 // (`CoordinatorMentionCandidate.candidates(from:)`).
                 doneAt: item.record?.doneAt ?? item.activityAt,
+                release: release(item.record),
                 questionAnswers: item.record?.questionAnswers?.map(\.remote)
             )
         }
@@ -194,6 +195,8 @@ enum RemoteTaskBoardProjection {
             childProgress: family.childProgress(of: item),
             macStep: macStep(item),
             critical: item.critical,
+            attention: attention(item.stage),
+            release: release(item.record),
             question: question(item),
             questionAnswers: item.record?.questionAnswers?.map(\.remote) ?? []
         )
@@ -327,6 +330,34 @@ enum RemoteTaskBoardProjection {
         case .done: .done
         case .archived: .archived
         }
+    }
+
+    /// Why the task needs the user, as `task get` names it.
+    static func attention(_ stage: TaskStage) -> RemoteTaskAttention? {
+        guard case .needsYou(let attention) = stage else { return nil }
+        switch attention {
+        case .pickWorkspace: return .pickWorkspace
+        case .setupFailed: return .setupFailed
+        case .moveFailed: return .moveFailed
+        case .taskSpaceClosed: return .taskSpaceClosed
+        case .agentNeedsInput: return .agentNeedsInput
+        case .startWaitsInTerminal: return .startWaitsInTerminal
+        case .awaitingReply: return .awaitingReply
+        case .agentError: return .agentError
+        case .review: return .review
+        case .readyForReview: return .readyForReview
+        case .agentFinished: return .agentFinished
+        case .cleanupStopped: return .cleanupStopped
+        }
+    }
+
+    /// A release task's tags, once its agent reported them and Toastty
+    /// found them on the remote. A release that has not reported, such as
+    /// one that waits for "Publish now?", has none: its card cannot say
+    /// that it released.
+    static func release(_ record: TaskRecord?) -> RemoteTaskRelease? {
+        guard let completion = record?.release?.completion else { return nil }
+        return RemoteTaskRelease(tags: completion.tags.map(\.tag))
     }
 
     /// The part of the row status the stage decides, as

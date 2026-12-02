@@ -332,10 +332,15 @@ public struct ToasttyTranscriptView: View {
                         return blockID
                     }
                 }
+                // The coordinator's cards that wait for the user, over the
+                // transcript's bottom, so the chat's size does not change.
+                // It moves up while Jump to latest shows under it.
+                .overlay(alignment: .bottom) {
+                    ToasttyWaitingCardsPill(transcript: state.preparedTranscript)
+                        .padding(.bottom, showsJumpToLatest ? 56 : 14)
+                }
                 .overlay(alignment: .bottomTrailing) {
-                    if isAtLiveEdge == false,
-                       followsLiveEdge == false,
-                       lastScrollTarget != nil {
+                    if showsJumpToLatest {
                         Button {
                             // The affordance stays visible until the live edge
                             // is actually reached; each tap (re)starts a jump.
@@ -527,8 +532,8 @@ public struct ToasttyTranscriptView: View {
             .environment(\.toasttyOfferCards, offers)
             .environment(\.toasttyDrawsOfferCards, offers != nil)
             .environment(offerSelections)
-            .environment(\.toasttyRevealRow, ToasttyRevealRowAction { rowID in
-                revealRow(rowID, using: proxy)
+            .environment(\.toasttyRevealRow, ToasttyRevealRowAction { blockID, card in
+                revealBlock(blockID, card: card, using: proxy)
             })
             .onAppear { isVisible = true }
             .onDisappear { isVisible = false }
@@ -661,6 +666,10 @@ public struct ToasttyTranscriptView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 44)
         }
+
+        // Room for the count of the coordinator's cards that wait, which
+        // floats over the transcript's bottom.
+        ToasttyWaitingCardsRoom(transcript: state.preparedTranscript)
 
         // The preceding 12-point stack spacing plus this target's height
         // preserve the original 14-point bottom inset while making that inset
@@ -1208,10 +1217,10 @@ public struct ToasttyTranscriptView: View {
         }
     }
 
-    /// Scrolls to the start of a row, for a click on a quote of it. A row in
-    /// a folded turn opens its turn first. The reader then owns the
-    /// position, as after a scroll by hand: the transcript stops following
-    /// the newest message, and Jump to latest shows.
+    private var showsJumpToLatest: Bool {
+        isAtLiveEdge == false && followsLiveEdge == false && lastScrollTarget != nil
+    }
+
     private var jumpToLatestTitle: String {
         guard let count = newMessages?.count, count > 0 else { return "Jump to latest" }
         return "\(count) new"
@@ -1263,8 +1272,17 @@ public struct ToasttyTranscriptView: View {
             && rowID.sequence <= boundary.sequence
     }
 
-    private func revealRow(_ rowID: ToasttyTranscriptRowID, using proxy: ScrollViewProxy) {
-        let blockID = ToasttyTranscriptBlockID(rowID: rowID)
+    /// Scrolls to the start of a block: a row, for a click on a quote of
+    /// it, or, given `card`, to the start of that card in the block, for a
+    /// click on the count of waiting cards. A block in a folded turn opens
+    /// its turn first. The reader then owns the position, as after a scroll
+    /// by hand: the transcript stops following the newest message, and Jump
+    /// to latest shows.
+    private func revealBlock(
+        _ blockID: ToasttyTranscriptBlockID,
+        card: ToasttyMessageCardScrollID? = nil,
+        using proxy: ScrollViewProxy
+    ) {
         guard state.blocks.contains(where: { $0.id == blockID }) else { return }
         followsLiveEdge = false
         entryScrollPosition.cancelForInteraction()
@@ -1280,19 +1298,29 @@ public struct ToasttyTranscriptView: View {
         if let foldedTurn {
             turnFold.toggle(foldedTurn.id)
         }
-        if closedRun != nil || foldedTurn != nil {
-            // The row is laid out on the next pass.
-            DispatchQueue.main.async {
-                markRowTopMove()
+        let move = {
+            markRowTopMove()
+            guard let card else {
                 withAnimation(reducesMotion ? nil : .easeOut(duration: 0.2)) {
                     proxy.scrollTo(target, anchor: .top)
                 }
+                return
             }
-            return
+            // The block first, so that a lazy stack lays it out; then the
+            // card in it, on the next pass.
+            scrollWithoutAnimation(to: target, anchor: .top, using: proxy)
+            DispatchQueue.main.async {
+                markRowTopMove()
+                withAnimation(reducesMotion ? nil : .easeOut(duration: 0.2)) {
+                    proxy.scrollTo(card, anchor: .top)
+                }
+            }
         }
-        markRowTopMove()
-        withAnimation(reducesMotion ? nil : .easeOut(duration: 0.2)) {
-            proxy.scrollTo(target, anchor: .top)
+        if closedRun != nil || foldedTurn != nil {
+            // The row is laid out on the next pass.
+            DispatchQueue.main.async(execute: move)
+        } else {
+            move()
         }
     }
 

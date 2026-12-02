@@ -7,8 +7,10 @@ import SwiftUI
 /// What the host does with a click on a card. The actions are not compared:
 /// they are the same for the life of one chat.
 public struct ToasttyMessageCardActions: Sendable {
-    /// Runs the card's main button, `item` (`ToasttyMessageCards.mainAction`),
-    /// as the task's own control does: Merge or Complete Task. `task` is the
+    /// Runs a card's task action, `item`, as the task's own control does:
+    /// Merge or Complete Task on a review card
+    /// (`ToasttyMessageCards.mainAction`), Retry, Clean Up or Archive on a
+    /// stopped card (`ToasttyMessageCards.stoppedAction`). `task` is the
     /// task as the card showed it: the host reads the task's record again
     /// and runs nothing when the record no longer offers that action, or
     /// when its pull request is another one.
@@ -41,7 +43,7 @@ public struct ToasttyMessageCards: Equatable, Sendable {
     /// draws without buttons. A host may give only the tasks that its
     /// cards name.
     public var tasks: [UUID: RemoteTaskSummary]
-    /// Whether this device may run a task's merge now: the Mac always, a
+    /// Whether this device may run a task's action now: the Mac always, a
     /// phone while the Mac lets it act on tasks.
     public var canActOnTasks: Bool
     public var actions: ToasttyMessageCardActions
@@ -82,6 +84,32 @@ public struct ToasttyMessageCards: Equatable, Sendable {
               case .cards(let group)? = ToasttyMarkdownText.blocks(text).last?.style else { return nil }
         return group
     }
+
+    /// The cards in `blocks` that still ask the user for something, as
+    /// their tasks' records are now: the count above the message field.
+    /// Cards of one task and one kind show the same state, so they count
+    /// once. The oldest is the first of them in the transcript. `nil` when
+    /// none waits.
+    func waitingCards(in blocks: [ToasttyTranscriptCardBlock]) -> ToasttyWaitingCards? {
+        struct Key: Hashable {
+            var taskID: UUID
+            var kind: String
+        }
+        var keys: Set<Key> = []
+        var oldest: (blockID: ToasttyTranscriptBlockID, cardID: String)?
+        for block in blocks {
+            for card in block.group.cards {
+                let presentation = ToasttyMessageCardPresentation.make(
+                    card, task: tasks[card.taskID], canActOnTasks: canActOnTasks
+                )
+                guard presentation.isWaiting else { continue }
+                keys.insert(Key(taskID: card.taskID, kind: card.kindName))
+                if oldest == nil { oldest = (block.blockID, card.id) }
+            }
+        }
+        guard let oldest else { return nil }
+        return ToasttyWaitingCards(count: keys.count, oldestBlockID: oldest.blockID, oldestCardID: oldest.cardID)
+    }
 }
 
 /// The message's own Copy and Reply, which the last card holds when the
@@ -118,28 +146,84 @@ extension View {
 enum ToasttyMessageCardPresentation: Equatable {
     /// A review that waits for the user.
     case review(ToasttyReviewCard)
+    /// A task that stopped and waits for the user.
+    case stopped(ToasttyStoppedCard)
+    /// A release task's release.
+    case released(ToasttyReleasedCard)
+    /// A note that only tells: one line, which opens to the text.
+    case note(ToasttyNoteRow)
     /// A task's question with choices, open or answered.
     case question(ToasttyQuestionCard)
-    /// The card's ask is over: the pull request merged, or the task is
-    /// done or archived. The card is one line, so that color in the chat
-    /// means that something waits.
+    /// The card's ask is over: the pull request merged, the task is done
+    /// or archived, or the task no longer stops. The card is one line, so
+    /// that color in the chat means that something waits.
     case closed(ToasttyClosedCard)
     /// A card that cannot draw as its kind: its task is not one that the
-    /// host knows, or its kind is not one that this build knows. It shows
-    /// the coordinator's text, the task when the host knows it, and no
-    /// button.
+    /// host knows, its kind is not one that this build knows, or a released
+    /// card names a task that is not a release. It shows the coordinator's
+    /// text, the task when the host knows it, and no button.
     case plain(task: RemoteTaskSummary?)
 
     static func make(_ card: CoordinatorMessageCard, task: RemoteTaskSummary?, canActOnTasks: Bool) -> Self {
         // A task space that Toastty only watches has no record: it is not
         // a task.
         guard let task, task.hasRecord, task.id == card.taskID else { return .plain(task: nil) }
-        if card.kind == .question {
+        switch card.kind {
+        case .review?:
+            if let closed = ToasttyClosedCard(task: task) { return .closed(closed) }
+            return .review(ToasttyReviewCard(task: task, canActOnTasks: canActOnTasks))
+        case .stopped?:
+            // A cleanup that stopped after a merge is a stop, also though
+            // the pull request merged.
+            if let stopped = ToasttyStoppedCard(task: task, canActOnTasks: canActOnTasks) { return .stopped(stopped) }
+            return .closed(ToasttyClosedCard(task: task) ?? ToasttyClosedCard(task: task, reason: .resolved))
+        case .released?:
+            guard let release = task.release else { return .plain(task: task) }
+            return .released(ToasttyReleasedCard(task: task, tags: release.tags))
+        case .note?:
+            return .note(ToasttyNoteRow(task: task))
+        case .question?:
             return ToasttyQuestionCard(card, task: task, canActOnTasks: canActOnTasks).map(Self.question) ?? .plain(task: task)
+        case nil:
+            return .plain(task: task)
         }
-        guard card.kind == .review else { return .plain(task: task) }
-        if let closed = ToasttyClosedCard(task: task) { return .closed(closed) }
-        return .review(ToasttyReviewCard(task: task, canActOnTasks: canActOnTasks))
+    }
+
+    /// The card still asks the user for something: the count above the
+    /// message field counts it.
+    var isWaiting: Bool {
+        switch self {
+        case .review, .stopped: true
+        case .question(let question): question.isOpen
+        case .released, .note, .closed, .plain: false
+        }
+    }
+
+    /// The card draws as one line. Lines next to each other in a block
+    /// share one box.
+    var isRow: Bool {
+        switch self {
+        case .note, .closed: true
+        case .review, .stopped, .released, .question, .plain: false
+        }
+    }
+}
+
+/// How many of the coordinator's cards still ask the user for something,
+/// and where the oldest of them is.
+struct ToasttyWaitingCards: Equatable {
+    var count: Int
+    var oldestBlockID: ToasttyTranscriptBlockID
+    var oldestCardID: String
+
+    /// Where the transcript scrolls to show the oldest card.
+    var oldestScrollID: ToasttyMessageCardScrollID {
+        ToasttyMessageCardScrollID(rowID: oldestBlockID.rowID, cardID: oldestCardID)
+    }
+
+    /// "2 cards wait for you".
+    var title: String {
+        count == 1 ? "1 card waits for you" : "\(count) cards wait for you"
     }
 }
 
@@ -212,6 +296,150 @@ extension ToasttyMessageCards {
             return nil
         }
     }
+
+    /// The button that a stopped card offers for `task` as its record is
+    /// now: the task's own action for its stop, while the task offers it.
+    /// Retry for a setup, a move or a triage that failed, Clean Up for a
+    /// stopped cleanup, and Archive for a task whose task space closed. A
+    /// stop that the user answers in the task's terminal has none. A host
+    /// applies the same rule again when the user clicks.
+    public static func stoppedAction(for task: RemoteTaskSummary) -> RemoteTaskActionItem? {
+        guard task.hasRecord, task.group == .needsYou, let attention = task.attention, attention.isStop else { return nil }
+        let action: RemoteTaskAction
+        switch attention {
+        case .setupFailed, .moveFailed, .pickWorkspace: action = .retry
+        case .cleanupStopped: action = .cleanUp
+        case .taskSpaceClosed: action = .archive
+        case .agentNeedsInput, .startWaitsInTerminal, .agentError, .awaitingReply, .review, .readyForReview,
+             .agentFinished: return nil
+        }
+        return task.actions.first { $0.action == action } ?? task.mergeControl?.menu.first { $0.action == action }
+    }
+
+    /// The action of either card's rule that runs `action` for `task` now,
+    /// for a host that checks a click.
+    public static func cardAction(_ action: RemoteTaskAction, for task: RemoteTaskSummary) -> RemoteTaskActionItem? {
+        [mainAction(for: task), stoppedAction(for: task)].compactMap { $0 }.first { $0.action == action }
+    }
+}
+
+/// A stopped card while its task stops: why, and the task's own action for
+/// the stop.
+struct ToasttyStoppedCard: Equatable {
+    var task: RemoteTaskSummary
+    var attention: RemoteTaskAttention
+    /// Retry, Clean Up or Archive (`ToasttyMessageCards.stoppedAction`).
+    /// Absent when the task offers none, and on a device that may not act
+    /// on tasks.
+    var action: RemoteTaskActionItem?
+    /// The stop waits in the task's terminal and its task space is open:
+    /// the card's main button opens it. Only on the Mac: the phone has no
+    /// terminal to show.
+    var showsTerminal: Bool
+
+    /// `nil` while the task does not stop.
+    init?(task: RemoteTaskSummary, canActOnTasks: Bool) {
+        guard task.group == .needsYou, let attention = task.attention, attention.isStop else { return nil }
+        self.task = task
+        self.attention = attention
+        action = canActOnTasks ? ToasttyMessageCards.stoppedAction(for: task) : nil
+        #if os(macOS)
+        showsTerminal = attention.waitsInTerminal && task.taskSpaceWorkspaceID != nil
+        #else
+        showsTerminal = false
+        #endif
+    }
+
+    /// The stop in a few words, for the card's band.
+    var reason: String {
+        switch attention {
+        case .pickWorkspace: "Needs a workspace"
+        case .setupFailed: "Setup failed"
+        case .moveFailed: "Worktree failed"
+        case .taskSpaceClosed: "Task space closed"
+        case .agentNeedsInput: "Waits for your input"
+        case .startWaitsInTerminal: "Did not start"
+        case .agentError: "Stopped with an error"
+        case .cleanupStopped: "Cleanup stopped"
+        case .awaitingReply, .review, .readyForReview, .agentFinished: "Needs you"
+        }
+    }
+}
+
+/// A release task's release: the tags that its record holds.
+struct ToasttyReleasedCard: Equatable {
+    var task: RemoteTaskSummary
+    var tags: [String]
+}
+
+/// A note about a task: an icon from the task's stage, and one line of the
+/// coordinator's text.
+struct ToasttyNoteRow: Equatable {
+    enum Icon: Equatable {
+        case merged
+        case done
+        case archived
+        /// Setup or the move into a worktree is under way.
+        case new
+        case other
+    }
+
+    var task: RemoteTaskSummary
+    var icon: Icon
+
+    init(task: RemoteTaskSummary) {
+        self.task = task
+        if task.pullRequest?.state == .merged || task.group == .toShip {
+            icon = .merged
+        } else if task.group == .done {
+            icon = .done
+        } else if task.group == .archived {
+            icon = .archived
+        } else if task.mark == .starting {
+            icon = .new
+        } else {
+            icon = .other
+        }
+    }
+
+    /// The note on one line: the first paragraph of `text`, with its line
+    /// breaks as spaces and its links as bold titles that do not open. A
+    /// link to the note's task shows the task's title now. A text that does
+    /// not link the task starts with the task's title, so that the line
+    /// always names its task, and stays one text that truncates at its end.
+    /// `namesTask` when the text links the task.
+    static func line(of text: String, task: RemoteTaskSummary) -> (text: AttributedString, namesTask: Bool) {
+        let paragraph = text.components(separatedBy: "\n\n").first ?? text
+        let oneLine = paragraph.split(whereSeparator: \.isNewline).joined(separator: " ")
+        let parsed = (try? AttributedString(
+            markdown: oneLine,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
+        )) ?? AttributedString(oneLine)
+        var line = AttributedString()
+        var namesTask = false
+        var previousLink: URL?
+        for run in parsed.runs {
+            var piece = AttributedString(parsed[run.range])
+            if let url = run.link {
+                defer { previousLink = url }
+                piece.link = nil
+                if CoordinatorTaskLink.taskID(in: url) == task.id {
+                    namesTask = true
+                    // One link can span runs: its title replaces the first.
+                    guard previousLink != url else { continue }
+                    piece = AttributedString(ConversationLinkChip.taskTitle(task.title))
+                }
+                piece.inlinePresentationIntent = .stronglyEmphasized
+            } else {
+                previousLink = nil
+            }
+            line.append(piece)
+        }
+        guard namesTask == false else { return (line, true) }
+        var title = AttributedString(ConversationLinkChip.taskTitle(task.title))
+        title.inlinePresentationIntent = .stronglyEmphasized
+        return (line.characters.isEmpty ? title : title + AttributedString(" · ") + line, false)
+    }
 }
 
 /// The one line of a card whose ask is over.
@@ -220,6 +448,8 @@ struct ToasttyClosedCard: Equatable {
         case merged
         case done
         case archived
+        /// The task no longer stops.
+        case resolved
     }
 
     var task: RemoteTaskSummary
@@ -239,12 +469,18 @@ struct ToasttyClosedCard: Equatable {
         }
     }
 
-    /// "PR #506 merged", "Done" or "Archived".
+    init(task: RemoteTaskSummary, reason: Reason) {
+        self.task = task
+        self.reason = reason
+    }
+
+    /// "PR #506 merged", "Done", "Archived" or "Resolved".
     var text: String {
         switch reason {
         case .merged: task.pullRequest.map { "PR #\($0.number) merged" } ?? "Merged"
         case .done: "Done"
         case .archived: "Archived"
+        case .resolved: "Resolved"
         }
     }
 }
@@ -258,6 +494,12 @@ struct ToasttyMessageCardTone: Equatable {
 
     /// The review stage's color, `ConversationDesignTokens.taskReview`.
     static let review = Self(red: 110 / 255, green: 159 / 255, blue: 230 / 255)
+    /// Stopped or failed, as the Mac's sidebar draws an error.
+    static let stopped = Self(red: 229 / 255, green: 92 / 255, blue: 92 / 255)
+    /// To ship and released, as the Mac's sidebar draws To ship.
+    static let released = Self(red: 185 / 255, green: 140 / 255, blue: 224 / 255)
+    /// Done and merged, as the Mac's sidebar draws Done.
+    static let done = Self(red: 124 / 255, green: 196 / 255, blue: 127 / 255)
 
     var color: Color { Color(red: red, green: green, blue: blue) }
 
@@ -284,7 +526,8 @@ struct ToasttyMessageCardTone: Equatable {
 
 // MARK: - The cards of one block
 
-/// The cards of one block, one under the other.
+/// The cards of one block, one under the other. One-line cards next to each
+/// other share one box.
 struct ToasttyMessageCardGroupView: View {
     let group: CoordinatorMessageCardGroup
     /// The block is the message's last: its last card holds the message's
@@ -295,18 +538,79 @@ struct ToasttyMessageCardGroupView: View {
 
     var body: some View {
         if let cards, let row {
+            let parts = ToasttyMessageCardPart.parts(group.cards.map { card in
+                ToasttyShownCard(
+                    card: card,
+                    presentation: .make(card, task: cards.tasks[card.taskID], canActOnTasks: cards.canActOnTasks)
+                )
+            })
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(group.cards) { card in
-                    ToasttyMessageCardView(
-                        card: card,
-                        presentation: .make(card, task: cards.tasks[card.taskID], canActOnTasks: cards.canActOnTasks),
-                        actions: cards.actions,
-                        row: row,
-                        endButtons: endsMessage && card.id == group.cards.last?.id ? row.endButtons : nil
-                    )
+                ForEach(parts) { part in
+                    let endButtons = endsMessage && part.id == parts.last?.id ? row.endButtons : nil
+                    switch part {
+                    case .card(let shown):
+                        ToasttyMessageCardView(
+                            card: shown.card, presentation: shown.presentation, actions: cards.actions,
+                            row: row, endButtons: endButtons
+                        )
+                        .id(ToasttyMessageCardScrollID(rowID: row.rowID, cardID: shown.card.id))
+                    case .rows(let rows):
+                        ToasttyMessageCardRowsView(rows: rows, row: row, endButtons: endButtons)
+                    }
                 }
             }
         }
+    }
+}
+
+/// The scroll target of one of the coordinator's cards: the card in its
+/// message's row.
+struct ToasttyMessageCardScrollID: Hashable {
+    var rowID: ToasttyTranscriptRowID
+    var cardID: String
+}
+
+/// A card with what it shows now.
+struct ToasttyShownCard: Equatable, Identifiable {
+    var card: CoordinatorMessageCard
+    var presentation: ToasttyMessageCardPresentation
+    var id: String { card.id }
+}
+
+/// A card, or a run of one-line cards that share a box.
+enum ToasttyMessageCardPart: Equatable, Identifiable {
+    case card(ToasttyShownCard)
+    case rows([ToasttyShownCard])
+
+    /// A card's ID and a box's ID differ in kind, so that no card's ID can
+    /// pass for a box's.
+    enum ID: Hashable {
+        case card(String)
+        /// A box, by its first card.
+        case rows(String)
+    }
+
+    var id: ID {
+        switch self {
+        case .card(let shown): .card(shown.card.id)
+        case .rows(let rows): .rows(rows.first?.card.id ?? "")
+        }
+    }
+
+    static func parts(_ cards: [ToasttyShownCard]) -> [Self] {
+        var parts: [Self] = []
+        for shown in cards {
+            if shown.presentation.isRow {
+                if case .rows(let rows)? = parts.last {
+                    parts[parts.count - 1] = .rows(rows + [shown])
+                } else {
+                    parts.append(.rows([shown]))
+                }
+            } else {
+                parts.append(.card(shown))
+            }
+        }
+        return parts
     }
 }
 
@@ -316,9 +620,9 @@ struct ToasttyMessageCardView: View {
     let presentation: ToasttyMessageCardPresentation
     let actions: ToasttyMessageCardActions
     let row: ToasttyOfferRow
-    /// The message's Copy and Reply, on the message's last card. A review
-    /// card has its own Reply button and puts Copy in its corner; a closed
-    /// or plain card has the message's buttons under it.
+    /// The message's Copy and Reply, on the message's last card. A card
+    /// with a band has its own Reply button and puts Copy in its corner; a
+    /// plain card has the message's buttons under it.
     var endButtons: ToasttyMessageCardEndButtons?
     @Environment(ToasttyOfferSelections.self) private var sharedSelections: ToasttyOfferSelections?
     @Environment(\.toasttyMessageReply) private var messageReply
@@ -328,51 +632,51 @@ struct ToasttyMessageCardView: View {
     private var key: ToasttyOfferSelections.CardKey { .init(rowID: row.rowID, cardID: card.id) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: ToasttyMessageCopyButtonMetrics.spacing) {
-            cardBody
-            if let endButtons = buttonsUnderCard {
-                HStack(spacing: 2) {
-                    if endButtons.copies {
-                        ToasttyMessageCopyButton(text: row.text, rowID: row.rowID)
-                    }
-                    if endButtons.replies {
-                        ToasttyMessageReplyIconButton(rowID: row.rowID, reply: reply)
-                    }
+        switch presentation {
+        case .note, .closed:
+            ToasttyMessageCardRowsView(
+                rows: [ToasttyShownCard(card: card, presentation: presentation)], row: row, endButtons: endButtons
+            )
+        case .review, .stopped, .released, .question, .plain:
+            VStack(alignment: .leading, spacing: ToasttyMessageCopyButtonMetrics.spacing) {
+                cardBody
+                if let endButtons = buttonsUnderCard {
+                    ToasttyMessageCardEndButtonRow(endButtons: endButtons, row: row)
                 }
             }
         }
     }
 
-    /// The message's buttons under a closed or plain card. A review card
-    /// holds them itself.
+    /// The message's buttons under a plain card. A card with a band holds
+    /// them itself.
     private var buttonsUnderCard: ToasttyMessageCardEndButtons? {
         guard let endButtons, endButtons.copies || endButtons.replies else { return nil }
-        if case .review = presentation { return nil }
-        if case .question(let question) = presentation, question.isOpen { return nil }
-        return endButtons
-    }
-
-    private func reply() {
-        messageReply?.reply(ToasttyMessageReplyRequest(rowID: row.rowID, text: row.text, timestamp: row.timestamp))
+        if case .plain = presentation { return endButtons }
+        // A closed question card is one line in its own box, with no
+        // buttons of its own.
+        if case .question(let question) = presentation, question.isOpen == false { return endButtons }
+        return nil
     }
 
     private var cardBody: some View {
         Group {
+            let showsAll = selections.cardsShowingAll.contains(key)
+            let copiesMessage = endButtons?.copies == true
             switch presentation {
             case .review(let review):
                 ToasttyReviewCardView(
                     card: card, review: review, actions: actions, row: row,
-                    showsAll: selections.cardsShowingAll.contains(key),
-                    toggleShowsAll: toggle,
-                    copiesMessage: endButtons?.copies == true
+                    showsAll: showsAll, toggleShowsAll: toggle, copiesMessage: copiesMessage
                 )
-            case .closed(let closed):
-                ToasttyClosedCardView(
-                    card: card, closed: closed,
-                    isOpen: selections.closedCardsShowingNote.contains(key),
-                    toggle: {
-                        if selections.closedCardsShowingNote.remove(key) == nil { selections.closedCardsShowingNote.insert(key) }
-                    }
+            case .stopped(let stopped):
+                ToasttyStoppedCardView(
+                    card: card, stopped: stopped, actions: actions, row: row,
+                    showsAll: showsAll, toggleShowsAll: toggle, copiesMessage: copiesMessage
+                )
+            case .released(let released):
+                ToasttyReleasedCardView(
+                    card: card, released: released, row: row,
+                    showsAll: showsAll, toggleShowsAll: toggle, copiesMessage: copiesMessage
                 )
             case .question(let question):
                 ToasttyQuestionCardView(
@@ -382,6 +686,8 @@ struct ToasttyMessageCardView: View {
                 )
             case .plain(let task):
                 ToasttyPlainCardView(card: card, task: task)
+            case .note, .closed:
+                EmptyView()
             }
         }
         .accessibilityElement(children: .contain)
@@ -390,6 +696,26 @@ struct ToasttyMessageCardView: View {
 
     private func toggle() {
         if selections.cardsShowingAll.remove(key) == nil { selections.cardsShowingAll.insert(key) }
+    }
+}
+
+/// The message's Copy and Reply under a card or a box of lines.
+private struct ToasttyMessageCardEndButtonRow: View {
+    let endButtons: ToasttyMessageCardEndButtons
+    let row: ToasttyOfferRow
+    @Environment(\.toasttyMessageReply) private var messageReply
+
+    var body: some View {
+        HStack(spacing: 2) {
+            if endButtons.copies {
+                ToasttyMessageCopyButton(text: row.text, rowID: row.rowID)
+            }
+            if endButtons.replies {
+                ToasttyMessageReplyIconButton(rowID: row.rowID) {
+                    messageReply?.reply(ToasttyMessageReplyRequest(rowID: row.rowID, text: row.text, timestamp: row.timestamp))
+                }
+            }
+        }
     }
 }
 
@@ -408,27 +734,44 @@ enum CardMetrics {
     static let badgeSize: CGFloat = 18
 }
 
-// MARK: - Review
+// MARK: - A card with a band
 
-private struct ToasttyReviewCardView: View {
+/// A card's frame: a band in the kind's color with the kind's badge and
+/// label, the task's chip and `details`, and under it the neutral body.
+struct ToasttyMessageCardFrame<Details: View, Content: View>: View {
     let card: CoordinatorMessageCard
-    let review: ToasttyReviewCard
-    let actions: ToasttyMessageCardActions
-    let row: ToasttyOfferRow
-    let showsAll: Bool
-    let toggleShowsAll: () -> Void
-    /// Copy for the whole message, in the card's lower-right corner.
-    let copiesMessage: Bool
-    @Environment(\.toasttyMessageReply) private var messageReply
+    let task: RemoteTaskSummary
+    let tone: ToasttyMessageCardTone
+    /// The badge's symbol.
+    let symbol: String
+    /// The kind, as the band names it, such as "Review".
+    let label: String
+    let details: Details
+    let content: Content
 
-    private let tone = ToasttyMessageCardTone.review
+    init(
+        card: CoordinatorMessageCard,
+        task: RemoteTaskSummary,
+        tone: ToasttyMessageCardTone,
+        symbol: String,
+        label: String,
+        @ViewBuilder details: () -> Details,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.card = card
+        self.task = task
+        self.tone = tone
+        self.symbol = symbol
+        self.label = label
+        self.details = details()
+        self.content = content()
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             band
             VStack(alignment: .leading, spacing: 10) {
-                ToasttyMessageCardText(cardID: card.id, text: card.text, showsAll: showsAll, toggle: toggleShowsAll, tone: tone)
-                buttons
+                content
             }
             .padding(.horizontal, 12)
             .padding(.top, 11)
@@ -443,16 +786,14 @@ private struct ToasttyReviewCardView: View {
         }
     }
 
-    // MARK: Band
-
     private var band: some View {
         // The band's parts wrap as the card narrows: on one line, then the
-        // pull request's line under the task, then the task under the kind.
+        // details under the task, then the task under the kind.
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
                 kindLabel
                 taskChip
-                details
+                detailLine
                 Spacer(minLength: 0)
             }
             VStack(alignment: .leading, spacing: 5) {
@@ -460,12 +801,12 @@ private struct ToasttyReviewCardView: View {
                     kindLabel
                     taskChip
                 }
-                details
+                detailLine
             }
             VStack(alignment: .leading, spacing: 5) {
                 kindLabel
                 taskChip
-                details
+                detailColumn
             }
         }
         .padding(.horizontal, 11)
@@ -479,67 +820,69 @@ private struct ToasttyReviewCardView: View {
 
     private var kindLabel: some View {
         HStack(spacing: 7) {
-            Image(systemName: "diamond")
+            Image(systemName: symbol)
                 .conversationFont(size: 9, weight: .bold)
                 .foregroundStyle(ConversationDesignTokens.inkOnAmber)
                 .frame(width: CardMetrics.badgeSize, height: CardMetrics.badgeSize)
                 .background(tone.color, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 .accessibilityHidden(true)
-            Text("REVIEW")
+            Text(label.uppercased())
                 .conversationFont(CardMetrics.labelStyle, weight: .semibold, monospaced: true)
                 .foregroundStyle(tone.labelColor)
                 .fixedSize()
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Review")
+        .accessibilityLabel(label)
     }
 
     private var taskChip: some View {
-        ToasttyMessageCardTaskChip(task: review.task, cardID: card.id)
+        ToasttyMessageCardTaskChip(task: task, cardID: card.id)
     }
 
-    private var details: some View {
+    private var detailLine: some View {
         HStack(spacing: 10) {
-            if let pullRequest = review.pullRequest {
-                Text("PR #\(pullRequest.number)")
-                    .foregroundStyle(tone.detailColor)
-            } else {
-                Text("No pull request")
-                    .foregroundStyle(tone.detailColor)
-                    .accessibilityIdentifier("toastty-card-\(card.id)-no-pull-request")
-            }
-            if let checks = review.checks {
-                checksMark(checks)
-            }
-            if let status = review.status {
-                Text(status)
-                    .foregroundStyle(ConversationDesignTokens.amberText)
-                    .accessibilityIdentifier("toastty-card-\(card.id)-status")
-            }
+            details
         }
         .conversationFont(CardMetrics.detailStyle)
         .lineLimit(1)
         .fixedSize()
     }
 
-    private func checksMark(_ checks: RemoteTaskPullRequestChecks) -> some View {
-        let text: String, color: Color, spoken: String
-        switch checks {
-        case .passing: (text, color, spoken) = ("✓ checks", ConversationDesignTokens.green, "Checks pass")
-        case .running: (text, color, spoken) = ("checks running", tone.detailColor, "Checks running")
-        case .failing: (text, color, spoken) = ("✗ checks", ConversationDesignTokens.red, "Checks failing")
+    /// The details one under the other, each wrapping to the band's width:
+    /// the band's last layout, for the narrowest card.
+    private var detailColumn: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            details
         }
-        return Text(text)
-            .foregroundStyle(color)
-            .accessibilityLabel(spoken)
+        .conversationFont(CardMetrics.detailStyle)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// A card's buttons: the task's own button in amber, when the card has
+/// one, then Reply, and the message's Copy in the card's corner.
+struct ToasttyMessageCardButtons<Primary: View>: View {
+    let card: CoordinatorMessageCard
+    let row: ToasttyOfferRow
+    /// Copy for the whole message, in the card's lower-right corner.
+    let copiesMessage: Bool
+    let hasPrimary: Bool
+    let primary: Primary
+    @Environment(\.toasttyMessageReply) private var messageReply
+
+    init(
+        card: CoordinatorMessageCard, row: ToasttyOfferRow, copiesMessage: Bool, hasPrimary: Bool,
+        @ViewBuilder primary: () -> Primary
+    ) {
+        self.card = card
+        self.row = row
+        self.copiesMessage = copiesMessage
+        self.hasPrimary = hasPrimary
+        self.primary = primary()
     }
 
-    // MARK: Buttons
-
-    /// The task's action and Reply, and the message's Copy in the corner.
-    @ViewBuilder
-    private var buttons: some View {
-        if review.action != nil || messageReply != nil || copiesMessage {
+    var body: some View {
+        if hasPrimary || messageReply != nil || copiesMessage {
             HStack(alignment: .bottom, spacing: 8) {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) { buttonRow }
@@ -556,11 +899,8 @@ private struct ToasttyReviewCardView: View {
 
     @ViewBuilder
     private var buttonRow: some View {
-        if let action = review.action {
-            ToasttyMessageCardButton(title: action.title, style: .primary) {
-                actions.run(action, review.task)
-            }
-            .accessibilityIdentifier("toastty-card-\(card.id)-\(action.action == .markDone ? "complete" : "merge")")
+        if hasPrimary {
+            primary
         }
         if let messageReply {
             ToasttyMessageCardButton(title: "Reply", systemImage: "arrowshape.turn.up.left", style: .secondary) {
@@ -572,33 +912,263 @@ private struct ToasttyReviewCardView: View {
     }
 }
 
-// MARK: - Closed
+// MARK: - Review
 
-/// A card whose ask is over: one quiet line, which opens to the
-/// coordinator's text.
-private struct ToasttyClosedCardView: View {
+private struct ToasttyReviewCardView: View {
     let card: CoordinatorMessageCard
-    let closed: ToasttyClosedCard
+    let review: ToasttyReviewCard
+    let actions: ToasttyMessageCardActions
+    let row: ToasttyOfferRow
+    let showsAll: Bool
+    let toggleShowsAll: () -> Void
+    let copiesMessage: Bool
+
+    private let tone = ToasttyMessageCardTone.review
+
+    var body: some View {
+        ToasttyMessageCardFrame(card: card, task: review.task, tone: tone, symbol: "diamond", label: "Review") {
+            details
+        } content: {
+            ToasttyMessageCardText(cardID: card.id, text: card.text, showsAll: showsAll, toggle: toggleShowsAll, tone: tone)
+            ToasttyMessageCardButtons(card: card, row: row, copiesMessage: copiesMessage, hasPrimary: review.action != nil) {
+                if let action = review.action {
+                    ToasttyMessageCardButton(title: action.title, style: .primary) {
+                        actions.run(action, review.task)
+                    }
+                    .accessibilityIdentifier("toastty-card-\(card.id)-\(action.action == .markDone ? "complete" : "merge")")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var details: some View {
+        if let pullRequest = review.pullRequest {
+            Text("PR #\(pullRequest.number)")
+                .foregroundStyle(tone.detailColor)
+        } else {
+            Text("No pull request")
+                .foregroundStyle(tone.detailColor)
+                .accessibilityIdentifier("toastty-card-\(card.id)-no-pull-request")
+        }
+        if let checks = review.checks {
+            checksMark(checks)
+        }
+        if let status = review.status {
+            Text(status)
+                .foregroundStyle(ConversationDesignTokens.amberText)
+                .accessibilityIdentifier("toastty-card-\(card.id)-status")
+        }
+    }
+
+    private func checksMark(_ checks: RemoteTaskPullRequestChecks) -> some View {
+        let text: String, color: Color, spoken: String
+        switch checks {
+        case .passing: (text, color, spoken) = ("✓ checks", ConversationDesignTokens.green, "Checks pass")
+        case .running: (text, color, spoken) = ("checks running", tone.detailColor, "Checks running")
+        case .failing: (text, color, spoken) = ("✗ checks", ConversationDesignTokens.red, "Checks failing")
+        }
+        return Text(text)
+            .foregroundStyle(color)
+            .accessibilityLabel(spoken)
+    }
+}
+
+// MARK: - Stopped
+
+/// A task that stopped: why, the coordinator's text, and the task's own
+/// action for the stop, or Show Terminal for a stop that waits there.
+private struct ToasttyStoppedCardView: View {
+    let card: CoordinatorMessageCard
+    let stopped: ToasttyStoppedCard
+    let actions: ToasttyMessageCardActions
+    let row: ToasttyOfferRow
+    let showsAll: Bool
+    let toggleShowsAll: () -> Void
+    let copiesMessage: Bool
+    @Environment(\.openURL) private var openURL
+
+    private let tone = ToasttyMessageCardTone.stopped
+
+    var body: some View {
+        ToasttyMessageCardFrame(card: card, task: stopped.task, tone: tone, symbol: "exclamationmark", label: "Stopped") {
+            Text(stopped.reason)
+                .foregroundStyle(tone.detailColor)
+                .accessibilityIdentifier("toastty-card-\(card.id)-stop-reason")
+        } content: {
+            ToasttyMessageCardText(cardID: card.id, text: card.text, showsAll: showsAll, toggle: toggleShowsAll, tone: tone)
+            ToasttyMessageCardButtons(
+                card: card, row: row, copiesMessage: copiesMessage,
+                hasPrimary: stopped.action != nil || stopped.showsTerminal
+            ) {
+                if let action = stopped.action {
+                    ToasttyMessageCardButton(title: action.title, style: .primary) {
+                        actions.run(action, stopped.task)
+                    }
+                    .accessibilityIdentifier("toastty-card-\(card.id)-\(Self.identifier(action.action))")
+                } else if stopped.showsTerminal {
+                    // The task's space, where its agent's terminal waits:
+                    // what a click on the task's chip opens.
+                    ToasttyMessageCardButton(title: "Show Terminal", systemImage: "terminal", style: .primary) {
+                        openURL(CoordinatorTaskLink.url(taskID: stopped.task.id))
+                    }
+                    .help("Open the task's space, where its terminal waits")
+                    .accessibilityIdentifier("toastty-card-\(card.id)-terminal")
+                }
+            }
+        }
+    }
+
+    private static func identifier(_ action: RemoteTaskAction) -> String {
+        switch action {
+        case .retry: "retry"
+        case .cleanUp: "clean-up"
+        case .archive: "archive"
+        default: action.rawValue
+        }
+    }
+}
+
+// MARK: - Released
+
+/// A release task's release: the tags that its record holds, and the
+/// coordinator's text.
+private struct ToasttyReleasedCardView: View {
+    let card: CoordinatorMessageCard
+    let released: ToasttyReleasedCard
+    let row: ToasttyOfferRow
+    let showsAll: Bool
+    let toggleShowsAll: () -> Void
+    let copiesMessage: Bool
+
+    private let tone = ToasttyMessageCardTone.released
+
+    var body: some View {
+        ToasttyMessageCardFrame(
+            card: card, task: released.task, tone: tone, symbol: "arrowtriangle.up.fill", label: "Released"
+        ) {
+            if released.tags.isEmpty == false {
+                Text(released.tags.joined(separator: " · "))
+                    .foregroundStyle(tone.detailColor)
+                    .accessibilityLabel("Tags: " + released.tags.joined(separator: ", "))
+                    .accessibilityIdentifier("toastty-card-\(card.id)-tags")
+            }
+        } content: {
+            ToasttyMessageCardText(cardID: card.id, text: card.text, showsAll: showsAll, toggle: toggleShowsAll, tone: tone)
+            ToasttyMessageCardButtons(card: card, row: row, copiesMessage: copiesMessage, hasPrimary: false) {
+                EmptyView()
+            }
+        }
+    }
+}
+
+// MARK: - One-line cards
+
+/// One-line cards next to each other: notes and closed cards, in one quiet
+/// box, with the message's Copy and Reply under it when the box ends the
+/// message. Each line opens to the coordinator's text.
+struct ToasttyMessageCardRowsView: View {
+    let rows: [ToasttyShownCard]
+    let row: ToasttyOfferRow
+    var endButtons: ToasttyMessageCardEndButtons?
+    @Environment(ToasttyOfferSelections.self) private var sharedSelections: ToasttyOfferSelections?
+    @State private var ownSelections = ToasttyOfferSelections()
+
+    private var selections: ToasttyOfferSelections { sharedSelections ?? ownSelections }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: ToasttyMessageCopyButtonMetrics.spacing) {
+            VStack(alignment: .leading, spacing: 0) {
+                if rows.count > 1 {
+                    Text("\(rows.count) UPDATES")
+                        .conversationFont(CardMetrics.labelStyle, weight: .semibold, monospaced: true)
+                        .foregroundStyle(ConversationDesignTokens.mutedText)
+                        .padding(.horizontal, 11)
+                        .padding(.top, 7)
+                        .accessibilityLabel("\(rows.count) updates")
+                }
+                ForEach(rows) { shown in
+                    line(shown)
+                        .overlay(alignment: .top) {
+                            if shown.id != rows.first?.id {
+                                Rectangle().fill(ConversationDesignTokens.border).frame(height: 1)
+                            }
+                        }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(ConversationDesignTokens.raisedSurface)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(ConversationDesignTokens.border, lineWidth: 1)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("toastty-card-rows-\(rows.first?.id ?? "")")
+            if let endButtons, endButtons.copies || endButtons.replies {
+                ToasttyMessageCardEndButtonRow(endButtons: endButtons, row: row)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func line(_ shown: ToasttyShownCard) -> some View {
+        let key = ToasttyOfferSelections.CardKey(rowID: row.rowID, cardID: shown.card.id)
+        let isOpen = selections.closedCardsShowingNote.contains(key)
+        let toggle = {
+            if selections.closedCardsShowingNote.remove(key) == nil { selections.closedCardsShowingNote.insert(key) }
+        }
+        Group {
+            switch shown.presentation {
+            case .closed(let closed):
+                ToasttyClosedCardLine(card: shown.card, closed: closed, isOpen: isOpen, toggle: toggle)
+            case .note(let note):
+                ToasttyNoteLine(card: shown.card, note: note, isOpen: isOpen, toggle: toggle)
+            case .review, .stopped, .released, .question, .plain:
+                EmptyView()
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("toastty-card-\(shown.card.id)")
+        .id(ToasttyMessageCardScrollID(rowID: row.rowID, cardID: shown.card.id))
+    }
+}
+
+/// A line's frame: the icon, the line itself, the button that opens the
+/// coordinator's text, and the text while it is open.
+private struct ToasttyCardLine<Line: View, Opened: View>: View {
+    let card: CoordinatorMessageCard
+    let symbol: String
+    let symbolColor: Color
     let isOpen: Bool
     let toggle: () -> Void
+    let line: Line
+    /// Shown above the text while the line is open.
+    let opened: Opened
+
+    init(
+        card: CoordinatorMessageCard, symbol: String, symbolColor: Color, isOpen: Bool, toggle: @escaping () -> Void,
+        @ViewBuilder line: () -> Line,
+        @ViewBuilder opened: () -> Opened
+    ) {
+        self.card = card
+        self.symbol = symbol
+        self.symbolColor = symbolColor
+        self.isOpen = isOpen
+        self.toggle = toggle
+        self.line = line()
+        self.opened = opened()
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: closed.reason == .archived ? "archivebox" : "checkmark")
+                Image(systemName: symbol)
                     .conversationFont(size: 10, weight: .bold)
-                    .foregroundStyle(closed.reason == .archived ? ConversationDesignTokens.mutedText : ConversationDesignTokens.green)
+                    .foregroundStyle(symbolColor)
+                    .frame(width: 12)
                     .accessibilityHidden(true)
-                Text(closed.text)
-                    .conversationFont(CardMetrics.detailStyle)
-                    .foregroundStyle(ConversationDesignTokens.secondaryText)
-                    .fixedSize()
-                    .accessibilityIdentifier("toastty-card-\(card.id)-closed")
-                Text("·")
-                    .conversationFont(CardMetrics.detailStyle)
-                    .foregroundStyle(ConversationDesignTokens.mutedText)
-                    .accessibilityHidden(true)
-                ToasttyMessageCardTaskTitle(task: closed.task, cardID: card.id)
+                line
                 Spacer(minLength: 4)
                 if card.text.isEmpty == false {
                     Button(action: toggle) {
@@ -614,18 +1184,109 @@ private struct ToasttyClosedCardView: View {
                 }
             }
             if isOpen {
-                ToasttyMessageCardText(cardID: card.id, text: card.text, tone: .review)
-                    .padding(.leading, 18)
+                VStack(alignment: .leading, spacing: 8) {
+                    opened
+                    ToasttyMessageCardText(cardID: card.id, text: card.text, tone: .review)
+                }
+                .padding(.leading, 20)
             }
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ConversationDesignTokens.raisedSurface)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(ConversationDesignTokens.border, lineWidth: 1)
+    }
+}
+
+extension ToasttyCardLine where Opened == EmptyView {
+    init(
+        card: CoordinatorMessageCard, symbol: String, symbolColor: Color, isOpen: Bool, toggle: @escaping () -> Void,
+        @ViewBuilder line: () -> Line
+    ) {
+        self.init(card: card, symbol: symbol, symbolColor: symbolColor, isOpen: isOpen, toggle: toggle, line: line) {
+            EmptyView()
+        }
+    }
+}
+
+/// A card whose ask is over: "PR #506 merged · title", which opens to the
+/// coordinator's text.
+private struct ToasttyClosedCardLine: View {
+    let card: CoordinatorMessageCard
+    let closed: ToasttyClosedCard
+    let isOpen: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        ToasttyCardLine(card: card, symbol: symbol, symbolColor: symbolColor, isOpen: isOpen, toggle: toggle) {
+            Text(closed.text)
+                .conversationFont(CardMetrics.detailStyle)
+                .foregroundStyle(ConversationDesignTokens.secondaryText)
+                .fixedSize()
+                .accessibilityIdentifier("toastty-card-\(card.id)-closed")
+            Text("·")
+                .conversationFont(CardMetrics.detailStyle)
+                .foregroundStyle(ConversationDesignTokens.mutedText)
+                .accessibilityHidden(true)
+            ToasttyMessageCardTaskTitle(task: closed.task, cardID: card.id)
+        }
+    }
+
+    private var symbol: String {
+        closed.reason == .archived ? "archivebox" : "checkmark"
+    }
+
+    private var symbolColor: Color {
+        switch closed.reason {
+        case .merged, .done: ToasttyMessageCardTone.done.color
+        case .archived, .resolved: ConversationDesignTokens.mutedText
+        }
+    }
+}
+
+/// A note: its first line, which opens to the whole text, and the task's
+/// title when the text does not name the task.
+private struct ToasttyNoteLine: View {
+    let card: CoordinatorMessageCard
+    let note: ToasttyNoteRow
+    let isOpen: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        let line = ToasttyNoteRow.line(of: card.text, task: note.task)
+        ToasttyCardLine(card: card, symbol: symbol, symbolColor: symbolColor, isOpen: isOpen, toggle: toggle) {
+            Button(action: toggle) {
+                Text(line.text)
+                    .conversationFont(CardMetrics.detailStyle)
+                    .foregroundStyle(ConversationDesignTokens.secondaryText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(card.text.isEmpty)
+            .accessibilityIdentifier("toastty-card-\(card.id)-note")
+        } opened: {
+            // The task's own way to it, when the text has no link to it.
+            if line.namesTask == false {
+                ToasttyMessageCardTaskChip(task: note.task, cardID: card.id)
+            }
+        }
+    }
+
+    private var symbol: String {
+        switch note.icon {
+        case .merged: "arrow.triangle.merge"
+        case .done: "checkmark"
+        case .archived: "archivebox"
+        case .new: "plus"
+        case .other: "arrow.right"
+        }
+    }
+
+    private var symbolColor: Color {
+        switch note.icon {
+        case .merged, .done: ToasttyMessageCardTone.done.color
+        case .archived, .new, .other: ConversationDesignTokens.mutedText
         }
     }
 }
@@ -664,6 +1325,70 @@ private struct ToasttyPlainCardView: View {
         .overlay {
             RoundedRectangle(cornerRadius: ConversationDesignTokens.cardCornerRadius, style: .continuous)
                 .stroke(ConversationDesignTokens.border, lineWidth: 1)
+        }
+    }
+}
+
+// MARK: - The count of cards that wait
+
+/// "2 cards wait for you ↑" over the bottom of the transcript, just above
+/// the message field: the coordinator's cards that still ask the user for
+/// something. A click shows the oldest. It shows only in a chat that draws
+/// cards, and only while one waits.
+struct ToasttyWaitingCardsPill: View {
+    let transcript: ToasttyPreparedTranscript
+    @Environment(\.toasttyMessageCards) private var cards
+    @Environment(\.toasttyRevealRow) private var reveal
+
+    var body: some View {
+        if let cards, let reveal, let waiting = cards.waitingCards(in: transcript.cardBlocks) {
+            Button {
+                reveal.revealBlock(waiting.oldestBlockID, waiting.oldestScrollID)
+            } label: {
+                HStack(spacing: 5) {
+                    Text(waiting.title)
+                    Image(systemName: "arrow.up")
+                        .conversationFont(.caption2, weight: .bold)
+                        .accessibilityHidden(true)
+                }
+                .conversationFont(.caption, weight: .semibold)
+                .foregroundStyle(ConversationDesignTokens.amberText)
+                .padding(.horizontal, 11)
+                .frame(height: Self.height)
+                // The amber tint on an opaque base: the pill floats over
+                // the transcript.
+                .background(ConversationDesignTokens.amber.opacity(0.1), in: Capsule())
+                .background(ConversationDesignTokens.raisedSurface, in: Capsule())
+                .overlay(Capsule().stroke(ConversationDesignTokens.amber.opacity(0.3), lineWidth: 1))
+                .shadow(color: .black.opacity(0.35), radius: 5, y: 2)
+                .contentShape(Capsule())
+            }
+            .conversationPlainButtonOnMac()
+            .help("Show the oldest card that waits for you")
+            .accessibilityLabel(waiting.title)
+            .accessibilityHint("Shows the oldest of them")
+            .accessibilityIdentifier("toastty-waiting-cards")
+        }
+    }
+
+    #if os(macOS)
+    static let height: CGFloat = 24
+    #else
+    static let height: CGFloat = 30
+    #endif
+}
+
+/// Room at the end of the transcript for the count of cards that wait, so
+/// that it does not cover the last message at the live edge.
+struct ToasttyWaitingCardsRoom: View {
+    let transcript: ToasttyPreparedTranscript
+    @Environment(\.toasttyMessageCards) private var cards
+
+    var body: some View {
+        if let cards, cards.waitingCards(in: transcript.cardBlocks) != nil {
+            Color.clear
+                .frame(height: ToasttyWaitingCardsPill.height + 8)
+                .accessibilityHidden(true)
         }
     }
 }
@@ -779,7 +1504,7 @@ struct ToasttyMessageCardTaskChip: View {
     }
 }
 
-/// The task's title in a closed card's line. A click opens the task.
+/// The task's title in a one-line card. A click opens the task.
 struct ToasttyMessageCardTaskTitle: View {
     let task: RemoteTaskSummary
     let cardID: String

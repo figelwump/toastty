@@ -15,7 +15,11 @@ import Testing
 /// click (a blocker, a merge under way, a merged pull request) or whose
 /// task space closed; a Complete Task that runs for a task that gained a
 /// pull request or is no longer ready; checks of a closed or merged pull
-/// request shown.
+/// request shown; a stopped card's Retry, Clean Up or Archive that runs
+/// for a task that no longer stops, no longer offers it, or stops for
+/// another reason, or that runs another card's action; a task's reason or
+/// a release's tags left out of the summary that cards and phones read; a
+/// release that has not reported its tags drawn as released.
 @MainActor
 struct CoordinatorMessageCardHostTests {
     private static let taskID = UUID(uuidString: "DB714709-3A70-4557-9319-0A10D54A7FC6")!
@@ -149,5 +153,84 @@ struct CoordinatorMessageCardHostTests {
         // GitHub's answer, when there is one, stays the source.
         merged.pullRequestState = TaskPullRequestState(state: .closed)
         #expect(RemoteTaskBoardProjection.pullRequest(merged)?.state == .closed)
+    }
+
+    // MARK: - Stopped cards
+
+    private static let retry = RemoteTaskActionItem(action: .retry, title: "Retry Setup")
+    private static let cleanUp = RemoteTaskActionItem(action: .cleanUp, title: "Clean Up")
+    private static let archive = RemoteTaskActionItem(action: .archive, title: "Archive…")
+
+    private static func stopped(
+        _ attention: RemoteTaskAttention?, group: RemoteTaskGroup = .needsYou, actions: [RemoteTaskActionItem]
+    ) -> RemoteTaskSummary {
+        var task = Self.task(pullRequest: nil, mergeControl: nil)
+        task.group = group
+        task.mark = nil
+        task.statusLine = "⚠ setup failed"
+        task.attention = attention
+        task.actions = actions
+        return task
+    }
+
+    @Test func aStoppedCardsActionRunsWhileTheTaskStillStopsAndOffersIt() {
+        let setupFailed = Self.stopped(.setupFailed, actions: [Self.retry])
+        #expect(CoordinatorMessageCardHost.actionCheck(Self.retry, shown: setupFailed, current: setupFailed)
+            == .stopped(.retry, taskID: Self.taskID))
+        let cleanup = Self.stopped(.cleanupStopped, actions: [Self.cleanUp])
+        #expect(CoordinatorMessageCardHost.actionCheck(Self.cleanUp, shown: cleanup, current: cleanup)
+            == .stopped(.cleanUp, taskID: Self.taskID))
+        let closed = Self.stopped(.taskSpaceClosed, actions: [Self.archive])
+        #expect(CoordinatorMessageCardHost.actionCheck(Self.archive, shown: closed, current: closed)
+            == .stopped(.archive, taskID: Self.taskID))
+
+        let refusals: [(RemoteTaskSummary?, String)] = [
+            (nil, "Toastty no longer has this task."),
+            // The retry ran from elsewhere: the task runs again.
+            (Self.stopped(nil, group: .running, actions: [Self.retry]), "The task does not offer Retry Setup now: ⚠ setup failed"),
+            // It stops for another reason now, which Retry does not answer.
+            (Self.stopped(.agentError, actions: [Self.retry]), "The task does not offer Retry Setup now: ⚠ setup failed"),
+            (Self.stopped(.setupFailed, actions: []), "The task does not offer Retry Setup now: ⚠ setup failed"),
+        ]
+        for (current, message) in refusals {
+            #expect(CoordinatorMessageCardHost.actionCheck(Self.retry, shown: setupFailed, current: current) == .refuse(message))
+        }
+        // A stopped card's action does not run another stop's action, and
+        // Archive is no review card's action.
+        #expect(CoordinatorMessageCardHost.actionCheck(Self.cleanUp, shown: setupFailed, current: Self.stopped(.setupFailed, actions: [Self.retry, Self.cleanUp]))
+            == .refuse("The task does not offer Clean Up now: ⚠ setup failed"))
+        #expect(CoordinatorMessageCardHost.actionCheck(Self.archive, shown: Self.task(), current: Self.task())
+            == .refuse("The task does not offer Archive now: Merging PR #506…"))
+    }
+
+    /// Cards and phones read why a task needs the user, and a release task's
+    /// tags, from the summary.
+    @Test func theSummaryCarriesTheTasksReasonAndItsRelease() {
+        var record = TaskRecord(createdAt: Date(), text: "Release toastty", title: "Release toastty", slug: "release-toastty", source: .cli)
+        record.release = TaskRelease(childTaskIDs: [])
+        let context = RemoteTaskBoardProjection.Context(state: AppState.bootstrap())
+        func item(_ stage: TaskStage, record: TaskRecord) -> TaskBoardItem {
+            TaskBoardItem(id: .task(record.id), record: record, title: record.title, stage: stage, agent: .idle, activityAt: Date(timeIntervalSince1970: 0))
+        }
+        let stopped = RemoteTaskBoardProjection.summary(item(.needsYou(.startWaitsInTerminal), record: record), context: context)
+        #expect(stopped.attention == .startWaitsInTerminal)
+        // A release that has not reported, as one that waits for "Publish
+        // now?", is not released yet.
+        #expect(stopped.release == nil)
+        #expect(RemoteTaskBoardProjection.summary(item(.needsYou(.cleanupStopped(reason: "busy")), record: record), context: context)
+            .attention == .cleanupStopped)
+        #expect(RemoteTaskBoardProjection.summary(item(.running, record: record), context: context).attention == nil)
+
+        record.release?.completion = TaskRelease.Completion(
+            reportedAt: Date(), tags: [TaskRelease.Tag(tag: "v0.10.1", taskIDs: []), TaskRelease.Tag(tag: "ios-v0.1.0", taskIDs: [])]
+        )
+        #expect(RemoteTaskBoardProjection.summary(item(.done, record: record), context: context).release
+            == RemoteTaskRelease(tags: ["v0.10.1", "ios-v0.1.0"]))
+        #expect(RemoteTaskBoardProjection.finishedTasks([item(.done, record: record)]).first?.release
+            == RemoteTaskRelease(tags: ["v0.10.1", "ios-v0.1.0"]))
+        // A task that is not a release has none.
+        var plain = record
+        plain.release = nil
+        #expect(RemoteTaskBoardProjection.summary(item(.done, record: plain), context: context).release == nil)
     }
 }
