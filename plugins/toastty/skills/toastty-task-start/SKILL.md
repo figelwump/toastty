@@ -341,26 +341,38 @@ In a repository without pull requests, report the verified commit instead.
 ## 6. Show the evidence
 
 For implementation work, publish one verification report in this task
-workspace's Scratchpad, as `toastty-scratchpad` describes.
+workspace's Scratchpad, as `toastty-scratchpad` describes. The user scans it
+to decide whether to accept the work, so keep it short and put each fact in
+one place. Use this order:
 
-- Lead with the result in plain language. In a short summary that stands on
-  its own, include the problem or requested feature, the cause when known,
-  and what changed. Keep material failures, coverage gaps, and decisions
-  visible near the top.
-- Show screenshots or video for visual changes. Put the key verification
-  screenshots and videos directly below the summary and any material
-  failures, gaps, or decisions. Caption each capture with what it proves.
-  Point to each key capture from the checks it supports. Keep supporting
-  captures with their checks.
-- Group checks by behavior in a short list or table with the outcome and test
-  target. Give the checked commit for each check, stating it once when checks
-  share it. Keep commands or user steps and inspectable proof with each check.
-  Put long output in an expandable section. Size the proof to the change.
-  Link each material change and risk to the check that covers it, or mark it
-  as not covered.
-- Look at the screenshots and video yourself, and confirm that they show in
-  the report.
-- After later changes, refresh the same report so it names the current commit.
+1. **Result.** One line: the outcome, the checked commit or version, and
+   where the checks ran, such as
+   `Passed: 9 of 9 checks on 80254a6, on the Mac mini.` Then one or two
+   sentences on what changed and, for a fix, the cause. The pull request
+   describes the change in full: do not repeat it.
+2. **Gaps and decisions.** The failures, coverage gaps, decisions, and any
+   material release or installation status that the user must know, one
+   line each. Leave this part out when there are none.
+3. **Screenshots or video,** for a visual change. Give each a one-line
+   caption that says what it proves. Look at each capture yourself, and
+   confirm that it shows in the report.
+4. **Checks.** One table, one row for each behavior or scenario: the
+   behavior in a few words, the result, and the check's short name. The
+   details give the exact command or user steps and the target for each
+   short name. When a check ran on another commit, say so in its row. Each
+   material change and risk has a row or a line in the gaps.
+5. **Details,** in collapsed sections: commands or user steps, run labels,
+   artifact paths, long output, a comparison with the design, and failures
+   that you found and fixed during the work.
+
+Do not write narrative paragraphs or the history of the work. Keep the part
+above the collapsed sections to about one screen, and size the proof to the
+change. In the pull request's description, give the result line, the table
+of checks, and the gaps, and name the report: do not copy the whole report.
+
+After later changes, refresh the same report so it names the current
+commit.
+
 - Open the pull request's panel before you publish the final version of the
   report, so that the report is the selected tab in the right panel. Do not
   publish it again only to select it.
