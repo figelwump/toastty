@@ -89,7 +89,7 @@ struct TaskAppControlTests {
         let nativeID = UUID().uuidString.lowercased()
         let resume = ManagedAgentResumeRecord(
             agent: .codex, nativeSessionID: nativeID, sessionFilePath: file.path,
-            cwd: fixture.projectRoot, capturedAt: Date()
+            cwd: fixture.projectRoot, capturedAt: Date(timeIntervalSince1970: 1_700_000_000)
         )
         #expect(fixture.store.send(.updateTerminalPanelResumeRecord(panelID: space.panelID, resumeRecord: resume)))
         #expect(fixture.store.send(.updateTerminalPanelResumeRecord(panelID: space.panelID, resumeRecord: nil)))
