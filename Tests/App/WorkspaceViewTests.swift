@@ -3267,6 +3267,8 @@ final class WorkspaceViewTests: XCTestCase {
         appIsActive: Bool? = nil,
         isWorkspaceMergeEnabled: Bool = false,
         taskRecord: TaskRecord? = nil,
+        /// More records, such as the task's parent and child tasks.
+        otherTaskRecords: [TaskRecord] = [],
         configureState: ((inout AppState, UUID, UUID) throws -> Void)? = nil,
         pullRequestStateCache: PullRequestStateCache? = nil,
         requestWorkspaceMerge: @escaping @MainActor (UUID, WorkspaceMergeMode) -> Void = { _, _ in },
@@ -3331,6 +3333,9 @@ final class WorkspaceViewTests: XCTestCase {
             taskRecord.setup = .started
             let records = TaskRecordStore(fileURL: tempHomeDirectory.appendingPathComponent("tasks.json"))
             try records.insert(taskRecord)
+            for record in otherTaskRecords {
+                try records.insert(record)
+            }
             taskCoordinator = TaskCoordinator(
                 records: records, store: store, launcher: nil,
                 configLoader: { TasksConfig() },
@@ -3389,7 +3394,8 @@ final class WorkspaceViewTests: XCTestCase {
             ),
             leftColumnVisible: true,
             requestWorkspaceMerge: requestWorkspaceMerge,
-            openPullRequestURL: openPullRequestURL
+            openPullRequestURL: openPullRequestURL,
+            taskBoard: taskBoard ?? .disabled
         )
         let hostingView = NSHostingView(rootView: workspaceView.frame(width: hostWidth, height: 600))
         let window = NSWindow(
@@ -3439,6 +3445,126 @@ final class WorkspaceViewTests: XCTestCase {
             harness.window.sendEvent(event)
             pumpMainRunLoop(duration: 0.05)
         }
+    }
+
+    /// The real header of a task that another task started and that
+    /// started tasks of its own: its title is a button inside the title
+    /// column; a click shows the task's stage, project and path, then its
+    /// parent and child tasks; a click on the parent, which has no open
+    /// task space, opens it in the Tasks view and closes the details.
+    @MainActor
+    func testTaskTitleOpensDetailsWithParentAndChildTasks() throws {
+        let now = Date()
+        func record(_ title: String, parent: UUID? = nil, done: Bool = false, archived: Bool = false) -> TaskRecord {
+            var record = TaskRecord(
+                createdAt: now, text: title, title: title,
+                slug: TaskRecord.sanitizedSlug(title) ?? "task", source: .cli, setup: .started, parentTaskID: parent
+            )
+            if done {
+                record.mergedAt = now
+                record.doneAt = now
+            }
+            if archived { record.archivedAt = now }
+            return record
+        }
+        let parent = record("Phone parity for coordinator")
+        var task = record("Coordinator chat on iPhone", parent: parent.id)
+        task.projectRoot = "/Users/tester/GiantThings/repos/toastty-coordinator-chat-on-iphone"
+        var question = record("Chat attachments", parent: task.id)
+        question.replyRequest = TaskReplyRequest(askedAt: now, question: "Keep the size limit?")
+        let merged = record("Chat link chips", parent: task.id, done: true)
+        let archived = record("Chat scroll spike", parent: task.id, archived: true)
+        let harness = try makeWorkspaceHarness(
+            hostWidth: 900,
+            taskRecord: task,
+            otherTaskRecords: [parent, question, merged, archived],
+            configureState: { state, windowID, workspaceID in
+                let project = WorkspaceState.bootstrap(title: "toastty")
+                state.workspacesByID[project.id] = project
+                let windowIndex = try XCTUnwrap(state.windows.firstIndex { $0.id == windowID })
+                state.windows[windowIndex].workspaceIDs.insert(project.id, at: 0)
+                state.workspacesByID[workspaceID]?.parentWorkspaceID = project.id
+                state.workspacesByID[workspaceID]?.title = task.slug
+            }
+        )
+        defer { harness.window.orderOut(nil) }
+        // Dark, as the app's windows are, so the list renders as it does there.
+        harness.window.appearance = NSAppearance(named: .darkAqua)
+        pumpMainRunLoop(duration: 0.3)
+        harness.hostingView.layoutSubtreeIfNeeded()
+
+        let button = try XCTUnwrap(
+            Self.semanticTextField(in: harness.hostingView, prefix: "Task details: "),
+            "\(Self.textFields(in: harness.hostingView))"
+        )
+        XCTAssertEqual(button.stringValue, "Task details: Coordinator chat on iPhone")
+        // The title button stays in the title column. Its marker has no
+        // size and sits at the button's center.
+        let buttonFrame = button.convert(button.bounds, to: harness.hostingView)
+        XCTAssertLessThanOrEqual(buttonFrame.midX, ToastyTheme.workspaceTitleMaxWidth + 12)
+        try writeTopBarEvidence(harness, name: "task-title-button")
+
+        let center = CGPoint(
+            x: buttonFrame.midX,
+            y: harness.hostingView.isFlipped ? buttonFrame.midY : harness.hostingView.bounds.height - buttonFrame.midY
+        )
+        try click(atTopLeadingPoint: center, in: harness)
+        pumpMainRunLoop(duration: 0.5)
+        let popover = try XCTUnwrap(
+            NSApp.windows.first { $0 !== harness.window && $0.isVisible && String(describing: type(of: $0)).contains("Popover") },
+            "A click on the title should open the task's details"
+        )
+        let list = try XCTUnwrap(popover.contentView)
+        list.layoutSubtreeIfNeeded()
+        let listText = Self.textFields(in: list)
+        XCTAssertTrue(listText.contains { $0.hasPrefix("Stage: ") }, "\(listText)")
+        XCTAssertTrue(listText.contains("Copy path"), "\(listText)")
+        // The archived child is left out, as the sidebar's count leaves it out.
+        XCTAssertTrue(listText.contains("Started by"), "\(listText)")
+        XCTAssertTrue(listText.contains { $0.hasPrefix("Go to parent task Phone parity for coordinator, ") }, "\(listText)")
+        XCTAssertTrue(listText.contains("Child tasks: 1/2 merged"), "\(listText)")
+        XCTAssertTrue(listText.contains { $0.hasPrefix("Go to child task Chat attachments, ") }, "\(listText)")
+        XCTAssertTrue(listText.contains("Show 1 merged child task"), "\(listText)")
+        XCTAssertFalse(listText.contains { $0.contains("Chat scroll spike") }, "\(listText)")
+        try writePopoverEvidence(list, name: "task-details")
+
+        let parentRow = try XCTUnwrap(Self.semanticTextField(in: list, prefix: "Go to parent task "))
+        let parentPoint = parentRow.convert(CGPoint(x: parentRow.bounds.midX, y: parentRow.bounds.midY), to: nil)
+        for (type, pressure, eventNumber) in [(NSEvent.EventType.leftMouseDown, Float(1), 0), (.leftMouseUp, 0, 1)] {
+            popover.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: parentPoint, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: popover.windowNumber,
+                context: nil, eventNumber: eventNumber, clickCount: 1, pressure: pressure
+            )))
+            pumpMainRunLoop(duration: 0.05)
+        }
+        pumpMainRunLoop(duration: 0.5)
+        let window = try XCTUnwrap(harness.store.state.windows.first { $0.id == harness.windowID })
+        XCTAssertTrue(window.showsTasksView, "The parent has no open task space, so it opens in the Tasks view")
+        XCTAssertEqual(harness.taskBoard?.selectionByWindowID[harness.windowID], .task(parent.id))
+        XCTAssertFalse(popover.isVisible, "Opening a task closes the details")
+    }
+
+    /// Writes a PNG of an open popover's content next to the top bar
+    /// evidence, in the same directory.
+    @MainActor
+    private func writePopoverEvidence(_ view: NSView, name: String) throws {
+        let directory: String
+        if let configured = ProcessInfo.processInfo.environment["TOASTTY_WORKSPACE_MERGE_EVIDENCE_DIR"],
+           configured.isEmpty == false {
+            directory = configured
+        } else {
+            let bundlePath = Bundle(for: Self.self).bundleURL.path
+            guard bundlePath.contains("/test-runs/"),
+                  let derivedRange = bundlePath.range(of: "/Derived/") else {
+                return
+            }
+            directory = String(bundlePath[..<derivedRange.lowerBound]) + "/evidence"
+        }
+        let data = try XCTUnwrap(try renderedBitmap(for: view).representation(using: .png, properties: [:]))
+        let directoryURL = URL(fileURLWithPath: directory, isDirectory: true)
+        try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+        try data.write(to: directoryURL.appendingPathComponent("\(name).png"))
     }
 
     /// Writes a PNG of the hosted top bar so a review can see the rendered
@@ -3684,5 +3810,14 @@ private extension WorkspaceViewTests {
     @MainActor
     static func textFields(in view: NSView) -> [String] {
         (view as? NSTextField).map { [$0.stringValue] } ?? view.subviews.flatMap { textFields(in: $0) }
+    }
+
+    @MainActor
+    static func semanticTextField(in view: NSView, prefix: String) -> NSTextField? {
+        if let field = view as? NSTextField, field.stringValue.hasPrefix(prefix) { return field }
+        for subview in view.subviews {
+            if let match = semanticTextField(in: subview, prefix: prefix) { return match }
+        }
+        return nil
     }
 }

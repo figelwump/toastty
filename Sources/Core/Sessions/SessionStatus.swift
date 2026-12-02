@@ -46,8 +46,13 @@ public struct ClaudeFableQuota: Codable, Equatable, Sendable {
     }
 
     public static func resetDate(from text: String?, at reportedAt: Date) -> Date? {
-        guard let text, isRejection(text),
-              let reset = text.components(separatedBy: " · ").dropFirst().first,
+        guard let text, isRejection(text) else { return nil }
+        return resetDate(fromLimitNotice: text, at: reportedAt)
+    }
+
+    /// Only pass a notice already identified as a Claude CLI quota rejection.
+    static func resetDate(fromLimitNotice text: String, at reportedAt: Date) -> Date? {
+        guard let reset = text.components(separatedBy: " · ").dropFirst().first,
               reset.hasPrefix("resets ") else { return nil }
         let value = String(reset.dropFirst("resets ".count))
         if let date = ISO8601DateFormatter().date(from: value) {
@@ -144,6 +149,7 @@ public struct WorkspaceSessionStatus: Equatable, Sendable {
     public var parentSessionID: String?
     public var agent: AgentKind
     public var status: SessionStatus
+    public var isStartingRestore = false
     public var projection: SessionStatusProjection
     /// What the session waits on; present only while `projection` is
     /// `.waitingOnChildren`.
@@ -179,6 +185,7 @@ public struct WorkspaceSessionStatus: Equatable, Sendable {
         parentSessionID: String? = nil,
         agent: AgentKind,
         status: SessionStatus,
+        isStartingRestore: Bool = false,
         projection: SessionStatusProjection = .none,
         waitingSummary: SessionWaitingSummary? = nil,
         children: [SessionChildRow] = [],
@@ -200,6 +207,7 @@ public struct WorkspaceSessionStatus: Equatable, Sendable {
         self.parentSessionID = Self.normalizedOptionalText(parentSessionID)
         self.agent = agent
         self.status = status
+        self.isStartingRestore = isStartingRestore
         self.projection = projection
         self.waitingSummary = waitingSummary
         self.children = children

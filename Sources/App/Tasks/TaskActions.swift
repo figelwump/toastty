@@ -28,8 +28,13 @@ enum TaskActions {
     }
 
     /// Reads what archiving would end and lose, asks the user, then
-    /// archives with what they chose.
-    static func archive(taskID: UUID, coordinator: TaskCoordinator) {
+    /// archives with what they chose. `finalCheck` runs last before the
+    /// archive changes anything, after the question; a throw stops it.
+    static func archive(
+        taskID: UUID,
+        coordinator: TaskCoordinator,
+        finalCheck: @escaping @MainActor () throws -> Void = {}
+    ) {
         guard let record = coordinator.records.record(id: taskID) else { return }
         Task { @MainActor in
             let check: TaskArchiveCheck
@@ -54,11 +59,11 @@ enum TaskActions {
             // link another pull request by now. Archive closes the one the
             // task links, so a changed link asks again, naming it.
             if options.closePullRequest, linkedPullRequest(taskID: taskID, coordinator: coordinator) != check.pullRequest {
-                archive(taskID: taskID, coordinator: coordinator)
+                archive(taskID: taskID, coordinator: coordinator, finalCheck: finalCheck)
                 return
             }
             do {
-                try await coordinator.archive(taskID: taskID, options: options)
+                try await coordinator.archive(taskID: taskID, options: options, finalCheck: finalCheck)
             } catch {
                 presentFailure("Unable to Archive \(record.title)", error.localizedDescription)
             }

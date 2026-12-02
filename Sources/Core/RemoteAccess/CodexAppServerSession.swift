@@ -88,7 +88,7 @@ public struct CodexAppServerSession: DirectSessionDriver {
     /// Notifications that this host does not read. Codex sends several for
     /// each word that the model writes.
     static let unusedNotifications = [
-        "item/agentMessage/delta", "item/plan/delta", "item/reasoning/summaryTextDelta",
+        "item/plan/delta", "item/reasoning/summaryTextDelta",
         "item/reasoning/summaryPartAdded", "item/reasoning/textDelta",
         "item/commandExecution/outputDelta", "item/fileChange/outputDelta", "item/fileChange/patchUpdated",
         "thread/tokenUsage/updated", "account/rateLimits/updated", "turn/moderationMetadata",
@@ -104,6 +104,8 @@ public struct CodexAppServerSession: DirectSessionDriver {
     /// answer to the thread request.
     public private(set) var conversation: DirectSessionConversation?
     public private(set) var isTurnRunning = false
+    public private(set) var partialText: DirectSessionPartialText?
+    public private(set) var partialTextRevision = 0
 
     private let requirements: Requirements
     private let settings: ThreadSettings
@@ -116,6 +118,9 @@ public struct CodexAppServerSession: DirectSessionDriver {
     private var lifecycleCounter = 0
     private var parser = CodexRolloutTranscriptParser()
     private var activeTurnID: String?
+    private var streamingMessageID: String?
+    private var completedMessageIDs: Set<String> = []
+    private var partialTextSerial = 0
     /// The host's IDs of the messages that Codex took in the running turn.
     private var turnClientRequestIDs: [String] = []
     /// Codex's text for the error that ends the running turn.
@@ -594,6 +599,12 @@ public struct CodexAppServerSession: DirectSessionDriver {
             return receiveItem(params, completed: false, at: date)
         case "item/completed":
             return receiveItem(params, completed: true, at: date)
+        case "item/agentMessage/delta":
+            guard let activeTurnID, params["turnId"] as? String == activeTurnID,
+                  let streamingMessageID, params["itemId"] as? String == streamingMessageID,
+                  let delta = params["delta"] as? String else { return [] }
+            appendPartialText(delta)
+            return []
         case "error":
             if params["willRetry"] as? Bool != true {
                 let error = params["error"] as? [String: Any]
@@ -633,6 +644,7 @@ public struct CodexAppServerSession: DirectSessionDriver {
         let lastMessage = turnLastMessage
         isTurnRunning = false
         activeTurnID = nil
+        resetStreamingTurn()
         turnClientRequestIDs = []
         turnErrorMessage = nil
         turnErrorKind = nil
@@ -682,6 +694,7 @@ public struct CodexAppServerSession: DirectSessionDriver {
               let type = item["type"] as? String,
               let itemID = Self.nonEmptyString(item["id"]) else { return [] }
         let turnID = Self.nonEmptyString(params["turnId"])
+        let belongsToActiveTurn = turnID != nil && turnID == activeTurnID
         // An item is no sign of a running turn: a command can end after
         // the turn that started it.
         var outputs: [DirectSessionOutput] = []
@@ -700,8 +713,16 @@ public struct CodexAppServerSession: DirectSessionDriver {
                 "turn_id": turnID ?? NSNull(),
                 "item": ["type": "UserMessage", "id": itemID, "content": [["type": "text", "text": text]]] as [String: Any],
             ]))
+        case ("agentMessage", false):
+            if belongsToActiveTurn, itemID != streamingMessageID, !completedMessageIDs.contains(itemID) {
+                clearPartialText()
+                streamingMessageID = itemID
+                appendPartialText(item["text"] as? String ?? "")
+            }
         case ("agentMessage", true):
-            turnLastMessage = Self.nonEmptyString(item["text"]) ?? turnLastMessage
+            if belongsToActiveTurn {
+                turnLastMessage = Self.nonEmptyString(item["text"]) ?? turnLastMessage
+            }
             records.append(Self.responseRecord([
                 "type": "message",
                 "role": "assistant",
@@ -757,10 +778,48 @@ public struct CodexAppServerSession: DirectSessionDriver {
                 observations.append(observation)
             }
         }
+        if type == "agentMessage", completed, belongsToActiveTurn {
+            completedMessageIDs.insert(itemID)
+            if streamingMessageID == itemID {
+                streamingMessageID = nil
+                if observations.isEmpty {
+                    clearPartialText()
+                } else if partialText != nil {
+                    // The completed item's observations use the same fingerprint as rollout replay.
+                    partialText?.transcriptFingerprints = observations.map(\.fingerprint)
+                    partialTextRevision += 1
+                }
+            }
+        }
         if observations.isEmpty == false {
             outputs.append(.observations(observations))
         }
         return outputs
+    }
+
+    private mutating func appendPartialText(_ text: String) {
+        guard !text.isEmpty else { return }
+        if partialText == nil {
+            partialTextSerial += 1
+            partialText = DirectSessionPartialText(
+                provider: .codex, id: .init(session: identity, serial: partialTextSerial),
+                text: "", transcriptFingerprints: []
+            )
+        }
+        partialText?.text += text
+        partialTextRevision += 1
+    }
+
+    private mutating func clearPartialText() {
+        guard partialText != nil else { return }
+        partialText = nil
+        partialTextRevision += 1
+    }
+
+    private mutating func resetStreamingTurn() {
+        streamingMessageID = nil
+        completedMessageIDs.removeAll()
+        clearPartialText()
     }
 
     /// Codex gives the model provider's error as the JSON that the provider
@@ -1046,10 +1105,9 @@ public struct CodexAppServerSession: DirectSessionDriver {
 
     // MARK: - Observations
 
-    private mutating func turnStartedOutputs(turnID: String?, at date: Date) -> [DirectSessionOutput] {
-        guard phase == .ready else { return [] }
-        if let turnID { activeTurnID = turnID }
-        guard isTurnRunning == false else { return [] }
+    private mutating func turnStartedOutputs(turnID: String, at date: Date) -> [DirectSessionOutput] {
+        guard phase == .ready, isTurnRunning == false else { return [] }
+        activeTurnID = turnID
         isTurnRunning = true
         turnErrorMessage = nil
         turnLastMessage = nil
@@ -1132,6 +1190,7 @@ public struct CodexAppServerSession: DirectSessionDriver {
         phase = .failed(reason)
         isTurnRunning = false
         activeTurnID = nil
+        resetStreamingTurn()
         pendingRequests.removeAll()
         ownRequests.removeAll()
         return [.failed(reason)]

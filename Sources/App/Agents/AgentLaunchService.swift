@@ -366,6 +366,9 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         )
         var plan: ManagedAgentLaunchPlan
         if let resume {
+            // Restored preparation registers the new managed session
+            // synchronously. Check the previous owner before it does.
+            try beforeDispatch?()
             plan = try plannedResume(of: resume, preparation: preparation, profileID: profileID)
         } else {
             plan = try await managedLaunchPlanner.prepareManagedLaunchAsync(
@@ -381,7 +384,7 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         }
         // The caller's last check runs here, after the final suspension, so
         // nothing can change between it and the command reaching the shell.
-        if let beforeDispatch {
+        if resume == nil, let beforeDispatch {
             do {
                 try beforeDispatch()
             } catch {
@@ -760,15 +763,17 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
                 message: "profile \(profileID) cannot resume a \(record.agent.displayName) conversation"
             )
         }
+        var request = ManagedAgentLaunchRequest(
+            agent: preparation.request.agent,
+            panelID: preparation.request.panelID,
+            argv: argv,
+            cwd: preparation.request.cwd,
+            environment: preparation.request.environment,
+            isCoordinator: preparation.request.isCoordinator
+        )
+        request.continuesPanelConversation = true
         return try managedLaunchPlanner.prepareRestoredManagedLaunch(
-            ManagedAgentLaunchRequest(
-                agent: preparation.request.agent,
-                panelID: preparation.request.panelID,
-                argv: argv,
-                cwd: preparation.request.cwd,
-                environment: preparation.request.environment,
-                isCoordinator: preparation.request.isCoordinator
-            ),
+            request,
             inheritedScopedWorkspaceIDs: record.scopedWorkspaceIDs
         )
     }
@@ -962,11 +967,13 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
 
     func prepareRestoredManagedLaunch(
         _ request: ManagedAgentLaunchRequest,
-        inheritedScopedWorkspaceIDs: Set<UUID>? = nil
+        inheritedScopedWorkspaceIDs: Set<UUID>?,
+        isAutomaticRestore: Bool
     ) throws -> ManagedAgentLaunchPlan {
         try managedLaunchPlanner.prepareRestoredManagedLaunch(
             request,
-            inheritedScopedWorkspaceIDs: inheritedScopedWorkspaceIDs
+            inheritedScopedWorkspaceIDs: inheritedScopedWorkspaceIDs,
+            isAutomaticRestore: isAutomaticRestore
         )
     }
 

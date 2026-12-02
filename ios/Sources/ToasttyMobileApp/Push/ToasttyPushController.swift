@@ -72,6 +72,7 @@ final class ToasttyPushController {
     private var proofOperations: Set<UUID> = []
     private var token: String?
     private var requestedToken = false
+    var hasWaitingTap: Bool { !queuedTaps.isEmpty || pendingTaskTap != nil || pendingConversationID != nil }
     private var queuedTaps: [RemotePushPayload] = []
     private var queuedProofs: [RemotePushPayload] = []
     private var openConversationID: UUID?
