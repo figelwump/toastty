@@ -902,6 +902,20 @@ public struct TaskOperation: Codable, Equatable, Sendable {
     /// Saved before its terminal is made, like `taskSpace`.
     public var worktreeSession: WorktreeSession?
     public var sourceOutcome: SourceOutcome?
+    /// The last conversation confirmed in the task's agent panel. The
+    /// layout drops its auto-resume record on exit, but an explicit restart
+    /// can still reopen the conversation.
+    public var savedConversation: SavedConversation?
+
+    public struct SavedConversation: Codable, Equatable, Sendable {
+        public var panelID: UUID
+        public var resume: ManagedAgentResumeRecord
+
+        public init(panelID: UUID, resume: ManagedAgentResumeRecord) {
+            self.panelID = panelID
+            self.resume = resume
+        }
+    }
 
     public init(
         taskSpace: TaskSpace? = nil,

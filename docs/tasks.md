@@ -489,6 +489,7 @@ Other verbs:
 toastty task get <task-id>      # one task, with its setup state
 toastty task list               # every task, oldest first
 toastty task retry <task-id>    # run setup, or a move into a worktree, again after it failed
+toastty task restart-agent <task-id>  # reopen the saved conversation of a stopped agent
 toastty task delete <task-id>   # delete the task and its attached files
 toastty task workspace-choices [<task-id>]  # open and recently closed workspaces
 toastty task workspace-choices --name <project>  # also the project directories with that name
@@ -498,8 +499,20 @@ toastty task set-workspace <task-id> --root <dir>       # open a project directo
 ```
 
 These are short forms of `action run task.create`, `query run task.get`,
-`query run task.list`, `action run task.retry`, `action run task.delete`,
+`query run task.list`, `action run task.retry`, `action run task.restart-agent`, `action run task.delete`,
 `query run task.workspace-choices` and `action run task.set-workspace`.
+
+`task restart-agent` resumes the saved conversation for a started task in
+its existing task space. If the original terminal is missing, Toastty opens
+it again. A running agent, a busy terminal, or a missing conversation
+causes the command to refuse with a reason. The command submits the
+provider's resume command without an initial prompt. Its `submitted` result
+reports delivery to the shell. Check `task get` for the task's agent state.
+
+For an older Claude Code or Codex task whose conversation link was lost,
+the coordinator can add `--conversation <provider-conversation-id>`.
+Use the exact UUID from the task's saved evidence. Toastty checks for a
+matching provider transcript in the task's working directory.
 
 ## Pick a workspace
 

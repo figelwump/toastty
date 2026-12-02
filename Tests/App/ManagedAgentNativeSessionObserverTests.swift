@@ -7,6 +7,32 @@ import Testing
 @MainActor
 struct ManagedAgentNativeSessionObserverTests {
     @Test
+    func legacyTaskRecoveryRequiresAnExactProviderIDAndDirectory() async throws {
+        let fixture = try makeNativeSessionScannerFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let scanner = ManagedAgentNativeSessionFileScanner(
+            codexSessionsDirectory: fixture.codexSessionsURL,
+            claudeProjectsDirectory: fixture.claudeProjectsURL
+        )
+        let id = UUID()
+        let nativeID = id.uuidString.lowercased()
+        let cwd = fixture.cwdURL.path
+        let rollout = fixture.codexSessionsURL.appendingPathComponent("rollout-\(nativeID).jsonl")
+        try writeCodexSession(id: nativeID, cwd: cwd, to: rollout)
+        let claudeProject = fixture.claudeProjectsURL.appendingPathComponent(cwd.replacingOccurrences(of: "/", with: "-"))
+        try FileManager.default.createDirectory(at: claudeProject, withIntermediateDirectories: true)
+        let transcript = claudeProject.appendingPathComponent("\(nativeID).jsonl")
+        try JSONSerialization.data(withJSONObject: ["sessionId": nativeID, "cwd": cwd]).write(to: transcript)
+
+        #expect(await scanner.savedTaskConversation(agent: .codex, id: id, cwd: cwd)?.sessionFilePath == rollout.path)
+        #expect(await scanner.savedTaskConversation(agent: .claude, id: id, cwd: cwd)?.sessionFilePath == transcript.path)
+        #expect(await scanner.savedTaskConversation(agent: .codex, id: UUID(), cwd: cwd) == nil)
+        #expect(await scanner.savedTaskConversation(agent: .codex, id: id, cwd: fixture.rootURL.path) == nil)
+        try JSONSerialization.data(withJSONObject: ["sessionId": UUID().uuidString, "cwd": cwd]).write(to: transcript)
+        #expect(await scanner.savedTaskConversation(agent: .claude, id: id, cwd: cwd) == nil)
+    }
+
+    @Test
     func resumeRecordAppliesCurrentScopedSessionScope() {
         let sessionRuntimeStore = SessionRuntimeStore()
         let panelID = UUID()
