@@ -898,6 +898,17 @@ while you work in the other tabs. Until the coordinator's workspace exists,
 the end of Home's **All** says that the coordinator starts on the Mac, with
 **Open Coordinator** in the **Agent** menu.
 
+**Save Coordinator history on this iPhone** is off by default in Settings.
+Turn it on to see the last confirmed messages when you reopen the app after
+leaving the Coordinator chat on screen. The saved page shows when the Mac
+last confirmed it. You can scroll while the phone reconnects. When the Mac
+confirms the chat, the live history takes its place.
+
+The iPhone can keep readable text from up to 40 messages for up to 24 hours
+after confirmation. While disconnected, it cannot see a change to access on
+the Mac. Turn the setting off or unpair the phone to forget its saved page.
+Opening the app from a link, notification, or shared draft opens that destination.
+
 - **A red bar at the top while a task is critical.** It names each
   critical task, the service that is down and since when, and what the task
   does now, with **Open task**, which opens the task as its chip does. It

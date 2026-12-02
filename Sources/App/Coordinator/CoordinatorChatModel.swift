@@ -222,7 +222,7 @@ final class CoordinatorChatModel: ObservableObject {
     /// Shows the notice again once `startGrace` is over for this session.
     private var startGraceWake: (sessionID: String, task: Task<Void, Never>)?
     /// The newest text that the direct session in `panelID` reported.
-    private var livePartial: (panelID: UUID, text: ClaudeStreamSession.PartialText)?
+    private var livePartial: (panelID: UUID, text: DirectSessionPartialText)?
     /// Shows that text at the chat's pace, until its row is in the
     /// transcript. The iPhone's chat uses the same rules.
     private lazy var livePresenter = ToasttyLiveMessagePresenter(
@@ -1522,7 +1522,7 @@ final class CoordinatorChatModel: ObservableObject {
     // MARK: - The answer as the agent writes it
 
     // A direct session reports the text of the coordinator's answer while
-    // Claude writes it. The text is no part of the conversation: the chat
+    // its agent writes it. The text is no part of the conversation: the chat
     // draws it after the last row, as it will draw the answer's row, until
     // that row is in the transcript. `ToasttyLiveMessagePresenter` holds
     // the rules, which the iPhone's chat shares: the pace of the draws,
@@ -1530,7 +1530,7 @@ final class CoordinatorChatModel: ObservableObject {
 
     /// Takes the text that the direct session in `panelID` writes now, or
     /// `nil` when it has none. Called for each piece of the text.
-    func noteDirectSessionPartialText(_ partial: ClaudeStreamSession.PartialText?, panelID: UUID) {
+    func noteDirectSessionPartialText(_ partial: DirectSessionPartialText?, panelID: UUID) {
         if let partial {
             livePartial = (panelID, partial)
         } else if let live = livePartial, live.panelID == panelID {
@@ -1552,9 +1552,7 @@ final class CoordinatorChatModel: ObservableObject {
             ToasttyLiveMessagePresenter.Text(
                 id: .init(session: live.text.id.session, serial: live.text.id.serial),
                 text: live.text.text,
-                rowEventIDs: live.text.transcriptFingerprints.map {
-                    ConversationProjector.eventID(provider: .claude, fingerprint: $0)
-                }
+                rowEventIDs: live.text.rowEventIDs
             )
         }
         livePresenter.update()
