@@ -454,9 +454,8 @@ public enum ToasttyMobileFixture {
 
     public static let pickWorkspaceTaskID = UUID(uuidString: "D1000000-0000-0000-0000-000000000020")!
 
-    /// `quietTaskHome` with a task that waits for the user to pick its
-    /// workspace, as the Mac sends one when no workspace was named and
-    /// triage is off: only Delete, and the step to take on the Mac.
+    /// A task waiting for a workspace, with Delete and instructions to
+    /// choose its workspace on the Mac.
     public static let pickWorkspaceTaskHome = makeQuietTaskHome(needsYou: [
         RemoteTaskSummary(
             id: pickWorkspaceTaskID, title: "Fix the settings typo", group: .needsYou,

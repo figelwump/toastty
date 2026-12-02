@@ -9,12 +9,10 @@ import RemoteProtocol
 @MainActor
 enum RemoteTaskBoardProjection {
     /// What the Merge control and the action list read besides the items:
-    /// the workspace tree, the merge Toastty runs for a task space, and
-    /// whether tasks.toml configures triage.
+    /// the workspace tree and the merge Toastty runs for a task space.
     struct Context {
         var state: AppState
         var mergeRequest: (UUID) -> WorkspaceMergeRequest? = { _ in nil }
-        var isTriageConfigured: () -> Bool = { false }
     }
 
     static func board(items: [TaskBoardItem], state: AppState) -> RemoteTaskBoard {
@@ -187,7 +185,7 @@ enum RemoteTaskBoardProjection {
             pullRequest: pullRequest(item),
             activityAt: item.activityAt,
             mergeControl: mergeControl(item, context: context),
-            actions: actions(item, isTriageConfigured: context.isTriageConfigured()),
+            actions: actions(item),
             releaseAfterMergeRequestedAt: TaskBoardPresentation.releaseAfterMergeRequestedAt(item),
             parentTaskID: parent?.taskID,
             parentTaskTitle: parent?.title,
@@ -227,8 +225,8 @@ enum RemoteTaskBoardProjection {
 
     /// The task's menu as the Mac's sidebar and Tasks view offer it, less
     /// where to go and what stays on the Mac: Merge Without Checks.
-    static func actions(_ item: TaskBoardItem, isTriageConfigured: @autoclosure () -> Bool) -> [RemoteTaskActionItem] {
-        TaskBoardPresentation.menuItems(item, isTriageConfigured: isTriageConfigured()).joined().compactMap { menuItem in
+    static func actions(_ item: TaskBoardItem) -> [RemoteTaskActionItem] {
+        TaskBoardPresentation.menuItems(item).joined().compactMap { menuItem in
             switch menuItem {
             case .openTaskSpace, .openPullRequest, .trackAsTask:
                 return nil
@@ -236,8 +234,6 @@ enum RemoteTaskBoardProjection {
                 return remoteAction(action).map { RemoteTaskActionItem(action: $0, title: action.title) }
             case .retry(_, let title):
                 return RemoteTaskActionItem(action: .retry, title: title)
-            case .retryTriage:
-                return RemoteTaskActionItem(action: .retry, title: menuItem.title)
             case .delete:
                 return RemoteTaskActionItem(action: .delete, title: menuItem.title)
             }

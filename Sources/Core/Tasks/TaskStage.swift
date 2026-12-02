@@ -8,7 +8,7 @@ import Foundation
 /// A task that coordinates child tasks then finishes through them instead
 /// of resting at Idle; see `derivation(_:live:releaseTagsConfigured:)`.
 public enum TaskStage: Equatable, Sendable {
-    /// Setup, triage, or a move into a worktree is under way. Lists show it
+    /// Setup or a move into a worktree is under way. Lists show it
     /// with Running.
     case starting
     case needsYou(Attention)
@@ -22,7 +22,7 @@ public enum TaskStage: Equatable, Sendable {
 
     /// Why a task needs the user.
     public enum Attention: Equatable, Sendable {
-        /// Triage could not place the task; the user picks a workspace.
+        /// The user needs to pick a workspace.
         case pickWorkspace(reason: String)
         case setupFailed(reason: String)
         /// The move into a worktree failed.
@@ -125,7 +125,7 @@ public enum TaskStage: Equatable, Sendable {
     }
 
     /// Whether the task has not reached its task space yet, or is still
-    /// moving into its worktree: setup, triage or the move is under way, or
+    /// moving into its worktree: setup or the move is under way, or
     /// one of them failed.
     public var isBeforeStart: Bool {
         switch self {
