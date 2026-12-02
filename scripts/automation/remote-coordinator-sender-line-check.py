@@ -111,8 +111,11 @@ class Run(review.Run):
         self.check(name, self.baseline == 0 or quoted, dict(quoted=quoted, chat=chat[-1500:]))
 
     def toggle_line(self, prefix, opens):
+        """Clicks the line. Open, the row's element also covers the message
+        under the line, so the click goes to the element's top."""
         self.ui.activate()
-        self.ui.ax('click-label', prefix)
+        x, y, width, _ = map(float, self.ui.ax('label-frame', prefix)[1].split())
+        self.ui.ax('click-at', int(x + width / 2), int(y + 10))
         wait_for('the line to open' if opens else 'the line to close',
                  lambda: self.line_is_open() == opens, timeout=20, interval=0.5)
         time.sleep(0.5)
@@ -162,7 +165,10 @@ def run_check(run):
     run.toggle_line(LINE, opens=True)
     chat = ui.chat()
     run.check('a click opens the whole message', run.line_is_open() and 'f777a97f2' in chat, chat[-2000:])
-    run.check('the open message is Markdown: no marks show', '**#604**' not in chat and '`main`' not in chat, chat[-2000:])
+    # The coordinator's own answer keeps its marks in Accessibility: look
+    # only at the sender's words.
+    run.check('the open message is Markdown: no marks show',
+              f'#604 merged at {HIDDEN} (head 9231f42c1).' in chat and '**#604**' not in chat, chat[-2000:])
     run.check('the sender\'s block of cards stays text: no card', '"kind"' in chat
               and not ui.exists('toastty-card-from-task-note') and not ui.exists('toastty-card-from-task'), chat[-2000:])
     run.capture('sender-line-full-view-open')

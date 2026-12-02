@@ -2746,7 +2746,7 @@ private struct ToasttySenderLineLabel: View {
     let opens: Bool
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 5) {
+        ToasttySenderLineLayout {
             Image(systemName: "arrow.turn.down.right")
                 .conversationFont(.caption2)
                 .accessibilityHidden(true)
@@ -2755,21 +2755,22 @@ private struct ToasttySenderLineLabel: View {
                 .foregroundStyle(ConversationDesignTokens.secondaryText)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .layoutPriority(1)
+                .layoutValue(key: ToasttySenderLineLayout.Part.self, value: .sender)
             if excerpt.isEmpty == false {
+                // A width of zero hides it whole, with its ellipsis.
                 Text("· \(excerpt)")
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .frame(minWidth: 0, alignment: .leading)
+                    .clipped()
+                    .layoutValue(key: ToasttySenderLineLayout.Part.self, value: .excerpt)
             }
             Text("· \(timeText)")
                 .monospacedDigit()
                 .lineLimit(1)
-                .fixedSize()
-                .layoutPriority(2)
             if opens {
                 Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                     .conversationFont(.caption2, weight: .semibold)
-                    .layoutPriority(2)
             }
         }
         .conversationFont(.caption)
@@ -2777,6 +2778,63 @@ private struct ToasttySenderLineLabel: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 3)
         .contentShape(Rectangle())
+    }
+}
+
+/// Lays out a sender's line in one row. The sender's name and text share
+/// the room that the icon, the time and the chevron leave: the text is cut
+/// first, and leaves the line when less than `minimumExcerptWidth` would
+/// show of it, so that no stray mark stays; then the name is cut.
+private struct ToasttySenderLineLayout: Layout {
+    enum Part: LayoutValueKey {
+        static let defaultValue = Kind.fixed
+        enum Kind { case fixed, sender, excerpt }
+    }
+
+    var spacing: CGFloat = 5
+    var minimumExcerptWidth: CGFloat = 48
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let widths = widths(available: proposal.width, subviews: subviews)
+        let shown = widths.filter { $0 > 0 }
+        let height = zip(subviews, widths).map { subview, width in
+            subview.sizeThatFits(ProposedViewSize(width: width, height: nil)).height
+        }.max() ?? 0
+        return CGSize(width: shown.reduce(0, +) + spacing * CGFloat(max(shown.count - 1, 0)), height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        for (subview, width) in zip(subviews, widths(available: bounds.width, subviews: subviews)) {
+            let size = subview.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            subview.place(
+                at: CGPoint(x: x, y: bounds.midY - size.height / 2),
+                proposal: ProposedViewSize(width: width, height: size.height)
+            )
+            if width > 0 { x += width + spacing }
+        }
+    }
+
+    /// Each part's width; zero for a text that leaves the line.
+    private func widths(available: CGFloat?, subviews: Subviews) -> [CGFloat] {
+        var widths = subviews.map { $0.sizeThatFits(.unspecified).width }
+        guard let available else { return widths }
+        let parts = subviews.map { $0[Part.self] }
+        let fixed = zip(parts, widths).filter { $0.0 == .fixed }.map(\.1)
+        var room = available - fixed.reduce(0, +) - spacing * CGFloat(fixed.count)
+        guard let sender = parts.firstIndex(of: .sender) else { return widths }
+        if let excerpt = parts.firstIndex(of: .excerpt) {
+            if widths[sender] + spacing + widths[excerpt] <= room { return widths }
+            let excerptRoom = room - widths[sender] - spacing
+            if excerptRoom >= minimumExcerptWidth {
+                widths[excerpt] = excerptRoom
+                return widths
+            }
+            widths[excerpt] = 0
+        }
+        room = max(room, 0)
+        widths[sender] = min(widths[sender], room)
+        return widths
     }
 }
 
