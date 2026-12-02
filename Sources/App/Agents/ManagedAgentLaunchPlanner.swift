@@ -518,14 +518,17 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
         // Only an agent that reports its own status can confirm the turn its
         // first prompt starts. Without that, the terminal's program status
         // shows what runs instead.
-        if request.startsWithPrompt, preparedLaunch.allowsProgramStatusFallback == false {
-            sessionRuntimeStore.startInitialPromptTurn(sessionID: sessionID, at: launchStart)
-        } else {
-            sessionRuntimeStore.updateStatus(
-                sessionID: sessionID,
-                status: SessionStatus(kind: .idle, summary: "Waiting", detail: "Ready for prompt"),
-                at: launchStart
-            )
+        // A restore reserves the session before the provider has a prompt.
+        if launchReason != .restore {
+            if request.startsWithPrompt, preparedLaunch.allowsProgramStatusFallback == false {
+                sessionRuntimeStore.startInitialPromptTurn(sessionID: sessionID, at: launchStart)
+            } else {
+                sessionRuntimeStore.updateStatus(
+                    sessionID: sessionID,
+                    status: SessionStatus(kind: .idle, summary: "Waiting", detail: "Ready for prompt"),
+                    at: launchStart
+                )
+            }
         }
         if preparedLaunch.allowsProgramStatusFallback {
             sessionRuntimeStore.allowProgramStatusFallback(sessionID: sessionID)

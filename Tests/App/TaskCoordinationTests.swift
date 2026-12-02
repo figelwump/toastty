@@ -221,16 +221,25 @@ struct TaskCoordinationTests {
         fixture.sessions.stop(try sessionID(task))
         fixture.sessions.sessions["restored"] = TaskSessionInfo(
             sessionID: "restored", agent: .claude, panelID: panel, workspaceID: try #require(task.taskSpaceWorkspaceID),
-            cwd: nil, isActive: true, isInTurn: false, nativeConversationID: nil, title: nil
+            cwd: nil, isActive: true, isStartingRestore: true, isInTurn: false, nativeConversationID: nil, title: nil
         )
 
-        let reached = try await sendTyped(fixture, to: task, "Rebase on main, please")
-        #expect(reached.sessionID == "restored")
-        #expect(fixture.sessions.steered.map(\.text) == ["Rebase on main, please"])
-        // A restored agent has reported no status yet. The prompt that its
-        // conversation shows open is free for the message.
-        let mayTypeAtPrompt = try #require(fixture.sessions.mayTypeAtPrompt)
-        #expect(mayTypeAtPrompt())
+        fixture.sessions.steerResult = .success(.sent)
+        let send = try await fixture.coordinator.send(taskID: task.id, text: "Rebase on main, please", from: "a")
+        guard case .saved(_, _, let pending) = send else {
+            Issue.record("Expected a send during startup to wait")
+            return
+        }
+        #expect(pending.sessionID == "restored")
+        #expect(fixture.sessions.steered.isEmpty)
+        fixture.coordinator.evaluateWatches()
+        #expect(try messages(fixture, to: task).isEmpty)
+
+        fixture.sessions.sessions["restored"]?.isStartingRestore = false
+        fixture.sessions.report("restored", .ready)
+        fixture.coordinator.evaluateWatches()
+        fixture.coordinator.evaluateWatches()
+        #expect(try messages(fixture, to: task) == ["Rebase on main, please"])
     }
 
     @Test func sendFollowsTheTaskIntoItsWorktreeSession() async throws {
@@ -670,6 +679,13 @@ struct TaskCoordinationTests {
         fixture.sessions.report(session, .working)
         #expect(coordinator.evaluateWakes() == TaskCoordinator.wakeRetryInterval)
         fixture.sessions.report(session, .ready)
+        fixture.sessions.sessions[session]?.isStartingRestore = true
+        coordinator.wakeRetryAt = [:]
+        #expect(coordinator.agentStatus(of: task).activity == .starting)
+        #expect(coordinator.evaluateWakes() == TaskCoordinator.wakeRetryInterval)
+        #expect(try wakes().isEmpty)
+        #expect(waiting()?.wokenAt == nil)
+        fixture.sessions.sessions[session]?.isStartingRestore = false
         // A tracked interaction can still occupy the prompt while the
         // session reports ready and there is no recent user input.
         fixture.sessions.sessionsShowingInteraction.insert(session)
@@ -806,6 +822,12 @@ struct TaskCoordinationTests {
             Issue.record("expected a fired watch waiting for a prompt")
             return
         }
+
+        fixture.sessions.report(watcherSession, .ready)
+        fixture.sessions.sessions[watcherSession]?.isStartingRestore = true
+        fixture.coordinator.evaluateWatches()
+        #expect(try messages(fixture, to: watcher).isEmpty)
+        fixture.sessions.sessions[watcherSession]?.isStartingRestore = false
 
         // A provider can still show an interaction while its hooks say ready.
         fixture.sessions.sessionsShowingInteraction.insert(watcherSession)

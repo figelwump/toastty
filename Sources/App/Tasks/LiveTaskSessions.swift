@@ -24,7 +24,7 @@ final class LiveTaskSessions: TaskSessionProviding {
         guard let self, let session = self.activeSession(panelID: panelID) else { return nil }
         return TaskSteerAgentView(
             sessionID: session.sessionID,
-            state: TaskAgentState(statusKind: session.status?.kind),
+            state: session.isStartingRestore ? .starting : TaskAgentState(statusKind: session.status?.kind),
             latestTurnStartedAt: session.latestTurnStartedAt,
             userTypedAt: self.sessionRuntimeStore?.lastPromptInputAt(panelID: panelID),
             showsDialog: session.agent == .claude && self.claudeHasNativeDialog(panelID)
@@ -74,6 +74,7 @@ final class LiveTaskSessions: TaskSessionProviding {
             workspaceID: record.workspaceID,
             cwd: record.cwd,
             isActive: sessionRuntimeStore.sessionRegistry.activeSession(sessionID: sessionID) != nil,
+            isStartingRestore: record.isStartingRestore,
             isInTurn: [.working, .needsApproval].contains(record.status?.kind),
             hasBackgroundWork: record.backgroundActivitiesByID.isEmpty == false
                 || record.pendingBackgroundTaskCount > 0
@@ -105,7 +106,17 @@ final class LiveTaskSessions: TaskSessionProviding {
     }
 
     func deliver(_ text: String, panelID: UUID) -> TerminalInputDeliveryResult {
-        deliverText(text, panelID)
+        guard sessionRuntimeStore?.isStartingRestoredSession(panelID: panelID) != true else { return .unavailable }
+        return deliverText(text, panelID)
+    }
+
+    func canUsePrompt(in session: TaskSessionInfo) -> Bool {
+        guard !session.isStartingRestore else { return false }
+        guard sessionRuntimeStore?.awaitsResumePromptStabilization(sessionID: session.sessionID) == true else { return true }
+        // Follow the resumed terminal even when Remote Access is off. Its
+        // first prompt uses the same settling check as a Coordinator resume.
+        steerSender.follow(panelID: session.panelID)
+        return false
     }
 
     func deliverSteering(

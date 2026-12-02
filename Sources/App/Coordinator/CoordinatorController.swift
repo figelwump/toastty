@@ -1090,10 +1090,11 @@ final class CoordinatorController: ObservableObject {
     var status: Status? {
         guard let location else { return nil }
         let session = session
-        let isStarting = isStarting || (session == nil && awaitsRestore(location))
+        let isStarting = isStarting || session?.isStartingRestore == true || (session == nil && awaitsRestore(location))
         return Status(
             location: location,
-            agentState: session != nil ? .running : (isStarting ? .starting : .notRunning),
+            agentState: session?.isStartingRestore == true || session == nil && isStarting
+                ? .starting : (session != nil ? .running : .notRunning),
             session: session,
             startFailure: session == nil && isStarting == false ? startFailure : nil,
             startFailureNeedsSignIn: session == nil && isStarting == false && startFailureNeedsSignIn,
@@ -2956,6 +2957,7 @@ final class CoordinatorController: ObservableObject {
         // During a restart the running agent is about to end.
         guard isStarting == false,
               let session,
+              !session.isStartingRestore,
               session.status?.kind != .needsApproval,
               ProviderTranscriptSupport.isManagedProvider(session.agent),
               // The host checks the same before it types.
@@ -3442,7 +3444,7 @@ final class CoordinatorController: ObservableObject {
         // During a restart the agent that still runs is about to end with
         // its terminal: text typed there would be lost. The start drains
         // the queue when it ends.
-        guard isStarting == false else {
+        guard !isStarting, session?.isStartingRestore != true, session != nil || !awaitsRestore(location) else {
             return .held(.agentStarting, recheckAt: nil)
         }
         if session?.status?.claudeFableQuota != nil, !entry.byUser {

@@ -666,7 +666,7 @@ extension AppControlExecutor {
             "state": .string(status.activity.rawValue),
             "sessionID": optional(status.session?.sessionID),
             "panelID": optional(status.session?.panelID.uuidString),
-            "summary": optional(status.session?.status?.summary),
+            "summary": optional(status.activity == .starting ? "Starting" : status.session?.status?.summary),
             "failure": optional(status.session?.status?.claudeFableQuota == nil ? nil : "claudeFableQuota"),
             "recoveringModel": .bool(coordinator.recoveringFableTaskPanels[record.id] != nil),
             "modelRecovery": modelRecovery,
