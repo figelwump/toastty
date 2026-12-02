@@ -292,6 +292,18 @@ public enum TasksConfigFile {
     # Toastty task settings. Toastty reads this file at launch and when you
     # choose Reload Configuration. docs/tasks.md lists every setting.
 
+    # Fill in agent settings a new task request leaves out.
+    # [defaults]
+    # agent = "claude"
+    # model = "claude-opus-5-5"
+    # effort = "high"
+
+    # Choose how Toastty starts the coordinator's agent.
+    # [coordinator]
+    # agent = "claude"
+    # model = "claude-opus-5-5"
+    # effort = "high"
+
     [quick_entry]
     # The key that opens quick entry from any app. "none" turns it off.
     # A key written here wins over the answer in the What's new sheet.
