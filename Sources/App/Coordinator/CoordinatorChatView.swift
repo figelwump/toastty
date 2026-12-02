@@ -90,9 +90,12 @@ struct CoordinatorChatView: View {
                 }
             }
             if let coordinator = sessionRuntimeStore.taskCoordinator, let webhooks = coordinator.webhooks {
-                CoordinatorTaskApprovalCards(items: items, coordinator: coordinator, webhooks: webhooks)
-                    .frame(maxWidth: Self.maximumContentWidth)
-                    .padding(.horizontal, 16)
+                CoordinatorTaskApprovalCards(items: items, coordinator: coordinator, webhooks: webhooks) { record, request in
+                    let question = request.fleetChecks.map { "\($0.question) \($0.detail)" } ?? request.question ?? ""
+                    model.reply(toApprovalOf: record.id, title: record.title, question: question)
+                }
+                .frame(maxWidth: Self.maximumContentWidth)
+                .padding(.horizontal, 16)
             }
             composerArea(mentionCandidates: CoordinatorMentionCandidate.candidates(from: items))
         }

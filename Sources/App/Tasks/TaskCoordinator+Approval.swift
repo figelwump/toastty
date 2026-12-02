@@ -17,7 +17,8 @@ extension TaskCoordinator {
         return (record, request)
     }
 
-    private func expects(_ session: TaskSessionInfo, for request: TaskReplyRequest) -> Bool {
+    /// Whether `session` is the conversation that asked `request`.
+    func expects(_ session: TaskSessionInfo, for request: TaskReplyRequest) -> Bool {
         request.approvalOrigin?.matches(
             sessionID: session.sessionID, conversationID: session.nativeConversationID, provider: session.agent.rawValue
         ) == true

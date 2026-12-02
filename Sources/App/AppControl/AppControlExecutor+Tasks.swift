@@ -117,7 +117,10 @@ extension AppControlExecutor {
                 }
             }
             let updated = try perform {
-                try coordinator.needsReply(taskID: record.id, question: args.taskString("question"), approval: approval, fleetChecks: fleetChecks)
+                try coordinator.needsReply(
+                    taskID: record.id, question: args.taskString("question"), approval: approval, fleetChecks: fleetChecks,
+                    askingSessionID: callerManagedSession()?.sessionID
+                )
             }
             return .init(didMutateState: true, result: Self.taskSnapshot(updated))
         case .taskAnswer:
@@ -1170,6 +1173,8 @@ extension AppControlExecutor {
             "readyForReviewAt": date(record.readyForReviewAt),
             "replyRequest": record.replyRequest.map {
                 .object([
+                    // A coordinator's question card names the question by it.
+                    "id": optional($0.id?.uuidString),
                     "askedAt": date($0.askedAt), "question": optional($0.question),
                     "approvalID": optional($0.approvalID?.uuidString),
                     "fleetChecks": $0.fleetChecks.map {
@@ -1178,6 +1183,20 @@ extension AppControlExecutor {
                 ])
             } ?? .null,
             "lastApprovalAnswer": record.lastApprovalAnswer.map { .object(approvalAnswerSnapshot($0)) } ?? .null,
+            // How the latest questions ended: a question card's answers and
+            // their delivery, or the user's typing in the task.
+            "questionAnswers": .array((record.questionAnswers ?? []).map { answer in
+                .object([
+                    "requestID": .string(answer.requestID.uuidString),
+                    "outcome": .string(answer.outcome.rawValue),
+                    "at": date(answer.at),
+                    "cardID": optional(answer.cardID),
+                    "answers": .array(answer.answers.map {
+                        .object(["question": optional($0.question), "choice": .string($0.choice)])
+                    }),
+                    "delivery": optional(answer.delivery?.rawValue),
+                ])
+            }),
             "waiting": record.waiting.map {
                 .object(["on": .string($0.on), "since": date($0.since), "wakeAt": date($0.wakeAt), "wokenAt": date($0.wokenAt)])
             } ?? .null,

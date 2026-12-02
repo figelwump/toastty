@@ -213,7 +213,13 @@ public struct GatewayCompatibilityDecoder: Sendable {
             macStep: object.lossyString("macStep"),
             // Absent from older Macs and while the task is not critical. A
             // malformed value reads as not critical and keeps the task.
-            critical: object.lossyObject("critical").flatMap(decodeTaskCritical)
+            critical: object.lossyObject("critical").flatMap(decodeTaskCritical),
+            // Absent from older Macs. A malformed question or answer reads
+            // as none and keeps the task: its question cards draw closed.
+            question: object.lossyObject("question").flatMap { try? decode(RemoteTaskQuestion.self, from: $0) },
+            questionAnswers: ((try? object.requiredArray("questionAnswers")) ?? []).compactMap {
+                try? decode(RemoteTaskQuestionAnswer.self, from: $0)
+            }
         )
     }
 

@@ -244,6 +244,12 @@ public enum ToasttyMobileFixture {
     }
 
     public static let questionTaskID = UUID(uuidString: "D1000000-0000-0000-0000-000000000001")!
+    /// The ID of early-session-titles' open question, which the fixture
+    /// chat's question card answers.
+    public static let questionRequestID = UUID(uuidString: "D1000000-0000-0000-0000-0000000000A1")!
+    /// An earlier question of early-session-titles, which the user
+    /// answered in the task.
+    public static let earlierQuestionRequestID = UUID(uuidString: "D1000000-0000-0000-0000-0000000000A2")!
     public static let reviewTaskID = UUID(uuidString: "D1000000-0000-0000-0000-000000000002")!
     public static let setupFailedTaskID = UUID(uuidString: "D1000000-0000-0000-0000-000000000003")!
     public static let startingTaskID = UUID(uuidString: "D1000000-0000-0000-0000-000000000004")!
@@ -323,7 +329,9 @@ public enum ToasttyMobileFixture {
                         menu: [RemoteTaskActionItem(action: .merge, title: "Merge PR #45"), archiveTaskItem]
                     ),
                     actions: [mergeItem, archiveItem],
-                    childProgress: RemoteTaskChildProgress(merged: 1, total: 2)
+                    childProgress: RemoteTaskChildProgress(merged: 1, total: 2),
+                    question: RemoteTaskQuestion(id: questionRequestID, text: "Should the badge count tasks or sessions?"),
+                    questionAnswers: [RemoteTaskQuestionAnswer(requestID: earlierQuestionRequestID, outcome: .inTask)]
                 ),
                 RemoteTaskSummary(
                     id: startingTaskID, title: "Split the parser", group: .running, mark: .starting,

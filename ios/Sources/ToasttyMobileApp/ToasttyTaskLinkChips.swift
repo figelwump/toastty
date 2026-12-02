@@ -124,7 +124,9 @@ struct ToasttyFinishedTasks: Equatable {
             stageReason: task.stageReason,
             projectTitle: task.projectTitle,
             pullRequest: task.pullRequest,
-            activityAt: .distantPast
+            activityAt: .distantPast,
+            // A question card keeps "You answered" after the task space closes.
+            questionAnswers: task.questionAnswers ?? []
         )
     }
 }

@@ -787,7 +787,10 @@ action's name, a `clientRequestID`, and the pull request number it showed;
 `POST /api/task.archive-check` reads the archive check. The Mac checks each
 action against the task's current list again and refuses one it no longer
 offers, or one for a different pull request, so a stale snapshot cannot act
-on an old state. A repeat of a request with the same `clientRequestID` within
+on an old state. `answer_question`, a question card's answers, is on no
+list: it carries the question's ID and the answers (`question`), and the Mac
+checks that the task still waits for that question instead. A request body
+holds at most 8 KB. A repeat of a request with the same `clientRequestID` within
 ten minutes returns the first answer and runs nothing again. The Mac
 advertises these routes with the `task_actions` capability. An older Mac
 omits it, and the phone keeps the read-only detail.
@@ -1026,6 +1029,17 @@ Opening the app from a link, notification, or shared draft opens that destinatio
   last card's corner.
   The Mac shares the state of the pull request's checks with the task;
   an older Mac does not, and the card then shows no checks.
+- **Question cards.** A task's choice question shows as a card, as in the
+  Mac's chat (see [Question cards](tasks.md#question-cards)). Tap a row to
+  choose, then **Send answers**: the phone asks the Mac to run the task
+  action `answer_question` with the question's ID, the card's ID and each
+  answer's words, and the Mac checks that the task still waits for that
+  question before it types the answer into the task. The phone does not ask
+  first: the tap is the answer. The task's summary carries its open question
+  (`question`) and how its latest questions ended (`questionAnswers`), also
+  in the list of finished tasks, so the card closes on the phone as on the
+  Mac. An older Mac sends neither, and the card then shows "No longer waits
+  for this answer".
 - **Mention a task.** As in the Mac's coordinator chat, type `@` at the
   start of the field, or after a space, an opening bracket or a quote, or
   choose **Mention a Task** in the paperclip menu, and a list of your tasks

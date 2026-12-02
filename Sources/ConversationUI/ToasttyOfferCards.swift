@@ -174,6 +174,37 @@ final class ToasttyOfferSelections {
     /// The closed cards that show the coordinator's note.
     var closedCardsShowingNote: Set<CardKey> = []
 
+    /// One question of a coordinator's question card. The task's question
+    /// ID is part of it: two blocks of one message can give two cards the
+    /// same ID.
+    struct QuestionKey: Hashable {
+        var card: CardKey
+        var requestID: UUID
+        var question: Int
+    }
+
+    /// The choices that the user picked on question cards and did not send
+    /// yet, by question. A question without one has the coordinator's
+    /// suggestion.
+    var questionChoices: [QuestionKey: Int] = [:]
+
+    /// One question card: the card and the task's question that it answers.
+    struct QuestionCardKey: Hashable {
+        var card: CardKey
+        var requestID: UUID
+    }
+
+    /// The host's note about a question card's answers that it did not
+    /// take, by card. The open card shows it under its buttons until the
+    /// user chooses again or sends again.
+    var questionRefusals: [QuestionCardKey: String] = [:]
+    /// The question cards whose answers are on their way to the host: Send
+    /// waits for the host's answer.
+    var questionCardsSending: Set<QuestionCardKey> = []
+    /// How often the user changed a question card's choices, so that a
+    /// late note about earlier choices does not show under newer ones.
+    var questionChoiceRevisions: [QuestionCardKey: Int] = [:]
+
     /// A click on Yes or Skip chooses it. A click on the chosen one takes
     /// the choice back.
     func choose(_ choice: CoordinatorOfferAnswer.Choice, for key: Key) {
