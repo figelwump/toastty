@@ -51,11 +51,9 @@ public struct ToasttyTranscriptView: View {
     @State private var followsLiveEdge = true
     @State private var visibleTargets: [ToasttyConversationScrollTarget] = []
     @State private var pageGeometry = TranscriptPageGeometry()
-    @State private var measuredPageSequence: UInt64?
     @State private var entryScrollPosition: TranscriptEntryScrollPosition
     @State private var isOpeningAtSavedLiveEdge: Bool
-    @State private var usesHandoffScrollPosition: Bool
-    @State private var handoffScrollPosition: ScrollPosition
+    @State private var transcriptScrollPosition: ScrollPosition
     @State private var handoffTarget: TranscriptHandoffTarget?
     @State private var handoffFrames: [ToasttyTranscriptBlockID: CGRect] = [:]
     @State private var handoffBoundaryID: ToasttyTranscriptRowID?
@@ -135,8 +133,7 @@ public struct ToasttyTranscriptView: View {
         _entryScrollPosition = State(initialValue: entryPosition)
         _isOpeningAtSavedLiveEdge = State(initialValue: opensAtSavedLiveEdge)
         _handoffTarget = State(initialValue: target)
-        _usesHandoffScrollPosition = State(initialValue: target != nil)
-        _handoffScrollPosition = State(initialValue: target.map {
+        _transcriptScrollPosition = State(initialValue: target.map {
             ScrollPosition(id: ToasttyConversationScrollTarget.transcript($0.firstBlockID), anchor: .top)
         } ?? ScrollPosition())
         _handoffBoundaryID = State(initialValue: target != nil || opensAtSavedLiveEdge ? state.rows.last?.id : nil)
@@ -191,9 +188,7 @@ public struct ToasttyTranscriptView: View {
                 .background(ConversationDesignTokens.background)
                 .accessibilityIdentifier("toastty-mobile-transcript")
                 .scrollDismissesKeyboard(.interactively)
-                .modifier(TranscriptHandoffPositionBinding(
-                    enabled: usesHandoffScrollPosition, position: $handoffScrollPosition
-                ))
+                .scrollPosition($transcriptScrollPosition)
                 .defaultScrollAnchor(isOpeningAtSavedLiveEdge ? .bottom : nil, for: .initialOffset)
                 // Keep the content's bottom fixed in the same layout pass as
                 // keyboard dismissal, composer collapse, and appended rows.
@@ -235,6 +230,7 @@ public struct ToasttyTranscriptView: View {
                     let hadMeasuredScrollGeometry = hasMeasuredScrollGeometry
                     pageGeometry.viewportTop = new.visibleMaxY - new.visibleHeight
                     pageGeometry.viewportBottom = new.visibleMaxY
+                    pageGeometry.contentHeight = new.contentHeight
                     let atLiveEdge = new.isNearLiveEdge
                     let reachedPhysicalLiveEdge = new.hasReachedPhysicalLiveEdge
                     hasMeasuredScrollGeometry = true
@@ -372,12 +368,13 @@ public struct ToasttyTranscriptView: View {
                     #endif
                     scrollCoordinator.requestSend(request)
                 }
-                .onChange(of: scrollChangeKey, initial: true) { old, new in
-                    reconcileScrollChange(from: old, to: new)
-                }
                 .task(id: scrollTaskKey) {
                     guard let command = scrollTaskKey.command else { return }
                     guard scrollCoordinator.executionCandidate(for: command) != nil else { return }
+                    if case .page(let anchor) = command.target {
+                        await restorePage(anchor, for: command, using: proxy)
+                        return
+                    }
                     if command.motion == .stable {
                         // Stable moves wait for one quiet layout interval. New
                         // layout generations coalesce into this pending command
@@ -563,6 +560,11 @@ public struct ToasttyTranscriptView: View {
                     apply()
                 }
             }
+            // Loading an older turn can regroup its already visible work.
+            // Choose the surviving scroll target after reconciling those folds.
+            .onChange(of: scrollChangeKey, initial: true) { old, new in
+                reconcileScrollChange(from: old, to: new)
+            }
         }
     }
 
@@ -614,10 +616,7 @@ public struct ToasttyTranscriptView: View {
                 }
             }
             .background {
-                pageMeasurement(for: item.id, first: items.first?.id)
-            }
-            .background(alignment: .top) {
-                pageScrollMarker(for: item.id)
+                pageMeasurement(for: item.id)
             }
             .id(item.id)
         }
@@ -683,36 +682,57 @@ public struct ToasttyTranscriptView: View {
     }
 
     @ViewBuilder
-    private func pageMeasurement(
-        for id: ToasttyConversationScrollTarget, first: ToasttyConversationScrollTarget?
-    ) -> some View {
-        if state.hasOlder, id == first || visibleTargets.contains(id) {
+    private func pageMeasurement(for id: ToasttyConversationScrollTarget) -> some View {
+        let anchor = scrollCoordinator.pendingPageAnchor
+        if state.hasOlder || anchor?.id == id {
             Color.clear
                 .onGeometryChange(for: CGRect.self) { geometry in
                     geometry.frame(in: .named(TranscriptHandoffSpace.content))
                 } action: { frame in
                     pageGeometry.frames[id] = frame
+                    if let anchor = scrollCoordinator.pendingPageAnchor, anchor.id == id {
+                        _ = correctPageOffset(anchor, frame: frame)
+                    }
                 }
                 .onDisappear { pageGeometry.frames[id] = nil }
         }
     }
 
-    @ViewBuilder
-    private func pageScrollMarker(for id: ToasttyConversationScrollTarget) -> some View {
-        if let command = scrollCoordinator.command, case .page(let anchor) = command.target, anchor.id == id {
-            // Place the target at the old viewport top, relative to the
-            // retained row. Its background contributes no spacing.
-            Color.clear
-                .frame(height: 1)
-                .onGeometryChange(for: Bool.self) { $0.size.width > 0 } action: { measured in
-                    if measured { measuredPageSequence = command.sequence }
+    private func correctPageOffset(_ anchor: TranscriptPageAnchor, frame: CGRect) -> Bool {
+        let maximum = max(0, pageGeometry.contentHeight - pageGeometry.viewportHeight)
+        let offset = min(max(0, frame.minY - anchor.offset), maximum)
+        guard abs(pageGeometry.viewportTop - offset) > 0.5 else { return true }
+        scrollToContentOffset(offset)
+        return false
+    }
+
+    private func restorePage(
+        _ anchor: TranscriptPageAnchor, for command: TranscriptScrollCoordinator.Command, using proxy: ScrollViewProxy
+    ) async {
+        // Row geometry can arrive before or after the ScrollView updates its
+        // content height. Correct immediately and verify after layout settles.
+        var quietGeneration: UInt64?
+        for _ in 0 ..< 8 {
+            guard !Task.isCancelled, let candidate = scrollCoordinator.executionCandidate(for: command) else { return }
+            if let frame = pageGeometry.frames[anchor.id], frame.height > 0 {
+                if correctPageOffset(anchor, frame: frame) {
+                    if quietGeneration == candidate.layoutGeneration { break }
+                    quietGeneration = candidate.layoutGeneration
+                } else {
+                    quietGeneration = nil
                 }
-                .onDisappear {
-                    if measuredPageSequence == command.sequence { measuredPageSequence = nil }
-                }
-                .id(ToasttyConversationScrollTarget.page(command.sequence))
-                .alignmentGuide(.top) { _ in anchor.offset }
-                .accessibilityHidden(true)
+            } else {
+                quietGeneration = nil
+                // A lazy stack may have discarded the retained row. Ask for
+                // the same alignment while it obtains the real content frame.
+                let available = pageGeometry.viewportHeight - anchor.height
+                let alignment = available == 0 ? 0 : anchor.offset / available
+                scrollWithoutAnimation(to: anchor.id, anchor: UnitPoint(x: 0.5, y: alignment), using: proxy)
+            }
+            try? await Task.sleep(for: TranscriptScrollCoordinator.stableSettleInterval)
+        }
+        if !Task.isCancelled, let candidate = scrollCoordinator.executionCandidate(for: command) {
+            _ = scrollCoordinator.markExecuted(candidate)
         }
     }
 
@@ -732,10 +752,6 @@ public struct ToasttyTranscriptView: View {
 
     private var scrollTaskKey: TranscriptScrollTaskKey {
         let command = scrollCoordinator.command
-        if let command, case .page(let anchor) = command.target {
-            let needsRow = state.blocks.count > Self.eagerLayoutBlockLimit && measuredPageSequence != command.sequence
-            return TranscriptScrollTaskKey(command: command, pageToMaterialize: needsRow ? anchor.id : nil)
-        }
         guard case .responseStart(let blockID) = command?.target else {
             // A late entry measurement must not cancel a send or jump task.
             return TranscriptScrollTaskKey(command: command)
@@ -1262,13 +1278,12 @@ public struct ToasttyTranscriptView: View {
             target = closedQuietCheckRun(hiding: blockID).map { .quietChecks($0.id) } ?? .transcript(blockID)
             anchor = .top
         case .page:
-            target = .page(command.sequence)
-            anchor = .top
+            return
         case .responseStart(let blockID):
             target = responseContext?.target ?? .transcript(blockID)
             anchor = .top
         }
-        if anchor == .top, target != .page(command.sequence) { markRowTopMove() }
+        if anchor == .top { markRowTopMove() }
 
         if command.motion == .animated, !reducesMotion {
             withAnimation(.easeOut(duration: 0.2)) {
@@ -1403,6 +1418,14 @@ public struct ToasttyTranscriptView: View {
         }
     }
 
+    private func scrollToContentOffset(_ offset: CGFloat) {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            transcriptScrollPosition.scrollTo(y: offset)
+        }
+    }
+
     private func handoffMeasurementID(for itemID: ToasttyConversationScrollTarget) -> ToasttyTranscriptBlockID? {
         guard case .transcript(let blockID) = itemID, let handoffTarget,
               blockID == handoffTarget.firstBlockID || blockID == handoffTarget.lastBlockID
@@ -1436,11 +1459,7 @@ public struct ToasttyTranscriptView: View {
             let offset = target.contentOffset(firstRowTop: first.minY, lastRowBottom: bottom)
             if let lastOffset, abs(lastOffset - offset) < 0.5 { break }
             lastOffset = offset
-            var transaction = Transaction(animation: nil)
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                handoffScrollPosition.scrollTo(y: offset)
-            }
+            scrollToContentOffset(offset)
         }
         handoffTarget = nil
     }
@@ -1486,22 +1505,6 @@ public struct ToasttyTranscriptView: View {
 
 private enum TranscriptHandoffSpace: Hashable {
     case content
-}
-
-/// Attach the position binding only on an entry that uses a saved offset.
-/// Every other entry keeps the existing proxy-based scroll behavior.
-@available(macOS 15.0, *)
-private struct TranscriptHandoffPositionBinding: ViewModifier {
-    let enabled: Bool
-    @Binding var position: ScrollPosition
-
-    func body(content: Content) -> some View {
-        if enabled {
-            content.scrollPosition($position)
-        } else {
-            content
-        }
-    }
 }
 
 private struct TranscriptHandoffMeasurement: ViewModifier {
@@ -1923,6 +1926,11 @@ struct TranscriptScrollCoordinator: Equatable {
 
     var isWaitingForPage: Bool { pageAnchors != nil }
 
+    var pendingPageAnchor: TranscriptPageAnchor? {
+        guard hasPendingHistoryMove, case .page(let anchor) = command?.target else { return nil }
+        return anchor
+    }
+
     mutating func beginPage(at anchors: [TranscriptPageAnchor]) -> Bool {
         guard !hasExplicitLiveEdgeOwner else {
             pageAnchors = []
@@ -2174,10 +2182,8 @@ struct TranscriptScrollTaskKey: Equatable {
     var responseContext: TranscriptResponseEntryContext?
     var responseMeasured = true
     var contextMeasured = true
-    var pageToMaterialize: ToasttyConversationScrollTarget?
 
     var materializationTarget: ToasttyConversationScrollTarget? {
-        if let pageToMaterialize { return pageToMaterialize }
         guard case .responseStart = command?.target,
               let response, let responseContext else { return nil }
         if !responseMeasured { return response }
@@ -2211,6 +2217,7 @@ struct TranscriptLiveEdgeVisibilityKey: Equatable {
 struct TranscriptPageAnchor: Equatable {
     let id: ToasttyConversationScrollTarget
     let offset: CGFloat
+    let height: CGFloat
 }
 
 /// Geometry is read at the button press. Recording it must not invalidate
@@ -2219,17 +2226,18 @@ private final class TranscriptPageGeometry {
     var frames: [ToasttyConversationScrollTarget: CGRect] = [:]
     var viewportTop: CGFloat = 0
     var viewportBottom: CGFloat = 0
+    var contentHeight: CGFloat = 0
+    var viewportHeight: CGFloat { viewportBottom - viewportTop }
 
     func visibleAnchors() -> [TranscriptPageAnchor] {
         frames.compactMap { id, frame -> TranscriptPageAnchor? in
             guard frame.height > 0, frame.maxY > viewportTop, frame.minY < viewportBottom else { return nil }
-            return TranscriptPageAnchor(id: id, offset: frame.minY - viewportTop)
+            return TranscriptPageAnchor(id: id, offset: frame.minY - viewportTop, height: frame.height)
         }.sorted { $0.offset < $1.offset }
     }
 }
 
 enum ToasttyConversationScrollTarget: Hashable, Sendable {
-    case page(UInt64)
     case transcript(ToasttyTranscriptBlockID)
     case responseContext(ToasttyTranscriptBlockID)
     case turnWork(ToasttyTranscriptRowID)

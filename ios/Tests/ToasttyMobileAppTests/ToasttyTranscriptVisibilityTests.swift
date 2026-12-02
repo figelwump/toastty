@@ -524,8 +524,8 @@ final class ToasttyTranscriptVisibilityTests: XCTestCase {
     }
 
     func testBackToBackPagesKeepTheOffsetOfASurvivingVisibleRow() throws {
-        let first = TranscriptPageAnchor(id: .transcript(.init(rowID: rowID(sequence: 41))), offset: -9)
-        let neighbor = TranscriptPageAnchor(id: .transcript(.init(rowID: rowID(sequence: 42))), offset: 68)
+        let first = TranscriptPageAnchor(id: .transcript(.init(rowID: rowID(sequence: 41))), offset: -9, height: 60)
+        let neighbor = TranscriptPageAnchor(id: .transcript(.init(rowID: rowID(sequence: 42))), offset: 68, height: 60)
         var coordinator = TranscriptScrollCoordinator()
         XCTAssertTrue(coordinator.beginPage(at: [first, neighbor]))
         coordinator.finishPage(keeping: [neighbor.id])
@@ -545,7 +545,7 @@ final class ToasttyTranscriptVisibilityTests: XCTestCase {
     }
 
     func testLatePageDoesNotMoveTheReaderAfterADragOrACompletedJump() throws {
-        let anchor = TranscriptPageAnchor(id: .transcript(.init(rowID: rowID(sequence: 41))), offset: 70)
+        let anchor = TranscriptPageAnchor(id: .transcript(.init(rowID: rowID(sequence: 41))), offset: 70, height: 60)
         for jump in [false, true] {
             var coordinator = TranscriptScrollCoordinator()
             XCTAssertTrue(coordinator.beginPage(at: [anchor]))
