@@ -350,9 +350,9 @@ one place. Use this order:
    `Passed: 9 of 9 checks on 80254a6, on the Mac mini.` Then one or two
    sentences on what changed and, for a fix, the cause. The pull request
    describes the change in full: do not repeat it.
-2. **Gaps and decisions.** The failures, coverage gaps, decisions, and any
-   material release or installation status that the user must know, one
-   line each. Leave this part out when there are none.
+2. **Gaps and decisions.** The unresolved failures, coverage gaps,
+   decisions, and any material release or installation status that the
+   user must know, one line each. Leave this part out when there are none.
 3. **Screenshots or video,** for a visual change. Give each a one-line
    caption that says what it proves. Look at each capture yourself, and
    confirm that it shows in the report.
