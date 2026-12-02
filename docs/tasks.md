@@ -1510,8 +1510,9 @@ relaunch resumes does not show it.
   coordinator's words. Its button is the task's own for the stop: **Retry**
   for a failed setup, move or triage, **Clean Up** for a stopped cleanup,
   **Archive…** for a task whose task space closed, or, on the Mac, **Show
-  Terminal**, which opens the task's space, for a stop that waits in the
-  agent's terminal. A button shows only while the task offers it, and Toastty checks
+  Terminal**, which opens the task's space and focuses the terminal of the
+  session that stopped, for a stop that waits in the agent's terminal. A
+  button shows only while the task offers it, and Toastty checks
   the task again when you click. When the task no longer stops, the card
   closes to one line, "Resolved". A finished release shows as a card with a
   violet band and the tags that the release reported. A note, which only

@@ -22,13 +22,19 @@ public struct ToasttyMessageCardActions: Sendable {
     /// question.", or `nil` once the host took the answers. The host writes
     /// "Not sent" only when it knows that nothing was sent.
     public var answer: @MainActor (_ answer: ToasttyQuestionCardAnswerRequest) async -> String?
+    /// A stopped card's Show Terminal: the host shows the terminal of the
+    /// session that stopped. `nil` opens the task's space, as a click on
+    /// its chip does.
+    public var showTerminal: (@MainActor (_ task: RemoteTaskSummary) -> Void)?
 
     public init(
         run: @escaping @MainActor (_ item: RemoteTaskActionItem, _ task: RemoteTaskSummary) -> Void,
-        answer: @escaping @MainActor (_ answer: ToasttyQuestionCardAnswerRequest) async -> String? = { _ in nil }
+        answer: @escaping @MainActor (_ answer: ToasttyQuestionCardAnswerRequest) async -> String? = { _ in nil },
+        showTerminal: (@MainActor (_ task: RemoteTaskSummary) -> Void)? = nil
     ) {
         self.run = run
         self.answer = answer
+        self.showTerminal = showTerminal
     }
 }
 
@@ -336,6 +342,9 @@ struct ToasttyStoppedCard: Equatable {
     /// the card's main button opens it. Only on the Mac: the phone has no
     /// terminal to show.
     var showsTerminal: Bool
+    /// Where the user answers a stop that waits in the task's terminal, on
+    /// a device that cannot show that terminal.
+    var hint: String?
 
     /// `nil` while the task does not stop.
     init?(task: RemoteTaskSummary, canActOnTasks: Bool) {
@@ -345,9 +354,21 @@ struct ToasttyStoppedCard: Equatable {
         action = canActOnTasks ? ToasttyMessageCards.stoppedAction(for: task) : nil
         #if os(macOS)
         showsTerminal = attention.waitsInTerminal && task.taskSpaceWorkspaceID != nil
+        hint = nil
         #else
         showsTerminal = false
+        hint = Self.hint(for: attention)
         #endif
+    }
+
+    /// The phone's words for a stop that waits in the task's terminal.
+    static func hint(for attention: RemoteTaskAttention) -> String? {
+        switch attention {
+        case .agentNeedsInput, .startWaitsInTerminal: "Answer in the task's terminal on your Mac."
+        case .agentError: "The error is in the task's terminal on your Mac."
+        case .pickWorkspace, .setupFailed, .moveFailed, .taskSpaceClosed, .awaitingReply, .review, .readyForReview,
+             .agentFinished, .cleanupStopped: nil
+        }
     }
 
     /// The stop in a few words, for the card's band.
@@ -997,6 +1018,13 @@ private struct ToasttyStoppedCardView: View {
                 .accessibilityIdentifier("toastty-card-\(card.id)-stop-reason")
         } content: {
             ToasttyMessageCardText(cardID: card.id, text: card.text, showsAll: showsAll, toggle: toggleShowsAll, tone: tone)
+            if let hint = stopped.hint {
+                Text(hint)
+                    .conversationFont(CardMetrics.detailStyle)
+                    .foregroundStyle(ConversationDesignTokens.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("toastty-card-\(card.id)-hint")
+            }
             ToasttyMessageCardButtons(
                 card: card, row: row, copiesMessage: copiesMessage,
                 hasPrimary: stopped.action != nil || stopped.showsTerminal
@@ -1007,10 +1035,15 @@ private struct ToasttyStoppedCardView: View {
                     }
                     .accessibilityIdentifier("toastty-card-\(card.id)-\(Self.identifier(action.action))")
                 } else if stopped.showsTerminal {
-                    // The task's space, where its agent's terminal waits:
-                    // what a click on the task's chip opens.
+                    // The task's space, with the terminal that waits focused
+                    // when the host can show it; else what a click on the
+                    // task's chip opens.
                     ToasttyMessageCardButton(title: "Show Terminal", systemImage: "terminal", style: .primary) {
-                        openURL(CoordinatorTaskLink.url(taskID: stopped.task.id))
+                        if let showTerminal = actions.showTerminal {
+                            showTerminal(stopped.task)
+                        } else {
+                            openURL(CoordinatorTaskLink.url(taskID: stopped.task.id))
+                        }
                     }
                     .help("Open the task's space, where its terminal waits")
                     .accessibilityIdentifier("toastty-card-\(card.id)-terminal")

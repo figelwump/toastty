@@ -205,6 +205,29 @@ struct CoordinatorMessageCardHostTests {
 
     /// Cards and phones read why a task needs the user, and a release task's
     /// tags, from the summary.
+    /// Show Terminal focuses the session that made the task stop, also when
+    /// another agent shares the task space: the board reads an approval
+    /// wait, an error or an unstarted first prompt from any of its sessions.
+    @Test func showTerminalFocusesTheSessionThatStopped() {
+        let idle = UUID(), asking = UUID(), failed = UUID(), late = UUID()
+        func status(_ id: String, _ panel: UUID, _ kind: SessionStatusKind) -> WorkspaceSessionStatus {
+            WorkspaceSessionStatus(
+                sessionID: id, panelID: panel, agent: .claude, status: SessionStatus(kind: kind, summary: "\(kind)"),
+                cwd: nil, updatedAt: Date(timeIntervalSince1970: 0), isActive: true
+            )
+        }
+        let statuses = [
+            status("recorded", idle, .idle), status("asking", asking, .needsApproval),
+            status("helper", failed, .error), status("late", late, .idle),
+        ]
+        #expect(CoordinatorMessageCardHost.stoppedPanel(.agentNeedsInput, statuses: statuses, unstartedSessionIDs: ["late"]) == asking)
+        #expect(CoordinatorMessageCardHost.stoppedPanel(.agentError, statuses: statuses, unstartedSessionIDs: ["late"]) == failed)
+        #expect(CoordinatorMessageCardHost.stoppedPanel(.startWaitsInTerminal, statuses: statuses, unstartedSessionIDs: ["late"]) == late)
+        // No such session: the task's space opens without a focus change.
+        #expect(CoordinatorMessageCardHost.stoppedPanel(.startWaitsInTerminal, statuses: statuses, unstartedSessionIDs: []) == nil)
+        #expect(CoordinatorMessageCardHost.stoppedPanel(.setupFailed, statuses: statuses, unstartedSessionIDs: ["late"]) == nil)
+    }
+
     @Test func theSummaryCarriesTheTasksReasonAndItsRelease() {
         var record = TaskRecord(createdAt: Date(), text: "Release toastty", title: "Release toastty", slug: "release-toastty", source: .cli)
         record.release = TaskRelease(childTaskIDs: [])
