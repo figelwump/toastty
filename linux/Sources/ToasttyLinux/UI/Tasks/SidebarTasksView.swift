@@ -413,20 +413,7 @@ final class SidebarTasksView {
         Gtk.setClass(line, "focused", space.isSelected)
         Gtk.setClass(line, "unread", space.isUnread)
         Gtk.append(line, TaskMarkWidget.make(space.mark))
-        let text = Gtk.vbox()
-        gtk_widget_set_hexpand(text, 1)
-        let nameLine = Gtk.hbox(spacing: 6)
-        let name = Gtk.label(space.title, classes: ["session-name"])
-        gtk_widget_set_hexpand(name, 1)
-        Gtk.append(nameLine, name)
-        if let tag = space.tag {
-            Gtk.append(nameLine, Gtk.label(tag, classes: ["task-tag"], ellipsize: false))
-        }
-        Gtk.append(text, nameLine)
-        if let summary = space.summary {
-            Gtk.append(text, Gtk.label(summary, classes: ["session-summary"]))
-        }
-        Gtk.append(line, text)
+        Gtk.append(line, makeTaskText(title: space.title, tag: space.tag, summary: space.summary))
         let workspaceID = space.workspaceID
         click(line) { [weak self] in
             guard let self else { return }
@@ -441,18 +428,7 @@ final class SidebarTasksView {
     private func makeTaskRow(_ task: SidebarTasksModel.TaskRow, key: SidebarRowKey) -> WidgetPtr {
         let line = Gtk.hbox(spacing: 8, classes: ["session-row", "task-record-row"])
         Gtk.append(line, TaskMarkWidget.make(task.mark))
-        let text = Gtk.vbox()
-        gtk_widget_set_hexpand(text, 1)
-        let nameLine = Gtk.hbox(spacing: 6)
-        let name = Gtk.label(task.title, classes: ["session-name"])
-        gtk_widget_set_hexpand(name, 1)
-        Gtk.append(nameLine, name)
-        if let tag = task.tag {
-            Gtk.append(nameLine, Gtk.label(tag, classes: ["task-tag"], ellipsize: false))
-        }
-        Gtk.append(text, nameLine)
-        Gtk.append(text, Gtk.label(task.statusLine, classes: ["session-summary"]))
-        Gtk.append(line, text)
+        Gtk.append(line, makeTaskText(title: task.title, tag: task.tag, summary: task.statusLine))
         let subject = task.subject
         click(line) { [weak self] in self?.openTasksView(selecting: subject) }
         contextClick(line) { [weak self] x, y in
@@ -460,6 +436,29 @@ final class SidebarTasksView {
             self.showTaskMenu(item, from: line, x: x, y: y)
         }
         return line
+    }
+
+    private func makeTaskText(title: String, tag: SidebarTasksModel.TaskTag?, summary: String?) -> WidgetPtr {
+        let text = Gtk.vbox()
+        gtk_widget_set_hexpand(text, 1)
+        let nameLine = Gtk.hbox(spacing: 6)
+        let name = Gtk.label(title, classes: ["session-name"])
+        gtk_widget_set_hexpand(name, 1)
+        Gtk.append(nameLine, name)
+        if case .pullRequest(let number) = tag {
+            Gtk.append(nameLine, Gtk.label("PR #\(number)", classes: ["task-tag"], ellipsize: false))
+        }
+        Gtk.append(text, nameLine)
+        if case .parent(let title) = tag {
+            let parent = Gtk.label("↖ \(title)", classes: ["task-tag", "task-parent-tag"])
+            gtk_widget_set_halign(parent, GTK_ALIGN_START)
+            gtk_widget_set_tooltip_text(parent, title)
+            Gtk.append(text, parent)
+        }
+        if let summary {
+            Gtk.append(text, Gtk.label(summary, classes: ["session-summary"]))
+        }
+        return text
     }
 
     // MARK: - Actions
@@ -629,6 +628,32 @@ final class SidebarTasksView {
         return true
     }
 
+    private func countReadableHandoffRows(in widget: WidgetPtr) -> Int {
+        if Gtk.hasClass(widget, "task-parent-tag") {
+            // Inspect the allocated GTK labels, not the model strings. The
+            // fixture's long parent must shorten below the unshortened title.
+            guard let nameLine = gtk_widget_get_prev_sibling(widget),
+                  let name = gtk_widget_get_first_child(nameLine),
+                  Gtk.hasClass(name, "session-name"),
+                  let text = gtk_widget_get_parent(widget),
+                  gtk_widget_get_mapped(name).bool,
+                  gtk_widget_get_mapped(widget).bool,
+                  let titleLayout = gtk_label_get_layout(cast(name)),
+                  let parentLayout = gtk_label_get_layout(cast(widget)) else { return 0 }
+            var nameBounds = graphene_rect_t()
+            var parentBounds = graphene_rect_t()
+            guard gtk_widget_compute_bounds(name, text, &nameBounds).bool,
+                  gtk_widget_compute_bounds(widget, text, &parentBounds).bool,
+                  nameBounds.size.width > 0,
+                  nameBounds.size.height > 0,
+                  parentBounds.origin.y >= nameBounds.origin.y + nameBounds.size.height,
+                  !pango_layout_is_ellipsized(titleLayout).bool,
+                  pango_layout_is_ellipsized(parentLayout).bool else { return 0 }
+            return 1
+        }
+        return Gtk.children(widget).reduce(0) { $0 + countReadableHandoffRows(in: $1) }
+    }
+
     var automationSummary: [String: String] {
         guard let model else { return [:] }
         let rows = model.cards.flatMap { $0.sections.flatMap(\.rows) }
@@ -644,6 +669,7 @@ final class SidebarTasksView {
             "sidebarContextMenu": gtk_widget_get_mapped(menu).bool ? "shown" : "hidden",
             "sidebarVisibleRows": String(markWidths.count),
             "sidebarMarkWidths": markWidths.map(String.init).joined(separator: ","),
+            "sidebarReadableHandoffs": String(countReadableHandoffRows(in: cards)),
         ]
     }
 }

@@ -178,6 +178,8 @@ stop_app
 # Phase B: the Tasks view, driven by a smoke script while the CLI makes tasks.
 # A local fixture answers PR lookups. The PR task's fake agent stays in
 # its turn, so the header's Merge action queues the merge skill.
+PARENT_TITLE="Write the README with installation troubleshooting and team handoff notes"
+PARENT_KEY=${PARENT_TITLE// /_}
 cat > "$WORK/bin/gh" <<'GH'
 #!/bin/bash
 [[ "$1 $2 $3" == "pr view https://github.com/fixture/toastty/pull/42" ]] || exit 1
@@ -213,13 +215,13 @@ expect tasksMarkWidths=12,12
 screenshot $WORK/tasks-view.png
 tasks select 1
 wait 200
-expect tasksDetail=E2E_task:_add_a_README tasksSelected=E2E_task:_add_a_README
+expect tasksDetail=Second_task tasksSelected=Second_task
 tasks key up
 wait 200
-expect tasksSelected=Second_task tasksDetail=Second_task
+expect tasksSelected=$PARENT_KEY tasksDetail=$PARENT_KEY
 tasks key down
 wait 200
-expect tasksSelected=E2E_task:_add_a_README
+expect tasksSelected=Second_task
 tasks key escape
 wait 300
 expect tasksView=hidden rightPanel=true rightPanelTabs=1 rightPanelOnScreen=true
@@ -240,6 +242,7 @@ action window.toggle-tasks-view
 wait 200
 expect tasksView=hidden rightPanel=false rightPanelTabs=1 rightPanelOnScreen=false
 expect sidebarTaskRows=2 sidebarSegment=all sidebarMarkWidths=12,12
+expect sidebarReadableHandoffs=1
 screenshot $WORK/sidebar.png
 action workspace.select-1
 action window.toggle-tasks-view
@@ -380,8 +383,15 @@ PANEL=$(cli query run terminal.state --workspace "$WSID" | python3 -c 'import js
 sleep 1
 cli action run terminal.send-text --panel "$PANEL" text="cd $PROJECT" submit=true > /dev/null
 for i in $(seq 1 50); do cli task workspace-choices > $WORK/choices2.json 2>&1; sed 's|\\/|/|g' $WORK/choices2.json | grep -q "$PROJECT" && break; sleep 0.2; done
-cli task create "E2E task: add a README" --workspace "$WSID" --agent claude > $WORK/create1b.json 2>&1
-cli task create "Second task" --workspace "$WSID" --agent claude > $WORK/create2.json 2>&1
+# Create the second task from the first task's session so the sidebar shows
+# a real handoff with a long parent label.
+cli task create "E2E task: add a README" --title "$PARENT_TITLE" --workspace "$WSID" --agent claude --wait > $WORK/create1b.json 2>&1
+TASK1=$(json "$WORK/create1b.json" 'r["taskID"]')
+cli task get "$TASK1" > "$WORK/parent.json"
+PARENT_SESSION=$(json "$WORK/parent.json" 'r["agentState"]["sessionID"]')
+PARENT_PANEL=$(json "$WORK/parent.json" 'r["agentState"]["panelID"]')
+"${envs[@]}" TOASTTY_SESSION_ID="$PARENT_SESSION" TOASTTY_PANEL_ID="$PARENT_PANEL" \
+  "$CLI" --json --socket-path "$SOCK" task create "Second task" --workspace "$WSID" --agent claude > $WORK/create2.json 2>&1
 check "two tasks are created for the UI phase" "grep -q '\"ok\" : true' $WORK/create1b.json && grep -q '\"ok\" : true' $WORK/create2.json"
 wait_for_file() {
   for _ in $(seq 1 "${2:-300}"); do
@@ -391,7 +401,6 @@ wait_for_file() {
   done
   return 1
 }
-TASK1=$(json "$WORK/create1b.json" 'r["taskID"]')
 TASK2=$(json "$WORK/create2.json" 'r["taskID"]')
 sleep 1; touch $WORK/go
 # The task-list checks above wait for GTK frames before starting the header checks.
