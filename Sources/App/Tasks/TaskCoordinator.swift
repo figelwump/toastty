@@ -34,9 +34,37 @@ protocol TaskAgentLaunching: AnyObject {
     /// Toastty knows that the session's launch did not give the agent its
     /// skills.
     func lacksShippedSkills(sessionID: String) -> Bool
+    func resumeTask(
+        workspaceID: UUID, panelID: UUID, conversation: ManagedAgentResumeRecord,
+        model: String?, reasoningEffort: String?,
+        beforeDispatch: @escaping @MainActor () throws -> Void
+    ) async throws -> AgentLaunchResult
+}
+
+extension TaskAgentLaunching {
+    func resumeTask(
+        workspaceID: UUID, panelID: UUID, conversation: ManagedAgentResumeRecord,
+        model: String?, reasoningEffort: String?,
+        beforeDispatch: @escaping @MainActor () throws -> Void
+    ) async throws -> AgentLaunchResult {
+        throw AgentLaunchError.serviceUnavailable
+    }
 }
 
 extension AgentLaunchService: TaskAgentLaunching {
+    func resumeTask(
+        workspaceID: UUID, panelID: UUID, conversation: ManagedAgentResumeRecord,
+        model: String?, reasoningEffort: String?,
+        beforeDispatch: @escaping @MainActor () throws -> Void
+    ) async throws -> AgentLaunchResult {
+        try await launchAsync(
+            profileID: conversation.agent.rawValue, workspaceID: workspaceID, panelID: panelID,
+            cwd: conversation.cwd, model: model, reasoningEffort: reasoningEffort,
+            focusPolicy: .preserveFirstResponder, resume: conversation,
+            settleFirstPromptAfterResume: true, beforeDispatch: beforeDispatch
+        )
+    }
+
     func launchTask(
         profileID: String,
         workspaceID: UUID,
@@ -422,6 +450,8 @@ final class TaskCoordinator: ObservableObject {
     }
     var fableRecoveryResults: [UUID: FableRecoveryResult] = [:]
     var recoveringFableTaskPanels: [UUID: UUID] = [:]
+    var restartingTaskIDs: Set<UUID> = []
+    var restartingTaskConversations: Set<String> = []
     /// Archives and release cleanups running in the background.
     var cleanupTasks: [UUID: Task<Void, Never>] = [:]
     var isCheckingReleases = false
@@ -484,6 +514,11 @@ final class TaskCoordinator: ObservableObject {
         self.triageRunner = triageRunner
         self.recentWorkspaces = recentWorkspaces
         self.homeDirectoryPath = homeDirectoryPath
+        store.addActionAppliedObserver { [weak self] action, previous, next in
+            guard case .updateTerminalPanelResumeRecord(let panelID, let resume) = action else { return }
+            // Keep the previous binding when a session ends and clears it.
+            self?.rememberTaskConversation(panelID: panelID, state: resume == nil ? previous : next)
+        }
     }
 
     // MARK: - Create
@@ -1314,6 +1349,7 @@ final class TaskCoordinator: ObservableObject {
                 "workspace_id": workspace.id.uuidString,
             ])
         }
+        rememberRestoredTaskConversations()
         // Saved watches keep waiting across a relaunch; old fired ones go.
         evaluateWatches()
         startWatchMonitorIfNeeded()

@@ -5,7 +5,7 @@ import RemoteProtocol
 extension AppControlActionID {
     var isTaskAction: Bool {
         switch self {
-        case .taskCreate, .taskRetry, .taskRecoverFable, .taskDelete, .taskSetWorkspace, .taskSetRelease, .taskStartWork, .taskSend, .taskWatch, .taskUnwatch,
+        case .taskCreate, .taskRetry, .taskRestartAgent, .taskRecoverFable, .taskDelete, .taskSetWorkspace, .taskSetRelease, .taskStartWork, .taskSend, .taskWatch, .taskUnwatch,
              .taskMerge, .taskRequestMerge, .taskCancelMerge, .taskCleanUp, .taskReadyForReview, .taskNeedsReply, .taskAnswer, .taskWaiting,
              .taskProductionDown,
              .taskMarkDone, .taskArchive, .taskRelease, .taskReleaseComplete, .taskAdopt, .windowTasksShow, .windowTasksHide, .windowSidebarSetSegment,
@@ -34,6 +34,8 @@ extension AppControlExecutor {
             let record = try visibleTask(args: args, coordinator: coordinator)
             try perform { try coordinator.retry(taskID: record.id) }
             return .init(didMutateState: true, result: coordinator.records.record(id: record.id).map { Self.taskSnapshot($0) })
+        case .taskRestartAgent:
+            throw AutomationSocketError.invalidPayload("task.restart-agent waits for the resume command to be submitted; use app_control.run_action")
         case .taskRecoverFable:
             guard messageSender() == .coordinator else {
                 throw AutomationSocketError.invalidPayload("Only the coordinator can request a Fable quota recovery.")
@@ -778,6 +780,37 @@ extension AppControlExecutor {
             throw AutomationSocketError.invalidPayload("tasks are not available in this Toastty instance")
         }
         return taskCoordinator
+    }
+
+    func prepareTaskRestartAgent(args: [String: AutomationJSONValue]) throws -> (TaskCoordinator, UUID, UUID?) {
+        let coordinator = try requiredTaskCoordinator()
+        let record = try visibleTask(args: args, coordinator: coordinator)
+        if let workspaceID = record.taskSpaceWorkspaceID {
+            try enforceWorkspaceAutomationAccess(workspaceID)
+        }
+        guard args["conversationID"] != nil else { return (coordinator, record.id, nil) }
+        guard messageSender() == .coordinator else {
+            throw AutomationSocketError.invalidPayload("Only the coordinator can supply a recovery conversation ID.")
+        }
+        guard let raw = args.taskString("conversationID"), let id = UUID(uuidString: raw) else {
+            throw AutomationSocketError.invalidPayload("conversationID must be a provider conversation UUID")
+        }
+        return (coordinator, record.id, id)
+    }
+
+    func finishTaskRestartAgent(_ coordinator: TaskCoordinator, taskID: UUID, conversationID: UUID?) async throws -> AppControlActionOutcome {
+        do {
+            let launch = try await coordinator.restartAgent(taskID: taskID, legacyConversationID: conversationID)
+            return .init(didMutateState: true, result: [
+                "taskID": .string(taskID.uuidString),
+                "workspaceID": .string(launch.workspaceID.uuidString),
+                "panelID": .string(launch.panelID.uuidString),
+                "sessionID": .string(launch.sessionID),
+                "status": .string("submitted"),
+            ])
+        } catch let error as TaskError {
+            throw AutomationSocketError.invalidPayload(error.message)
+        }
     }
 
     private func perform<T>(_ body: () throws -> T) throws -> T {
