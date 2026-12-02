@@ -7,6 +7,80 @@ import XCTest
 
 @MainActor
 final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
+    func testLargeRestorePrioritizesInteractivePanelsAndDrainsRemainingResumesOnce() async throws {
+        let fixture = try makeRuntimeResumeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let windowID = UUID()
+        let panels = (0..<13).map { _ in UUID() }
+        let workspaces = panels.map { _ in UUID() }
+        var state = AppState.bootstrap()
+        for (index, panelID) in panels.enumerated() {
+            let workspaceID = workspaces[index]
+            let record = ManagedAgentResumeRecord(
+                agent: .codex,
+                nativeSessionID: UUID().uuidString.lowercased(),
+                sessionFilePath: fixture.sessionFileURL.path,
+                cwd: fixture.cwdURL.path,
+                capturedAt: Date()
+            )
+            let single = makeRuntimeResumeState(
+                windowID: windowID, workspaceID: workspaceID, panelID: panelID,
+                resumeRecord: record, profileBinding: nil
+            )
+            if index == 0 {
+                state = single
+            } else {
+                state.windows[0].workspaceIDs.append(workspaceID)
+                state.workspacesByID[workspaceID] = single.workspacesByID[workspaceID]
+            }
+        }
+        state.workspacesByID[workspaces[1]]?.isCoordinator = true
+        state.workspacesByID[workspaces[1]]?.coordinatorPanelID = panels[1]
+        let store = AppStore(state: state, persistTerminalFontPreference: false)
+        let registry = TerminalRuntimeRegistry()
+        let sessions = SessionRuntimeStore()
+        sessions.bind(store: store)
+        let profiles = makeRuntimeResumeProfileProvider()
+        let planner = makeRestoredManagedLaunchPlanner(store: store, sessionRuntimeStore: sessions)
+        registry.setTerminalProfileProvider(
+            profiles, restoredTerminalPanelIDs: Set(panels), restoredBackgroundAgentCount: panels.count - 2
+        )
+        registry.bind(sessionLifecycleTracker: sessions)
+        registry.setRestoredManagedLaunchPlanner(planner)
+        registry.bind(store: store)
+        registry.setAutomationPromptStateHandlerForTesting { _ in .idleAtPrompt }
+        let delivered = expectation(description: "Each live pane submitted once")
+        delivered.expectedFulfillmentCount = panels.count - 1
+        var submissions: [(id: UUID, time: ContinuousClock.Instant)] = []
+        registry.setAutomationSendTextHandlerForTesting { _, submit, panelID, focusPolicy in
+            XCTAssertTrue(submit)
+            XCTAssertEqual(focusPolicy, panelID == panels[12] ? .focusTarget : .preserveFirstResponder)
+            submissions.append((panelID, .now))
+            delivered.fulfill()
+            return true
+        }
+
+        // All plans exist before the surfaces report completion. Deliver the
+        // two priority callbacks last, then focus one waiter and close another.
+        for panelID in panels {
+            _ = registry.surfaceLaunchConfiguration(for: panelID)
+        }
+        let start = ContinuousClock.now
+        for panelID in panels.dropFirst(2) + panels.prefix(2) {
+            registry.markInitialSurfaceLaunchCompleted(for: panelID)
+            registry.markInitialSurfaceLaunchCompleted(for: panelID)
+        }
+        XCTAssertTrue(store.send(.selectWorkspace(windowID: windowID, workspaceID: workspaces[12])))
+        XCTAssertTrue(store.send(.closeWorkspace(workspaceID: workspaces[11])))
+        await fulfillment(of: [delivered], timeout: 5)
+        withExtendedLifetime((profiles, planner)) {}
+        XCTAssertEqual(Set(submissions.prefix(3).map(\.id)), [panels[0], panels[1], panels[12]])
+        XCTAssertEqual(Set(submissions.dropFirst(3).prefix(8).map(\.id)), Set(panels[2...9]))
+        XCTAssertEqual(submissions.last?.id, panels[10])
+        let last = try XCTUnwrap(submissions.last)
+        XCTAssertGreaterThanOrEqual(start.duration(to: last.time), .milliseconds(500))
+    }
+
     func testSurfaceLaunchConfigurationUsesValidManagedAgentResumeRecordForRestoredPanel() async throws {
         let fixture = try makeRuntimeResumeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.rootURL) }

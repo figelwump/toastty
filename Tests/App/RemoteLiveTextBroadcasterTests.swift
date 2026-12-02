@@ -27,7 +27,7 @@ struct RemoteLiveTextBroadcasterTests {
     private static func partial(
         _ text: String, serial: Int = 1, session: String = "process-1", fingerprints: [String] = []
     ) -> ClaudeStreamSession.PartialText {
-        .init(id: .init(session: session, serial: serial), text: text, transcriptFingerprints: fingerprints)
+        .init(provider: .claude, id: .init(session: session, serial: serial), text: text, transcriptFingerprints: fingerprints)
     }
 
     @Test func aFastStreamSendsTheWholeTextAFewTimesEachSecond() async throws {

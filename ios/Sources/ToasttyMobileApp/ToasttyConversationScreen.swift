@@ -14,6 +14,8 @@ struct ToasttyConversationScreen: View {
     @State private var composerFocusLifecycle = ToasttyComposerFocusLifecyclePolicy()
     @State private var jumpToLiveEdgeRequest: UInt64 = 0
     @State private var isShowingDetails = false
+    @State private var isShowingTaskAction = false
+    @State private var isConfirmingLocalDraftRelease = false
     /// The task detail that ⓘ opened, for a session in a task space, or that
     /// a task chip opened for a task with no task space to open.
     @State private var taskDetail: ToasttyTaskDetailSelection?
@@ -75,6 +77,8 @@ struct ToasttyConversationScreen: View {
     /// The coordinator's answer while its agent writes it, or `nil` when
     /// the chat shows none. The transcript's last row observes its text.
     let liveMessage: ToasttyLiveMessage?
+    let transcriptHandoff: ToasttyTranscriptHandoff?
+    let onCoordinatorOverlayChanged: (Bool) -> Void
 
     init(
         conversationID: UUID,
@@ -112,7 +116,9 @@ struct ToasttyConversationScreen: View {
         sendOfferAnswers: @escaping ([CoordinatorOfferAnswer], _ offeredAt: Date) -> Bool = { _, _ in false },
         newMessages: ToasttyNewMessagesMarker? = nil,
         retryConnection: @escaping () async -> Void = {},
-        liveMessage: ToasttyLiveMessage? = nil
+        liveMessage: ToasttyLiveMessage? = nil,
+        transcriptHandoff: ToasttyTranscriptHandoff? = nil,
+        onCoordinatorOverlayChanged: @escaping (Bool) -> Void = { _ in }
     ) {
         self.conversationID = conversationID
         self.controller = controller
@@ -147,6 +153,8 @@ struct ToasttyConversationScreen: View {
         self.newMessages = newMessages
         self.retryConnection = retryConnection
         self.liveMessage = liveMessage
+        self.transcriptHandoff = transcriptHandoff
+        self.onCoordinatorOverlayChanged = onCoordinatorOverlayChanged
     }
 
     /// The coordinator's offers as cards, as in the Mac's coordinator chat.
@@ -218,7 +226,8 @@ struct ToasttyConversationScreen: View {
                     } : nil,
                     offers: isCoordinatorRoot ? offerCards : nil,
                     newMessages: newMessages,
-                    liveMessage: isCoordinatorRoot ? liveMessage : nil
+                    liveMessage: isCoordinatorRoot ? liveMessage : nil,
+                    transcriptHandoff: isCoordinatorRoot ? transcriptHandoff : nil
                 )
                 // The coordinator's cards draw from the tasks' records, in
                 // the scope of the task action presenter, which asks before
@@ -250,7 +259,8 @@ struct ToasttyConversationScreen: View {
                             ToasttyComposerStatus(
                                 presentation: composer,
                                 floatsOverChat: true,
-                                releaseLocalDraft: releaseLocalDraft
+                                releaseLocalDraft: releaseLocalDraft,
+                                onConfirmationChange: { isConfirmingLocalDraftRelease = $0 }
                             )
                             if let coordinatorCutOff {
                                 ToasttyCoordinatorCutOffNoticeView(
@@ -387,10 +397,20 @@ struct ToasttyConversationScreen: View {
                 )
             }
         }
-        .toasttyTaskActionPresenter(controller)
+        .toasttyTaskActionPresenter(controller, onPresentationChange: isCoordinatorRoot ? {
+            isShowingTaskAction = $0
+        } : nil)
         .onChange(of: scenePhase) { _, newPhase in
             handleScenePhaseChange(newPhase)
         }
+        .onChange(of: coordinatorOverlayIsPresented, initial: true) { _, isPresented in
+            if isCoordinatorRoot { onCoordinatorOverlayChanged(isPresented) }
+        }
+    }
+
+    private var coordinatorOverlayIsPresented: Bool {
+        selectedPreview != nil || openedImage != nil || isShowingDetails || taskDetail != nil
+            || isShowingTaskAction || isConfirmingLocalDraftRelease
     }
 
     /// Asks the Mac for an attached image by its message and its place in
@@ -1159,8 +1179,16 @@ private struct ToasttyComposerStatus: View {
     let presentation: ToasttyComposerPresentation
     let floatsOverChat: Bool
     let releaseLocalDraft: (RemoteInputEpoch) -> Void
+    var onConfirmationChange: (Bool) -> Void = { _ in }
 
     var body: some View {
+        status.onChange(of: presentation.canReleaseLocalDraft && confirmingLocalDraftReleaseEpoch != nil) { _, presented in
+            onConfirmationChange(presented)
+        }
+    }
+
+    @ViewBuilder
+    private var status: some View {
         if presentation.canReleaseLocalDraft {
             localDraftReleaseStatus
                 .modifier(ToasttyFloatingNoticeBackground(enabled: floatsOverChat))

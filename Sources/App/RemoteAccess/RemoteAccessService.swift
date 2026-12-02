@@ -3963,7 +3963,7 @@ final class RemoteAccessService: ObservableObject {
     /// Takes the text that a direct session's agent writes now, for the
     /// paired devices. The text goes into no event and no saved state.
     func noteDirectSessionPartialText(
-        _ text: ClaudeStreamSession.PartialText?,
+        _ text: DirectSessionPartialText?,
         from session: any DirectConversationSession
     ) {
         guard directSessionsByPanelID[session.panelID] === session,
