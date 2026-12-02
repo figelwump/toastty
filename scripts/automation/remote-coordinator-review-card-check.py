@@ -59,6 +59,7 @@ DIRECT_SESSION = 'TOASTTY_COORDINATOR_CLAUDE_DIRECT_SESSION'
 CARDS = re.compile(r'```toastty-cards[ \t]*\n(.*?)\n[ \t]*```', re.S)
 CARD_ID = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
 CARD_LABELS = ('Changes', 'Proof', 'Not covered', 'For you')
+CARD_LINE_WORDS = 30  # The skill asks for about 15 words a line.
 CARD_LINE = re.compile(r'^- \*\*(Changes|Proof|Not covered|For you):\*\* \S')
 UUID_FORM = re.compile(r'^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$')
 
@@ -112,7 +113,8 @@ def cards_in(text):
 def card_text_problems(text):
     """What breaks the coordinator's Card text rule: one to four bulleted
     lines, each with one bold label of Changes, Proof, Not covered and For
-    you, in that order, and no paragraph. An empty list when it holds."""
+    you, in that order, each short, and no paragraph. An empty list when it
+    holds."""
     lines = [line.strip() for line in str(text).strip().split('\n') if line.strip()]
     problems = []
     if not 1 <= len(lines) <= 4:
@@ -124,6 +126,8 @@ def card_text_problems(text):
             problems.append(f'not a labeled bullet: {line[:80]}')
         else:
             labels.append(match.group(1))
+            if len(line.split()) > CARD_LINE_WORDS:
+                problems.append(f'{len(line.split())} words: {line[:80]}')
     if labels != sorted(labels, key=CARD_LABELS.index) or len(set(labels)) != len(labels):
         problems.append(f'labels out of order or repeated: {labels}')
     return problems
@@ -247,8 +251,10 @@ def run_check(run):
     chat = ui.chat()
     run.check('the chat shows the card, not the block\'s data', '"kind"' not in chat and '```toastty-cards' not in chat,
               chat[-1500:])
-    # The card draws the Markdown: compare words, not marks or list bullets.
-    first_words = ' '.join(re.sub(r'[*_`#>\[\]]|^\s*[-*+] ', '', card['text']).split()[:6])
+    # The card draws the Markdown: compare words of its first line, not
+    # marks or list bullets.
+    first_line = card['text'].strip().split('\n')[0]
+    first_words = ' '.join(re.sub(r'[*_`#>\[\]]|^\s*[-*+] ', '', first_line).split()[:6])
     run.check('the card shows the coordinator\'s first words',
               first_words in ' '.join(run.texts(prefix).split()), dict(words=first_words, card=run.texts(prefix)[:600]))
     run.check('the card names the pull request from the task', 'PR #22' in run.texts(prefix), run.texts(prefix)[:600])

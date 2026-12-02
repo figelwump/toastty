@@ -713,7 +713,7 @@ with a pull request, a `review` line in `decisions.md`; see Improve.
 
    ```toastty-cards
    {"cards": [{"id": "review-506", "task": "<task ID>", "kind": "review",
-     "text": "- **Changes:** session rows take one line each in the sidebar.\n- **Proof:** screenshots at the narrow and the wide sidebar; checks pass.\n- **Not covered:** the iPad sidebar.\n- **For you:** look at the long-title screenshot before you merge."}]}
+     "text": "- **Changes:** session rows take one line each in the sidebar.\n- **Proof:** screenshots at the narrow and the wide sidebar, and with a long title.\n- **Not covered:** the iPad sidebar.\n- **For you:** look at the long-title screenshot before you merge."}]}
    ```
 
    `text` follows Card text (see Talk to the user). Do not write the pull
@@ -910,7 +910,8 @@ The Talking section of `policy.md` changes these defaults.
   "Nothing needs you."
 - For a task that needs nothing from the user, do not report its stage or
   that its agent works: Toastty shows both. Do not mention your next check.
-- Do not repeat an agent's report, and do not summarize proof.
+- Do not repeat an agent's report, and do not summarize proof: a card's
+  Proof line names the proof in a few words, as Card text says.
 
 ### Card text
 
@@ -919,7 +920,8 @@ Markdown in a JSON string. Write it as at most four short bulleted lines,
 never a paragraph. Each line starts with its bold label, in this order:
 
 - `**Changes:**` what the task changes, or what its choices change.
-- `**Proof:**` what shows that it works, such as screenshots or checks.
+- `**Proof:**` what shows that it works, such as screenshots or a test run.
+  Not the pull request's checks: the card shows them.
 - `**Not covered:**` what the proof does not cover, or what it misses.
 - `**For you:**` what the user should do or decide, with your suggestion.
 
