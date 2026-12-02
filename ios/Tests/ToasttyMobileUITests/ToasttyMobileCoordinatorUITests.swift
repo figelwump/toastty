@@ -1497,6 +1497,9 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         }
         XCTAssertFalse(app.buttons["toastty-card-review-36-show-all"].exists)
         attachScreenshot(named: "coordinator-review-card", of: app)
+        // The whole card, from its band to its buttons.
+        XCTAssertTrue(scrollIntoUncoveredTranscript(app.buttons["toastty-card-review-36-task"], in: app))
+        attachScreenshot(named: "coordinator-review-card-labeled-lines", of: app)
 
         // GitHub holds the next one: no Merge, and the card says why. Reply
         // stays.
