@@ -1429,7 +1429,9 @@ struct ToasttyWaitingCardsRoom: View {
 // MARK: - Parts
 
 /// The coordinator's words on a card: Markdown, with its links and task
-/// chips. A text of several blocks shows its first block and "Show all".
+/// chips. A text of several blocks shows its first block and "Show all". A
+/// list at the start counts as one block, so that the short labeled lines
+/// of the coordinator's card text all show.
 struct ToasttyMessageCardText: View {
     let cardID: String
     let text: String
@@ -1442,13 +1444,14 @@ struct ToasttyMessageCardText: View {
     var body: some View {
         if text.isEmpty == false {
             let blocks = ToasttyMarkdownText.blocks(text)
-            let folds = toggle != nil && blocks.count > 1 && showsAll == false
+            let firstCount = Self.firstBlockCount(blocks)
+            let folds = toggle != nil && blocks.count > firstCount && showsAll == false
             VStack(alignment: .leading, spacing: 8) {
-                ToasttyMarkdownText(text: text, preparedBlocks: folds ? Array(blocks.prefix(1)) : nil)
+                ToasttyMarkdownText(text: text, preparedBlocks: folds ? Array(blocks.prefix(firstCount)) : nil)
                     // A block of offers or cards inside a card stays text.
                     .environment(\.toasttyOfferRow, nil)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if let toggle, blocks.count > 1 {
+                if let toggle, blocks.count > firstCount {
                     Button(action: toggle) {
                         Text(showsAll ? "Show less" : "Show all")
                             .conversationFont(CardMetrics.detailStyle)
@@ -1460,6 +1463,16 @@ struct ToasttyMessageCardText: View {
                 }
             }
         }
+    }
+
+    /// How many blocks a folded text shows: its first block, or each item
+    /// of the list that it starts with.
+    static func firstBlockCount(_ blocks: [ToasttyMarkdownBlock]) -> Int {
+        guard case .list? = blocks.first?.style else { return min(blocks.count, 1) }
+        return blocks.prefix { block in
+            if case .list = block.style { return true }
+            return false
+        }.count
     }
 }
 

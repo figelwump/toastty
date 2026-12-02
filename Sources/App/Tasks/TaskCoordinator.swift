@@ -105,6 +105,7 @@ struct TaskSessionInfo: Equatable {
     var workspaceID: UUID
     var cwd: String?
     var isActive: Bool
+    var isStartingRestore = false
     /// Working, or waiting for an approval.
     var isInTurn: Bool
     var hasBackgroundWork = false
@@ -189,8 +190,7 @@ enum TaskPromptRest {
     case reportedOrStopped
     /// The conversation that Toastty follows shows the prompt open, and the
     /// hooks report no turn. For a `task send` that types through that
-    /// conversation. A session that reported no status yet counts, such as
-    /// one that Toastty restored after a relaunch.
+    /// conversation.
     case shownByConversation
 
     func holds(for kind: SessionStatusKind?) -> Bool {
@@ -218,6 +218,8 @@ protocol TaskSessionProviding: AnyObject {
     func closeMovedSessionPane(panelID: UUID, agent: AgentKind) -> TaskOperation.SourceOutcome
     /// The managed agent sessions running in a workspace now.
     func activeSessions(workspaceID: UUID) -> [TaskSessionInfo]
+    /// Whether the provider has opened the prompt for delivery after startup.
+    func canUsePrompt(in session: TaskSessionInfo) -> Bool
     /// Types `text` into the panel and submits it, as `terminal.send-text`
     /// does, with no check of the agent's state: for a prompt that the
     /// caller found open (`TaskCoordinator.automaticPromptTurnEnd`).
@@ -261,6 +263,7 @@ protocol TaskSessionProviding: AnyObject {
 }
 
 extension TaskSessionProviding {
+    func canUsePrompt(in session: TaskSessionInfo) -> Bool { !session.isStartingRestore }
     func activeSessions(workspaceID: UUID) -> [TaskSessionInfo] { [] }
     func deliver(_ text: String, panelID: UUID) -> TerminalInputDeliveryResult { .unavailable }
     func deliverSteering(

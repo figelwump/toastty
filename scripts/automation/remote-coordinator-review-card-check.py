@@ -58,6 +58,9 @@ NAME = 'remote-coordinator-review-card-check'
 DIRECT_SESSION = 'TOASTTY_COORDINATOR_CLAUDE_DIRECT_SESSION'
 CARDS = re.compile(r'```toastty-cards[ \t]*\n(.*?)\n[ \t]*```', re.S)
 CARD_ID = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
+CARD_LABELS = ('Changes', 'Proof', 'Not covered', 'For you')
+CARD_LINE_WORDS = 30  # The skill asks for about 15 words a line.
+CARD_LINE = re.compile(r'^- \*\*(Changes|Proof|Not covered|For you):\*\* \S')
 UUID_FORM = re.compile(r'^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$')
 
 
@@ -105,6 +108,36 @@ def cards_in(text):
         if isinstance(cards, list):
             found.extend(card for card in cards if isinstance(card, dict))
     return found
+
+
+def card_text_problems(text):
+    """What breaks the coordinator's Card text rule: one to four bulleted
+    lines, each with one bold label of Changes, Proof, Not covered and For
+    you, in that order, each short, and no paragraph. An empty list when it
+    holds."""
+    lines = [line.strip() for line in str(text).strip().split('\n') if line.strip()]
+    problems = []
+    if not 1 <= len(lines) <= 4:
+        problems.append(f'{len(lines)} lines')
+    labels = []
+    for line in lines:
+        match = CARD_LINE.match(line)
+        if not match:
+            problems.append(f'not a labeled bullet: {line[:80]}')
+        else:
+            labels.append(match.group(1))
+            if len(line.split()) > CARD_LINE_WORDS:
+                problems.append(f'{len(line.split())} words: {line[:80]}')
+    if labels != sorted(labels, key=CARD_LABELS.index) or len(set(labels)) != len(labels):
+        problems.append(f'labels out of order or repeated: {labels}')
+    return problems
+
+
+def card_labels_shown(text, shown):
+    """The labels of the card's text that the card's Accessibility text
+    does not show."""
+    flat = ' '.join(shown.split())
+    return [label for label in CARD_LABELS if f'**{label}:**' in text and f'{label}:' not in flat]
 
 
 class Run(skill.Run):
@@ -197,6 +230,8 @@ def run_check(run):
               and isinstance(card.get('text'), str) and card['text'].strip(), card)
     run.check('the card\'s text names no pull request number: Toastty reads it from the task',
               '#22' not in card.get('text', '') and 'PR 22' not in card.get('text', ''), card.get('text'), required=False)
+    run.check('the card\'s text is short labeled bullets, as Card text asks', not card_text_problems(card.get('text', '')),
+              dict(problems=card_text_problems(card.get('text', '')), text=card.get('text')))
     run.check('nothing is sent to the task', run.messages(task) == [], run.messages(task))
     run.step('the coordinator brought the task as a review card', card=card, said=said[-1500:])
 
@@ -216,11 +251,16 @@ def run_check(run):
     chat = ui.chat()
     run.check('the chat shows the card, not the block\'s data', '"kind"' not in chat and '```toastty-cards' not in chat,
               chat[-1500:])
-    # The card draws the Markdown: compare words, not marks.
-    first_words = ' '.join(re.sub(r'[*_`#>\[\]]', '', card['text']).split()[:6])
+    # The card draws the Markdown: compare words of its first line, not
+    # marks or list bullets.
+    first_line = card['text'].strip().split('\n')[0]
+    first_words = ' '.join(re.sub(r'[*_`#>\[\]]|^\s*[-*+] ', '', first_line).split()[:6])
     run.check('the card shows the coordinator\'s first words',
               first_words in ' '.join(run.texts(prefix).split()), dict(words=first_words, card=run.texts(prefix)[:600]))
     run.check('the card names the pull request from the task', 'PR #22' in run.texts(prefix), run.texts(prefix)[:600])
+    run.check('the card shows each labeled line, with no Show all',
+              not card_labels_shown(card['text'], run.texts(prefix)) and not ui.exists(f'{prefix}-show-all'),
+              dict(missing=card_labels_shown(card['text'], run.texts(prefix)), card=run.texts(prefix)[:800]))
     run.capture('review-card-full-view')
     run.step('the full view draws the review card', card=run.texts(prefix)[:800])
     # Under the pointer the chip lights up, and the message's Copy shows in
@@ -288,6 +328,8 @@ def run_check(run):
     run.check('the coordinator brings a task with no pull request as a review card too', len(theirs) == 1, said)
     require(len(theirs) == 1, f'No review card for the task with no pull request: {said[-2000:]}')
     answer_prefix = f'toastty-card-{theirs[0].get("id", "")}'
+    run.check('the second card\'s text is short labeled bullets too', not card_text_problems(theirs[0].get('text', '')),
+              dict(problems=card_text_problems(theirs[0].get('text', '')), text=theirs[0].get('text')))
     run.check('nothing is sent to the task with no pull request', run.messages(answer) == [], run.messages(answer))
     run.cli('coordinator', 'open')
     ui.activate()
