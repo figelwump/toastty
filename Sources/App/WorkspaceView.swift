@@ -2394,7 +2394,7 @@ struct WorkspaceView: View {
 
             if let browserPanelID = Self.browserTitleIconPanelID(for: tab) {
                 BrowserTitleIconView(
-                    image: webPanelRuntimeRegistry.browserRuntime(for: browserPanelID).faviconImage,
+                    image: webPanelRuntimeRegistry.loadedBrowserRuntime(for: browserPanelID)?.faviconImage,
                     fallbackSymbolName: "globe",
                     tintColor: textColor,
                     size: 12
@@ -4135,6 +4135,13 @@ struct PanelCardView: View {
         isWorkspaceSelected && isTabSelected && focusedPanelID == panelID
     }
 
+    private var isWebPanelOnScreen: Bool {
+        guard isWorkspaceSelected, isTabSelected,
+              let selection = store.state.workspaceSelection(containingWorkspaceID: workspaceID),
+              !selection.window.showsTasksView else { return false }
+        return chromeContext == .rightAuxPanel || selection.workspace.selectedTab?.rightAuxPanelMaximized != true
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             panelHeader
@@ -4432,7 +4439,13 @@ struct PanelCardView: View {
               webState.definition == .browser else {
             return nil
         }
-        return webPanelRuntimeRegistry.browserRuntime(for: panelID).faviconImage
+        return webPanelRuntimeRegistry.loadedBrowserRuntime(for: panelID)?.faviconImage
+    }
+
+    private var browserRuntime: BrowserPanelRuntime? {
+        isWebPanelOnScreen
+            ? webPanelRuntimeRegistry.browserRuntime(for: panelID)
+            : webPanelRuntimeRegistry.loadedBrowserRuntime(for: panelID)
     }
 
     private var localDocumentRuntime: LocalDocumentPanelRuntime? {
@@ -4440,7 +4453,17 @@ struct PanelCardView: View {
               webState.definition == .localDocument else {
             return nil
         }
-        return webPanelRuntimeRegistry.localDocumentRuntime(for: panelID)
+        return isWebPanelOnScreen
+            ? webPanelRuntimeRegistry.localDocumentRuntime(for: panelID)
+            : webPanelRuntimeRegistry.loadedLocalDocumentRuntime(for: panelID)
+    }
+
+    private var scratchpadRuntime: ScratchpadPanelRuntime? {
+        isWebPanelOnScreen
+            ? webPanelRuntimeRegistry.scratchpadRuntime(
+                for: panelID, requestSource: "PanelCardView", isEffectivelyVisible: true
+            )
+            : webPanelRuntimeRegistry.loadedScratchpadRuntime(for: panelID)
     }
 
     private var showsTerminalHeaderSearch: Bool {
@@ -4521,13 +4544,13 @@ struct PanelCardView: View {
 
     @ViewBuilder
     private func webPanelBody(state: WebPanelState) -> some View {
-        if state.definition == .browser {
+        if state.definition == .browser, let browserRuntime {
             BrowserPanelView(
                 panelID: panelID,
                 webState: state,
-                runtime: webPanelRuntimeRegistry.browserRuntime(for: panelID),
-                isEffectivelyVisible: isWorkspaceSelected && isTabSelected,
-                isActivePanel: isFocused,
+                runtime: browserRuntime,
+                isEffectivelyVisible: isWebPanelOnScreen,
+                isActivePanel: isWebPanelOnScreen && isFocused,
                 activatePanel: {
                     _ = store.sendNavigation(.focusPanel(workspaceID: workspaceID, panelID: panelID))
                 },
@@ -4540,12 +4563,12 @@ struct PanelCardView: View {
                 maxHeight: .infinity,
                 alignment: .topLeading
             )
-        } else if state.definition == .localDocument {
+        } else if state.definition == .localDocument, let localDocumentRuntime {
             LocalDocumentPanelView(
                 webState: state,
-                runtime: webPanelRuntimeRegistry.localDocumentRuntime(for: panelID),
-                isEffectivelyVisible: isWorkspaceSelected && isTabSelected,
-                isActivePanel: isFocused,
+                runtime: localDocumentRuntime,
+                isEffectivelyVisible: isWebPanelOnScreen,
+                isActivePanel: isWebPanelOnScreen && isFocused,
                 textScale: windowMarkdownTextScale
             )
             .frame(
@@ -4553,17 +4576,13 @@ struct PanelCardView: View {
                 maxHeight: .infinity,
                 alignment: .topLeading
             )
-        } else if state.definition == .scratchpad {
+        } else if state.definition == .scratchpad, let scratchpadRuntime {
             ScratchpadPanelView(
                 panelID: panelID,
                 webState: state,
-                runtime: webPanelRuntimeRegistry.scratchpadRuntime(
-                    for: panelID,
-                    requestSource: "PanelCardView.webPanelBody",
-                    isEffectivelyVisible: isWorkspaceSelected && isTabSelected
-                ),
-                isEffectivelyVisible: isWorkspaceSelected && isTabSelected,
-                isActivePanel: isFocused,
+                runtime: scratchpadRuntime,
+                isEffectivelyVisible: isWebPanelOnScreen,
+                isActivePanel: isWebPanelOnScreen && isFocused,
                 activatePanel: {
                     _ = store.sendNavigation(.focusPanel(workspaceID: workspaceID, panelID: panelID))
                 },
@@ -4576,6 +4595,8 @@ struct PanelCardView: View {
                 maxHeight: .infinity,
                 alignment: .topLeading
             )
+        } else if state.definition == .browser || state.definition == .localDocument || state.definition == .scratchpad {
+            Color.clear
         } else {
             webPanelPlaceholder(state: state)
         }
@@ -4648,12 +4669,8 @@ struct PanelCardView: View {
             browserHeaderAccessory
         }
 
-        if case .web(let webState) = panelState, webState.definition == .scratchpad {
-            let runtime = webPanelRuntimeRegistry.scratchpadRuntime(
-                for: panelID,
-                requestSource: "PanelCardView.annotationHeader",
-                isEffectivelyVisible: isWorkspaceSelected && isTabSelected
-            )
+        if case .web(let webState) = panelState, webState.definition == .scratchpad,
+           let runtime = scratchpadRuntime {
             WebPanelAnnotationHeaderAccessory(
                 panelID: panelID,
                 runtime: runtime,
@@ -4812,14 +4829,15 @@ struct PanelCardView: View {
 
     private var browserHeaderAccessory: BrowserPanelHeaderAccessory? {
         guard case .web(let webState) = panelState,
-              webState.definition == .browser else {
+              webState.definition == .browser,
+              let browserRuntime else {
             return nil
         }
 
         return BrowserPanelHeaderAccessory(
             panelID: panelID,
             webState: webState,
-            runtime: webPanelRuntimeRegistry.browserRuntime(for: panelID),
+            runtime: browserRuntime,
             screenshotInsertCandidates: browserScreenshotSendCandidates,
             activatePanel: {
                 _ = store.sendNavigation(.focusPanel(workspaceID: workspaceID, panelID: panelID))

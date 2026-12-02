@@ -5,6 +5,110 @@ import XCTest
 
 @MainActor
 final class WebPanelRuntimeRegistryTests: XCTestCase {
+    func testSwitchingWorkspacesReleasesAllThreeWebViewsAndReloadsFromStoredState() async throws {
+        let fixture = try makePageFixture()
+        XCTAssertTrue(fixture.store.send(.setRightAuxPanelVisibility(workspaceID: fixture.workspaceID, isVisible: true)))
+        let browserHost = NSView()
+        let documentHost = NSView()
+        let scratchpadHost = NSView()
+        let browserState = try fixture.webState(for: fixture.browserID)
+        let documentState = try fixture.webState(for: fixture.documentID)
+        let scratchpadState = try fixture.webState(for: fixture.scratchpadID)
+        do {
+            let browser = fixture.registry.browserRuntime(for: fixture.browserID)
+            browser.attachHost(to: browserHost, attachment: .next())
+            browser.apply(webState: browserState)
+            let document = fixture.registry.localDocumentRuntime(for: fixture.documentID)
+            document.attachHost(to: documentHost, attachment: .next())
+            document.apply(webState: documentState)
+            let scratchpad = fixture.registry.scratchpadRuntime(for: fixture.scratchpadID)
+            scratchpad.attachHost(to: scratchpadHost, attachment: .next())
+            scratchpad.apply(webState: scratchpadState)
+        }
+        weak var browserView = browserHost.subviews.first
+        weak var documentView = documentHost.subviews.first
+        weak var scratchpadView = scratchpadHost.subviews.first
+        XCTAssertNotNil(browserView)
+        XCTAssertNotNil(documentView)
+        XCTAssertNotNil(scratchpadView)
+
+        fixture.select(fixture.otherWorkspaceID)
+        try await waitUntil {
+            browserView == nil && documentView == nil && scratchpadView == nil
+        }
+        XCTAssertNil(browserView, "The browser's WKWebView should be released")
+        XCTAssertNil(documentView, "The local-document bridge should not retain its WKWebView")
+        XCTAssertNil(scratchpadView, "The Scratchpad bridge should not retain its WKWebView")
+        XCTAssertNil(fixture.registry.loadedBrowserRuntime(for: fixture.browserID))
+        XCTAssertNil(fixture.registry.loadedLocalDocumentRuntime(for: fixture.documentID))
+        XCTAssertNil(fixture.registry.loadedScratchpadRuntime(for: fixture.scratchpadID))
+
+        fixture.select(fixture.workspaceID)
+        let browser = fixture.registry.browserRuntime(for: fixture.browserID)
+        browser.apply(webState: try fixture.webState(for: fixture.browserID))
+        XCTAssertEqual(browser.navigationState.displayedURLString, browserState.restorableURL)
+        XCTAssertFalse(browser.navigationState.canGoBack)
+        let document = fixture.registry.localDocumentRuntime(for: fixture.documentID)
+        document.apply(webState: try fixture.webState(for: fixture.documentID))
+        let reloadedDocument = try await waitForBootstrap(of: document)
+        XCTAssertEqual(reloadedDocument.content, "# Saved on disk\n")
+        let scratchpad = fixture.registry.scratchpadRuntime(for: fixture.scratchpadID)
+        scratchpad.apply(webState: try fixture.webState(for: fixture.scratchpadID))
+        XCTAssertEqual(scratchpad.automationState().currentBootstrap?.contentHTML, "<p>Saved report</p>")
+    }
+
+    func testHiddenAutomationPageLivesUntilShownOrTaskFinishes() async throws {
+        let fixture = try makePageFixture()
+        fixture.select(fixture.otherWorkspaceID)
+        let browser = fixture.registry.browserRuntime(for: fixture.browserID, forAutomation: true)
+        let scratchpad = fixture.registry.scratchpadRuntime(for: fixture.scratchpadID, forAutomation: true)
+        await nextMainQueueTurn()
+        XCTAssertTrue(fixture.registry.loadedBrowserRuntime(for: fixture.browserID) === browser)
+        XCTAssertTrue(fixture.registry.loadedScratchpadRuntime(for: fixture.scratchpadID) === scratchpad)
+
+        // The browser is shown, so it no longer gets the offscreen-automation
+        // exception. The hidden right panel's Scratchpad still has it.
+        fixture.select(fixture.workspaceID)
+        await nextMainQueueTurn()
+        fixture.select(fixture.otherWorkspaceID)
+        await nextMainQueueTurn()
+        XCTAssertNil(fixture.registry.loadedBrowserRuntime(for: fixture.browserID))
+        XCTAssertTrue(fixture.registry.loadedScratchpadRuntime(for: fixture.scratchpadID) === scratchpad)
+
+        XCTAssertTrue(fixture.store.send(.setWorkspaceDone(workspaceID: fixture.workspaceID, doneAt: Date())))
+        await nextMainQueueTurn()
+        XCTAssertNil(fixture.registry.loadedScratchpadRuntime(for: fixture.scratchpadID))
+    }
+
+    func testFinishedTaskKeepsVisiblePageAndHiddenEditorUntilItStopsEditing() async throws {
+        let fixture = try makePageFixture()
+        _ = fixture.registry.scratchpadRuntime(for: fixture.scratchpadID, forAutomation: true)
+        let browser = fixture.registry.browserRuntime(for: fixture.browserID)
+        let document = fixture.registry.localDocumentRuntime(for: fixture.documentID)
+        document.apply(webState: try fixture.webState(for: fixture.documentID))
+        _ = try await waitForBootstrap(of: document)
+        XCTAssertTrue(document.enterEditFromCommand())
+        // The draft bridge message can still be in flight when the workspace
+        // goes out of view. Pin the editor before the draft reaches Swift.
+        XCTAssertTrue(fixture.store.send(.setWorkspaceDone(workspaceID: fixture.workspaceID, doneAt: Date())))
+        await nextMainQueueTurn()
+        XCTAssertTrue(fixture.registry.loadedBrowserRuntime(for: fixture.browserID) === browser)
+        XCTAssertNil(fixture.registry.loadedScratchpadRuntime(for: fixture.scratchpadID))
+
+        fixture.select(fixture.otherWorkspaceID)
+        await nextMainQueueTurn()
+        XCTAssertNil(fixture.registry.loadedBrowserRuntime(for: fixture.browserID))
+        XCTAssertTrue(fixture.registry.loadedLocalDocumentRuntime(for: fixture.documentID) === document)
+        let editBootstrap = try XCTUnwrap(document.automationState().currentBootstrap)
+        document.updateDraftContent("Unsaved changes", baseContentRevision: editBootstrap.contentRevision)
+        XCTAssertEqual(fixture.registry.localDocumentCloseConfirmationState(panelID: fixture.documentID)?.kind, .dirtyDraft)
+        XCTAssertEqual(document.automationState().currentBootstrap?.content, "Unsaved changes")
+
+        XCTAssertTrue(document.cancelEditFromCommand())
+        await nextMainQueueTurn()
+        XCTAssertNil(fixture.registry.loadedLocalDocumentRuntime(for: fixture.documentID))
+    }
+
     func testLiveScratchpadPanelIDsIncludesRightAuxPanelScratchpads() {
         let workspaceID = UUID()
         let windowID = UUID()
@@ -158,6 +262,99 @@ final class WebPanelRuntimeRegistryTests: XCTestCase {
         let laterRuntime = registry.localDocumentRuntime(for: UUID())
         laterRuntime.applyEffectiveAppearance(darkAppearance)
         XCTAssertEqual(laterRuntime.automationState().currentTheme, .light, "A later panel opens with the saved choice")
+    }
+
+    private struct PageFixture {
+        let store: AppStore
+        let registry: WebPanelRuntimeRegistry
+        let windowID: UUID
+        let workspaceID: UUID
+        let otherWorkspaceID: UUID
+        let browserID: UUID
+        let documentID: UUID
+        let scratchpadID: UUID
+
+        @MainActor
+        func select(_ id: UUID) {
+            XCTAssertTrue(store.send(.selectWorkspace(windowID: windowID, workspaceID: id)))
+        }
+
+        @MainActor
+        func webState(for panelID: UUID) throws -> WebPanelState {
+            guard case .web(let web)? = store.state.workspacesByID[workspaceID]?.panelState(for: panelID) else {
+                return try XCTUnwrap(nil, "Expected a web panel in the fixture")
+            }
+            return web
+        }
+    }
+
+    private func makePageFixture() throws -> PageFixture {
+        var state = AppState.bootstrap()
+        let windowID = try XCTUnwrap(state.windows.first?.id)
+        let workspaceID = try XCTUnwrap(state.selectedWorkspaceID(in: windowID))
+        var workspace = try XCTUnwrap(state.workspacesByID[workspaceID])
+        let browserID = UUID()
+        let documentID = UUID()
+        let scratchpadID = UUID()
+        let tempDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDirectory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: tempDirectory) }
+        let file = tempDirectory.appendingPathComponent("example.md")
+        try Data("# Saved on disk\n".utf8).write(to: file)
+        let documents = ScratchpadDocumentStore(directoryURL: tempDirectory)
+        let scratchpad = try documents.createDocument(title: "Report", content: "<p>Saved report</p>", sessionLink: nil)
+
+        let browserFile = tempDirectory.appendingPathComponent("browser.html")
+        try Data("<title>Restored browser</title>".utf8).write(to: browserFile)
+        workspace.taskID = UUID()
+        workspace.panels = [
+            browserID: .web(WebPanelState(definition: .browser, initialURL: browserFile.absoluteString)),
+            documentID: .web(WebPanelState(
+                definition: .localDocument, localDocument: LocalDocumentState(filePath: file.path, format: .markdown)
+            )),
+        ]
+        workspace.layoutTree = .split(
+            nodeID: UUID(), orientation: .horizontal, ratio: 0.5,
+            first: .slot(slotID: UUID(), panelID: browserID),
+            second: .slot(slotID: UUID(), panelID: documentID)
+        )
+        workspace.focusedPanelID = browserID
+        let scratchpadTabID = UUID()
+        workspace.rightAuxPanel = RightAuxPanelState(
+            isVisible: false, activeTabID: scratchpadTabID, tabIDs: [scratchpadTabID],
+            tabsByID: [scratchpadTabID: RightAuxPanelTabState(
+                id: scratchpadTabID, identity: .scratchpad(id: scratchpad.documentID), panelID: scratchpadID,
+                panelState: .web(WebPanelState(
+                    definition: .scratchpad,
+                    scratchpad: ScratchpadState(documentID: scratchpad.documentID, revision: scratchpad.revision)
+                ))
+            )]
+        )
+        state.workspacesByID[workspaceID] = workspace
+        let otherWorkspace = WorkspaceState.bootstrap(title: "Other workspace")
+        state.workspacesByID[otherWorkspace.id] = otherWorkspace
+        state.windows[0].workspaceIDs.append(otherWorkspace.id)
+        let store = AppStore(state: state, persistTerminalFontPreference: false)
+        let registry = WebPanelRuntimeRegistry(scratchpadDocumentStore: documents)
+        registry.bind(store: store)
+        return PageFixture(
+            store: store, registry: registry, windowID: windowID, workspaceID: workspaceID,
+            otherWorkspaceID: otherWorkspace.id, browserID: browserID, documentID: documentID, scratchpadID: scratchpadID
+        )
+    }
+
+    private func nextMainQueueTurn() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
+
+    private func waitUntil(_ finished: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !finished() && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
     }
 
     private func waitForBootstrap(

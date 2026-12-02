@@ -170,10 +170,11 @@ final class ScratchpadPanelRuntime: NSObject, ObservableObject, PanelHostLifecyc
             responderDidRequestFocus?(panelID)
         }
         webView.navigationDelegate = self
-        webView.configuration.userContentController.add(self, name: Self.scriptMessageHandlerName)
+        let scriptMessageHandler = WeakWebPanelScriptMessageHandler(self)
+        webView.configuration.userContentController.add(scriptMessageHandler, name: Self.scriptMessageHandlerName)
         // Generated HTML cannot access this handler or forge trusted clicks in the isolated world.
         webView.configuration.userContentController.add(
-            self, contentWorld: .defaultClient, name: Self.externalLinkHandlerName
+            scriptMessageHandler, contentWorld: .defaultClient, name: Self.externalLinkHandlerName
         )
         webView.configuration.userContentController.addUserScript(WKUserScript(
             source: Self.externalLinkJavaScript,

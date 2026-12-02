@@ -788,9 +788,13 @@ runtime-global even for workspace-scoped callers.
 
 `panel.browser.state --panel "$PANEL_ID"` returns browser navigation and host
 attachment state. It can start a hidden panel's first load; repeated queries
-for an unchanged destination do not restart navigation. Browser creation and
-app restoration do not eagerly load every hidden panel. Background pages still
-consume memory and can perform ongoing work, so query only needed panels.
+for an unchanged destination do not restart navigation while that page is
+retained. Browser creation and app restoration do not eagerly load every hidden
+panel. On macOS, pages that were on screen are released when their workspace is
+no longer selected in its window. A browser opened offscreen by automation is
+retained until shown or until its task finishes. Hidden pages of a finished task
+aren't retained across queries. A released browser reloads its stored URL
+without its back/forward history.
 
 - `stateRestorableURL` is the configured/persisted destination. `observedURL`
   is the actual WebKit URL or null, with no requested-URL fallback; a pending
