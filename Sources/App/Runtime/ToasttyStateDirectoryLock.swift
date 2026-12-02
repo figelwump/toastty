@@ -280,32 +280,47 @@ enum ToasttyStateDirectoryInUseNotice {
         }
     }
 
-    /// Shows the notice before the app has finished launching. Returns after
-    /// the user closes it; the caller then quits.
+    /// How long the notice waits for an answer before this launch quits
+    /// anyway, so that a notice that nobody sees cannot keep the process.
+    static let noticeTimeout: CFTimeInterval = 120
+
+    /// Shows the notice before the app has finished launching, and returns
+    /// once the user answers it or it times out; the caller then quits. It
+    /// is a system notice: an `NSAlert` run from `App.init` gets no window,
+    /// so it never shows and its modal loop never ends.
     static func present(_ content: Content) {
         let application = NSApplication.shared
         application.setActivationPolicy(.regular)
         application.activate()
 
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = [content.message, content.details]
-            .filter { $0.isEmpty == false }
-            .joined(separator: "\n\n")
-        alert.alertStyle = .warning
         let runningApplication = content.runningProcessID.flatMap {
             NSRunningApplication(processIdentifier: $0)
         }
-        if runningApplication != nil {
-            alert.addButton(withTitle: "Show Running Toastty")
+        let text = [content.message, content.details]
+            .filter { $0.isEmpty == false }
+            .joined(separator: "\n\n")
+        var response: CFOptionFlags = 0
+        let result = CFUserNotificationDisplayAlert(
+            noticeTimeout,
+            CFOptionFlags(kCFUserNotificationCautionAlertLevel),
+            nil,
+            nil,
+            nil,
+            title as CFString,
+            text as CFString,
+            (runningApplication == nil ? "Quit" : "Show Running Toastty") as CFString,
+            runningApplication == nil ? nil : "Quit" as CFString,
+            nil,
+            &response
+        )
+        // The low bits hold the button; a timeout answers "cancel".
+        guard result == 0,
+              let runningApplication,
+              response & 0x3 == CFOptionFlags(kCFUserNotificationDefaultResponse) else {
+            return
         }
-        alert.addButton(withTitle: "Quit")
-
-        let response = alert.runModal()
-        if let runningApplication, response == .alertFirstButtonReturn {
-            application.yieldActivation(to: runningApplication)
-            runningApplication.activate(from: .current, options: [.activateAllWindows])
-        }
+        application.yieldActivation(to: runningApplication)
+        runningApplication.activate(from: .current, options: [.activateAllWindows])
     }
 
     static func runningBundlePath(processID: Int32) -> String? {
