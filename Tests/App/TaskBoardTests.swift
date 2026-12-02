@@ -1489,6 +1489,10 @@ struct TaskBoardTests {
         #expect(cache.state(for: link)?.mergeBlocker == nil)
         await answer("BLOCKED", checks: "[\(passed),\(queuedLong)]")
         #expect(cache.state(for: link)?.mergeBlocker == .blocked)
+        // gh writes a missing start time as Go's zero time: its age is unknown.
+        let queuedNoTime = #"{"__typename":"CheckRun","status":"QUEUED","startedAt":"0001-01-01T00:00:00Z"}"#
+        await answer("UNSTABLE", checks: "[\(passed),\(queuedNoTime)]")
+        #expect(cache.state(for: link)?.mergeBlocker == .checksRunning)
 
         await answer("CLEAN", review: "APPROVED", checks: "[\(passed)]")
         #expect(cache.state(for: link)?.mergeBlocker == nil)

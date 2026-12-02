@@ -290,10 +290,12 @@ def queued_seconds(check: dict, now: datetime) -> float | None:
     is not queued or GitHub gave no time. GitHub sets startedAt when it creates
     the check run, and an Actions job's check run is created only once the jobs
     it needs have finished, so this is the time it has waited for a runner."""
-    if (check.get("status") or "").upper() != "QUEUED":
+    started = check.get("startedAt") or ""
+    # gh writes a missing time as Go's zero time.
+    if (check.get("status") or "").upper() != "QUEUED" or started.startswith("0001-01-01"):
         return None
     try:
-        created = datetime.fromisoformat((check.get("startedAt") or "").replace("Z", "+00:00"))
+        created = datetime.fromisoformat(started.replace("Z", "+00:00"))
     except ValueError:
         return None
     if created.tzinfo is None:

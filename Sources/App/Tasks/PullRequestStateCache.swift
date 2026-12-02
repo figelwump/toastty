@@ -396,10 +396,11 @@ final class PullRequestStateCache: ObservableObject {
     /// Whether a check run has stayed queued past `queuedCheckLimit`. GitHub
     /// sets `startedAt` when it creates the check run, and creates an
     /// Actions job's check run only once the jobs it needs have finished,
-    /// so this is the time it has waited for a runner.
+    /// so this is the time it has waited for a runner. `gh` writes a
+    /// missing time as Go's zero time, 0001-01-01.
     private nonisolated static func neverStarted(_ check: [String: Any], at now: Date) -> Bool {
         guard (check["status"] as? String) == "QUEUED",
-              let text = check["startedAt"] as? String,
+              let text = check["startedAt"] as? String, text.hasPrefix("0001-01-01") == false,
               let created = ISO8601DateFormatter().date(from: text) else {
             return false
         }

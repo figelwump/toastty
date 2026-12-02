@@ -387,8 +387,11 @@ class WorkspacePullRequestTests(unittest.TestCase):
                                     "not started: Vouch - Check PR / check (queued 18 h without starting)"),
             # Started and running for a long time: not a missing runner.
             "running for hours": ([self.queued_check(18, status="IN_PROGRESS")], "UNSTABLE", "waiting for checks"),
-            # Queued with no time from GitHub: its age is unknown.
+            # Queued with no time from GitHub: its age is unknown. gh writes
+            # a missing time as Go's zero time.
             "queued, no time": ([dict(self.queued_check(18), startedAt=None)], "UNSTABLE", "waiting for checks"),
+            "queued, zero time": ([dict(self.queued_check(18), startedAt="0001-01-01T00:00:00Z")], "UNSTABLE",
+                                  "waiting for checks"),
             # A check that started late still holds the merge while it runs.
             "stuck and running": ([self.queued_check(18),
                                    dict(self.queued_check(0.5, status="IN_PROGRESS"), workflowName="CI", name="build")],
