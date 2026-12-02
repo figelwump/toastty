@@ -83,6 +83,11 @@ public struct TaskRecord: Codable, Equatable, Identifiable, Sendable {
     public var replyRequest: TaskReplyRequest?
     public var fleetAnswerGrant: TaskFleetAnswerGrant?
     public var lastApprovalAnswer: TaskApprovalAnswer?
+    /// How the latest questions without `--approval` ended, newest last:
+    /// the user's answers from a coordinator's question card, or the user's
+    /// own typing in the task. A card shows its question closed from it.
+    /// Optional so records saved before it existed still load.
+    public var questionAnswers: [TaskQuestionAnswer]?
     /// Set by an agent whose task waits on something outside Toastty, such
     /// as an email reply or a date (`task.waiting`). The task rests in Idle
     /// with the reason, and a task with child tasks does not finish through
@@ -298,25 +303,39 @@ public struct TaskReplyRequest: Codable, Equatable, Sendable {
             self.provider = provider
         }
 
+        /// The same conversation: when both conversation IDs are known,
+        /// they decide, since `/clear` keeps the managed session and starts
+        /// another conversation in it, and a resume keeps the conversation
+        /// under a new session. Otherwise the session decides.
         public func matches(sessionID: String, conversationID: String?, provider: String) -> Bool {
             guard self.provider == provider else { return false }
+            if let mine = self.conversationID, let theirs = conversationID {
+                return mine == theirs
+            }
             return self.sessionID == sessionID
-                || (self.conversationID != nil && self.conversationID == conversationID)
         }
     }
 
+    /// Names this question, so a coordinator's question card answers it
+    /// and no later one. `nil` for a question saved before Toastty gave
+    /// questions an ID: no card answers it.
+    public var id: UUID?
     public var askedAt: Date
     /// The question in a few words, which the task's row shows.
     public var question: String?
     /// Only explicit approval questions take a checked Approve or Decline.
     public var approvalID: UUID?
     public var fleetChecks: TaskFleetChecks?
+    /// The conversation that asked. An approval needs it; a question
+    /// without `--approval` has it when its agent ran, and a card's answer
+    /// goes only to that conversation.
     public var approvalOrigin: Origin?
 
     public init(
-        askedAt: Date, question: String? = nil, approvalID: UUID? = nil,
+        id: UUID? = nil, askedAt: Date, question: String? = nil, approvalID: UUID? = nil,
         fleetChecks: TaskFleetChecks? = nil, approvalOrigin: Origin? = nil
     ) {
+        self.id = id
         self.askedAt = askedAt
         self.question = question
         self.approvalID = approvalID
@@ -902,6 +921,20 @@ public struct TaskOperation: Codable, Equatable, Sendable {
     /// Saved before its terminal is made, like `taskSpace`.
     public var worktreeSession: WorktreeSession?
     public var sourceOutcome: SourceOutcome?
+    /// The last conversation confirmed in the task's agent panel. The
+    /// layout drops its auto-resume record on exit, but an explicit restart
+    /// can still reopen the conversation.
+    public var savedConversation: SavedConversation?
+
+    public struct SavedConversation: Codable, Equatable, Sendable {
+        public var panelID: UUID
+        public var resume: ManagedAgentResumeRecord
+
+        public init(panelID: UUID, resume: ManagedAgentResumeRecord) {
+            self.panelID = panelID
+            self.resume = resume
+        }
+    }
 
     public init(
         taskSpace: TaskSpace? = nil,

@@ -32,11 +32,38 @@ enum CoordinatorMessageCardHost {
         return ToasttyMessageCards(
             tasks: tasks,
             canActOnTasks: true,
-            actions: ToasttyMessageCardActions(run: { [weak board, weak store, weak sessionRuntimeStore] item, shown in
-                guard let board, let store, let sessionRuntimeStore else { return }
-                run(item, shown: shown, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore)
-            })
+            actions: ToasttyMessageCardActions(
+                run: { [weak board, weak store, weak sessionRuntimeStore] item, shown in
+                    guard let board, let store, let sessionRuntimeStore else { return }
+                    run(item, shown: shown, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore)
+                },
+                answer: { [weak board] request in
+                    guard let coordinator = board?.coordinator else { return "Not sent. Toastty could not reach the task." }
+                    return answer(request, coordinator: coordinator)
+                }
+            )
         )
+    }
+
+    /// Send answers on a question card: the task's coordinator checks that
+    /// the task still waits for the card's question, saves the answers and
+    /// types them into the task's agent. Returns why it refused, which the
+    /// card shows: when the task no longer waits, the card closes at its
+    /// next drawing, and the note says why in the meantime.
+    static func answer(_ request: ToasttyQuestionCardAnswerRequest, coordinator: TaskCoordinator) -> String? {
+        do {
+            try coordinator.answerQuestion(
+                taskID: request.task.id, requestID: request.requestID, cardID: request.cardID, answers: request.answers
+            )
+            return nil
+        } catch {
+            ToasttyLog.info("Refused a question card's answers", category: .tasks, metadata: [
+                "task_id": request.task.id.uuidString,
+                "request_id": request.requestID.uuidString,
+                "reason": error.localizedDescription,
+            ])
+            return "Not sent. \(error.localizedDescription)"
+        }
     }
 
     /// The card's main button: the task's own action, after the task's

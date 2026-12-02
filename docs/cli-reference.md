@@ -876,6 +876,7 @@ toastty task create [<text>] [--file <path> ...] [--workspace <id> | --root <dir
 toastty task start-work [--base <ref>] [--branch-prefix <prefix>] [--title <text>] [--slug <slug>]
 toastty task get [<task-id>]
 toastty task retry|delete <task-id>
+toastty task restart-agent <task-id> [--conversation <provider-conversation-id>]
 toastty task set-workspace <task-id> (--workspace <id> | --recent <id> | --root <dir>)
 toastty task set-release [<task-id>] (--after-merge | --clear)
 toastty task list [--changed-since <cursor>] [--include-reply] [--parent <task-id>]

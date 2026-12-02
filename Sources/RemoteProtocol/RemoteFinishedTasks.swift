@@ -78,6 +78,10 @@ public struct RemoteFinishedTask: Codable, Equatable, Sendable, Identifiable {
     public var doneAt: Date?
     /// A release task's release. Absent on other tasks, and from older Macs.
     public var release: RemoteTaskRelease?
+    /// How the task's latest questions ended, for the coordinator's
+    /// question cards (`RemoteTaskSummary.questionAnswers`). `nil` when it
+    /// has none, and from older hosts.
+    public var questionAnswers: [RemoteTaskQuestionAnswer]?
 
     public init(
         id: UUID,
@@ -89,7 +93,8 @@ public struct RemoteFinishedTask: Codable, Equatable, Sendable, Identifiable {
         projectTitle: String? = nil,
         pullRequest: RemoteTaskPullRequest? = nil,
         doneAt: Date? = nil,
-        release: RemoteTaskRelease? = nil
+        release: RemoteTaskRelease? = nil,
+        questionAnswers: [RemoteTaskQuestionAnswer]? = nil
     ) {
         self.id = id
         self.title = RemoteTaskSummary.bounded(title)
@@ -101,10 +106,13 @@ public struct RemoteFinishedTask: Codable, Equatable, Sendable, Identifiable {
         self.pullRequest = pullRequest
         self.doneAt = doneAt
         self.release = release
+        self.questionAnswers = questionAnswers.flatMap {
+            $0.isEmpty ? nil : Array($0.suffix(RemoteTaskQuestionAnswer.maximumCount))
+        }
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, group, stageTitle, stageReason, statusLine, projectTitle, pullRequest, doneAt
+        case id, title, group, stageTitle, stageReason, statusLine, projectTitle, pullRequest, doneAt, questionAnswers
         case release
     }
 
@@ -123,6 +131,7 @@ public struct RemoteFinishedTask: Codable, Equatable, Sendable, Identifiable {
         pullRequest = (try? container.decodeIfPresent(RemoteTaskPullRequest.self, forKey: .pullRequest)) ?? nil
         doneAt = (try? container.decodeIfPresent(Date.self, forKey: .doneAt)) ?? nil
         release = (try? container.decodeIfPresent(RemoteTaskRelease.self, forKey: .release)) ?? nil
+        questionAnswers = (try? container.decodeIfPresent([RemoteTaskQuestionAnswer].self, forKey: .questionAnswers)) ?? nil
     }
 }
 

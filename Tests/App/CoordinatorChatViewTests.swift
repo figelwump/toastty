@@ -1025,7 +1025,7 @@ final class CoordinatorChatViewTests: XCTestCase {
         func render(_ items: [TaskBoardItem], name: String) throws -> (texts: [String], height: CGFloat) {
             final class Height { var value: CGFloat = 0 }
             let height = Height()
-            let cards = CoordinatorTaskApprovalCards(items: items, coordinator: coordinator, webhooks: webhooks)
+            let cards = CoordinatorTaskApprovalCards(items: items, coordinator: coordinator, webhooks: webhooks) { _, _ in }
                 .environment(\.conversationLinkPresenter, CoordinatorTaskChips(items: items).presenter)
                 .frame(width: width)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height.value = $0 }

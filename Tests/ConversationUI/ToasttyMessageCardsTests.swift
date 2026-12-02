@@ -313,8 +313,8 @@ final class ToasttyMessageCardsTests: XCTestCase {
         XCTAssertEqual(Self.presentation(nil), .plain(task: nil))
         // A task space that Toastty only watches has no record.
         XCTAssertEqual(Self.presentation(Self.task(hasRecord: false)), .plain(task: nil))
-        let question = CoordinatorMessageCard(id: "q", taskID: Self.taskID, kindName: "question", text: "A or B?")
-        XCTAssertEqual(Self.presentation(Self.task(), card: question), .plain(task: Self.task()))
+        let poll = CoordinatorMessageCard(id: "q", taskID: Self.taskID, kindName: "poll", text: "A or B?")
+        XCTAssertEqual(Self.presentation(Self.task(), card: poll), .plain(task: Self.task()))
     }
 
     // MARK: - A stopped card

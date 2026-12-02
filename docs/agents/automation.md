@@ -894,6 +894,39 @@ the app log, Claude's transcripts and the task agents' events under
 artifacts, and PNG frames under `frames/` when the build can capture its
 window.
 
+### Coordinator question card
+
+```bash
+sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-question-card-check.py --gui-session'
+sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-question-card-check.py --gui-session --direct-session'
+```
+
+This check mutates one disposable Toastty instance on the dedicated
+validation Mac, with a throwaway runtime home and user home; the installed
+production app is not touched. It reuses the review card check's setup, with
+one difference: the task's agent is the real, authenticated Claude CLI too,
+in a throwaway project that the check trusts for the run and untrusts after.
+Both use subscription usage. `--direct-session` runs the coordinator's
+Claude Code as a direct session. It needs the remote Mac's screen unlocked,
+and takes about 15 minutes.
+
+The task's agent asks the user to choose a name with `task needs-reply`
+(no `--approval`). The check proves that the coordinator passes the question
+on as a `question` card that names the task's question ID (see
+[Question cards](../tasks.md#question-cards)); that the chat draws it with
+the task's own question, the choices, Send answers and Reply, in the full
+view and, after a click on the task's chip, in the dock; that a choice that
+is not the suggested one and Send answers in the dock send the task's agent
+one message with Toastty's card-answer first line, which the agent acts on
+as the user's answer; that the card closes to "You answered …"; that the
+coordinator gets the `[Toastty] Card answer sent` note and neither passes the
+answer on nor asks again; and that a relaunch keeps the card closed. It
+writes `result.json`, the app log, both Claude transcripts and PNG frames
+under `remote-coordinator-question-card-check` (or `…-direct`) in the run's
+artifacts.
+
 ### Coordinator composer attachments
 
 ```bash

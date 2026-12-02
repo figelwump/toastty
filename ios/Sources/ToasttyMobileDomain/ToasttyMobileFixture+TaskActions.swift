@@ -242,7 +242,8 @@ public extension ToasttyMobileFixture {
         if let expected = request.expectedPullRequestNumber, task.pullRequest?.number != expected {
             return (.rejected(reason: .pullRequestChanged, message: nil), board, nil)
         }
-        guard task.offers(request.action) else {
+        // No list offers an answer: the Mac checks the task's question.
+        guard request.action == .answerQuestion || task.offers(request.action) else {
             return (.rejected(reason: .notOffered, message: task.statusLine), board, nil)
         }
         var next = board
@@ -331,6 +332,29 @@ public extension ToasttyMobileFixture {
             }
             next.tasks.remove(at: index)
             return (.performed, next, nil)
+        case .answerQuestion:
+            // As the Mac's `TaskCoordinator.answerQuestion`: the same answers
+            // again are done; otherwise the task must wait for that question.
+            guard let answer = request.question else { return (.rejected(reason: .invalidRequest, message: nil), board, nil) }
+            if let earlier = task.questionAnswers.last(where: { $0.requestID == answer.requestID }) {
+                return earlier.answers == answer.answers
+                    ? (.performed, board, nil)
+                    : (.rejected(reason: .failed, message: "This question already has an answer."), board, nil)
+            }
+            guard let question = task.question, question.id == answer.requestID, question.isApproval == false else {
+                return (.rejected(reason: .failed, message: "The task no longer waits for this answer."), board, nil)
+            }
+            task.question = nil
+            task.questionAnswers.append(RemoteTaskQuestionAnswer(
+                requestID: answer.requestID, outcome: .card, answers: answer.answers, delivery: .sent
+            ))
+            move(to: .running)
+            task.mark = nil
+            task.statusLine = "Claude · working"
+            task.rowSummary = nil
+            task.stageTitle = "Running"
+            task.stageReason = "Claude · working"
+            task.showsAgentActivity = true
         }
         next.tasks[index] = task
         return (.performed, next, closedTaskSpaceID)
