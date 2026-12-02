@@ -1163,7 +1163,9 @@ struct TaskStartWorkTests {
             title: "Fix the composer",
             slug: "fix-the-composer",
             source: .cli,
-            resolved: TaskFields(workspaceID: fixture.workspaceID, agent: "codex", prompt: generatedPrompt),
+            resolved: TaskFields(
+                workspaceID: fixture.workspaceID, agent: "codex", prompt: generatedPrompt, skill: TaskPrompt.defaultStartSkill
+            ),
             workspaceID: fixture.workspaceID,
             projectRoot: fixture.repository.project,
             setup: .setupFailed(reason: "Toastty quit before setup finished."),
