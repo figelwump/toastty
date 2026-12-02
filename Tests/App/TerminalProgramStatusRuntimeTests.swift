@@ -265,6 +265,24 @@ struct TerminalProgramStatusRuntimeTests {
         #expect(store.programStatusRuntime.recordsByPanel[panelID] == nil)
     }
 
+    @Test
+    func restoredCodexStartReportKeepsTerminalStatusFallback() {
+        let store = SessionRuntimeStore()
+        defer { store.reset() }
+        let panelID = UUID()
+        store.startSession(sessionID: "agent", agent: .codex, panelID: panelID,
+                           windowID: UUID(), workspaceID: UUID(), usesSessionStatusNotifications: true,
+                           codexStatusTrackingSource: .sessionLogFallback(reason: "test"),
+                           cwd: nil, repoRoot: nil, isStartingRestore: true, at: Date())
+        store.allowProgramStatusFallback(sessionID: "agent")
+        store.noteManagedLaunchCommandSubmitted(sessionID: "agent", shellWasAtPrompt: true, at: Date())
+        store.handleProgramStatusEvent(.report(.init(state: .idle, app: "codex")), panelID: panelID)
+        #expect(store.sessionRegistry.activeSession(for: panelID)?.isStartingRestore == false)
+        // Without hooks, the terminal status still shows Codex's turn.
+        store.handleProgramStatusEvent(.report(.init(state: .working, app: "codex")), panelID: panelID)
+        #expect(store.programStatusRuntime.recordsByPanel[panelID]?.presentation?.record.state == .working)
+    }
+
     @Test(arguments: [TerminalProgramStatusReport.State.working, .blocked, .done, .error])
     func stoppingFallbackEndsTransientStateAndPreservesResults(_ state: TerminalProgramStatusReport.State) {
         let store = SessionRuntimeStore()
