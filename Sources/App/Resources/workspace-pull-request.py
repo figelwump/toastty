@@ -13,6 +13,8 @@ ACTION is one of:
             so it never turns on auto-merge or joins a merge queue, and it refuses
             a PR that already has auto-merge on: GitHub would also merge commits
             pushed later. Toastty runs it again with --head until it merges.
+            A check that has stayed queued for over an hour without starting
+            does not hold the merge; the "merged" detail names it.
             Without --head, the accepted commit is the clicked checkout's HEAD,
             read first; the checkout must be the PR's worktree, clean at that
             commit, and the PR head must be that commit. With --head, the PR head
@@ -89,6 +91,7 @@ import sys
 import time
 from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 
 PR_FIELDS = (
     "number,state,isDraft,headRefName,headRefOid,baseRefName,isCrossRepository,"
@@ -100,6 +103,12 @@ MERGE_METHODS = (("mergeCommitAllowed", "merge"), ("squashMergeAllowed", "squash
 # GitHub computes these after branch protection: CLEAN means required checks are
 # met and nothing blocks the merge; HAS_HOOKS is CLEAN with pre-receive hooks.
 MERGEABLE_STATES = ("CLEAN", "HAS_HOOKS", "UNSTABLE")
+# A check run still queued after this long has no runner that will start it,
+# such as a fork's copy of an upstream workflow for a runner only upstream has
+# (GitHub cancels it after 24 hours). It no longer holds the merge. A required
+# check still does: GitHub then reports the merge state BLOCKED. Toastty's
+# Merge button uses the same limit (PullRequestStateCache.queuedCheckLimit).
+QUEUED_CHECK_LIMIT = timedelta(hours=1)
 # Closing a workspace sends SIGHUP to its terminals without waiting for them to
 # exit. When it ended live work, wait this long before rechecking the worktree so
 # a final write from a dying command shows up as uncommitted changes.
@@ -269,19 +278,50 @@ def worktree_problem(worktree: Worktree, pr_head: str, head_label: str = "PR hea
     return None
 
 
-def check_summary(pr: dict) -> tuple[list[str], list[str]]:
-    """The names of failing checks and of checks still running."""
+def check_label(check: dict) -> str:
+    """The check's name as GitHub shows it: "workflow / job" for an Actions job."""
+    name = check.get("name") or check.get("context") or "?"
+    workflow = check.get("workflowName")
+    return f"{workflow} / {name}" if workflow and workflow != name else name
+
+
+def queued_seconds(check: dict, now: datetime) -> float | None:
+    """How long a check run has stayed queued without starting, or None when it
+    is not queued or GitHub gave no time. GitHub sets startedAt when it creates
+    the check run, and an Actions job's check run is created only once the jobs
+    it needs have finished, so this is the time it has waited for a runner."""
+    if (check.get("status") or "").upper() != "QUEUED":
+        return None
+    try:
+        created = datetime.fromisoformat((check.get("startedAt") or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if created.tzinfo is None:
+        return None
+    return (now - created).total_seconds()
+
+
+def check_summary(pr: dict) -> tuple[list[str], list[str], list[str]]:
+    """The names of failing checks, of checks still running, and of checks that
+    have stayed queued without starting for longer than QUEUED_CHECK_LIMIT."""
+    now = datetime.now(timezone.utc)
     failing: list[str] = []
     pending: list[str] = []
+    not_started: list[str] = []
     for check in pr.get("statusCheckRollup") or []:
-        name = check.get("name") or check.get("context") or "?"
+        name = check_label(check)
         conclusion = (check.get("conclusion") or check.get("state") or "").upper()
         status = (check.get("status") or "").upper()
         if (status and status != "COMPLETED") or not conclusion or conclusion in ("PENDING", "EXPECTED"):
-            pending.append(name)
+            waited = queued_seconds(check, now)
+            if waited is not None and waited > QUEUED_CHECK_LIMIT.total_seconds():
+                age = f"{round(waited / 3600)} h" if waited >= 90 * 60 else f"{round(waited / 60)} min"
+                not_started.append(f"{name} (queued {age} without starting)")
+            else:
+                pending.append(name)
         elif conclusion not in ("SUCCESS", "NEUTRAL", "SKIPPED"):
             failing.append(name)
-    return failing, pending
+    return failing, pending, not_started
 
 
 def refresh_merge_state(ctx: Context) -> None:
@@ -345,7 +385,7 @@ def merge(ctx: Context, accepted: str | None, accepted_base: str | None) -> tupl
                       "turn it off on GitHub, then merge again")
     refresh_merge_state(ctx)
     check_target_branch(pr["baseRefName"], accepted_base)
-    failing, pending = check_summary(pr)
+    failing, pending, not_started = check_summary(pr)
     reasons: list[str] = []
     if pr.get("mergeable") == "CONFLICTING" or pr.get("mergeStateStatus") == "DIRTY":
         reasons.append("it has merge conflicts")
@@ -372,7 +412,8 @@ def merge(ctx: Context, accepted: str | None, accepted_base: str | None) -> tupl
         # BLOCKED with no check running: a required review or a required check
         # that has not reported. UNKNOWN: GitHub is still computing.
         state = (pr.get("mergeStateStatus") or "unknown").lower()
-        return "waiting", f"waiting for GitHub to allow the merge (merge state {state})", accepted
+        stuck = f"; not started: {', '.join(not_started)}" if not_started else ""
+        return "waiting", f"waiting for GitHub to allow the merge (merge state {state}){stuck}", accepted
     # Recheck after the other calls. The API locks the head SHA, but has no
     # equivalent target-branch condition, so the final request still has a race.
     current = json.loads(run(gh_pr(ctx.repo_slug, "view", str(number), "--json", "baseRefName"), cwd=ctx.repo))
@@ -407,7 +448,8 @@ def merge(ctx: Context, accepted: str | None, accepted_base: str | None) -> tupl
                           check=False) or "{}")
     if view.get("state") == "MERGED":
         pr["mergeCommit"] = view.get("mergeCommit")
-        return "merged", f"merged PR #{number}", accepted
+        skipped = f"; did not wait for {', '.join(not_started)}" if not_started else ""
+        return "merged", f"merged PR #{number}{skipped}", accepted
     return "failed", f"GitHub reported the merge, but PR #{number} is {view.get('state', 'unknown').lower()}", accepted
 
 

@@ -35,6 +35,8 @@ struct PullRequestMergeabilityTests {
         #expect(blocker(.behind) == .behindBase)
         #expect(blocker(.unstable, checks: .failing) == .checksFailing)
         #expect(blocker(.unstable, checks: .running) == .checksRunning)
+        // GitHub also counts a check that never started; the rollup does not.
+        #expect(blocker(.unstable, checks: .passing) == nil)
         // Unstable means a check did not pass, even if the rollup is empty.
         #expect(blocker(.unstable) == .checksFailing)
         #expect(blocker(.blocked) == .blocked)

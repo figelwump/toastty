@@ -4,6 +4,7 @@ with a fake gh and a fake Toastty CLI; never contacts GitHub or a running Toastt
 
 Run: python3 Tests/Scripts/test_workspace_pull_request.py
 """
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -351,6 +352,58 @@ class WorkspacePullRequestTests(unittest.TestCase):
         result = self.run_script("merge", 1, head=head)
         self.assertEqual(result["status"], "merged", result)
         self.assertEqual(self.actions(), [self.merge_call(1, head)])
+
+    @staticmethod
+    def queued_check(hours, status="QUEUED"):
+        """An Actions job's check run that GitHub created `hours` ago, as an
+        upstream workflow in a fork whose runner never comes."""
+        created = datetime.now(timezone.utc) - timedelta(hours=hours)
+        return {"__typename": "CheckRun", "name": "check", "workflowName": "Vouch - Check PR",
+                "status": status, "conclusion": None, "startedAt": created.strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+    def test_merge_stops_waiting_for_a_check_that_never_starts(self):
+        self.task(1, state="OPEN")
+        head = self.prs[0]["headRefOid"]
+        # The branch requires no check, so GitHub allows the merge while one is pending.
+        self.prs[0]["mergeStateStatus"] = "UNSTABLE"
+        self.prs[0]["statusCheckRollup"].append(self.queued_check(0.25))
+        waiting = self.run_script("merge", 1)
+        self.assertEqual(waiting["status"], "waiting", waiting)
+        self.assertIn("waiting for checks: Vouch - Check PR / check", waiting["detail"])
+        self.assertEqual(self.actions(), [])
+
+        # The same check, still queued 18 hours after GitHub created it.
+        self.prs[0]["statusCheckRollup"][-1] = self.queued_check(18)
+        merged = self.run_script("merge", 1, head=head)
+        self.assertEqual(merged["status"], "merged", merged)
+        self.assertIn("did not wait for Vouch - Check PR / check (queued 18 h without starting)", merged["detail"])
+        self.assertEqual(self.actions(), [self.merge_call(1, head)])
+
+    def test_merge_still_waits_for_checks_that_run_or_that_github_requires(self):
+        cases = {
+            # Required: GitHub blocks the merge until the check passes.
+            "required and queued": ([self.queued_check(18)], "BLOCKED",
+                                    "waiting for GitHub to allow the merge (merge state blocked); "
+                                    "not started: Vouch - Check PR / check (queued 18 h without starting)"),
+            # Started and running for a long time: not a missing runner.
+            "running for hours": ([self.queued_check(18, status="IN_PROGRESS")], "UNSTABLE", "waiting for checks"),
+            # Queued with no time from GitHub: its age is unknown.
+            "queued, no time": ([dict(self.queued_check(18), startedAt=None)], "UNSTABLE", "waiting for checks"),
+            # A check that started late still holds the merge while it runs.
+            "stuck and running": ([self.queued_check(18),
+                                   dict(self.queued_check(0.5, status="IN_PROGRESS"), workflowName="CI", name="build")],
+                                  "UNSTABLE", "waiting for checks: CI / build"),
+        }
+        self.task(1, state="OPEN")
+        head = self.prs[0]["headRefOid"]
+        for name, (checks, merge_state, detail) in cases.items():
+            with self.subTest(name):
+                self.prs[0]["statusCheckRollup"] = checks
+                self.prs[0]["mergeStateStatus"] = merge_state
+                result = self.run_script("merge", 1, head=head)
+                self.assertEqual(result["status"], "waiting", result)
+                self.assertIn(detail, result["detail"])
+                self.assertEqual(self.actions(), [])
 
     def test_waiting_merge_refuses_commits_pushed_after_the_click(self):
         _, path = self.task(1, state="OPEN")
