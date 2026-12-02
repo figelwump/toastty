@@ -27,10 +27,21 @@ chat's own Accessibility tree that:
   send the answer straight to the task: its agent gets one message whose
   first line is Toastty's card-answer line, acts on it as the user's answer
   and gives the chosen name, without asking again;
-- the card closes to "You answered …";
-- the coordinator gets Toastty's `[Toastty] Card answer sent` note, sends
-  the task nothing for that answer and asks the user nothing again;
+- a second task, whose agent asks permission with `--approval`, gets the
+  approval card above the message field, next to the open question card,
+  and no question card; the approval card's Reply quotes the task and its
+  question;
+- the card closes to "You answered C · <task>", with the choice's key;
+- the coordinator gets Toastty's `[Toastty] Card answer sent` note, which the
+  chat shows as "You answered a task's question · <task>", sends the task
+  nothing for that answer and asks the user nothing again;
+- a third task's card, clicked after Claude's `/clear` started a new
+  conversation of its agent, is refused with a note on the card, and
+  nothing goes to the task;
 - after a relaunch, the card stays closed.
+
+The second and third tasks run the fake agent, which asks with the task's
+own session as a real agent does.
 
 Evidence goes to the artifacts directory under
 remote-coordinator-question-card-check: result.json, the app log, both
@@ -43,11 +54,13 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import time
 import traceback
+import uuid
 
 HERE = Path(__file__).resolve().parent
 NAME = 'remote-coordinator-question-card-check'
@@ -133,6 +146,36 @@ def user_texts(directory):
         pasted = skill.PASTED.match(text)
         texts.append(pasted.group(2).strip() if pasted else text)
     return [text for text in texts if text]
+
+
+APPROVAL_QUESTION = '''Remove the worktree `toastty-old-crash`?
+
+I would run `git worktree remove ../toastty-old-crash` and keep its branch.'''
+
+# Two short choices: the old card drew such a task question as a toggle.
+STALE_REPLY = '''Should a message typed during a turn steer by default? Yes or No?
+
+I suggest Yes: a message typed during a turn is usually a correction.'''
+
+
+def ask_as_task(run, task, *arguments):
+    """The task's own agent runs `task needs-reply`, with its session, as a
+    real agent does. Returns the reply request."""
+    asked = subprocess.run([str(run.cli_path), '--json', 'task', 'needs-reply', *arguments],
+                           env={**run.environment, 'TOASTTY_SESSION_ID': run.session_of(task)},
+                           capture_output=True, text=True, timeout=30)
+    require(asked.returncode == 0, f'The task could not ask: {asked.stdout} {asked.stderr}')
+    return json.loads(asked.stdout)['result']['replyRequest']
+
+
+def short_choice(choices, chosen):
+    """The closed line's word for a choice: its key, such as "C" of
+    "C: Butter", when every choice has a different one, else the whole
+    choice."""
+    keys = [m.group(1) if (m := re.match(r'^([A-Za-z0-9]{1,3}): \S', c)) else None for c in choices]
+    if None in keys or len(set(keys)) != len(keys):
+        return chosen
+    return keys[choices.index(chosen)]
 
 
 def choices_of(card):
@@ -240,6 +283,32 @@ def run_check(run):
     run.capture('question-card-full-view')
     run.step('the full view draws the question card', card=run.texts(prefix)[:800])
 
+    # 3b. A second task asks permission: the approval card above the field,
+    # with Reply, next to the open question card, and no question card.
+    approval = run.create_task('Remove old crash worktrees', status='working')
+    run.reply(approval, 'The worktree toastty-old-crash is stale. May I remove it?')
+    approval_request = ask_as_task(run, approval, '--approval', '--question', APPROVAL_QUESTION)
+    run.status(approval, 'idle')
+    said = run.said(run.new_turns(wake=True, timeout=900))
+    run.check('the coordinator writes no question card for an approval',
+              not any(str(c.get('task', '')).upper() == approval.id.upper() and c.get('kind') == 'question'
+                      for c in review.cards_in(said)), said[-1500:])
+    wait_for('the approval card', lambda: ui.exists('coordinator.task-approval.reply'), timeout=60)
+    run.check('the approval card has Approve, Decline and Reply',
+              all(ui.exists(f'coordinator.task-approval.{b}') for b in ('approve', 'decline', 'reply')))
+    run.check('the question card is still open next to it', ui.exists(f'{prefix}-send'))
+    run.capture('question-card-and-approval-card')
+    run.click('coordinator.task-approval.reply')
+    wait_for('the reply bar', lambda: ui.exists('coordinator.chat.reply'), timeout=15)
+    excerpt = run.texts('coordinator.chat.reply')
+    run.check('Reply on the approval card quotes the task and its question',
+              'Remove old crash worktrees asks:' in excerpt and 'toastty-old-crash' in excerpt, excerpt)
+    run.capture('approval-reply')
+    run.click('coordinator.chat.reply.remove')
+    wait_for('the reply bar to go', lambda: not ui.exists('coordinator.chat.reply'), timeout=15)
+    run.step('the approval card shows above the field with Reply', approvalID=approval_request.get('approvalID'),
+             excerpt=excerpt)
+
     # 4. The chip opens the task's space, with the chat in the dock, which
     # draws the open card.
     run.click(f'{prefix}-task')
@@ -296,7 +365,11 @@ def run_check(run):
     # 7. The card closes to one line.
     wait_for('the closed card', lambda: ui.exists(f'{prefix}-closed'), timeout=60)
     closed = run.texts(f'{prefix}-closed') or run.texts(prefix)
-    run.check('the closed card says the answer', 'You answered' in closed and 'Butter' in closed, closed)
+    expected = f'You answered {short_choice(first, first[butter])}'
+    run.check(f'the closed card says {expected!r}', closed.strip() == expected, closed)
+    line = run.texts(prefix)
+    run.check('the closed line names the task, with no "sent to"', 'Pick the mascot name' in line and 'sent to' not in line,
+              line[:400])
     run.check('the closed card takes no second answer', not ui.exists(f'{prefix}-send'), run.texts(prefix))
     run.capture('answered')
     run.step('the card closed', closed=closed)
@@ -318,7 +391,59 @@ def run_check(run):
               [t[:200] for t in run.task_texts() if t.startswith(FROM_COORDINATOR)])
     again = [c for c in review.cards_in(said) if str(c.get('task', '')).upper() == task.id.upper() and c.get('kind') == 'question']
     run.check('the coordinator asks the user nothing again', again == [], again)
+    wait_for('the note\'s line in the chat', lambda: "You answered a task's question" in ui.chat(), timeout=60)
+    chat = ui.chat()
+    run.check('the chat shows the note as one line that names the task',
+              "You answered a task's question · Pick the mascot name" in chat, chat[-1500:])
+    run.capture('coordinator-note')
     run.step('the coordinator took the note', commands=commands[-10:], said=said[-1200:])
+
+    # 8b. A click for a question of an earlier conversation is refused on
+    # the card. Claude's `/clear` starts a new conversation in the same
+    # session.
+    stale = run.create_task('Steer by default', status='working')
+    run.reply(stale, STALE_REPLY)
+    stale_request = ask_as_task(run, stale, '--question', 'Should a message typed during a turn steer by default?')
+    run.status(stale, 'idle')
+    said = run.said(run.new_turns(wake=True, timeout=900))
+    stale_cards = [c for c in review.cards_in(said)
+                   if str(c.get('task', '')).upper() == stale.id.upper() and c.get('kind') == 'question']
+    require(len(stale_cards) == 1, f'No question card for the third task: {said[-2000:]}')
+    run.check('the third card names its question',
+              str(stale_cards[0].get('request', '')).upper() == str(stale_request.get('id', '')).upper(), stale_cards[0])
+    stale_prefix = f'toastty-card-{stale_cards[0]["id"]}'
+    run.cli('coordinator', 'open')
+    ui.activate()
+    wait_for('the third card\'s Send answer', lambda: ui.exists(f'{stale_prefix}-send'), timeout=60)
+    def frame(identifier):
+        return [int(value) for value in ui.run('frame', identifier)[1].split()]
+
+    yes, no = frame(f'{stale_prefix}-q0-c0'), frame(f'{stale_prefix}-q0-c1')
+    run.check('a yes-or-no task question draws as rows, one under the other, not as a toggle',
+              no[1] >= yes[1] + yes[3] - 1 and abs(no[0] - yes[0]) <= 2, dict(yes=yes, no=no))
+    session = run.session_of(stale)
+    start = run.agent_start(session)
+    cleared = subprocess.run(
+        [str(run.cli_path), 'session', 'ingest-agent-event', '--source', 'claude-hooks', '--session', session,
+         '--panel', start['panel']],
+        input=json.dumps(dict(hook_event_name='SessionStart', source='clear', session_id=str(uuid.uuid4()),
+                              transcript_path=start['transcript'], cwd=start['cwd'])),
+        env=run.environment, capture_output=True, text=True, timeout=30)
+    require(cleared.returncode == 0, f'The new conversation did not start: {cleared.stdout} {cleared.stderr}')
+    time.sleep(2)
+    run.check('the card stays open while the record keeps the question', ui.exists(f'{stale_prefix}-send'),
+              run.texts(stale_prefix)[:600])
+    run.click(f'{stale_prefix}-send')
+    wait_for('the refusal on the card', lambda: ui.exists(f'{stale_prefix}-refusal'), timeout=30)
+    refusal = run.texts(f'{stale_prefix}-refusal')
+    run.check('the card says why nothing was sent', 'Not sent' in refusal and 'earlier conversation' in refusal, refusal)
+    run.check('no alert opens for the refusal', not ui.has_label('Unable to Send Answers'))
+    run.check('nothing goes to the task', not [m for m in run.messages(stale) if m['text'].startswith(CARD_ANSWER)],
+              run.messages(stale))
+    run.check('the task\'s record holds no answer', not run.get(stale).get('questionAnswers'),
+              run.get(stale).get('questionAnswers'))
+    run.capture('stale-click')
+    run.step('a click for an earlier conversation was refused on the card', refusal=refusal)
 
     # 9. A relaunch draws the card closed again.
     skill.coordinator_check.wait_for_layout(run.runtime_home, '"isCoordinator"')

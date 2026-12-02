@@ -1151,6 +1151,24 @@ final class CoordinatorChatModel: ObservableObject {
         requestComposerFocus()
     }
 
+    /// Reply on a task's approval card: the composer's message answers
+    /// the task's question, which the reply quotes with the task's link, so
+    /// the coordinator reads which task and question the user means.
+    func reply(toApprovalOf taskID: UUID, title: String, question: String) {
+        guard isSendingFiles == false else { return }
+        guard CoordinatorMessageHeader.hasOtherHeader(draft) == false else {
+            transientNotice = .failure(Self.otherHeaderReplyRefusal)
+            return
+        }
+        replyTarget = CoordinatorReplyTarget(
+            text: CoordinatorMessageHeader.quoteText(
+                CoordinatorMessageHeader.approvalQuote(taskID: taskID, title: title, question: question)
+            ),
+            time: nil
+        )
+        requestComposerFocus()
+    }
+
     static let otherHeaderReplyRefusal =
         "The message you are writing starts with Toastty's line for another sender, so it cannot be a reply. "
             + "Send or clear it first."

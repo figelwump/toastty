@@ -1624,7 +1624,7 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         send.tap()
         let closed = app.staticTexts["toastty-card-q-badge-closed"]
         XCTAssertTrue(closed.waitForExistence(timeout: 5))
-        XCTAssertEqual(closed.label, "You answered B: sessions that wait, No")
+        XCTAssertEqual(closed.label, "You answered B, No")
         XCTAssertFalse(send.exists, "An answered card takes no second answer")
         XCTAssertFalse(app.alerts.firstMatch.exists, "Send answers asks nothing first")
         XCTAssertTrue(scrollIntoUncoveredTranscript(closed, in: app))

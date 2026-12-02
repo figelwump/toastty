@@ -246,6 +246,13 @@ public enum CoordinatorMessageHeader {
         return cleaned.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     }
 
+    /// The quote of a reply from a task's approval card: the task, as a
+    /// link, and its question. The reply quotes it, so the coordinator
+    /// reads which task and question the user means.
+    public static func approvalQuote(taskID: UUID, title: String, question: String) -> String {
+        "[\(CoordinatorTaskLink.linkText(title))](\(CoordinatorTaskLink.url(taskID: taskID).absoluteString)) asks: \(question)"
+    }
+
     /// A message as a reply quotes it, to find the message that a reply
     /// quoted: `replyParts(of:)` gives back exactly this text.
     public static func quoteText(_ message: String) -> String {
@@ -319,8 +326,8 @@ public enum CoordinatorMessageHeader {
         /// of the chat.
         case answers([CoordinatorOfferAnswer])
         /// Toastty's note that the user's answer from a question card went
-        /// to the task.
-        case cardAnswerSent
+        /// to the task, with the task's title from the note's link.
+        case cardAnswerSent(taskTitle: String?)
         case plain
     }
 
@@ -330,7 +337,7 @@ public enum CoordinatorMessageHeader {
         }
         let (first, rest) = splitFirstLine(message)
         if first.hasPrefix(cardAnswerSentPrefix + ":") {
-            return .cardAnswerSent
+            return .cardAnswerSent(taskTitle: cardAnswerTaskTitle(inLine: first))
         }
         if first.hasPrefix(senderPrefix) {
             return .fromSender(sender: senderName(inLine: first))

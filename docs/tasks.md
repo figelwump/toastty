@@ -1211,9 +1211,17 @@ Limits:
 
 ### Answering a task question from Coordinator chat
 
-A task can ask a yes-or-no question using
+A task asks permission for an exact action, such as deleting data,
+deploying or publishing, using
 `toastty task needs-reply --approval --question "<exact action and scope>"`.
-Use **Approve** or **Decline** on its card in the Mac Coordinator chat.
+A task asks every other question, also a yes or no about the work's
+direction, with `--question` alone, and the coordinator can show it as a
+question card (see [Question cards](#question-cards)).
+Use **Approve** or **Decline** on the approval card above the message field
+in the Mac Coordinator chat. The card has a thin amber edge, a shield and
+the word PERMISSION, so that it looks apart from a question card. **Reply**
+starts a message to the coordinator that quotes the task and its question,
+for an answer that is neither yes nor no.
 The card names the task that asks and shows the question as Markdown, so a
 question can put commands in backticks and its details in a second paragraph.
 Toastty records the answer for that question and delivers it at the task's
@@ -1485,8 +1493,9 @@ relaunch resumes does not show it.
   coordinator can pass the question on as a card with an amber band. The
   card shows the task's own question from its record ("The task asks: …"),
   the coordinator's words, and the choices as rows, with the coordinator's
-  suggestion marked and chosen first. A small two-way question, such as Yes
-  or No, shows as two buttons on its line. **Send answers** sends your
+  suggestion marked and chosen first. The task's question always shows as
+  rows, also a yes or no; a small two-way side question of the card, such
+  as Yes or No, shows as two buttons on its line. **Send answer** sends your
   choices straight to the task's agent, not through the coordinator, and
   **Reply** replies to the message. Toastty types one message into the
   task whose first line, `[Toastty] Card answer from the user: …`, is its
@@ -1496,19 +1505,22 @@ relaunch resumes does not show it.
   The answer waits for the agent's open prompt, and it is dropped when the
   task stops waiting for that question first. When the answer is typed,
   Toastty tells the coordinator in a message of its own, which the chat
-  shows as one line ("card answer sent to the task"), so that it does not
-  ask you again. Each question that a task's own agent asks with
+  shows as one line ("You answered a task's question · <task> · <time>"),
+  so that it does not ask you again. Each question that a task's own agent asks with
   `task needs-reply` has an ID (`replyRequest.id` in `task get --json`), and
   a card names it: the card takes an answer only while its task waits for
   that question, and the answer goes only to the conversation that asked. A
   question that another caller set has no ID, and the coordinator passes it
   on in words. After
-  that it closes to one line: "You answered …" (with "waits for the task's
+  that it closes to one line with the task's title: "You answered A" (the
+  choice's letter, or its words when it has none, with "waits for the task's
   prompt" or "not sent" when the answer did not reach the task), "Answered
   in the task" when you typed in the task since the question, "The task
   asked a newer question", or "No longer waits for this answer". The line
   stays after a relaunch. A second click, or the same answer from the
-  iPhone, sends nothing more. An approval question keeps its approval card;
+  iPhone, sends nothing more. When Toastty refuses a click, such as on a
+  card whose task asked again in the meantime, the card says why under its
+  buttons. An approval question keeps its approval card;
   a question card for it shows as a plain box. The block's fields are in
   `plugins/toastty/skills/toastty-coordinator/SKILL.md` (Question cards).
   A paired iPhone shows the same cards and sends the answers through the

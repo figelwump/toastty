@@ -15,12 +15,15 @@ public struct ToasttyMessageCardActions: Sendable {
     public var run: @MainActor (_ item: RemoteTaskActionItem, _ task: RemoteTaskSummary) -> Void
     /// Sends a question card's answers to the task that asked
     /// (`ToasttyQuestionCards.swift`). The host checks again that the task
-    /// waits for the card's question.
-    public var answer: @MainActor (_ answer: ToasttyQuestionCardAnswerRequest) -> Void
+    /// waits for the card's question. Returns a note for the card to show
+    /// under its buttons, such as "Not sent. The task asked a newer
+    /// question.", or `nil` once the host took the answers. The host writes
+    /// "Not sent" only when it knows that nothing was sent.
+    public var answer: @MainActor (_ answer: ToasttyQuestionCardAnswerRequest) async -> String?
 
     public init(
         run: @escaping @MainActor (_ item: RemoteTaskActionItem, _ task: RemoteTaskSummary) -> Void,
-        answer: @escaping @MainActor (_ answer: ToasttyQuestionCardAnswerRequest) -> Void = { _ in }
+        answer: @escaping @MainActor (_ answer: ToasttyQuestionCardAnswerRequest) async -> String? = { _ in nil }
     ) {
         self.run = run
         self.answer = answer

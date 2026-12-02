@@ -37,8 +37,8 @@ enum CoordinatorMessageCardHost {
                     run(item, shown: shown, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore)
                 },
                 answer: { [weak board] request in
-                    guard let coordinator = board?.coordinator else { return }
-                    answer(request, coordinator: coordinator)
+                    guard let coordinator = board?.coordinator else { return "Not sent. Toastty could not reach the task." }
+                    return answer(request, coordinator: coordinator)
                 }
             )
         )
@@ -46,21 +46,22 @@ enum CoordinatorMessageCardHost {
 
     /// Send answers on a question card: the task's coordinator checks that
     /// the task still waits for the card's question, saves the answers and
-    /// types them into the task's agent. When the task no longer waits, the
-    /// card already shows why or will at its next drawing; the alert says
-    /// it now.
-    static func answer(_ request: ToasttyQuestionCardAnswerRequest, coordinator: TaskCoordinator) {
+    /// types them into the task's agent. Returns why it refused, which the
+    /// card shows: when the task no longer waits, the card closes at its
+    /// next drawing, and the note says why in the meantime.
+    static func answer(_ request: ToasttyQuestionCardAnswerRequest, coordinator: TaskCoordinator) -> String? {
         do {
             try coordinator.answerQuestion(
                 taskID: request.task.id, requestID: request.requestID, cardID: request.cardID, answers: request.answers
             )
+            return nil
         } catch {
             ToasttyLog.info("Refused a question card's answers", category: .tasks, metadata: [
                 "task_id": request.task.id.uuidString,
                 "request_id": request.requestID.uuidString,
                 "reason": error.localizedDescription,
             ])
-            WorkspaceMergeCoordinator.presentAlert(title: "Unable to Send Answers", message: error.localizedDescription)
+            return "Not sent. \(error.localizedDescription)"
         }
     }
 

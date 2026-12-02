@@ -81,13 +81,12 @@ final class ToasttyQuestionCardsTests: XCTestCase {
         let sent = closed(RemoteTaskQuestionAnswer(requestID: Self.requestID, outcome: .card, answers: answers, delivery: .sent))
         XCTAssertEqual(sent?.state, .answered(answers, .sent))
         XCTAssertEqual(sent?.isOpen, false)
-        XCTAssertEqual(sent?.closedText, "You answered A: Cmd-Shift-F, No")
-        XCTAssertEqual(sent?.wasSent, true)
+        // The line names a keyed choice by its key, and others whole.
+        XCTAssertEqual(sent?.closedText, "You answered A, No")
         XCTAssertNil(sent?.deliveryNote)
         XCTAssertNil(sent?.taskQuestion)
 
         let waiting = closed(RemoteTaskQuestionAnswer(requestID: Self.requestID, outcome: .card, answers: answers, delivery: .queued))
-        XCTAssertEqual(waiting?.wasSent, false)
         XCTAssertEqual(waiting?.deliveryNote, "Waits for the task’s prompt.")
         let unconfirmed = closed(RemoteTaskQuestionAnswer(requestID: Self.requestID, outcome: .card, answers: answers, delivery: .sentUnconfirmed))
         XCTAssertEqual(unconfirmed?.deliveryNote, "Toastty could not confirm that the task got it. Check the task’s terminal.")

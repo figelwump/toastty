@@ -25,6 +25,9 @@ struct ToasttyTaskActionFailure: Identifiable, Equatable {
     let id = UUID()
     let title: String
     let message: String
+    /// The Mac refused the action, or the phone did not send it: nothing
+    /// happened. False when the outcome is unknown.
+    var sentNothing = false
 }
 
 extension HomeScreenController {
@@ -68,7 +71,8 @@ extension HomeScreenController {
         guard canActOnTasks else {
             return ToasttyTaskActionFailure(
                 title: failureTitle,
-                message: "Toastty isn\u{2019}t connected to a Mac that takes task actions from this iPhone."
+                message: "Toastty isn\u{2019}t connected to a Mac that takes task actions from this iPhone.",
+                sentNothing: true
             )
         }
         // A second tap while the first request is on its way does nothing.
@@ -93,7 +97,9 @@ extension HomeScreenController {
             announceTaskAction(Self.performedMessage(item.action, task: task))
             return nil
         case .answered(.rejected(let reason, let message)):
-            return ToasttyTaskActionFailure(title: failureTitle, message: Self.message(for: reason, macMessage: message))
+            return ToasttyTaskActionFailure(
+                title: failureTitle, message: Self.message(for: reason, macMessage: message), sentNothing: true
+            )
         case .answered(.unrecognized):
             return ToasttyTaskActionFailure(
                 title: failureTitle,

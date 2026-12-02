@@ -323,6 +323,32 @@ extension CoordinatorMessageHeader {
         return lines.joined(separator: "\n")
     }
 
+    /// The words before the task's link on the first line of Toastty's note.
+    static let cardAnswerSentTaskLead = "The user answered the question of ["
+
+    /// The task's title from the link on the note's first line
+    /// (`cardAnswerSentMessage`), with its Markdown escapes removed.
+    static func cardAnswerTaskTitle(inLine line: Substring) -> String? {
+        guard let lead = line.range(of: cardAnswerSentTaskLead) else { return nil }
+        var title = ""
+        var index = lead.upperBound
+        while index < line.endIndex {
+            let character = line[index]
+            if character == "\\" {
+                index = line.index(after: index)
+                guard index < line.endIndex else { return nil }
+                title.append(line[index])
+            } else if character == "]" {
+                guard line[index...].hasPrefix("](toastty://task/"), title.isEmpty == false else { return nil }
+                return title
+            } else {
+                title.append(character)
+            }
+            index = line.index(after: index)
+        }
+        return nil
+    }
+
     /// Toastty's note to the coordinator, once the answer is typed into the
     /// task.
     public static func cardAnswerSentMessage(

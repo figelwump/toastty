@@ -98,9 +98,14 @@ If your agent program's own permission check refuses a step that the
 coordinator's message approves or decides, do not work around the check. Say that the
 check refused, and ask the user with `task needs-reply`.
 
-For a yes-or-no approval question, use
+Use `--approval` only to ask permission for an exact action that you must
+not take without the user's yes, such as deleting data, deploying,
+publishing, or a step outside the task's scope:
 `toastty task needs-reply --approval --question "<exact action and scope>"`
-before ending the turn. The user reads the question as Markdown on a card in
+before ending the turn. Ask everything else with `--question` alone, also a
+yes-or-no question about the work's direction, and list the options as A,
+B, C in your reply, with the one you suggest: the user can then answer with
+one click on a question card. The user reads the question as Markdown on a card in
 Coordinator chat. Put the yes-or-no question first, give the details in a
 second paragraph, and put commands, paths and branch names in backticks. In
 double quotes the shell runs a backtick span as a command, so write such a
@@ -376,7 +381,9 @@ task's Scratchpad.
 
 - **A question for the user:** run
   `toastty task needs-reply --question "<the question in a few words>"`
-  just before you end the turn. The task then waits in Needs you until the
+  just before you end the turn, and list the options in your reply as A, B,
+  C. Add `--approval` only to ask permission for an exact action (see
+  [Who speaks to you](#who-speaks-to-you)). The task then waits in Needs you until the
   user answers. Also use it for blocked work, and report the blocker and the
   next action. Use it when continuing this task depends on the user's
   decision about a proposed change or plan, even when the explanation or

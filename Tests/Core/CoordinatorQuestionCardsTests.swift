@@ -202,7 +202,18 @@ struct CoordinatorQuestionCardsTests {
             into the task. Do not send the answer again or ask the user again.
             - Which shortcut?: A: Cmd-Shift-F
             """)
-        #expect(CoordinatorMessageHeader.kind(of: note) == .cardAnswerSent)
+        #expect(CoordinatorMessageHeader.kind(of: note) == .cardAnswerSent(taskTitle: "Right panel toggle"))
+        // The chat's line names the task from the link, with its escapes
+        // removed.
+        let bracketed = CoordinatorMessageHeader.cardAnswerSentMessage(
+            taskID: Self.taskID, taskTitle: #"Fix [beta] \ build"#, cardID: "q-1",
+            answers: [.init(question: nil, choice: "B")], confirmed: false
+        )
+        #expect(CoordinatorMessageHeader.kind(of: bracketed) == .cardAnswerSent(taskTitle: #"Fix [beta] \ build"#))
+
+        // Reply on an approval card quotes the task and its question.
+        let quote = CoordinatorMessageHeader.approvalQuote(taskID: Self.taskID, title: "Remove old worktrees", question: "Remove `old-crash`?")
+        #expect(quote == "[Remove old worktrees](toastty://task/\(Self.taskID.uuidString)) asks: Remove `old-crash`?")
         #expect(CoordinatorMessageHeader.hasOtherHeader(note))
         #expect(CoordinatorMessageHeader.displayText(of: note) == note)
         // The task's message is not the note.

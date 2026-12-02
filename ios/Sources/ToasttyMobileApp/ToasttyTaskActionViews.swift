@@ -12,7 +12,8 @@ struct ToasttyTaskActionRunner: Sendable {
     let run: @MainActor @Sendable (RemoteTaskActionItem, RemoteTaskSummary) -> Void
     /// Sends a question card's answers to the task that asked. A tap on
     /// Send answers is the user's choice: it asks nothing first.
-    var answer: @MainActor @Sendable (ToasttyQuestionCardAnswerRequest) -> Void = { _ in }
+    /// Returns why the answers did not go, which the card shows.
+    var answer: @MainActor @Sendable (ToasttyQuestionCardAnswerRequest) async -> String? = { _ in nil }
 }
 
 private struct ToasttyTaskActionRunnerKey: EnvironmentKey {
@@ -116,17 +117,19 @@ final class ToasttyTaskActionPresentation {
         }
     }
 
-    func answer(_ request: ToasttyQuestionCardAnswerRequest, controller: HomeScreenController) {
-        Task { @MainActor [weak self] in
-            let failure = await controller.performTaskAction(
-                HomeScreenController.answerQuestionItem,
-                on: request.task,
-                question: RemoteTaskQuestionAnswerRequest(
-                    requestID: request.requestID, cardID: request.cardID, answers: request.answers
-                )
+    /// Sends a question card's answers. A refusal shows on the card, not
+    /// in an alert: the card is where the user just tapped. "Not sent" only
+    /// when nothing went: a lost answer from the Mac says so instead.
+    func answer(_ request: ToasttyQuestionCardAnswerRequest, controller: HomeScreenController) async -> String? {
+        let failure = await controller.performTaskAction(
+            HomeScreenController.answerQuestionItem,
+            on: request.task,
+            question: RemoteTaskQuestionAnswerRequest(
+                requestID: request.requestID, cardID: request.cardID, answers: request.answers
             )
-            if let failure { self?.failure = failure }
-        }
+        )
+        guard let failure else { return nil }
+        return failure.sentNothing ? "Not sent. \(failure.message)" : failure.message
     }
 }
 
@@ -145,7 +148,7 @@ struct ToasttyTaskActionPresenterModifier: ViewModifier {
                     presentation.request(item, task: task, controller: controller)
                 },
                 answer: { [presentation, controller] request in
-                    presentation.answer(request, controller: controller)
+                    await presentation.answer(request, controller: controller)
                 }
             ))
             .alert(
@@ -208,7 +211,10 @@ struct ToasttyCoordinatorMessageCardsModifier: ViewModifier {
                     guard let offered = ToasttyMessageCards.mainAction(for: task), offered.action == item.action else { return }
                     runner?.run(offered, task)
                 },
-                answer: { [runner] request in runner?.answer(request) }
+                answer: { [runner] request in
+                    guard let runner else { return "Not sent. Toastty could not reach your Mac." }
+                    return await runner.answer(request)
+                }
             )
         ))
     }

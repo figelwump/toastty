@@ -77,21 +77,28 @@ struct ToasttyQuestionCard: Equatable {
         return question.text
     }
 
-    /// The closed line's words, such as "You answered Tasks".
+    /// The closed line's words, such as "You answered A" or "You answered
+    /// B, No". The task's title follows them on the line.
     var closedText: String {
         switch state {
         case .open: ""
-        case .answered(let answers, _): "You answered " + answers.map(\.choice).joined(separator: ", ")
+        case .answered(let answers, _):
+            "You answered " + answers.enumerated().map { shortChoice($1, question: $0) }.joined(separator: ", ")
         case .answeredInTask: "Answered in the task"
         case .newerQuestion: "The task asked a newer question"
         case .noLongerWaits: "No longer waits for this answer"
         }
     }
 
-    /// The answer reached the task: the line says "sent to" the task.
-    var wasSent: Bool {
-        guard case .answered(_, let delivery) = state else { return false }
-        return delivery == .sent || delivery == nil || delivery == .unknown
+    /// An answer as the closed line names it: the choice's key, such as
+    /// "A" of "A: Toast", when the card drew one, else the whole choice.
+    private func shortChoice(_ answer: CoordinatorQuestionCardAnswer, question index: Int) -> String {
+        guard content.questions.indices.contains(index) else { return answer.choice }
+        let item = content.questions[index]
+        guard let choice = item.choices.firstIndex(of: answer.choice), let key = item.keyedChoices[choice].key else {
+            return answer.choice
+        }
+        return key
     }
 
     var wasCancelled: Bool {
@@ -182,6 +189,9 @@ private struct ToasttyOpenQuestionCardView: View {
                     questionView(item, index: index)
                 }
                 buttons
+                if let refusal = selections.questionRefusals[refusalKey] {
+                    refusalNote(refusal)
+                }
             }
             .padding(.horizontal, 12)
             .padding(.top, 11)
@@ -279,9 +289,12 @@ private struct ToasttyOpenQuestionCardView: View {
         selections.questionChoices[choiceKey(index)] ?? question.content.questions[index].suggested
     }
 
+    /// The first question is the task's own question and always draws as
+    /// rows, also when it is yes or no. A side question with two short
+    /// choices draws as one small segmented control.
     @ViewBuilder
     private func questionView(_ item: CoordinatorQuestionCardContent.Question, index: Int) -> some View {
-        if item.isSmall {
+        if index > 0, item.isSmall {
             HStack(alignment: .center, spacing: 10) {
                 Text(item.text ?? "")
                     .conversationFont(CardMetrics.detailStyle)
@@ -320,6 +333,36 @@ private struct ToasttyOpenQuestionCardView: View {
 
     private func choose(_ choice: Int, question index: Int) {
         selections.questionChoices[choiceKey(index)] = choice
+        selections.questionChoiceRevisions[refusalKey, default: 0] += 1
+        selections.questionRefusals[refusalKey] = nil
+    }
+
+    private var isSending: Bool { selections.questionCardsSending.contains(refusalKey) }
+
+    private var refusalKey: ToasttyOfferSelections.QuestionCardKey {
+        .init(card: key, requestID: question.content.requestID)
+    }
+
+    /// Sends the answers. When the host does not take them, such as when
+    /// the task asked a newer question in the meantime, the card shows the
+    /// host's note under its buttons, unless the user chose again since.
+    private func send(_ answers: [CoordinatorQuestionCardAnswer]) {
+        let selections = selections
+        let refusalKey = refusalKey
+        guard selections.questionCardsSending.insert(refusalKey).inserted else { return }
+        let request = ToasttyQuestionCardAnswerRequest(
+            task: question.task, cardID: card.id, requestID: question.content.requestID, answers: answers
+        )
+        let revision = selections.questionChoiceRevisions[refusalKey, default: 0]
+        let answer = actions.answer
+        selections.questionRefusals[refusalKey] = nil
+        Task { @MainActor in
+            let note = await answer(request)
+            selections.questionCardsSending.remove(refusalKey)
+            if let note, selections.questionChoiceRevisions[refusalKey, default: 0] == revision {
+                selections.questionRefusals[refusalKey] = note
+            }
+        }
     }
 
     /// One choice as a row: its key in a column, its words, and the
@@ -384,6 +427,20 @@ private struct ToasttyOpenQuestionCardView: View {
         .accessibilityIdentifier("toastty-card-\(card.id)-q\(index)-c\(choice)")
     }
 
+    private func refusalNote(_ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "exclamationmark.circle")
+                .conversationFont(size: 10, weight: .semibold)
+                .accessibilityHidden(true)
+            Text(text)
+                .conversationFont(CardMetrics.detailStyle)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(ConversationDesignTokens.amberText)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("toastty-card-\(card.id)-refusal")
+    }
+
     // MARK: Buttons
 
     /// The answers that Send answers sends: one for each question, or
@@ -403,14 +460,13 @@ private struct ToasttyOpenQuestionCardView: View {
             HStack(spacing: 8) {
                 if canAnswer {
                     let answers = pendingAnswers
-                    ToasttyMessageCardButton(title: "Send answers", style: .primary) {
+                    let title = question.content.questions.count == 1 ? "Send answer" : "Send answers"
+                    ToasttyMessageCardButton(title: title, style: .primary) {
                         guard let answers else { return }
-                        actions.answer(ToasttyQuestionCardAnswerRequest(
-                            task: question.task, cardID: card.id, requestID: question.content.requestID, answers: answers
-                        ))
+                        send(answers)
                     }
-                    .disabled(answers == nil)
-                    .opacity(answers == nil ? 0.45 : 1)
+                    .disabled(answers == nil || isSending)
+                    .opacity(answers == nil || isSending ? 0.45 : 1)
                     .accessibilityIdentifier("toastty-card-\(card.id)-send")
                 }
                 if let messageReply {
@@ -456,17 +512,8 @@ private struct ToasttyClosedQuestionCardView: View {
             .accessibilityHidden(true)
     }
 
-    /// "sent to" and the task, or the task alone.
     private var place: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            if question.wasSent {
-                Text("sent to")
-                    .conversationFont(CardMetrics.detailStyle)
-                    .foregroundStyle(ConversationDesignTokens.mutedText)
-                    .fixedSize()
-            }
-            ToasttyMessageCardTaskTitle(task: question.task, cardID: card.id)
-        }
+        ToasttyMessageCardTaskTitle(task: question.task, cardID: card.id)
     }
 
     private var symbol: (name: String, color: Color) {

@@ -14,8 +14,10 @@ public enum TaskPrompt {
     /// the line out.
     public static let replyLine = "If you end a turn with a question for the user, first run "
         + "`toastty task needs-reply --question \"<the question in a few words>\"`, "
-        + "so the task waits in Needs you until the user answers. For a yes-or-no approval, add `--approval` "
-        + "and name the exact action and scope. For website release checks limited to installed-version receipts and "
+        + "so the task waits in Needs you until the user answers, and list the options in your reply as A, B, C. "
+        + "Add `--approval` only to ask permission for an exact action that you must not take without the user's yes, "
+        + "such as deleting data, deploying or publishing, and name the action and its scope. "
+        + "For website release checks limited to installed-version receipts and "
         + "Recovery HTTPS status, use `toastty task needs-reply --fleet-version <version> --fleet-targets <id,id>` "
         + "with the exact targets."
 
