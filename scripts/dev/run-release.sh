@@ -6,6 +6,7 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
 Usage: ./scripts/dev/run-release.sh
 
 Build and run Toastty in Release configuration in the current terminal.
+Uses the same runtime home as Xcode for this checkout by default.
 Set app environment variables on the command line or export them first.
 ARCH defaults to arm64. Set ARCH=x86_64 for an Intel Mac.
 EOF
@@ -33,7 +34,6 @@ xcodebuild \
 # A Toastty terminal or agent can inherit the socket of the app that launched it.
 unset TOASTTY_SOCKET_PATH
 export TOASTTY_DEV_WORKTREE_ROOT="$root_dir"
-export TOASTTY_RUNTIME_LABEL="${TOASTTY_RUNTIME_LABEL:-dev-release}"
 export TOASTTY_DERIVED_PATH="$derived_path"
 
 printf 'Launching %s\n' "$app_path"
