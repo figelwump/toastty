@@ -5,7 +5,7 @@ import RemoteProtocol
 extension AppControlActionID {
     var isTaskAction: Bool {
         switch self {
-        case .taskCreate, .taskRetry, .taskRecoverFable, .taskDelete, .taskSetWorkspace, .taskSetRelease, .taskStartWork, .taskSend, .taskWatch, .taskUnwatch,
+        case .taskCreate, .taskRetry, .taskRestartAgent, .taskRecoverFable, .taskDelete, .taskSetWorkspace, .taskSetRelease, .taskStartWork, .taskSend, .taskWatch, .taskUnwatch,
              .taskMerge, .taskRequestMerge, .taskCancelMerge, .taskCleanUp, .taskReadyForReview, .taskNeedsReply, .taskAnswer, .taskWaiting,
              .taskProductionDown,
              .taskMarkDone, .taskArchive, .taskRelease, .taskReleaseComplete, .taskAdopt, .windowTasksShow, .windowTasksHide, .windowSidebarSetSegment,
@@ -34,6 +34,8 @@ extension AppControlExecutor {
             let record = try visibleTask(args: args, coordinator: coordinator)
             try perform { try coordinator.retry(taskID: record.id) }
             return .init(didMutateState: true, result: coordinator.records.record(id: record.id).map { Self.taskSnapshot($0) })
+        case .taskRestartAgent:
+            throw AutomationSocketError.invalidPayload("task.restart-agent waits for the resume command to be submitted; use app_control.run_action")
         case .taskRecoverFable:
             guard messageSender() == .coordinator else {
                 throw AutomationSocketError.invalidPayload("Only the coordinator can request a Fable quota recovery.")
@@ -115,7 +117,10 @@ extension AppControlExecutor {
                 }
             }
             let updated = try perform {
-                try coordinator.needsReply(taskID: record.id, question: args.taskString("question"), approval: approval, fleetChecks: fleetChecks)
+                try coordinator.needsReply(
+                    taskID: record.id, question: args.taskString("question"), approval: approval, fleetChecks: fleetChecks,
+                    askingSessionID: callerManagedSession()?.sessionID
+                )
             }
             return .init(didMutateState: true, result: Self.taskSnapshot(updated))
         case .taskAnswer:
@@ -780,6 +785,37 @@ extension AppControlExecutor {
         return taskCoordinator
     }
 
+    func prepareTaskRestartAgent(args: [String: AutomationJSONValue]) throws -> (TaskCoordinator, UUID, UUID?) {
+        let coordinator = try requiredTaskCoordinator()
+        let record = try visibleTask(args: args, coordinator: coordinator)
+        if let workspaceID = record.taskSpaceWorkspaceID {
+            try enforceWorkspaceAutomationAccess(workspaceID)
+        }
+        guard args["conversationID"] != nil else { return (coordinator, record.id, nil) }
+        guard messageSender() == .coordinator else {
+            throw AutomationSocketError.invalidPayload("Only the coordinator can supply a recovery conversation ID.")
+        }
+        guard let raw = args.taskString("conversationID"), let id = UUID(uuidString: raw) else {
+            throw AutomationSocketError.invalidPayload("conversationID must be a provider conversation UUID")
+        }
+        return (coordinator, record.id, id)
+    }
+
+    func finishTaskRestartAgent(_ coordinator: TaskCoordinator, taskID: UUID, conversationID: UUID?) async throws -> AppControlActionOutcome {
+        do {
+            let launch = try await coordinator.restartAgent(taskID: taskID, legacyConversationID: conversationID)
+            return .init(didMutateState: true, result: [
+                "taskID": .string(taskID.uuidString),
+                "workspaceID": .string(launch.workspaceID.uuidString),
+                "panelID": .string(launch.panelID.uuidString),
+                "sessionID": .string(launch.sessionID),
+                "status": .string("submitted"),
+            ])
+        } catch let error as TaskError {
+            throw AutomationSocketError.invalidPayload(error.message)
+        }
+    }
+
     private func perform<T>(_ body: () throws -> T) throws -> T {
         do {
             return try body()
@@ -1137,6 +1173,8 @@ extension AppControlExecutor {
             "readyForReviewAt": date(record.readyForReviewAt),
             "replyRequest": record.replyRequest.map {
                 .object([
+                    // A coordinator's question card names the question by it.
+                    "id": optional($0.id?.uuidString),
                     "askedAt": date($0.askedAt), "question": optional($0.question),
                     "approvalID": optional($0.approvalID?.uuidString),
                     "fleetChecks": $0.fleetChecks.map {
@@ -1145,6 +1183,20 @@ extension AppControlExecutor {
                 ])
             } ?? .null,
             "lastApprovalAnswer": record.lastApprovalAnswer.map { .object(approvalAnswerSnapshot($0)) } ?? .null,
+            // How the latest questions ended: a question card's answers and
+            // their delivery, or the user's typing in the task.
+            "questionAnswers": .array((record.questionAnswers ?? []).map { answer in
+                .object([
+                    "requestID": .string(answer.requestID.uuidString),
+                    "outcome": .string(answer.outcome.rawValue),
+                    "at": date(answer.at),
+                    "cardID": optional(answer.cardID),
+                    "answers": .array(answer.answers.map {
+                        .object(["question": optional($0.question), "choice": .string($0.choice)])
+                    }),
+                    "delivery": optional(answer.delivery?.rawValue),
+                ])
+            }),
             "waiting": record.waiting.map {
                 .object(["on": .string($0.on), "since": date($0.since), "wakeAt": date($0.wakeAt), "wokenAt": date($0.wokenAt)])
             } ?? .null,

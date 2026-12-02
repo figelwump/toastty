@@ -821,6 +821,33 @@ enum ToasttyConversationFixture {
         ```
         """
 
+    /// `TOASTTY_MOBILE_FIXTURE_COORDINATOR_QUESTION_CARDS=1` ends the
+    /// fixture coordinator chat with the coordinator's question cards.
+    static let fixtureCoordinatorQuestionCards =
+        ProcessInfo.processInfo.environment["TOASTTY_MOBILE_FIXTURE_COORDINATOR_QUESTION_CARDS"] == "1"
+
+    /// The coordinator's question cards, as its instructions tell it to
+    /// write them: an open card for early-session-titles' question, with
+    /// rows and a small yes-or-no question, then a card for its earlier
+    /// question, which the user answered in the task.
+    static let coordinatorQuestionCardsMessage = """
+        [early-session-titles](toastty://task/\(ToasttyMobileFixture.questionTaskID.uuidString)) asks you to choose.
+
+        ```toastty-cards
+        {"cards": [
+          {"id": "q-badge", "task": "\(ToasttyMobileFixture.questionTaskID.uuidString)", "kind": "question",
+           "request": "\(ToasttyMobileFixture.questionRequestID.uuidString)",
+           "text": "Its mockups show both counts. I suggest tasks: a task is what waits for you.",
+           "questions": [
+             {"text": "What should the badge count?", "choices": ["A: tasks that wait for you", "B: sessions that wait", "C: both, tasks first"], "suggested": "A: tasks that wait for you"},
+             {"text": "Also on the Home tab?", "choices": ["Yes", "No"], "suggested": "Yes"}]},
+          {"id": "q-earlier", "task": "\(ToasttyMobileFixture.questionTaskID.uuidString)", "kind": "question",
+           "request": "\(ToasttyMobileFixture.earlierQuestionRequestID.uuidString)",
+           "text": "Its earlier question.", "choices": ["Keep", "Drop"]}
+        ]}
+        ```
+        """
+
     /// The fixture coordinator chat's quiet wake turns.
     enum CoordinatorQuietTurns: Equatable {
         case none
@@ -979,6 +1006,9 @@ enum ToasttyConversationFixture {
         if cards {
             payloads.append(.userMessage(.init(text: coordinatorCardsDigest, origin: .remote)))
             payloads.append(.assistantMessage(.init(text: coordinatorCardsMessage, phase: .final)))
+        }
+        if fixtureCoordinatorQuestionCards {
+            payloads.append(.assistantMessage(.init(text: coordinatorQuestionCardsMessage, phase: .final)))
         }
         payloads += (0..<max(0, responses)).map { index -> ConversationEventPayload in
             .assistantMessage(.init(text: incomingResponseText(index + 1), phase: .final))
