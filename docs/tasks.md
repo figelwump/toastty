@@ -1382,6 +1382,14 @@ relaunch resumes does not show it.
   Shift-Return or Option-Return starts a new line. At an open prompt the
   message is typed there. The field's hint names the quick entry shortcut,
   which sends to the coordinator from any app.
+- **Dictate on the Mac.** Click the microphone next to Send, then click
+  the red stop button to transcribe. The first time, save an
+  [OpenAI API key](https://platform.openai.com/api-keys) and allow
+  microphone access. Toastty sends the clip to OpenAI after recording ends
+  and appends the transcript to your draft. Edit it or send it yourself.
+  The recording ends after two minutes at most. Use the × on the recording
+  or transcription status to cancel. Control-click the mic and choose
+  **Dictation Settings…** to replace or remove the key.
 - **Steer or queue while the coordinator works.** While a turn runs, Return
   types your message into that turn, so the coordinator reads it before the
   turn ends: this is **Steer**, the default. The chip beside the send button
