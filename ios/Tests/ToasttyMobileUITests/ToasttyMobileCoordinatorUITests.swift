@@ -589,7 +589,8 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
 
     /// Toastty's messages in the coordinator's chat show as the Mac's
     /// coordinator chat shows them (mockup A): a digest folds to one line, a
-    /// task's message is a card with its sender, a reply names the message
+    /// task's message is one line with its sender and its first line that
+    /// opens to the message, a reply names the message
     /// it answers, and a quick entry message shows the user's text with the
     /// choices and the names of its files. Toastty's first lines never show.
     func testToasttysMessagesShowAsTheMacsCoordinatorChatShowsThem() {
@@ -618,17 +619,31 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertFalse(((reply.value as? String) ?? "").contains(">"))
 
         // The top of the chat, as in mockup A: the digest's line, the
-        // coordinator's answer with chips, and the task's card.
+        // coordinator's answer with chips, and the task's line.
         for _ in 0..<4 { app.swipeDown() }
         // The row's identifier covers the line's own, so the line is found
         // by what it says.
         let digest = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Toastty · 2 updates · ")).firstMatch
         XCTAssertTrue(waitUntilHittable(digest))
         XCTAssertEqual(digest.value as? String, "Collapsed")
-        XCTAssertTrue(app.staticTexts["task early-session-titles"].exists)
-        XCTAssertTrue(textView(containing: "Should the old API stay for one release?", in: app).exists)
+        let fromTask = app.buttons.matching(NSPredicate(
+            format: "label BEGINSWITH %@", "From task early-session-titles · Done the first pass. Should the old API"
+        )).firstMatch
+        XCTAssertTrue(waitUntilHittable(fromTask))
+        XCTAssertEqual(fromTask.value as? String, "Collapsed")
+        XCTAssertFalse(textView(containing: "Should the old API stay for one release?", in: app).exists,
+                       "A closed line shows the message's text only in the line")
         XCTAssertFalse(textView(containing: "[Toastty]", in: app).exists)
         attachScreenshot(named: "coordinator-chat-mockup-a", of: app)
+
+        // The task's line opens to its message, and closes again.
+        fromTask.tap()
+        XCTAssertTrue(waitForValue("Expanded", of: fromTask))
+        XCTAssertTrue(textView(containing: "Should the old API stay for one release?", in: app).waitForExistence(timeout: 5))
+        attachScreenshot(named: "coordinator-chat-sender-open", of: app)
+        fromTask.tap()
+        XCTAssertTrue(waitForValue("Collapsed", of: fromTask))
+        XCTAssertTrue(textView(containing: "Should the old API stay for one release?", in: app).waitForNonExistence(timeout: 5))
 
         // The digest's line opens to the whole digest.
         digest.tap()
@@ -1322,7 +1337,7 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
     /// As in the Mac's coordinator chat: Copy under the user's and the
     /// coordinator's messages, Reply under the coordinator's, always shown
     /// on a phone. A long message has them once, under its last row, and
-    /// Copy takes all of it. Digests and sender cards have neither, and
+    /// Copy takes all of it. Digests and senders' lines have neither, and
     /// another session's chat has neither.
     @MainActor
     func testCopyAndReplyAreUnderTheCoordinatorsMessagesOnly() {
@@ -1346,7 +1361,7 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertEqual(replyLong.frame.minY, copyLong.frame.minY, accuracy: 1)
         XCTAssertTrue(app.buttons["toastty-mobile-transcript-copy-9"].exists)
         XCTAssertFalse(app.buttons["toastty-mobile-transcript-reply-9"].exists, "The user's own message has no Reply")
-        // The digest's line and the task's card.
+        // The digest's line and the task's line.
         for row in [1, 3] {
             XCTAssertFalse(app.buttons["toastty-mobile-transcript-copy-\(row)"].exists, "row \(row)")
             XCTAssertFalse(app.buttons["toastty-mobile-transcript-reply-\(row)"].exists, "row \(row)")

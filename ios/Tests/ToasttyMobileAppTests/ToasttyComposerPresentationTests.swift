@@ -788,13 +788,15 @@ extension ToasttyComposerPresentationTests {
 
         XCTAssertEqual(items.map(\.id), ["digest", "shortened", "sender", "own"])
         let line = try XCTUnwrap(items[0].hostMessage)
-        XCTAssertTrue(line.isLine)
+        XCTAssertTrue(line.isToasttyLine)
         XCTAssertEqual(line.summary, "Toastty · 2 updates · waiting")
         XCTAssertEqual(line.title, "Toastty · 2 updates")
         XCTAssertEqual(items[1].hostMessage?.summary, "Toastty · waiting")
-        let card = try XCTUnwrap(items[2].hostMessage)
-        XCTAssertEqual(card.style, .sender(name: "task Fix the unread dot", timeText: "waiting"))
-        XCTAssertEqual(card.text, "Checks passed.")
+        let sender = try XCTUnwrap(items[2].hostMessage)
+        XCTAssertEqual(sender.style, .sender(name: "task Fix the unread dot", excerpt: "Checks passed.", timeText: "waiting"))
+        XCTAssertEqual(sender.summary, "From task Fix the unread dot · Checks passed. · waiting")
+        XCTAssertEqual(sender.text, "Checks passed.")
+        XCTAssertFalse(sender.isToasttyLine)
         XCTAssertNil(items[3].hostMessage)
         // Remove still acts on the queue's entry.
         XCTAssertTrue(items.allSatisfy { item in

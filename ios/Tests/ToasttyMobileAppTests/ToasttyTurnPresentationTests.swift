@@ -314,9 +314,7 @@ final class ToasttyTurnPresentationTests: XCTestCase {
         )
         let typedSender = ToasttySendPresentationItem(
             clientRequestID: "send", text: "[Toastty] From task", content: .optimistic(response: .accepted),
-            hostMessage: ToasttyHostMessagePresentation(
-                summary: "From task · 2:01 PM", text: "Done", style: .sender(name: "task", timeText: "2:01 PM")
-            )
+            hostMessage: .sender("task", text: "Done", timeText: "2:01 PM")
         )
         let typedByUser = ToasttySendPresentationItem(
             clientRequestID: "user", text: "Also check CI", content: .optimistic(response: .accepted)

@@ -141,7 +141,7 @@ extension EnvironmentValues {
     /// chat, so the text of every message can read it.
     @Entry var toasttyDrawsOfferCards = false
     /// Set on the text of an agent's own message. A block of offers in any
-    /// other text, such as a sender's card, stays text.
+    /// other text, such as a sender's message, stays text.
     @Entry var toasttyOfferRow: ToasttyOfferRow?
 }
 
