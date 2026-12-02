@@ -30,6 +30,9 @@ final class ToasttySenderMessageLineTests: XCTestCase {
         XCTAssertEqual(excerpt("```swift\nlet x = 1\n```"), "let x = 1")
         XCTAssertEqual(excerpt("#604 merged at 1ae697d53"), "#604 merged at 1ae697d53", "A number sign is not a heading")
         XCTAssertEqual(excerpt("2026 was a year"), "2026 was a year")
+        XCTAssertEqual(excerpt("```build passed```\nSee logs."), "build passed", "A code span is not a fence")
+        let address = "https://example.com/" + String(repeating: "a", count: 1_500)
+        XCTAssertEqual(excerpt("[Open build log](\(address)) now"), "Open build log now")
     }
 
     func testALongLineIsCutAndOnlyItsFirstLineShows() {

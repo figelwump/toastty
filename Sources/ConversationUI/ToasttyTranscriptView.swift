@@ -1052,7 +1052,9 @@ public struct ToasttyTranscriptView: View {
                         toggle(row.id, in: &expandedSubagentIDs)
                     }
                 },
-                lineWorkingIndicator: workingLine == .turn(row.id) ? workingIndicator : nil,
+                // Only a line that opens its turn stands in for the turn's
+                // work strip; a sender's line leaves the indicator to it.
+                lineWorkingIndicator: opensTurn(row) && workingLine == .turn(row.id) ? workingIndicator : nil,
                 interactionAnswerStates: interactionAnswerStates,
                 editInteractionAnswer: editInteractionAnswer,
                 submitInteractionAnswer: submitInteractionAnswer,

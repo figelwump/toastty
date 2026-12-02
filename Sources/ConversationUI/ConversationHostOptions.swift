@@ -138,12 +138,16 @@ public struct ToasttyHostMessagePresentation: Equatable, Sendable {
         for rawLine in text.split(whereSeparator: \.isNewline) {
             var line = Substring(rawLine).drop(while: \.isWhitespace)
             // A fence's line opens or closes a block: the block's own
-            // lines are the text.
-            if line.hasPrefix("```") || line.hasPrefix("~~~") { continue }
+            // lines are the text. A line such as "```done```" is a code
+            // span, not a fence: a backtick fence's info has no backtick.
+            if line.hasPrefix("~~~") || (line.hasPrefix("```") && line.drop(while: { $0 == "`" }).contains("`") == false) {
+                continue
+            }
             // A rule, or the underline of a heading, has no words.
             if line.allSatisfy({ "-*_=".contains($0) || $0.isWhitespace }) { continue }
             line = droppingBlockMarks(line)
-            let start = String(line.prefix(1_000))
+            // Enough for a long link's address: a cut link shows its marks.
+            let start = String(line.prefix(8_000))
             let plain = (try? AttributedString(
                 markdown: start,
                 options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace,

@@ -1500,6 +1500,28 @@ final class ConversationUIRenderTests: XCTestCase {
             _ = try settle()
             XCTAssertFalse(shownTexts().contains { $0.contains("1ae697d53") }, "A second click closes the message")
         }
+
+        // While the turn that the message started runs, its work strip
+        // shows that the coordinator works: the line does not as well.
+        let running = ToasttyTranscriptView(
+            state: ToasttyConversationPresentationState(
+                rows: [rows[0], Self.row(3, .toolStarted(callID: "read", name: "Bash", detail: "toastty task list"))],
+                phase: .live, revision: .initial, historyTruncated: false
+            ),
+            isSubmitting: false,
+            readAcknowledgementEpoch: .working,
+            workingIndicator: ToasttyTranscriptWorkingIndicator(turnElapsed: .init(
+                secondsAtReceipt: 16, receivedAtMonotonicTime: ProcessInfo.processInfo.systemUptime
+            )),
+            jumpToLiveEdgeRequest: .constant(0),
+            canAcknowledgeRead: false,
+            options: Self.coordinatorOptions
+        )
+        let (runningView, runningWindow) = Self.host(running, size: CGSize(width: 560, height: 420))
+        defer { runningWindow.close() }
+        try keep(try Self.snapshot(runningView), name: "coordinator-sender-line-running")
+        XCTAssertEqual(Self.descendants(of: runningView, as: ToasttyLayerAnimationNSView.self).count, 1,
+                       "More than one thing says that the coordinator works")
     }
 
     private static let coordinatorOptions = ToasttyTranscriptOptions(
