@@ -2885,7 +2885,7 @@ stores the stage, so it never goes stale. The first rule that matches wins:
 | Done | it was marked done or shipped, it merged into a feature branch, or its repository has no release tracking |
 | To ship | it merged into the repository's default branch, and release tracking is configured |
 | Needs you | it has no workspace, setup or the move into a worktree failed, its task space closed before it finished, or an agent asked for input or stopped with an error |
-| Starting | setup, triage, a move into a worktree, or a saved agent resume is in progress. Messages wait for the resumed agent's prompt. Lists show Starting with Running |
+| Starting | setup, triage, a move into a worktree, or a saved agent resume after relaunch is in progress. Messages wait for the resumed agent's prompt. Lists show Starting with Running |
 | Running | an agent that works or waits on its sub-agents; and a merge under way: "Merging…" while its agent checks or Toastty merges, "Waiting for checks" while GitHub's checks run |
 | Needs you | an agent started with the task's first prompt has not reported that it began it, 60 seconds after its launch: "Claude may be waiting in its terminal". It most likely waits for an answer there, such as a login or a folder-trust question. It clears when the agent reports, usually after your answer |
 | Needs you | its agent ended a turn with a question and marked it with `task needs-reply`: "Asks: <question>". Reading the turn does not clear it. It clears when the task's agent starts its next turn, usually your answer, or when the agent runs `task ready-for-review` |

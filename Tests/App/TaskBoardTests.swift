@@ -1542,7 +1542,8 @@ struct TaskBoardTests {
         fixture.sessionRuntimeStore.stopSession(sessionID: session, at: endedAt.addingTimeInterval(2))
         fixture.sessionRuntimeStore.startSession(
             sessionID: "restored-\(session)", agent: .codex, panelID: panel, windowID: windowID, workspaceID: taskSpace,
-            codexStatusTrackingSource: .externallyReported, cwd: nil, repoRoot: nil, launchReason: .restore, at: endedAt.addingTimeInterval(3)
+            codexStatusTrackingSource: .externallyReported, cwd: nil, repoRoot: nil, launchReason: .restore,
+            isStartingRestore: true, at: endedAt.addingTimeInterval(3)
         )
         let starting = try item()
         #expect(starting.stage == .starting)

@@ -975,7 +975,7 @@ transcript last changed) and `lastReply` (`text`, cut at
 16 KB, `truncated`, and `at`), which is `null` until Toastty has confirmed the
 session's transcript. `lastUserInputAt` is when a person last typed into a
 terminal in the task space or sent its agent a message from Toastty Mobile.
-`starting` means Toastty is resuming the saved agent. Messages wait for its prompt.
+`starting` means Toastty is resuming the saved agent after a relaunch. Messages wait for its prompt.
 `pullRequest` is `null`, or GitHub's last answer: `state` (`open`, `closed` or
 `merged`), `isDraft`, `mergeStateStatus`, `checks` (`pending`, `failing`,
 `passing` or `null`) and `checksPendingSince`. See

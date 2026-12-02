@@ -185,6 +185,7 @@ final class TerminalWorkspaceMaintenanceServiceTests: XCTestCase {
             cwd: nil,
             repoRoot: nil,
             launchReason: .restore,
+            isStartingRestore: true,
             at: fixture.launchedAt
         )
         let submittedAt = fixture.launchedAt.addingTimeInterval(5)

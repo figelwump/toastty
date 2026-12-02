@@ -951,8 +951,8 @@ under `worktree`, and `task retry` continues a move that failed.
 `task get` and `task list` report each task's `stage`: its `group`
 (`needsYou`, `running`, `idle`, `toShip`, `done` or `archived`), `needsUser`, and for
 Needs you the `attention` and `reason`. A task that is starting reports
-`running`. Its `setup` and `worktree` say how far it got. When a saved agent
-resumes, `agentState.state` is `starting` and messages wait for its prompt.
+`running`. Its `setup` and `worktree` say how far it got. When Toastty relaunches
+and resumes a saved agent, `agentState.state` is `starting` and messages wait for its prompt.
 A task that reached
 `toShip` or `done` because its child tasks finished also reports
 `finishedThroughChildren: true`; its record has no merge or done time of its

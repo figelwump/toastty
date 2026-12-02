@@ -3444,7 +3444,7 @@ final class CoordinatorController: ObservableObject {
         // During a restart the agent that still runs is about to end with
         // its terminal: text typed there would be lost. The start drains
         // the queue when it ends.
-        guard !isStarting, session?.isStartingRestore != true, session != nil || !awaitsRestore(location) else {
+        guard !isStarting, session?.isStartingRestore != true else {
             return .held(.agentStarting, recheckAt: nil)
         }
         if session?.status?.claudeFableQuota != nil, !entry.byUser {

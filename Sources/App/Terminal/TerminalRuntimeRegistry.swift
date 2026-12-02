@@ -2168,7 +2168,8 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
                     cwd: record.cwd,
                     isCoordinator: coordinatorFolder != nil
                 ),
-                inheritedScopedWorkspaceIDs: restoredScopedWorkspaceIDs
+                inheritedScopedWorkspaceIDs: restoredScopedWorkspaceIDs,
+                isAutomaticRestore: true
             )
 
             var commandEnvironment = plan.environment

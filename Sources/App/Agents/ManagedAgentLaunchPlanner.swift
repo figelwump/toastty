@@ -15,7 +15,8 @@ protocol ManagedAgentLaunchPlanning: AnyObject {
     ) async throws -> ManagedAgentLaunchPlan
     func prepareRestoredManagedLaunch(
         _ request: ManagedAgentLaunchRequest,
-        inheritedScopedWorkspaceIDs: Set<UUID>?
+        inheritedScopedWorkspaceIDs: Set<UUID>?,
+        isAutomaticRestore: Bool
     ) throws -> ManagedAgentLaunchPlan
     func discardManagedLaunch(sessionID: String)
     func cancelNativeSessionObservation(sessionID: String)
@@ -42,6 +43,16 @@ extension ManagedAgentLaunchPlanning {
     func prepareRestoredManagedLaunch(
         _ request: ManagedAgentLaunchRequest,
         inheritedScopedWorkspaceIDs: Set<UUID>? = nil
+    ) throws -> ManagedAgentLaunchPlan {
+        try prepareRestoredManagedLaunch(
+            request, inheritedScopedWorkspaceIDs: inheritedScopedWorkspaceIDs, isAutomaticRestore: false
+        )
+    }
+
+    func prepareRestoredManagedLaunch(
+        _ request: ManagedAgentLaunchRequest,
+        inheritedScopedWorkspaceIDs: Set<UUID>?,
+        isAutomaticRestore: Bool
     ) throws -> ManagedAgentLaunchPlan {
         try prepareManagedLaunch(
             request,
@@ -234,7 +245,8 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
 
     func prepareRestoredManagedLaunch(
         _ request: ManagedAgentLaunchRequest,
-        inheritedScopedWorkspaceIDs: Set<UUID>? = nil
+        inheritedScopedWorkspaceIDs: Set<UUID>?,
+        isAutomaticRestore: Bool
     ) throws -> ManagedAgentLaunchPlan {
         let target = try resolveManagedLaunchTarget(panelID: request.panelID)
         let assessedWorkingDirectory = normalizedNonEmpty(request.cwd) ?? target.cwd
@@ -263,7 +275,8 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
                 resolution: userSkillResolution
             ),
             assessedWorkingDirectory: assessedWorkingDirectory,
-            launchReason: .restore
+            launchReason: .restore,
+            isAutomaticRestore: isAutomaticRestore
         )
         postSkillsProvisionedNoticeIfNeeded(
             request: request,
@@ -435,7 +448,8 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
         stagedSkillsConfiguration: ClaudeSkillsLaunchConfiguration?,
         deliveredUserSkillsRootPath: String?,
         assessedWorkingDirectory: String?,
-        launchReason: AgentHookLaunchReason = .managed
+        launchReason: AgentHookLaunchReason = .managed,
+        isAutomaticRestore: Bool = false
     ) throws -> ManagedAgentLaunchPlan {
         guard let sessionRuntimeStore else {
             throw AgentLaunchError.serviceUnavailable
@@ -513,13 +527,14 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
             repoRoot: repoRoot,
             scopedWorkspaceIDs: inheritedScopedWorkspaceIDs,
             launchReason: launchReason,
+            isStartingRestore: isAutomaticRestore,
             at: launchStart
         )
         // Only an agent that reports its own status can confirm the turn its
         // first prompt starts. Without that, the terminal's program status
         // shows what runs instead.
         // A restore reserves the session before the provider has a prompt.
-        if launchReason != .restore {
+        if !isAutomaticRestore {
             if request.startsWithPrompt, preparedLaunch.allowsProgramStatusFallback == false {
                 sessionRuntimeStore.startInitialPromptTurn(sessionID: sessionID, at: launchStart)
             } else {

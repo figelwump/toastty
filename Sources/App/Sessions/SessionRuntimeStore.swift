@@ -849,6 +849,7 @@ final class SessionRuntimeStore: ObservableObject {
         repoRoot: String?,
         scopedWorkspaceIDs: Set<UUID>? = nil,
         launchReason: AgentHookLaunchReason = .managed,
+        isStartingRestore: Bool = false,
         at now: Date
     ) {
         exclusiveSessionUnreadByPanelID.removeValue(forKey: panelID)
@@ -907,7 +908,7 @@ final class SessionRuntimeStore: ObservableObject {
             cwd: cwd,
             repoRoot: repoRoot,
             scopedWorkspaceIDs: scopedWorkspaceIDs,
-            isStartingRestore: launchReason == .restore,
+            isStartingRestore: isStartingRestore,
             at: now
         )
         ToasttyLog.info(
