@@ -47,6 +47,7 @@ struct LinuxTaskStack {
         let coordinator = TaskCoordinator(
             records: TaskRecordStore(runtimePaths: runtimePaths),
             store: store,
+            scratchpadDocumentStore: webPanelRuntimeRegistry.scratchpadDocumentStore,
             launcher: agentLaunchService,
             configLoader: { try TasksConfigFile.load() },
             attachmentsDirectoryURL: runtimePaths.taskAttachmentsDirectoryURL,

@@ -1333,6 +1333,62 @@ final class AppStore: ObservableObject {
         )
     }
 
+    /// The worktree terminal is in a new tab, so a link update alone would
+    /// leave the Scratchpad behind in the tab that is about to close.
+    func moveTaskScratchpads(
+        workspaceID: UUID,
+        sourceSessionID: String,
+        sourcePanelID: UUID,
+        targetLink: ScratchpadSessionLink?,
+        documentStore: ScratchpadDocumentStore
+    ) throws {
+        let moving = linkedScratchpadPanels(sessionID: sourceSessionID).filter {
+            $0.workspaceID == workspaceID && $0.webState.scratchpad?.sessionLink?.sourcePanelID == sourcePanelID
+        }
+        guard let first = moving.first else { return }
+        guard let targetLink, targetLink.sourceWorkspaceID == workspaceID,
+              let targetTabID = state.workspacesByID[workspaceID]?.tabID(containingPanelID: targetLink.sourcePanelID)
+        else { throw ScratchpadPanelError.updatePanelFailed(first.panelID) }
+
+        let sourceDefaultID = defaultScratchpadPanel(sessionID: sourceSessionID, panels: moving)?.documentID
+        var updated: [UUID: ScratchpadState] = [:]
+        var previousDocuments: [ScratchpadDocument] = []
+        do {
+            for panel in moving {
+                guard let previous = try documentStore.load(documentID: panel.documentID) else {
+                    throw ScratchpadPanelError.missingDocument(panel.documentID)
+                }
+                let document = try documentStore.updateSessionLink(documentID: panel.documentID, sessionLink: targetLink)
+                previousDocuments.append(previous)
+                updated[panel.panelID] = ScratchpadState(
+                    documentID: document.documentID, sessionLink: targetLink,
+                    revision: document.revision, purpose: document.purpose
+                )
+            }
+            guard send(.moveTaskScratchpads(
+                workspaceID: workspaceID, sourceTabID: first.tabID, targetTabID: targetTabID, scratchpadsByPanelID: updated
+            )) else { throw ScratchpadPanelError.updatePanelFailed(first.panelID) }
+        } catch {
+            // The source tab stays open on failure. Restore persisted links
+            // before a retry so the layout and documents still agree.
+            for previous in previousDocuments {
+                do {
+                    _ = try documentStore.updateSessionLink(
+                        documentID: previous.documentID, sessionLink: previous.sessionLink, now: previous.updatedAt
+                    )
+                } catch {
+                    ToasttyLog.warning("Could not restore a Scratchpad link after a failed move", category: .state, metadata: [
+                        "document_id": previous.documentID.uuidString, "error": error.localizedDescription,
+                    ])
+                }
+            }
+            throw error
+        }
+        if let sourceDefaultID {
+            defaultScratchpadDocumentIDsBySessionID[targetLink.sessionID] = sourceDefaultID
+        }
+    }
+
     func unbindScratchpadPanel(
         panelID: UUID,
         documentStore: ScratchpadDocumentStore

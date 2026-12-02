@@ -1467,7 +1467,7 @@ final class RemoteAccessService: ObservableObject {
                 self.scheduleSessionListBroadcast()
             }
             switch action {
-            case .updateScratchpadPanelState:
+            case .updateScratchpadPanelState, .moveTaskScratchpads:
                 // A link can change independently of title or document revision.
                 self.scheduleSessionListBroadcast()
             case .updateTerminalPanelResumeRecord, .updateTerminalPanelRemoteConversationID:
