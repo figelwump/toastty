@@ -1044,7 +1044,7 @@ enum AppControlQueryID: String, CaseIterable, Sendable {
             return .init(
                 id: rawValue,
                 kind: .query,
-                summary: "Return a top-level workspace's page (Linux): title, projectRoot, synopsis (text, written by an agent or made by Toastty, updatedAt), task counts, the latest tasks with what each did (the agent's last reply, kept after its session ends, else the request), every task's ID, title and stage, and the kept Scratchpads. A task space means its top-level workspace; a managed caller defaults to its own.",
+                summary: "Return a top-level workspace's page (Linux): title, projectRoot, synopsis (text; source: agent when an agent wrote it, building while the agent Toastty runs for a workspace without one writes it, or toastty when Toastty made it from the tasks; updatedAt), task counts, the latest tasks with what each did (the agent's last reply, kept after its session ends, else the request), every task's ID, title and stage, and the kept Scratchpads. A task space means its top-level workspace; a managed caller defaults to its own.",
                 selectors: [.windowID, .workspaceID]
             )
         case .workspaceScratchpadList:
@@ -1142,7 +1142,7 @@ enum AppControlQueryID: String, CaseIterable, Sendable {
             return .init(
                 id: rawValue,
                 kind: .query,
-                summary: "The workspaces a task can be placed in with task.set-workspace: the open top-level workspaces, then recently closed ones whose project is not open. With taskID, also the project triage suggested for that task when triage is on, under suggested, with the choice that places it there. With name, also the project directories whose folder name or workspace title matches it, ignoring case, -, _, . and spaces, under matches, each with its source: open, recent, config (a tasks.toml root) or history (a task's project), which the user has worked in, or sibling, a git repository in the same parent directory as one of those that Toastty never opened. A workspace-scoped session sees only open workspaces in its scope.",
+                summary: "The workspaces a task can be placed in with task.set-workspace: the open top-level workspaces, each with its synopsis when it has one (Linux: what the workspace is for and its recent work, to match a task against), then recently closed ones whose project is not open. With taskID, also the project triage suggested for that task when triage is on, under suggested, with the choice that places it there. With name, also the project directories whose folder name or workspace title matches it, ignoring case, -, _, . and spaces, under matches, each with its source: open, recent, config (a tasks.toml root) or history (a task's project), which the user has worked in, or sibling, a git repository in the same parent directory as one of those that Toastty never opened. A workspace-scoped session sees only open workspaces in its scope.",
                 selectors: [],
                 parameters: [
                     .taskID(required: false),

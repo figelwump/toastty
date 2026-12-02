@@ -401,6 +401,9 @@ final class WorkspaceOverviewService {
     func setSynopsis(_ text: String, forWorkspace workspaceID: UUID, sessionID: String?) throws {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let root = projectRoot(of: workspaceID)
+        // A written or cleared synopsis ends an earlier failure, so an empty
+        // one can be built again.
+        if case .failed = synopsisBuilds[workspaceID] { synopsisBuilds.removeValue(forKey: workspaceID) }
         try write { contents in
             if trimmed.isEmpty {
                 contents.synopses.removeValue(forKey: workspaceID.uuidString)
@@ -415,6 +418,73 @@ final class WorkspaceOverviewService {
                     projectRoot: root
                 )
             }
+        }
+    }
+
+    // MARK: Synopsis building
+
+    /// A synopsis an agent is writing, or could not write.
+    enum SynopsisBuild: Equatable {
+        case building
+        case failed(String)
+    }
+
+    /// Writes the synopsis of a workspace that has none. `nil` turns it
+    /// off, as in tests and automation runs that leave it unset.
+    var synopsisWriter: (any WorkspaceSynopsisWriting)?
+    /// The command line the writer runs: `[triage] command`, else Claude
+    /// Code. `TOASTTY_WORKSPACE_SYNOPSIS_COMMAND` replaces it, for tests.
+    var synopsisCommandLine: () -> String? = { nil }
+    /// Per workspace, for this run of the app: a failure is not retried
+    /// until Toastty restarts or an agent writes a synopsis.
+    private(set) var synopsisBuilds: [UUID: SynopsisBuild] = [:]
+
+    func synopsisBuild(forWorkspace workspaceID: UUID) -> SynopsisBuild? {
+        synopsisBuilds[workspaceID]
+    }
+
+    /// Starts an agent writing the workspace's synopsis when it has none.
+    /// The workspace page shows it as building until it lands.
+    func buildSynopsisIfNeeded(workspaceID: UUID) {
+        guard let synopsisWriter, synopsisBuilds[workspaceID] == nil,
+              synopsis(forWorkspace: workspaceID) == nil,
+              let commandLine = synopsisCommandLine(), commandLine.isEmpty == false,
+              let model = WorkspaceOverviewModel.make(workspaceID: workspaceID, service: self) else { return }
+        let request = WorkspaceSynopsisRequest(
+            title: model.title,
+            projectRoot: model.projectRoot,
+            tasks: model.items.prefix(WorkspaceSynopsisPrompt.taskCount).map { item in
+                WorkspaceSynopsisRequest.TaskSummary(
+                    title: item.title,
+                    status: TaskBoardPresentation.tasksViewStatusLine(item, now: now()),
+                    pullRequest: item.pullRequest?.number,
+                    request: item.record?.text,
+                    reply: item.record.flatMap { outcome(taskID: $0.id)?.text }
+                )
+            }
+        )
+        synopsisBuilds[workspaceID] = .building
+        notify()
+        ToasttyLog.info("Building a workspace synopsis", category: .store, metadata: ["workspace_id": workspaceID.uuidString])
+        Task { @MainActor [weak self] in
+            let result = await synopsisWriter.write(request, commandLine: commandLine, timeoutSeconds: WorkspaceSynopsisPrompt.timeoutSeconds)
+            guard let self else { return }
+            switch result {
+            case .success(let text):
+                // An agent may have written one meanwhile; it wins.
+                if self.synopsis(forWorkspace: workspaceID) == nil, self.store.state.workspacesByID[workspaceID] != nil {
+                    try? self.setSynopsis(text, forWorkspace: workspaceID, sessionID: nil)
+                }
+                self.synopsisBuilds.removeValue(forKey: workspaceID)
+            case .failure(let failure):
+                ToasttyLog.warning(
+                    "Could not build a workspace synopsis",
+                    category: .store,
+                    metadata: ["workspace_id": workspaceID.uuidString, "error": failure.message]
+                )
+                self.synopsisBuilds[workspaceID] = .failed(failure.message)
+            }
+            self.notify()
         }
     }
 

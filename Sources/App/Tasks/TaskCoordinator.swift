@@ -428,6 +428,10 @@ final class TaskCoordinator: ObservableObject {
     /// `removeTemporaryFiles(ofTasks:)`. `nil` turns their removal off, as
     /// in tests that leave it unset.
     var temporaryFileLocations: TaskTemporaryFileLocations?
+    /// A top-level workspace's synopsis (the workspace page, Linux), which
+    /// triage and `task.workspace-choices` show so that a new task can be
+    /// placed by what each workspace is for. `nil` where there is none.
+    var workspaceSynopsis: ((UUID) -> String?)?
     /// The pass that removes ended tasks' temporary folders, while it
     /// runs, and the tasks that ended meanwhile.
     var temporaryFilesPass: Task<Void, Never>?
@@ -967,7 +971,12 @@ final class TaskCoordinator: ObservableObject {
         let recent = (recentWorkspaces?.items ?? []).filter { openWorkspace(onRoot: $0.rootDirectory) == nil }
         var choices = TaskWorkspaceChoices(
             open: topLevelWorkspaces().map {
-                TaskWorkspaceChoices.Open(id: $0.id, title: $0.title, rootDirectory: Self.rootDirectory(of: $0, fileManager: fileManager))
+                TaskWorkspaceChoices.Open(
+                    id: $0.id,
+                    title: $0.title,
+                    rootDirectory: Self.rootDirectory(of: $0, fileManager: fileManager),
+                    synopsis: workspaceSynopsis?($0.id)
+                )
             },
             recent: recent
         )
@@ -1928,7 +1937,8 @@ final class TaskCoordinator: ObservableObject {
                 id: candidate.id,
                 title: candidate.title,
                 rootDirectory: root,
-                guidelines: config.workspace(forProjectRoot: root, homeDirectoryPath: homeDirectoryPath)?.guidelines
+                guidelines: config.workspace(forProjectRoot: root, homeDirectoryPath: homeDirectoryPath)?.guidelines,
+                synopsis: workspaceSynopsis?(candidate.id)
             )
         }
     }
