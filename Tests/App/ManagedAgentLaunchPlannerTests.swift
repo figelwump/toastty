@@ -114,6 +114,57 @@ final class ManagedAgentLaunchPlannerTests: XCTestCase {
         XCTAssertEqual(terminalState.remoteConversationID, remoteConversationID)
     }
 
+    /// Pi's resume names the session file, not the ID. A launch that opens
+    /// the panel's saved Pi session keeps the conversation that paired
+    /// devices know; a fork or a new session does not.
+    func testPiResumeOfThePanelsSessionFilePreservesRemoteConversation() throws {
+        let sessionFile = "/tmp/pi-sessions/2026-12-01T00-00-00_0195.jsonl"
+        let resumeRecord = ManagedAgentResumeRecord(
+            agent: .pi,
+            nativeSessionID: "0195ffff-0000-7000-8000-000000000001",
+            sessionFilePath: sessionFile,
+            cwd: "/tmp/repo",
+            capturedAt: Date(timeIntervalSince1970: 1_786_000_000)
+        )
+        let cases: [(argv: [String], keeps: Bool)] = [
+            (["pi", "--session", sessionFile], true),
+            (["pi", "--session", "/tmp/pi-sessions/other.jsonl"], false),
+            (["pi", "--fork", sessionFile], false),
+            (["pi"], false),
+        ]
+        for testCase in cases {
+            let remoteConversationID = RemoteConversationID()
+            let fixture = try makePlannerFixture(terminalState: TerminalPanelState(
+                title: "Agent",
+                shell: "zsh",
+                cwd: "/tmp/repo",
+                resumeRecord: resumeRecord,
+                remoteConversationID: remoteConversationID
+            ))
+            let plan = try fixture.planner.prepareManagedLaunch(ManagedAgentLaunchRequest(
+                agent: .pi,
+                panelID: fixture.panelID,
+                argv: testCase.argv,
+                cwd: "/tmp/repo"
+            ))
+            defer { fixture.sessionRuntimeStore.stopSession(sessionID: plan.sessionID, at: Date()) }
+
+            guard case .terminal(let terminalState)? = fixture.store.state
+                .workspaceSelection(containingPanelID: fixture.panelID)?
+                .workspace
+                .panelState(for: fixture.panelID) else {
+                XCTFail("Expected terminal panel")
+                return
+            }
+            XCTAssertEqual(
+                terminalState.remoteConversationID,
+                testCase.keeps ? remoteConversationID : nil,
+                "\(testCase.argv)"
+            )
+            XCTAssertEqual(terminalState.resumeRecord, testCase.keeps ? resumeRecord : nil, "\(testCase.argv)")
+        }
+    }
+
     /// The end of an agent's session clears the panel's resume record. A
     /// caller that resumes the conversation it saved for the panel says so,
     /// and the panel keeps the identity that paired devices know the
