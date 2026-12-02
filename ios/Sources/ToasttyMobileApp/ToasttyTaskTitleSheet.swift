@@ -96,8 +96,9 @@ struct ToasttyTaskTitleSheet: View {
         }
     }
 
-    /// "toastty · …/repos/toastty-coordinator-chat": the project, then the
-    /// path cut at the front so its end shows. A tap on the path copies it.
+    /// "toastty · .../repos/toastty-coordinator-chat": the project, then the
+    /// path without as many of its first folders as it must drop to fit, so
+    /// its end shows. A tap on the path copies it.
     /// At accessibility text sizes the path takes its own line.
     @ViewBuilder
     private func locationLine(_ task: RemoteTaskSummary) -> some View {
@@ -132,10 +133,8 @@ struct ToasttyTaskTitleSheet: View {
                         copiedPath = true
                     } label: {
                         HStack(spacing: 5) {
-                            Text(path)
+                            FrontTrimmedPathText(path: path)
                                 .foregroundStyle(ToasttyDesignTokens.mutedText)
-                                .lineLimit(1)
-                                .truncationMode(.head)
                             Image(systemName: copiedPath ? "checkmark" : "doc.on.doc")
                                 .font(.caption2)
                                 .foregroundStyle(copiedPath ? ToasttyDesignTokens.green : ToasttyDesignTokens.mutedText)
@@ -339,6 +338,25 @@ struct ToasttyTaskTitleSheet: View {
     private static func stage(_ task: RemoteTaskSummary, listedBucket: TaskBucket?) -> String {
         if let listedBucket, listedBucket != MobileHomeBuckets.bucket(task) { return listedBucket.title }
         return task.stageTitle
+    }
+}
+
+/// A path on one line. When the whole path does not fit, it shows ".../"
+/// and as many of its last folders as fit, down to the last one, which
+/// shortens at its end, as the Mac's `FrontTrimmedPathText` does.
+private struct FrontTrimmedPathText: View {
+    let path: String
+
+    var body: some View {
+        let labels = MobilePathLabels.frontTrimmed(path)
+        ViewThatFits(in: .horizontal) {
+            ForEach(labels.dropLast(), id: \.self) { label in
+                Text(label).lineLimit(1).fixedSize()
+            }
+            Text(labels.last ?? path)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
     }
 }
 
