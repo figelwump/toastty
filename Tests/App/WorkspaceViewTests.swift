@@ -3448,12 +3448,12 @@ final class WorkspaceViewTests: XCTestCase {
     }
 
     /// The real header of a task that another task started and that
-    /// started tasks of its own: the family button follows the title and
-    /// says what the family holds; a click lists the parent and the child
-    /// tasks with their stages; a click on the parent, which has no open
-    /// task space, opens it in the Tasks view and closes the list.
+    /// started tasks of its own: its title is a button inside the title
+    /// column; a click shows the task's stage, project and path, then its
+    /// parent and child tasks; a click on the parent, which has no open
+    /// task space, opens it in the Tasks view and closes the details.
     @MainActor
-    func testTaskFamilyButtonListsParentAndChildTasksAndOpensThem() throws {
+    func testTaskTitleOpensDetailsWithParentAndChildTasks() throws {
         let now = Date()
         func record(_ title: String, parent: UUID? = nil, done: Bool = false, archived: Bool = false) -> TaskRecord {
             var record = TaskRecord(
@@ -3468,7 +3468,8 @@ final class WorkspaceViewTests: XCTestCase {
             return record
         }
         let parent = record("Phone parity for coordinator")
-        let task = record("Coordinator chat on iPhone", parent: parent.id)
+        var task = record("Coordinator chat on iPhone", parent: parent.id)
+        task.projectRoot = "/Users/tester/GiantThings/repos/toastty-coordinator-chat-on-iphone"
         var question = record("Chat attachments", parent: task.id)
         question.replyRequest = TaskReplyRequest(askedAt: now, question: "Keep the size limit?")
         let merged = record("Chat link chips", parent: task.id, done: true)
@@ -3492,21 +3493,16 @@ final class WorkspaceViewTests: XCTestCase {
         pumpMainRunLoop(duration: 0.3)
         harness.hostingView.layoutSubtreeIfNeeded()
 
-        // The archived child is left out, as the sidebar's count leaves it out.
-        let summary = "Started by Phone parity for coordinator · Child tasks: 1 open, 1/2 merged"
         let button = try XCTUnwrap(
-            Self.semanticTextField(in: harness.hostingView, prefix: "Task family: "),
+            Self.semanticTextField(in: harness.hostingView, prefix: "Task details: "),
             "\(Self.textFields(in: harness.hostingView))"
         )
-        XCTAssertEqual(button.stringValue, "Task family: \(summary)")
-        // The button sits after the title, inside the title column. Its
-        // marker has no size and sits at the button's center.
+        XCTAssertEqual(button.stringValue, "Task details: Coordinator chat on iPhone")
+        // The title button stays in the title column. Its marker has no
+        // size and sits at the button's center.
         let buttonFrame = button.convert(button.bounds, to: harness.hostingView)
-        XCTAssertLessThanOrEqual(
-            buttonFrame.midX + WorkspaceHeaderTaskFamilyButton.width / 2,
-            ToastyTheme.workspaceTitleMaxWidth + 12 + 1
-        )
-        try writeTopBarEvidence(harness, name: "task-family-button")
+        XCTAssertLessThanOrEqual(buttonFrame.midX, ToastyTheme.workspaceTitleMaxWidth + 12)
+        try writeTopBarEvidence(harness, name: "task-title-button")
 
         let center = CGPoint(
             x: buttonFrame.midX,
@@ -3516,18 +3512,21 @@ final class WorkspaceViewTests: XCTestCase {
         pumpMainRunLoop(duration: 0.5)
         let popover = try XCTUnwrap(
             NSApp.windows.first { $0 !== harness.window && $0.isVisible && String(describing: type(of: $0)).contains("Popover") },
-            "A click on the family button should open its list"
+            "A click on the title should open the task's details"
         )
         let list = try XCTUnwrap(popover.contentView)
         list.layoutSubtreeIfNeeded()
         let listText = Self.textFields(in: list)
+        XCTAssertTrue(listText.contains { $0.hasPrefix("Stage: ") }, "\(listText)")
+        XCTAssertTrue(listText.contains("Copy path"), "\(listText)")
+        // The archived child is left out, as the sidebar's count leaves it out.
         XCTAssertTrue(listText.contains("Started by"), "\(listText)")
         XCTAssertTrue(listText.contains { $0.hasPrefix("Go to parent task Phone parity for coordinator, ") }, "\(listText)")
         XCTAssertTrue(listText.contains("Child tasks: 1/2 merged"), "\(listText)")
         XCTAssertTrue(listText.contains { $0.hasPrefix("Go to child task Chat attachments, ") }, "\(listText)")
         XCTAssertTrue(listText.contains("Show 1 merged child task"), "\(listText)")
         XCTAssertFalse(listText.contains { $0.contains("Chat scroll spike") }, "\(listText)")
-        try writePopoverEvidence(list, name: "task-family-list")
+        try writePopoverEvidence(list, name: "task-details")
 
         let parentRow = try XCTUnwrap(Self.semanticTextField(in: list, prefix: "Go to parent task "))
         let parentPoint = parentRow.convert(CGPoint(x: parentRow.bounds.midX, y: parentRow.bounds.midY), to: nil)
@@ -3543,7 +3542,7 @@ final class WorkspaceViewTests: XCTestCase {
         let window = try XCTUnwrap(harness.store.state.windows.first { $0.id == harness.windowID })
         XCTAssertTrue(window.showsTasksView, "The parent has no open task space, so it opens in the Tasks view")
         XCTAssertEqual(harness.taskBoard?.selectionByWindowID[harness.windowID], .task(parent.id))
-        XCTAssertFalse(popover.isVisible, "Opening a task closes the list")
+        XCTAssertFalse(popover.isVisible, "Opening a task closes the details")
     }
 
     /// Writes a PNG of an open popover's content next to the top bar

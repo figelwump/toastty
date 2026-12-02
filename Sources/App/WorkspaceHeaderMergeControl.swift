@@ -422,13 +422,15 @@ private struct WorkspaceHeaderMergeButtonStyle: ButtonStyle {
     }
 }
 
-/// The top bar's task family: one button after a task's title, only for a
-/// task that another task started or that started tasks of its own. It
-/// opens a list of the task that started this one and the tasks this one
-/// started, with their stages, as the task space card lists them. A click
-/// on a task opens it.
-struct WorkspaceHeaderTaskFamilyButton: View {
-    let family: TaskFamily
+/// A task space's title in the top bar: the title with a ▾, as a button
+/// that opens the task's details, with its parent and child tasks. The
+/// details read the board only while they show.
+struct WorkspaceHeaderTaskTitleButton: View {
+    let title: String
+    let taskID: UUID
+    @ObservedObject var taskBoard: TaskBoardStore
+    /// The window's workspaces, for the sidebar's order of child tasks.
+    let windowWorkspaceIDs: [UUID]
     let openTask: (UUID) -> Void
     /// Opens this task in the Tasks view, for child tasks past what the
     /// list shows.
@@ -437,40 +439,50 @@ struct WorkspaceHeaderTaskFamilyButton: View {
     @State private var isPresented = false
     @State private var isHovered = false
 
-    static let width: CGFloat = 18
-
     var body: some View {
         let isLit = isPresented || isHovered
         Button {
             isPresented.toggle()
         } label: {
-            Image(systemName: "list.bullet.indent")
-                .font(.system(size: 9.5, weight: .semibold))
-                .foregroundStyle(isLit ? ToastyTheme.primaryText : ToastyTheme.sidebarSummaryText)
-                .frame(width: Self.width, height: 16)
-                .background(
-                    isLit ? ToastyTheme.sidebarDisclosureBackground : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 4)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 4))
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(ToastyTheme.fontTitle)
+                    .foregroundStyle(ToastyTheme.primaryText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .accessibilityIdentifier("topbar.workspace.title")
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7.5, weight: .bold))
+                    .foregroundStyle(isLit ? ToastyTheme.primaryText : ToastyTheme.sidebarChildContextText)
+                    .fixedSize()
+            }
+            // The hover fill reaches past the title, so the title still lines
+            // up with the line under it.
+            .background {
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(isLit ? ToastyTheme.sidebarDisclosureBackground : Color.clear)
+                    .padding(.horizontal, -4)
+                    .padding(.vertical, -1)
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
-        .help(Self.summary(family))
-        .accessibilityLabel("Task family")
-        .accessibilityValue(Self.summary(family))
-        .accessibilityIdentifier("topbar.workspace.task-family")
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityHint("Shows the task's details, its parent and its child tasks")
+        .accessibilityIdentifier("topbar.workspace.task-details")
         .background {
-            SidebarSemanticTextBridge(text: "Task family: \(Self.summary(family))")
+            SidebarSemanticTextBridge(text: "Task details: \(title)")
                 .frame(width: 0, height: 0)
                 .allowsHitTesting(false)
         }
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
-            TaskFamilyList(
-                parent: family.parent,
-                openChildTasks: family.openChildTasks,
-                finishedChildTasks: family.finishedChildTasks,
-                childProgress: family.childProgress,
+            WorkspaceHeaderTaskDetails(
+                title: title,
+                taskID: taskID,
+                taskBoard: taskBoard,
+                windowWorkspaceIDs: windowWorkspaceIDs,
                 onSelectTask: { taskID in
                     isPresented = false
                     openTask(taskID)
@@ -482,25 +494,37 @@ struct WorkspaceHeaderTaskFamilyButton: View {
             )
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .frame(width: 320, alignment: .leading)
+            .frame(width: 340, alignment: .leading)
             // The rows' colors are the hover card's, made for its dark
             // background.
             .presentationBackground(ToastyTheme.hoverTipBackground)
             .preferredColorScheme(.dark)
         }
     }
+}
 
-    /// What the list holds, for the tooltip and VoiceOver, such as "Started
-    /// by Phone parity · Child tasks: 3 open, 2/6 merged".
-    static func summary(_ family: TaskFamily) -> String {
-        var parts: [String] = []
-        if let parent = family.parent {
-            parts.append("Started by \(parent.title)")
-        }
-        if let progress = family.childProgress {
-            let open = family.openChildTasks.count
-            parts.append(open > 0 ? "Child tasks: \(open) open, \(progress.label)" : "Child tasks: \(progress.label)")
-        }
-        return parts.joined(separator: " · ")
+/// The open popover's content: observes the board, so a child's new stage
+/// shows while it is open.
+private struct WorkspaceHeaderTaskDetails: View {
+    let title: String
+    let taskID: UUID
+    @ObservedObject var taskBoard: TaskBoardStore
+    let windowWorkspaceIDs: [UUID]
+    let onSelectTask: (UUID) -> Void
+    let onShowTaskInTasksView: () -> Void
+
+    var body: some View {
+        let items = taskBoard.items()
+        let item = items.first { $0.id == .task(taskID) }
+        let path = taskBoard.coordinator?.records.record(id: taskID).flatMap { $0.worktree?.path ?? $0.projectRoot }
+        TaskDetailsCard(
+            title: item?.title ?? title,
+            item: item,
+            path: path.map(SidebarSessionPresentation.abbreviatedHomePathLabel),
+            absolutePath: path,
+            family: SidebarSubspacePresentation.taskFamily(of: taskID, items: items, workspaceIDs: windowWorkspaceIDs),
+            onSelectTask: onSelectTask,
+            onShowTaskInTasksView: onShowTaskInTasksView
+        )
     }
 }

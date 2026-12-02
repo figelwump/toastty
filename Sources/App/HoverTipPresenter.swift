@@ -428,7 +428,7 @@ struct SubspaceHoverTipCard: View {
                         HoverTipMetaRow(
                             label: "path",
                             value: path,
-                            truncationMode: .head,
+                            trimsPathFromFront: true,
                             copyValue: model.absolutePath
                         )
                     }
@@ -739,11 +739,85 @@ struct TaskFamilyList: View {
             if let projectTitle = task.projectTitle {
                 SidebarView.sidebarTaskTag(projectTitle, maximumWidth: 80)
             }
-            HoverTipStageChip(stage: task.stage, bridgesText: false)
         }
         .frame(minHeight: 19)
         // Merged work steps back, as the sidebar dims a calmer row.
         .opacity(isFinished ? 0.62 : 1)
+    }
+}
+
+/// A task's details, from its top bar title: the full title, the task's
+/// status mark with its stage and why, its project and path, then its
+/// family. The popover around it supplies the chrome.
+struct TaskDetailsCard: View {
+    let title: String
+    /// The task as the board lists it, for its mark and stage.
+    let item: TaskBoardItem?
+    /// Display form, with the home directory shortened to `~`.
+    var path: String? = nil
+    /// What the copy button copies.
+    var absolutePath: String? = nil
+    var family: TaskFamily? = nil
+    var onSelectTask: ((UUID) -> Void)? = nil
+    var onShowTaskInTasksView: (() -> Void)? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(ToastyTheme.hoverTipText)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .padding(.bottom, 5)
+            if let item {
+                let description = TaskBoardPresentation.stageDescription(item)
+                let stageText = description.why.isEmpty ? description.stage : "\(description.stage) · \(description.why)"
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    TaskStageMark(item: item)
+                    // In full: a failure's reason can end with the step that
+                    // recovers from it.
+                    Text(stageText)
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(ToastyTheme.hoverTipBodyText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+                .background {
+                    SidebarSemanticTextBridge(text: "Stage: \(stageText)")
+                        .frame(width: 0, height: 0)
+                        .allowsHitTesting(false)
+                }
+                .padding(.bottom, 6)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                if let project = item?.projectTitle {
+                    HoverTipMetaRow(label: "project", value: project)
+                }
+                if let path {
+                    HoverTipMetaRow(
+                        label: "path",
+                        value: path,
+                        trimsPathFromFront: true,
+                        copyValue: absolutePath,
+                        closesCardAfterCopy: false
+                    )
+                }
+            }
+            if let family {
+                Rectangle()
+                    .fill(ToastyTheme.hoverTipDivider)
+                    .frame(height: 1)
+                    .padding(.vertical, 8)
+                TaskFamilyList(
+                    parent: family.parent,
+                    openChildTasks: family.openChildTasks,
+                    finishedChildTasks: family.finishedChildTasks,
+                    childProgress: family.childProgress,
+                    onSelectTask: onSelectTask,
+                    onShowTaskInTasksView: onShowTaskInTasksView
+                )
+            }
+        }
     }
 }
 
@@ -1079,7 +1153,12 @@ private struct HoverTipMetaRow: View {
     let value: String
     var wraps = false
     var truncationMode: Text.TruncationMode = .middle
+    /// A path that does not fit drops whole folders from its front, as
+    /// ".../repos/toastty-fix", so its end stays.
+    var trimsPathFromFront = false
     var copyValue: String? = nil
+    /// Off in a popover, which stays open after a copy.
+    var closesCardAfterCopy = true
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -1087,18 +1166,44 @@ private struct HoverTipMetaRow: View {
                 .foregroundStyle(ToastyTheme.sidebarChildMetaText)
                 .frame(width: Self.labelColumnWidth, alignment: .leading)
 
-            Text(value)
-                .foregroundStyle(ToastyTheme.hoverTipMutedText)
-                .lineLimit(wraps ? 3 : 1)
-                .truncationMode(wraps ? .tail : truncationMode)
-                .fixedSize(horizontal: false, vertical: wraps)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            Group {
+                if trimsPathFromFront {
+                    FrontTrimmedPathText(path: value)
+                } else {
+                    Text(value)
+                        .lineLimit(wraps ? 3 : 1)
+                        .truncationMode(wraps ? .tail : truncationMode)
+                        .fixedSize(horizontal: false, vertical: wraps)
+                }
+            }
+            .foregroundStyle(ToastyTheme.hoverTipMutedText)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if let copyValue {
-                HoverTipCopyButton(label: label, value: copyValue)
+                HoverTipCopyButton(label: label, value: copyValue, closesCard: closesCardAfterCopy)
             }
         }
         .font(.system(size: 9.5, weight: .regular, design: .monospaced))
+    }
+}
+
+/// A path on one line. When the whole path does not fit, it shows ".../"
+/// and as many of its last folders as fit, down to the last one, which
+/// truncates at its end.
+struct FrontTrimmedPathText: View {
+    let path: String
+
+    var body: some View {
+        let labels = SidebarSessionPresentation.frontTrimmedPathLabels(path)
+        ViewThatFits(in: .horizontal) {
+            ForEach(labels.dropLast(), id: \.self) { label in
+                Text(label).lineLimit(1).fixedSize()
+            }
+            Text(labels.last ?? path)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .help(path)
     }
 }
 
@@ -1106,6 +1211,8 @@ private struct HoverTipMetaRow: View {
 private struct HoverTipCopyButton: View {
     let label: String
     let value: String
+    /// Off in a popover, which stays open after a copy.
+    var closesCard = true
 
     @State private var didCopy = false
 
@@ -1114,6 +1221,7 @@ private struct HoverTipCopyButton: View {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(value, forType: .string)
             didCopy = true
+            guard closesCard else { return }
             let generation = HoverTipPresenter.shared.currentGeneration
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 600_000_000)
@@ -1127,6 +1235,9 @@ private struct HoverTipCopyButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // A new value, such as a worktree path that replaced the project's,
+        // has not been copied.
+        .onChange(of: value) { didCopy = false }
         .accessibilityLabel(didCopy ? "Copied" : "Copy \(label)")
         .background {
             SidebarSemanticTextBridge(text: didCopy ? "Copied \(label)" : "Copy \(label)")
