@@ -417,7 +417,7 @@ def run_check(run):
     ui.activate()
     wait_for('the third card\'s Send answer', lambda: ui.exists(f'{stale_prefix}-send'), timeout=60)
     def frame(identifier):
-        return [int(value) for value in ui.run('frame', identifier)[1].split()]
+        return [int(value) for value in ui.ax('frame', identifier)[1].split()]
 
     yes, no = frame(f'{stale_prefix}-q0-c0'), frame(f'{stale_prefix}-q0-c1')
     run.check('a yes-or-no task question draws as rows, one under the other, not as a toggle',
