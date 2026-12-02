@@ -712,6 +712,18 @@ extension TaskCoordinator {
         }
     }
 
+    /// A due wake may have started following this terminal to open the
+    /// resumed prompt. Recheck once the prompt is ready instead of waiting
+    /// through the full retry interval again.
+    func recheckWakeAfterResume(sessionID: String, workspaceID: UUID) {
+        guard let task = task(inWorkspace: workspaceID), task.waiting?.hasPendingWake == true,
+              liveAgentSession(of: task, ownAgentOnly: true)?.sessionID == sessionID,
+              wakeRetryAt.removeValue(forKey: task.id) != nil else { return }
+        wakeMonitor?.cancel()
+        wakeMonitor = nil
+        startWakeMonitorIfNeeded()
+    }
+
     /// Starts the wake of each waiting task whose time came, and returns
     /// the seconds until the next check, or `nil` when no wake is to come.
     @discardableResult

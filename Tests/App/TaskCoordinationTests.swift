@@ -686,6 +686,10 @@ struct TaskCoordinationTests {
         #expect(try wakes().isEmpty)
         #expect(waiting()?.wokenAt == nil)
         fixture.sessions.sessions[session]?.isStartingRestore = false
+        coordinator.recheckWakeAfterResume(sessionID: "other-session", workspaceID: taskSpace)
+        #expect(coordinator.wakeRetryAt[task.id] != nil)
+        coordinator.recheckWakeAfterResume(sessionID: session, workspaceID: taskSpace)
+        #expect(coordinator.wakeRetryAt[task.id] == nil)
         // A tracked interaction can still occupy the prompt while the
         // session reports ready and there is no recent user input.
         fixture.sessions.sessionsShowingInteraction.insert(session)

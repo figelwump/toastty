@@ -564,8 +564,12 @@ final class SessionRuntimeStore: ObservableObject {
     }
 
     func completeResumePromptStabilization(_ confirmation: ManagedNativeSessionBindingConfirmation) -> Bool {
-        guard isCurrentNativeSessionBinding(confirmation) else { return false }
-        return sessionsAwaitingResumePromptStabilization.remove(confirmation.managedSessionID) != nil
+        let sessionID = confirmation.managedSessionID
+        guard isCurrentNativeSessionBinding(confirmation),
+              let session = sessionRegistry.activeSession(sessionID: sessionID),
+              sessionsAwaitingResumePromptStabilization.remove(sessionID) != nil else { return false }
+        taskCoordinator?.recheckWakeAfterResume(sessionID: sessionID, workspaceID: session.workspaceID)
+        return true
     }
 
     /// Records user- or automation-authored terminal input against the exact
