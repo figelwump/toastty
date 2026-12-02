@@ -444,7 +444,7 @@ struct CoordinatorTerminalHandoffTests {
         #expect(status.agentState == .notRunning)
         #expect(status.startFailure?.contains("lost its ChatGPT plan sign-in") == true)
         #expect(fixture.controller.canResumeEndedAgent)
-        #expect(fixture.controller.canResumeEndedDirectSession == false)
+        #expect(fixture.controller.canResumeEndedAgentFromDevice == false)
 
         // Sign In, and the start after it, go on with the conversation.
         try fixture.controller.signIn()
