@@ -16,7 +16,8 @@ import XCTest
 /// message; a card that stays open after its pull request merged or its
 /// task finished; a card for a task that the host does not know, for a
 /// watched task space, or of an unknown kind, drawn with buttons; the
-/// checks said twice; the tasks of cards in a user's message counted.
+/// checks said twice; the tasks of cards in a user's message counted; a
+/// card's labeled lines folded after the first line.
 @MainActor
 final class ToasttyMessageCardsTests: XCTestCase {
     private static let taskID = UUID(uuidString: "DB714709-3A70-4557-9319-0A10D54A7FC6")!
@@ -304,5 +305,29 @@ final class ToasttyMessageCardsTests: XCTestCase {
         XCTAssertEqual(Self.presentation(Self.task(hasRecord: false)), .plain(task: nil))
         let poll = CoordinatorMessageCard(id: "q", taskID: Self.taskID, kindName: "poll", text: "A or B?")
         XCTAssertEqual(Self.presentation(Self.task(), card: poll), .plain(task: Self.task()))
+    }
+
+    // MARK: - The card's text
+
+    /// A folded card shows its first block, and all of the labeled lines
+    /// that the coordinator's instructions ask for: a list at the start
+    /// counts as one block.
+    func testAFoldedTextShowsItsFirstBlockOrTheListItStartsWith() {
+        func shown(_ text: String) -> (shown: Int, all: Int) {
+            let blocks = ToasttyMarkdownText.blocks(text)
+            return (ToasttyMessageCardText.firstBlockCount(blocks), blocks.count)
+        }
+        let labeled = "- **Changes:** rows take one line.\n- **Proof:** screenshots.\n- **Not covered:** the iPad.\n- **For you:** merge it."
+        XCTAssertEqual(shown(labeled).shown, 4)
+        XCTAssertEqual(shown(labeled).all, 4, "Nothing waits behind Show all")
+        // An item with a nested list, and a numbered list, are one list too.
+        XCTAssertEqual(shown("- **Changes:** two parts:\n  - the Mac\n  - the iPhone\n- **Proof:** checks pass.").shown, 4)
+        XCTAssertEqual(shown("1. Changes.\n2. Proof.").shown, 2)
+        // Text after the list still folds.
+        XCTAssertEqual(shown(labeled + "\n\nA paragraph after the list.").shown, 4)
+        XCTAssertEqual(shown(labeled + "\n\nA paragraph after the list.").all, 5)
+        // A text that starts with a paragraph shows that paragraph only.
+        XCTAssertEqual(shown("It changes the dot.\n\n- Not covered: the iPhone.").shown, 1)
+        XCTAssertEqual(shown("").shown, 0)
     }
 }

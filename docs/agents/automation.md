@@ -848,9 +848,11 @@ screen unlocked, and takes about 10 minutes.
 
 A task with an open pull request and good proof goes to review. The check
 proves that the coordinator brings it with a valid `toastty-cards` block for
-the task (see [Review cards](../tasks.md#review-cards)), and then, through the
+the task (see [Review cards](../tasks.md#review-cards)) whose text is up to
+four bulleted lines with the skill's bold labels, and then, through the
 real UI with `ax-drive.swift`, that the chat draws the card without the
-block's data and without Open PR; Reply quotes the message; the card's task
+block's data and without Open PR and shows each labeled line without Show
+all; Reply quotes the message; the card's task
 chip opens the task's space with the chat in the dock; Merge PR in the dock
 sends the task's agent the merge request and the card shows the merge under
 way; the merged pull request closes the card to one line; a second task,
@@ -882,9 +884,11 @@ and takes about 15 minutes.
 
 The task's agent asks the user to choose a name with `task needs-reply`
 (no `--approval`). The check proves that the coordinator passes the question
-on as a `question` card that names the task's question ID (see
+on as a `question` card that names the task's question ID and whose text
+is labeled bulleted lines (see
 [Question cards](../tasks.md#question-cards)); that the chat draws it with
-the task's own question, the choices, Send answers and Reply, in the full
+the task's own question, each labeled line, the choices, Send answers and
+Reply, in the full
 view and, after a click on the task's chip, in the dock; that a choice that
 is not the suggested one and Send answers in the dock send the task's agent
 one message with Toastty's card-answer first line, which the agent acts on

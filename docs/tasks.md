@@ -1479,7 +1479,9 @@ relaunch resumes does not show it.
 - <a id="review-cards"></a>**Review cards.** When the coordinator brings you a
   task that is ready for review, its notes show as a card with a blue band:
   the task's chip, its pull request and the state of its checks, or "No
-  pull request", then the coordinator's words. The chip opens the task, as
+  pull request", then the coordinator's words: up to four short lines with
+  the labels Changes, Proof, Not covered and For you. A longer text shows
+  its first part and **Show all**. The chip opens the task, as
   a task's chip in the chat does; on the Mac it lights up under the
   pointer. **Merge PR** does what the task's own Merge button does, and
   **Reply** replies to the message. For a task with no pull request,

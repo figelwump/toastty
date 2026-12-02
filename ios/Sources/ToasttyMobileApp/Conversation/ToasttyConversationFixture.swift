@@ -808,15 +808,15 @@ enum ToasttyConversationFixture {
         ```toastty-cards
         {"cards": [
           {"id": "review-36", "task": "\(ToasttyMobileFixture.reviewTaskID.uuidString)", "kind": "review",
-           "text": "Session rows take one line each in the sidebar, as the mockup shows. The report checks the narrow sidebar and a long title.\\n\\nNot covered: the iPad sidebar."},
+           "text": "- **Changes:** session rows take one line each in the sidebar, as the mockup shows.\\n- **Proof:** screenshots at the narrow sidebar and with a long title.\\n- **Not covered:** the iPad sidebar.\\n- **For you:** look at the long-title screenshot before you merge."},
           {"id": "review-45", "task": "\(ToasttyMobileFixture.questionTaskID.uuidString)", "kind": "review",
-           "text": "The badge counts tasks now. GitHub reports a failing check, so it waits."},
+           "text": "- **Changes:** the badge counts tasks now.\\n- **For you:** GitHub reports a failing check, so it waits."},
           {"id": "review-259", "task": "\(ToasttyMobileFixture.shippedTaskID.uuidString)", "kind": "review",
-           "text": "The parent's row rolls up its children."},
+           "text": "- **Changes:** the parent's row rolls up its children."},
           {"id": "review-gone", "task": "\(unlistedTaskID.uuidString)", "kind": "review",
-           "text": "A task that the Mac no longer has."},
+           "text": "- **Changes:** a task that the Mac no longer has."},
           {"id": "review-hero", "task": "\(ToasttyMobileFixture.completeTaskID.uuidString)", "kind": "review",
-           "text": "The hero image loads at its new size. There is no pull request: the change is in the site's settings."}
+           "text": "- **Changes:** the hero image loads at its new size, from the site's settings.\\n- **Proof:** a screenshot of the live page."}
         ]}
         ```
         """
@@ -837,7 +837,7 @@ enum ToasttyConversationFixture {
         {"cards": [
           {"id": "q-badge", "task": "\(ToasttyMobileFixture.questionTaskID.uuidString)", "kind": "question",
            "request": "\(ToasttyMobileFixture.questionRequestID.uuidString)",
-           "text": "Its mockups show both counts. I suggest tasks: a task is what waits for you.",
+           "text": "- **Changes:** A counts tasks, B counts sessions.\\n- **Proof:** mockups of both counts in its Scratchpad.\\n- **For you:** pick A: a task is what waits for you.",
            "questions": [
              {"text": "What should the badge count?", "choices": ["A: tasks that wait for you", "B: sessions that wait", "C: both, tasks first"], "suggested": "A: tasks that wait for you"},
              {"text": "Also on the Home tab?", "choices": ["Yes", "No"], "suggested": "Yes"}]},
