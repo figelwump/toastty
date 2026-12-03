@@ -216,6 +216,18 @@ class Run(skill.Run):
         self.instance.request('app_control.run_action', dict(id='workspace.select', args=dict(workspaceID=workspace_id)))
         wait_for('the selected workspace', lambda: self.selected_workspace() == workspace_id, timeout=20)
 
+    def show_in_dock(self, workspace_id):
+        """Selects the workspace, with the chat in the dock beside it and the
+        keyboard in the workspace's terminal."""
+        self.select_workspace(workspace_id)
+        if not self.ui.exists('coordinator.dock'):
+            self.press('titlebar.toggle.coordinator-dock')
+        wait_for('the dock', lambda: self.ui.exists('coordinator.dock'), timeout=20)
+        time.sleep(1)
+        x, y, width, height = map(float, self.ui.ax('frame', 'coordinator.dock')[1].split())
+        self.ui.ax('click-at', x + width + 200, y + height / 2)
+        time.sleep(0.6)
+
     def right_panel(self, workspace_id):
         """The title of the right panel's selected tab, and how many it has."""
         panel = self.instance.query('workspace.snapshot', workspaceID=workspace_id)['rightPanel']
@@ -227,8 +239,8 @@ def check_docked_preview(run, task, shortcut, head):
     """The shortcut in the dock, beside a workspace that is not the task's."""
     ui = run.ui
     other = run.workspaces[0]['workspaceID']
-    run.select_workspace(other)
-    wait_for('the card\'s shortcut in the dock', lambda: ui.exists('coordinator.dock') and ui.exists(shortcut), timeout=30)
+    run.show_in_dock(other)
+    wait_for('the card\'s shortcut in the dock', lambda: ui.exists(shortcut), timeout=30)
     run.capture('dock-before-the-preview')
     before = run.instance.query('workspace.snapshot', workspaceID=other)
     run.press(shortcut)
@@ -241,7 +253,8 @@ def check_docked_preview(run, task, shortcut, head):
     ui.ax('type', 'zzunseenzz')
     time.sleep(1)
     typed = run.instance.query('terminal.visible-text', panelID=before['focusedPanelID'])
-    run.check('the terminal under the preview gets no keys', 'zzunseenzz' not in json.dumps(typed), typed)
+    run.check('the terminal under the preview and the chat get no keys',
+              'zzunseenzz' not in json.dumps(typed) + run.texts('coordinator.dock'), typed)
     skill.publish_report(run, task, head, text=skill.REPORT + '<p>zz-second-revision</p>')
     followed = wait_for('the new revision in the preview',
                         lambda: 'zz-second-revision' in run.texts('scratchpad.preview'), timeout=30)
@@ -252,6 +265,9 @@ def check_docked_preview(run, task, shortcut, head):
     after = run.instance.query('workspace.snapshot', workspaceID=other)
     run.check('the workspace is as it was', run.selected_workspace() == other and after == before,
               dict(selected=run.selected_workspace(), changed=[k for k in before if before[k] != after.get(k)]))
+    ui.ax('type', 'zzbackzz')
+    wait_for('the terminal to have the keyboard again', lambda: 'zzbackzz' in json.dumps(
+        run.instance.query('terminal.visible-text', panelID=before['focusedPanelID'])), timeout=15)
     run.step('the dock showed the report in a preview; Escape closed it')
 
     run.press(shortcut)
@@ -473,8 +489,8 @@ def run_check(run):
     wait_for('the closed task space', lambda: closed_task.space not in
              [w['workspaceID'] for w in run.instance.query('workspace.list')['workspaces']], timeout=30)
     run.check('the card keeps the Scratchpad of a task whose space closed', ui.exists(closed_shortcut), run.stage(closed_task))
-    run.select_workspace(run.workspaces[0]['workspaceID'])
-    wait_for('the dock', lambda: ui.exists(closed_shortcut), timeout=30)
+    run.show_in_dock(run.workspaces[0]['workspaceID'])
+    wait_for('the third card in the dock', lambda: ui.exists(closed_shortcut), timeout=30)
     run.press(closed_shortcut)
     wait_for('the preview of the closed task\'s report', lambda: ui.exists('scratchpad.preview'), timeout=20)
     time.sleep(2)
@@ -499,10 +515,12 @@ def run_check(run):
               run.texts(answer_prefix))
     run.check('after a relaunch no preview shows', not run.ui.exists('scratchpad.preview'))
     run.check('after a relaunch the card still shows the closed space\'s Scratchpad', run.ui.exists(closed_shortcut))
-    run.press(closed_shortcut)
     coordinator_space = run.coordinator()['workspaceID']
+    before = run.right_panel(coordinator_space)
+    run.press(closed_shortcut)
     wait_for('the report in the right panel after the relaunch',
-             lambda: run.right_panel(coordinator_space)['title'] == 'Verification report', timeout=20)
+             lambda: run.right_panel(coordinator_space)['count'] == before['count'] + 1, timeout=20)
+    time.sleep(2)
     run.capture('relaunch')
     run.step('the relaunch drew the same cards')
 

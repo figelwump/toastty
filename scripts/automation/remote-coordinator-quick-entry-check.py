@@ -164,12 +164,15 @@ class UI:
         """A new runtime home shows a notice about skills over the top of
         the window. It is not part of the chat."""
         # The notice's own identifier hides its buttons from a search by
-        # label, so the click goes to where its close button is.
-        code, frame = self.ax('frame', 'banner.managed-agent-skills-provisioned', check=False)
-        if code == 0:
+        # label, so the click goes to where its close button is. The first
+        # click on a window that was behind only brings it forward.
+        for _ in range(3):
+            code, frame = self.ax('frame', 'banner.managed-agent-skills-provisioned', check=False)
+            if code != 0:
+                return
             x, y, width, height = map(float, frame.split())
             self.drive('click', x + width - 24, y + height / 2)
-            time.sleep(0.5)
+            time.sleep(0.8)
 
     def send_in_chat(self, text):
         """Types into the chat's composer and presses Return."""
