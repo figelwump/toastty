@@ -2981,7 +2981,7 @@ stores the stage, so it never goes stale. The first rule that matches wins:
 | Done | it was marked done or shipped, it merged into a feature branch, or its repository has no release tracking |
 | To ship | it merged into the repository's default branch, and release tracking is configured |
 | Needs you | it has no workspace, setup or the move into a worktree failed, its task space closed before it finished, or an agent asked for input or stopped with an error |
-| Starting | setup, a move into a worktree, or a saved agent resume after relaunch is in progress. Messages wait for the resumed agent's prompt. Lists show Starting with Running |
+| Starting | setup or a move into a worktree is in progress. Lists show Starting with Running |
 | Running | an agent that works or waits on its sub-agents; and a merge under way: "Merging…" while its agent checks or Toastty merges, "Waiting for checks" while GitHub's checks run |
 | Needs you | an agent started with the task's first prompt has not reported that it began it, 60 seconds after its launch: "Claude may be waiting in its terminal". It most likely waits for an answer there, such as a login or a folder-trust question. It clears when the agent reports, usually after your answer |
 | Needs you | its agent ended a turn with a question and marked it with `task needs-reply`: "Asks: <question>". Reading the turn does not clear it. It clears when the task's agent starts its next turn, usually your answer, or when the agent runs `task ready-for-review` |
@@ -2989,7 +2989,7 @@ stores the stage, so it never goes stale. The first rule that matches wins:
 | Running | its agent ended its turn to wait on another task through `task watch`, shown as "waiting for <task>" |
 | Needs you | its agent finished a turn you have not read yet: "Claude finished · waiting for you". Once you read the answer, or after a relaunch restores the agent to its prompt, the task is Idle |
 | To ship or Done | it has no pull request and no worktree of its own, it started child tasks, and they all finished: each child is To ship, Done or Archived, and at least one merged. It is To ship while a child waits for a release, shown as "Child tasks merged · waiting for a release", and Done once every child that is not archived is Done. This also applies after its task space closed, unless it still waits for a reply or a review, or its agent marked it with `task waiting` |
-| Idle | anything else: its agent is idle at its prompt, or no agent runs in its task space. With a `task waiting` mark, it shows a clock and what it waits for: "Claude · waiting for email replies · wakes Dec 1"; see [Wait outside Toastty](#wait-outside-toastty) |
+| Idle | anything else: its agent is idle at its prompt, or no agent runs in its task space. After a relaunch, a saved agent that resumes counts as idle, so its task keeps its stage. The task space's row shows "Starting", and messages wait for the agent's prompt. With a `task waiting` mark, it shows a clock and what it waits for: "Claude · waiting for email replies · wakes Dec 1"; see [Wait outside Toastty](#wait-outside-toastty) |
 
 When continuing a task depends on your decision about a proposed change or
 plan, the agent asks a clear question and runs `task needs-reply`, even if its

@@ -1553,25 +1553,55 @@ struct TaskBoardTests {
         )
         #expect(try item().stage == .idle)
 
-        // A restored session starts under a new session ID before its agent
-        // reports a prompt.
+        // After a relaunch, the saved agent resumes under a new session ID and
+        // reports its prompt later. Until then the task keeps its stage, so
+        // the relaunch wakes no coordinator and fires no stage watch.
         let windowID = try #require(fixture.store.state.windows.first?.id)
-        fixture.sessionRuntimeStore.stopSession(sessionID: session, at: endedAt.addingTimeInterval(2))
-        fixture.sessionRuntimeStore.startSession(
-            sessionID: "restored-\(session)", agent: .codex, panelID: panel, windowID: windowID, workspaceID: taskSpace,
-            codexStatusTrackingSource: .externallyReported, cwd: nil, repoRoot: nil, launchReason: .restore,
-            isStartingRestore: true, at: endedAt.addingTimeInterval(3)
-        )
-        let starting = try item()
-        #expect(starting.stage == .starting)
-        #expect(TaskBoardPresentation.statusLine(starting) == "Codex · starting")
-        fixture.sessionRuntimeStore.noteManagedLaunchCommandSubmitted(
-            sessionID: "restored-\(session)", shellWasAtPrompt: false, at: endedAt.addingTimeInterval(3)
-        )
-        fixture.sessionRuntimeStore.updateStatus(
-            sessionID: "restored-\(session)", status: SessionStatus(kind: .idle, summary: "Waiting"), at: endedAt.addingTimeInterval(3)
-        )
-        #expect(try item().stage == .idle)
+        let runtime = fixture.sessionRuntimeStore
+        fixture.config = TasksConfig(workspaces: [TasksConfig.Workspace(path: fixture.projectRoot, releaseTags: "v*")])
+        board.reloadConfig()
+        var running = session
+        let stages: [(TaskStage, SidebarSubspacePresentation.RowStatus)] = [
+            (.done, .done), (.toShip, .toShip), (.needsYou(.readyForReview), .review), (.idle, .idle),
+        ]
+        for (index, (stage, rowStatus)) in stages.enumerated() {
+            let restoredAt = endedAt.addingTimeInterval(2 + Double(index) / 10)
+            _ = fixture.store.send(.setWorkspaceDone(workspaceID: taskSpace, doneAt: stage == .done ? restoredAt : nil))
+            try fixture.coordinator.records.save(id: task.id) {
+                $0.doneAt = stage == .done ? restoredAt : nil
+                $0.mergedAt = stage == .toShip ? restoredAt : nil
+                $0.readyForReviewAt = stage == .needsYou(.readyForReview) ? restoredAt : nil
+            }
+            let before = TaskWebhookService.taskStates(board.items())
+            #expect(try item().stage == stage)
+
+            runtime.stopSession(sessionID: running, at: restoredAt)
+            running = stage == .idle ? "restored-\(session)" : "restored-\(index)"
+            runtime.startSession(
+                sessionID: running, agent: .codex, panelID: panel, windowID: windowID, workspaceID: taskSpace,
+                codexStatusTrackingSource: .externallyReported, cwd: nil, repoRoot: nil, launchReason: .restore,
+                isStartingRestore: true, at: restoredAt
+            )
+            let starting = try item()
+            #expect(starting.agent == .starting)
+            #expect(starting.stage == stage)
+            #expect(starting.taskSpaceStatus == rowStatus)
+            #expect(SidebarBucket.task(starting) == SidebarBucket(stage))
+            #expect(TaskWebhookService.taskStates(board.items()) == before)
+            // The phone lists the session by this status.
+            let shown = try #require(runtime.panelStatus(for: panel)?.status)
+            #expect(RemoteAccessService.remotePresentationStatus(for: shown.kind, isUnread: false) == .idle)
+            #expect(shown.detail == "Starting")
+            if stage == .idle {
+                #expect(TaskBoardPresentation.statusLine(starting) == "Codex · starting")
+            }
+
+            runtime.noteManagedLaunchCommandSubmitted(sessionID: running, shellWasAtPrompt: false, at: restoredAt)
+            runtime.updateStatus(sessionID: running, status: SessionStatus(kind: .idle, summary: "Waiting"), at: restoredAt)
+            #expect(try item().agent == .idle)
+            #expect(try item().stage == stage)
+            #expect(TaskWebhookService.taskStates(board.items()) == before)
+        }
 
         // An agent that ended its turn to wait on another task is running,
         // even with the turn unread.
