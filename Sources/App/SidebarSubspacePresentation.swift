@@ -127,9 +127,12 @@ enum SidebarSubspacePresentation {
         /// `TaskBoardPresentation.menuItems`.
         var taskMenu: [[TaskBoardPresentation.MenuItem]]? = nil
 
-        /// A subspace is waiting only when none of its working sessions is
-        /// actively making progress. Attention and unread ready states win.
+        /// Whether the row shows the "waiting" label: none of its working
+        /// sessions is actively making progress, or its task rests on a
+        /// `task waiting` mark, which also shows the clock. Attention and
+        /// unread ready states win.
         var isWaiting: Bool {
+            if status == .waiting { return true }
             guard status == .working else { return false }
             let workingSessions = sessions.filter { $0.statusKind == .working }
             return workingSessions.isEmpty == false && workingSessions.allSatisfy(\.isWaiting)

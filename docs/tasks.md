@@ -3026,11 +3026,14 @@ it ends its turn:
 toastty task waiting --on "email replies; step 4 work on Dec 1" --wake 2026-12-01T17:00:00Z
 ```
 
-- The task rests in Idle, not in Needs you. Its rows show a clock in place of
-  the quiet box, with what it waits for and when it wakes: "Claude · waiting
-  for email replies; step 4 work on Dec 1 · wakes Dec 1". The iPhone shows
-  the same. A finished turn that you have not read still lists the task in
-  Needs you until you read it, as for any task.
+- The task rests in Idle, not in Needs you, also when its pull request is
+  ready for review or its agent watches another task. Its rows show a clock
+  in place of the quiet box, with what it waits for and when it wakes:
+  "Claude · waiting for email replies; step 4 work on Dec 1 · wakes Dec 1".
+  Sidebar rows also show a "waiting" label, as a session that waits for its
+  sub-agents does. The iPhone shows the clock. A finished turn that you have
+  not read still lists the task in Needs you until you read it, as for any
+  task.
 - A task with child tasks does not finish through them while the mark is set.
 - The mark stays across turns, such as a child's report or your message. It
   clears when the agent runs `task waiting --clear` or sets a new mark, when
@@ -3050,6 +3053,18 @@ toastty task waiting --on "email replies; step 4 work on Dec 1" --wake 2026-12-0
   you, and after your answer the task returns to its wait.
 - To wait for another Toastty task, use `task watch` instead; see
   [Coordinate tasks](#coordinate-tasks).
+- A merge that must wait for another pull request uses both. When you press
+  Merge and the pull request's description names another pull request that
+  must merge first, the agent marks the task as waiting ("pull request 552 to
+  merge first; merge of 3f2a1c9 into main accepted") and watches that pull
+  request's task. When it merges, the agent updates the branch onto the new
+  base, clears the mark and asks Toastty to merge, which waits for the
+  checks. A merge that Toastty starts, such as Merge Without Checks, also
+  clears the mark. A conflict that needs a decision, a new commit or base
+  from someone else, a return to draft, `task cancel-merge`, or a
+  prerequisite that closed without a merge ends the wait, and the task
+  returns to Review. When the other pull request has no task, or closes
+  while its task stays open, nothing wakes the agent: press Merge again.
 
 `task get` and `task list` report the mark as `waiting`, with `on`, `since`,
 `wakeAt` and `wokenAt`.

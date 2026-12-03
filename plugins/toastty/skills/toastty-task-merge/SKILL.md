@@ -1,6 +1,6 @@
 ---
 name: toastty-task-merge
-description: Use in a Toastty-managed task session when Toastty asks you to merge the task's pull request (its Merge button sends "Use the toastty-task-merge skill."), when the user says "merge it", or when a coordinating task merges its child tasks. Checks review threads, merge prerequisites, tasks that must land first, and CI, then merges with `toastty task merge`, or reports what blocks the merge.
+description: Use in a Toastty-managed task session when Toastty asks you to merge the task's pull request (its Merge button sends "Use the toastty-task-merge skill."), when the user says "merge it", when a `[Toastty watch` line ends a merge that waits for another pull request, or when a coordinating task merges its child tasks. Checks review threads, merge prerequisites, tasks that must land first, and CI, then merges with `toastty task merge`, waits for a pull request that must merge first, or reports what blocks the merge.
 ---
 
 # Toastty Task Merge
@@ -58,11 +58,12 @@ Stop and report, without merging, when:
 - `reviewDecision` is `REVIEW_REQUIRED` or `CHANGES_REQUESTED`. An empty value
   alone is not a missing approval;
 - the description says something must happen before this pull request
-  merges, such as another pull request merging first or an artifact being
-  rebuilt. Read the whole description and judge what each step means: a
-  rollout or deploy plan for after the merge does not block it. Name each
-  prerequisite. Green CI or a merged linked pull request does not confirm
-  them; the user does;
+  merges, such as an artifact being rebuilt. Read the whole description and
+  judge what each step means: a rollout or deploy plan for after the merge
+  does not block it. Name each prerequisite. Green CI does not confirm them;
+  the user does. Another pull request that must merge first is different:
+  [Check tasks that must land first](#check-tasks-that-must-land-first)
+  checks it;
 - a review thread is unresolved. Query `reviewThreads` (`id`, `isResolved`, the
   first comment's `url`) with `gh api graphql`, fetch every page, and require the
   last page to have `hasNextPage: false`. A failed or partial query blocks the
@@ -73,15 +74,18 @@ Stop and report, without merging, when:
 
 Merge into the pull request's current `baseRefName`, including a feature
 branch. The base branch does not need to merge into the default branch first.
-Do not retarget the pull request as part of this check.
+Do not retarget the pull request as part of this check; only
+[Continue after the wait](#continue-after-the-wait) can.
 
 ## Check tasks that must land first
 
 Read this task with `toastty task get`. Check tasks or pull requests
 that its description names as merge prerequisites with
-`toastty task get <task-id>` and `gh pr view`. A prerequisite that
-has not merged blocks this merge. Check that where it merged satisfies what
-the description requires.
+`toastty task get <task-id>` and `gh pr view`. A pull request that must merge
+first is satisfied when it merged where the description requires. One that
+has not merged holds this merge: when it is the only thing that blocks it,
+[wait for it](#wait-for-a-pull-request-that-must-merge-first). When other
+checks also block, report them all and do not wait.
 
 `parentTaskID` records which task created this one; it does not by itself
 require that task to merge first. A child may merge into its parent's feature
@@ -89,6 +93,69 @@ branch while the parent's pull request stays open. Read the parent task and
 its pull request when present. If the child includes the parent's unmerged
 work but targets another branch, stop and report that dependency. Do not land
 that work outside the parent's branch before its prerequisite merge.
+
+## Wait for a pull request that must merge first
+
+The user's Merge accepts the merge after the prerequisite merges. Do not ask
+again, and do not turn the pull request back to a draft. Before you end the
+turn:
+
+1. Find each prerequisite's task: the task in `toastty task list --json`
+   whose `pullRequestURL` is the prerequisite's pull request.
+2. Mark this task as waiting, with the prerequisites, the head you checked
+   and the base:
+   `toastty task waiting --on "pull request <number> to merge first; merge of <short headRefOid> into <baseRefName> accepted"`.
+   The task then rests in Idle with a clock, not in Review. The mark is the
+   accepted merge: when it is gone or replaced, the merge does not continue.
+3. For each prerequisite with a task, run
+   `toastty task watch <task-id> --until merged`, unless a watch from an
+   earlier Merge in this conversation still waits for it. Do not set a
+   `--wake` to check again: each wake starts a turn that the user must read.
+4. Report which pull requests this merge waits for, the head and the base,
+   and that it continues when they merge. When a prerequisite has no task,
+   or closes without a merge while its task stays open, nothing wakes you:
+   say that the user presses Merge again to continue. End your turn without
+   `task merge`.
+
+## Continue after the wait
+
+A `[Toastty watch` line or the user's Merge continues a waiting merge. For
+a watch line, first read this task with `toastty task get --json`. Stop
+without merging, and say why, when its `waiting` mark is gone or names other
+work, or when `mergeCancelledAt` is later than the mark's `since`: the user
+or another step ended the accepted merge. A new Merge from the user is a new
+acceptance. Then read the prerequisites again with `gh pr view`.
+
+- **One has not merged and still can:** keep waiting. Set the mark again
+  if a new Merge cleared it, and a new watch, as in the steps above.
+- **One closed without a merge, or its task can never merge:** run
+  `toastty task waiting --clear`, report it, and end your turn. The task
+  returns to Review for the user.
+- **All merged:** run every check in
+  [Check the pull request](#check-the-pull-request) again. The pull request
+  must still be open and not a draft, its head must still be the head in the
+  waiting mark, and its base the base in the mark or the prerequisite's merged
+  branch. A pull request that went back to draft, another commit, or another
+  base means that someone changed it after the Merge: clear the mark, report
+  it, and stop. Then update the branch, which the user accepted with the
+  Merge:
+  - When the pull request's base is still the prerequisite's merged branch,
+    retarget it to the branch that the prerequisite merged into, with
+    `gh pr edit <number> --base <branch>`.
+  - When this pull request was stacked on the prerequisite's branch, merge the
+    fetched new base into the task branch, so that the pull request shows only
+    its own changes. Otherwise, update the branch only for a conflict or a
+    required up-to-date rule.
+  - Do this as [Resolve Git merge conflicts](#resolve-git-merge-conflicts)
+    describes: no force push and no rebase. Stop when a conflict needs a scope
+    or behavior decision.
+
+  Then run `toastty task waiting --clear` and continue with
+  [Merge or report](#merge-or-report) for the new head. Toastty waits for the
+  checks of the new head; a failing check stops that merge.
+
+When anything else blocks, clear the mark, report the blocker, and end your
+turn, so that the task returns to the user.
 
 ## Resolve Git merge conflicts
 
@@ -100,7 +167,7 @@ Fetch the intended base branch,
 record the fetched commit and the PR head you checked, and merge the fetched
 base into this task branch. Preserve both changes' intended behavior and inspect
 overlapping changes even when Git merges them automatically. Do not force-push
-or retarget the PR.
+or retarget the PR, except as [Continue after the wait](#continue-after-the-wait) says.
 
 Resolve the conflicts, follow the repository's review and verification rules,
 and commit the scoped resolution. Before pushing, confirm that the remote PR
@@ -158,7 +225,8 @@ asks about the merge later, read `mergedAt`, `merge` and `mergeFailure` with
 `task get` before you answer: a merge that waited for checks can still stop.
 
 If something blocks, report each blocker with its link and end your turn. Do
-not run `task merge`. The task then waits for the user in the Tasks view, who can
+not run `task merge`. A pull request that must merge first is the exception:
+see [Wait for a pull request that must merge first](#wait-for-a-pull-request-that-must-merge-first). The task then waits for the user in the Tasks view, who can
 fix the blocker and press Merge again, or choose Merge Without Checks.
 
 If `task merge` refuses because the user cancelled the merge, do not retry it.
