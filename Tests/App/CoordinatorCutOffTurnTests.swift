@@ -13,6 +13,54 @@ import Testing
 struct CoordinatorCutOffTurnTests {
     // MARK: - After a relaunch
 
+    /// A phone's message that Claude never took has the ID of a message
+    /// that waits on the Mac. The recovery keeps both: Remove on the
+    /// phone's row leaves the Mac's message and its files.
+    @MainActor
+    @Test func anUntakenPhoneMessageTakesNothingFromTheMacsMessageWithItsID() async throws {
+        let fixture = try CoordinatorChatFixture(savesQueue: true, savesWorkspaceRecord: true, agent: .claude)
+        defer { fixture.tearDown() }
+        let workspaceID = try #require(fixture.store.state.coordinatorWorkspaceID)
+        let notes = URL(filePath: fixture.conversations.runtimeHome).appending(path: "notes.txt", directoryHint: .notDirectory)
+        try FileManager.default.createDirectory(at: notes.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("notes".utf8).write(to: notes)
+        let macID = UUID()
+        let copy = try #require(try fixture.controller.attachments.stage([notes], messageID: macID).first)
+        let transcript = URL(filePath: fixture.conversations.runtimeHome).appendingPathComponent("native-direct.jsonl")
+        try Data().write(to: transcript)
+        try CoordinatorWorkspaceRecord(
+            workspaceID: workspaceID,
+            panelID: fixture.panelID,
+            directSession: .init(
+                nativeSessionID: "native-direct",
+                transcriptPath: transcript.path,
+                scopedWorkspaceIDs: nil,
+                messagesInTurn: [
+                    .init(id: macID.uuidString, messageID: "uuid-phone", text: "From the phone", byUser: true),
+                ]
+            )
+        ).save(to: try #require(fixture.workspaceFileURL))
+        // The Mac's message waits after a quit that interrupted its typing.
+        try CoordinatorQueueSnapshot(
+            workspaceID: workspaceID,
+            queued: [],
+            paused: [.init(
+                id: macID.uuidString, text: "From the Mac", typingWasInterrupted: true, attachmentFolders: [macID.uuidString]
+            )]
+        ).save(to: try #require(fixture.queueFileURL))
+
+        fixture.relaunch()
+        fixture.controller.recoverDirectTurnForTesting(resumes: true)
+        #expect(fixture.controller.pausedEntries.map(\.text) == ["From the phone", "From the Mac"])
+
+        let phones = try #require(fixture.controller.pausedEntries.first)
+        #expect(try fixture.controller.removeQueuedEntry(id: phones.id, discardingAttachments: true) == phones)
+        #expect(fixture.controller.pausedEntries.map(\.id) == [macID.uuidString])
+        #expect(fixture.controller.attachments.isStagedCopy(copy))
+        _ = try fixture.controller.removeQueuedEntry(id: macID.uuidString, discardingAttachments: true)
+        #expect(FileManager.default.fileExists(atPath: copy.path) == false)
+    }
+
     @MainActor
     @Test func aQuitDuringADirectTurnLeavesTheCutOffTurnAndTheUntakenMessagesToTheUser() async throws {
         let fixture = try CoordinatorChatFixture(savesQueue: true, savesWorkspaceRecord: true, agent: .claude)

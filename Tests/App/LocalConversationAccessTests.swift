@@ -483,6 +483,74 @@ struct LocalConversationAccessTests {
         #expect(delivered.texts == ["From the phone"])
     }
 
+    /// A device chooses the ID of its message, so two conversations can each
+    /// have a waiting message with the same ID. The files of one stay when
+    /// the other is removed.
+    @MainActor
+    @Test func aQueuedMessagesUploadStaysWhenAnotherConversationsMessageHasItsID() async throws {
+        let fixture = try LocalConversationFixture(addsSecondAgentPanel: true, pairsNativeDevice: true)
+        defer { fixture.removeRuntimeFiles() }
+        let secondPanelID = try #require(fixture.secondPanelID)
+        fixture.enableGateway()
+        #expect(fixture.confirmCurrentLaunchBinding())
+        let secondTranscript = URL(filePath: fixture.runtimeHome + "-second-transcript.jsonl")
+        try Data().write(to: secondTranscript)
+        defer { try? FileManager.default.removeItem(at: secondTranscript) }
+        let secondRecord = ManagedAgentResumeRecord(
+            agent: .codex, nativeSessionID: "native-\(UUID().uuidString)", sessionFilePath: secondTranscript.path,
+            cwd: "/repo", capturedAt: Date()
+        )
+        let secondSessionID = try #require(
+            fixture.sessionRuntimeStore.sessionRegistry.activeSession(for: secondPanelID)?.sessionID
+        )
+        #expect(fixture.sessionRuntimeStore.confirmNativeSessionBinding(
+            managedSessionID: secondSessionID, panelID: secondPanelID, record: secondRecord
+        ))
+        #expect(fixture.store.send(.updateTerminalPanelResumeRecord(panelID: secondPanelID, resumeRecord: secondRecord)))
+
+        // A turn runs in both conversations, so their messages wait.
+        let turn = Self.userMessage("Go", at: "2026-08-07T10:00:05.000Z") + Self.taskStarted(at: "2026-08-07T10:00:05.100Z")
+        try fixture.appendToTranscript(turn)
+        let secondHandle = try FileHandle(forWritingTo: secondTranscript)
+        defer { try? secondHandle.close() }
+        try secondHandle.write(contentsOf: turn)
+        func queue(inPanel panelID: UUID, attachments: [RemoteMessageAttachment] = []) async throws -> RemoteConversationID {
+            let conversationID = try #require(fixture.conversationID(ofPanel: panelID))
+            let turnEpoch = try await Self.waitFor("the running turn") {
+                fixture.service.facadeSessionList(at: .now).conversations
+                    .first { $0.conversationID == conversationID }?.inputControl?.turnEpoch
+            }
+            let request = RemoteMessageSendRequest(
+                conversationID: conversationID, clientRequestID: "same-id", expectedInputEpoch: turnEpoch,
+                text: "From the phone", attachments: attachments, deliveryMode: .queue
+            )
+            let result = attachments.isEmpty
+                ? try fixture.gatewaySend(request, credential: fixture.nativeCredential).result
+                : try await fixture.gatewaySendWithAttachments(request, credential: fixture.nativeCredential)
+            #expect(result == .queued(position: 1))
+            return conversationID
+        }
+        func uploads() -> [String] {
+            ((try? FileManager.default.contentsOfDirectory(atPath: fixture.service.attachmentStoreDirectoryURL.path)) ?? [])
+                .filter { UUID(uuidString: $0) != nil }
+        }
+        let png = RemoteMessageAttachment(filename: "photo.png", data: Data([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]))
+        let withFile = try await queue(inPanel: fixture.panelID, attachments: [png])
+        let withoutFile = try await queue(inPanel: secondPanelID)
+        #expect(uploads().count == 1)
+
+        func remove(from conversationID: RemoteConversationID) throws {
+            #expect(try fixture.gatewayQueueUpdate(RemoteConversationQueueUpdateRequest(
+                conversationID: conversationID, action: .remove, clientRequestID: "same-id"
+            ), credential: fixture.nativeCredential).result == .updated)
+        }
+        try remove(from: withoutFile)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(uploads().count == 1)
+        try remove(from: withFile)
+        try await Self.waitUntil("the upload's removal") { uploads().isEmpty }
+    }
+
     @MainActor
     @Test func aPersonsQueuedMessageMovesTheUserInputTimeOnceAtEnqueue() async throws {
         let fixture = try LocalConversationFixture()

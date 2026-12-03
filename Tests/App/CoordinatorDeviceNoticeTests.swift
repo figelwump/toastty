@@ -605,6 +605,71 @@ struct CoordinatorDeviceNoticeTests {
         #expect(fixture.controller.pausedEntries.allSatisfy { $0.quitBeforeTaken })
     }
 
+    /// A device chooses the ID of its message, and can choose the name of a
+    /// folder that holds the files of one of the Mac's messages. Remove on
+    /// its held row deletes the files that came with the device's message,
+    /// and the Mac's messages keep theirs.
+    @MainActor
+    @Test func removeOnADevicesHeldMessageDeletesOnlyItsOwnFiles() async throws {
+        let fixture = try CoordinatorChatFixture(pairsNativeDevice: true, savesQueue: true, savesWorkspaceRecord: true)
+        defer { fixture.tearDown() }
+        let conversations = fixture.conversations
+        conversations.enableGateway()
+        conversations.service.installCoordinatorQueue(from: fixture.controller)
+        let attachments = fixture.controller.attachments
+        let notes = URL(filePath: conversations.runtimeHome).appending(path: "notes.txt", directoryHint: .notDirectory)
+        try Data("notes".utf8).write(to: notes)
+        fixture.chat.show(panelID: fixture.panelID)
+        try await fixture.waitUntil("the open prompt") { fixture.controller.promptIsOpenForTesting }
+
+        // The files of a message from an earlier run, and of one that was
+        // typed in this run. The conversation refuses the ID of the second
+        // as a duplicate, but not the same ID in small letters, which names
+        // the same folder on a Mac's disk.
+        let earlier = UUID()
+        let earlierCopy = try #require(try attachments.stage([notes], messageID: earlier).first)
+        let typed = CoordinatorUserMessage(text: "Read the notes", files: [notes], quickEntry: .init())
+        #expect(try await fixture.controller.sendUserMessage(typed).wasTyped)
+        let typedCopy = attachments.directoryURL.appending(path: "\(typed.id.uuidString)/notes.txt", directoryHint: .notDirectory)
+        #expect(attachments.isStagedCopy(typedCopy))
+
+        try fixture.startTurn(1, userText: "Read the notes")
+        let turnEpoch = try await fixture.waitFor("the running turn") { fixture.chat.summary?.inputControl?.turnEpoch }
+        let conversationID = try #require(fixture.chat.summary?.conversationID)
+        let credential = conversations.nativeCredential
+        let ids = [earlier.uuidString, typed.id.uuidString.lowercased()]
+        for (index, id) in ids.enumerated() {
+            let queued = try await conversations.gatewaySendWithAttachments(RemoteMessageSendRequest(
+                conversationID: conversationID, clientRequestID: id,
+                expectedInputEpoch: turnEpoch, text: "From the phone",
+                attachments: [RemoteMessageAttachment(filename: "photo.png", data: Self.png)], deliveryMode: .queue
+            ), credential: credential)
+            #expect(queued == .queued(position: index + 1))
+        }
+
+        // The terminal's agent goes on in another conversation.
+        var rebound = conversations.resumeRecord
+        rebound.sessionFilePath += ".resumed"
+        try Data().write(to: URL(filePath: rebound.sessionFilePath))
+        #expect(conversations.store.send(.updateTerminalPanelResumeRecord(panelID: fixture.panelID, resumeRecord: rebound)))
+        try await fixture.waitUntil("the held messages") { fixture.controller.pausedEntries.map(\.id) == ids }
+
+        // The phone removes each of its rows.
+        for (index, id) in ids.enumerated() {
+            let held = try #require(fixture.controller.pausedEntries.first)
+            let photo = URL(filePath: try #require(CoordinatorMessageHeader.attachedFiles(in: held.text)?.paths.first))
+            #expect(attachments.isStagedCopy(photo))
+            let removed = try conversations.gatewayQueueUpdate(RemoteConversationQueueUpdateRequest(
+                conversationID: conversationID, action: .coordinatorRemove, clientRequestID: id
+            ), credential: credential)
+            #expect(removed.result == .updated)
+            #expect(fixture.controller.pausedEntries.map(\.id) == Array(ids.dropFirst(index + 1)))
+            #expect(FileManager.default.fileExists(atPath: photo.deletingLastPathComponent().path) == false)
+        }
+        #expect(attachments.isStagedCopy(earlierCopy))
+        #expect(attachments.isStagedCopy(typedCopy))
+    }
+
     /// Toastty quit while a device's message waited. After the relaunch it
     /// waits with the paused entries, under its own ID and marked as not
     /// sent, and a device reads it so. Nothing is sent without the user,
