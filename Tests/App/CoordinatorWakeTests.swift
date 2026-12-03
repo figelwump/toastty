@@ -1394,15 +1394,20 @@ struct CoordinatorWakeTests {
         func runPasses(_ seconds: Int) async {
             for _ in 0..<seconds {
                 clock.advance(1)
+                fixture.tasks.clock = clock.now
                 service.pass()
             }
             await fixture.settle()
         }
-        func expect(wakes: Int, _ what: Comment) {
-            #expect(fixture.typedTexts.count == wakes, what)
-            #expect(transport.types.filter { $0 == "task.needs_you" }.count == wakes, what)
+        var told = (wakes: 0, events: 0)
+        func expect(new count: Int, _ what: Comment) {
+            let now = (wakes: fixture.typedTexts.count, events: transport.types.filter { $0 == "task.needs_you" }.count)
+            #expect(now.wakes - told.wakes == count, what)
+            #expect(now.events - told.events == count, what)
+            told = now
         }
 
+        fixture.tasks.clock = clock.now
         fixture.tasks.router.sendFailure = .uncertain
         fixture.tasks.router.failingSendCount = 1
         let created = try await fixture.tasks.coordinator.create(TaskCreateRequest(
@@ -1410,7 +1415,7 @@ struct CoordinatorWakeTests {
         ))
         await fixture.tasks.waitForSetup(created.id)
         await runPasses(5)
-        expect(wakes: 1, "the first failure")
+        expect(new: 1, "the first failure")
 
         // The receiver of an event asks what changed.
         let executor = TaskAppControlTests().makeExecutor(fixture.tasks, coordinator: fixture.tasks.coordinator)
@@ -1429,7 +1434,7 @@ struct CoordinatorWakeTests {
             try fixture.tasks.coordinator.retry(taskID: created.id)
             await fixture.tasks.waitForSetup(created.id)
             await runPasses(8)
-            expect(wakes: 1 + retry, "retry \(retry) fails at once")
+            expect(new: 1, "retry \(retry) fails at once")
             #expect(fixture.typedTexts.last?.contains("needsYou (setupFailed)") == true)
             #expect(try changed(since: before) == 1)
         }
@@ -1443,13 +1448,13 @@ struct CoordinatorWakeTests {
             fixture.sessions.updateStatus(sessionID: session, status: SessionStatus(kind: .working, summary: "Working"), at: Date())
             fixture.sessions.updateStatus(sessionID: session, status: SessionStatus(kind: .error, summary: "Error"), at: Date())
             await runPasses(8)
-            expect(wakes: 3 + turn, "turn \(turn) fails at once")
+            expect(new: 1, "turn \(turn) fails at once")
             #expect(fixture.typedTexts.last?.contains("needsYou (agentError)") == true)
             try await runTurn(fixture)
         }
         // The same error, reported again, is no new failure.
         fixture.sessions.updateStatus(sessionID: session, status: SessionStatus(kind: .error, summary: "Error", detail: "Again"), at: Date())
         await runPasses(8)
-        expect(wakes: 5, "the error repeats")
+        expect(new: 0, "the error repeats")
     }
 }
