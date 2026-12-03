@@ -50,8 +50,8 @@ protocol CoordinatorAgentLaunching: AnyObject {
         scopedWorkspaceIDs: Set<UUID>?
     ) async throws -> ManagedAgentLaunchPlan
 
-    /// Types the sign-in command of the profile's Claude Code into the
-    /// given terminal's shell. It starts no agent session.
+    /// Types the sign-in command of the profile's agent, Claude Code or
+    /// Codex, into the given terminal's shell. It starts no agent session.
     func typeSignInCommand(profileID: String, panelID: UUID) throws
 }
 
@@ -77,7 +77,7 @@ extension CoordinatorAgentLaunching {
 
 extension AgentLaunchService: CoordinatorAgentLaunching {
     func typeSignInCommand(profileID: String, panelID: UUID) throws {
-        try typeClaudeSignInCommand(profileID: profileID, panelID: panelID)
+        try typeAgentSignInCommand(profileID: profileID, panelID: panelID)
     }
 
     func planCoordinatorLaunch(
@@ -143,13 +143,13 @@ struct CoordinatorError: LocalizedError, Equatable {
     /// An installed agent that can start the coordinator in place of a
     /// configured one that is not installed.
     let alternativeAgent: CoordinatorAgentChoice?
-    /// The agent has no Claude plan sign-in: a sign-in is the fix.
-    let needsSignIn: Bool
+    /// The agent that has no plan sign-in: its sign-in is the fix.
+    let signInAgent: AgentKind?
 
-    init(_ message: String, alternativeAgent: CoordinatorAgentChoice? = nil, needsSignIn: Bool = false) {
+    init(_ message: String, alternativeAgent: CoordinatorAgentChoice? = nil, signInAgent: AgentKind? = nil) {
         self.message = message
         self.alternativeAgent = alternativeAgent
-        self.needsSignIn = needsSignIn
+        self.signInAgent = signInAgent
     }
 
     var errorDescription: String? { message }
@@ -189,8 +189,8 @@ final class CoordinatorController: ObservableObject {
         var session: SessionRecord?
         /// Why the last start did not work, until the next start.
         var startFailure: String?
-        /// The start did not work because Claude Code has no Claude plan
-        /// sign-in. `signIn` is the fix.
+        /// The start did not work, or the agent ended, because the agent
+        /// has no plan sign-in. `signIn` is the fix.
         var startFailureNeedsSignIn = false
         /// The sign-in command runs in the coordinator's terminal, and the
         /// agent starts again when it ends; see `signIn`.
@@ -358,8 +358,9 @@ final class CoordinatorController: ObservableObject {
     private struct FailedStart {
         var workspaceID: UUID
         var reason: String
-        /// Claude Code has no Claude plan sign-in; see `signIn`.
-        var needsSignIn = false
+        /// The agent that has no plan sign-in, Claude Code or Codex; see
+        /// `signIn`.
+        var signInAgent: AgentKind?
         /// The agent ended by itself after its start: the direct session's
         /// process, or the agent in the coordinator's terminal. Its name,
         /// such as "Claude Code".
@@ -975,8 +976,13 @@ final class CoordinatorController: ObservableObject {
         return failedStart.reason
     }
 
-    private var startFailureNeedsSignIn: Bool {
-        failedStart?.needsSignIn == true && failedStart?.workspaceID == location?.workspaceID
+    private var startFailureNeedsSignIn: Bool { startFailureSignInAgent != nil }
+
+    /// The agent whose missing sign-in made the last start fail, or made
+    /// the agent end.
+    private var startFailureSignInAgent: AgentKind? {
+        guard let failedStart, failedStart.workspaceID == location?.workspaceID else { return nil }
+        return failedStart.signInAgent
     }
 
     /// The name of the coordinator's agent, such as "Claude Code", when it
@@ -1719,7 +1725,7 @@ final class CoordinatorController: ObservableObject {
                 failedStart = FailedStart(
                     workspaceID: workspaceID,
                     reason: reason,
-                    needsSignIn: (error as? CoordinatorError)?.needsSignIn == true
+                    signInAgent: (error as? CoordinatorError)?.signInAgent
                 )
             }
             ToasttyLog.warning("The coordinator's agent did not start", category: .tasks, metadata: [
@@ -2216,11 +2222,11 @@ final class CoordinatorController: ObservableObject {
         let deadline = ContinuousClock.now + directSessionStartTimeout
         while true {
             if let reason = session.endReason {
-                throw CoordinatorError(reason, needsSignIn: session.stoppingClaudeFailure == .signedOut)
+                throw CoordinatorError(reason, signInAgent: session.failedForMissingSignIn ? session.agent : nil)
             }
             switch session.phase {
             case .failed(let reason):
-                throw CoordinatorError(reason, needsSignIn: session.stoppingClaudeFailure == .signedOut)
+                throw CoordinatorError(reason, signInAgent: session.failedForMissingSignIn ? session.agent : nil)
             case .ready where (session.agent != .claude
                                || sessionRuntimeStore.hasStartReportFromHook(sessionID: session.sessionID))
                 && sessionRuntimeStore.nativeSessionBindingConfirmation(for: session.sessionID) != nil:
@@ -2312,7 +2318,7 @@ final class CoordinatorController: ObservableObject {
         guard isStarting == false else { return }
         // Before the session leaves the conversation list, so that the
         // chat keeps its rows when it reads the change.
-        noteDirectSessionEnded(reason: reason, agent: session.agent, needsSignIn: session.stoppingClaudeFailure == .signedOut)
+        noteDirectSessionEnded(reason: reason, agent: session.agent, needsSignIn: session.failedForMissingSignIn)
         directSession = nil
         directSessionHost?.detachDirectSession(session)
         sessionRuntimeStore.stopSession(sessionID: sessionID, at: now())
@@ -2331,7 +2337,7 @@ final class CoordinatorController: ObservableObject {
         failedStart = FailedStart(
             workspaceID: location.workspaceID,
             reason: reason,
-            needsSignIn: needsSignIn,
+            signInAgent: needsSignIn ? agent : nil,
             endedAgentName: agent.displayName,
             canResume: directSessionToResume(
                 panelID: location.panelID, workspaceID: location.workspaceID, agent: agent
@@ -2587,10 +2593,11 @@ final class CoordinatorController: ObservableObject {
         }
     }
 
-    /// Sign In, on the notice of a start that failed because Claude Code
-    /// has no Claude plan sign-in. A direct session refuses `/login`, so
+    /// Sign In, on the notice of a start that failed, or of an agent that
+    /// ended, because the agent has no plan sign-in: Claude Code's Claude
+    /// plan or Codex's ChatGPT plan. A direct session cannot sign in, so
     /// the sign-in runs in the coordinator's terminal, which is a plain
-    /// shell: Toastty types the sign-in command there and shows the
+    /// shell: Toastty types the agent's sign-in command there and shows the
     /// terminal. The user finishes the sign-in in the browser.
     ///
     /// When the command ends, Toastty starts the agent again by itself, as
@@ -2602,9 +2609,12 @@ final class CoordinatorController: ObservableObject {
         guard isStarting == false, session == nil else {
             throw CoordinatorError("The coordinator's agent runs or starts already.")
         }
-        // The start that failed was Claude's, also when tasks.toml names
-        // another agent and the user chose Claude in its place.
-        let config = try startConfiguration(agent: AgentKind.claude.rawValue)
+        // The agent whose start failed, also when tasks.toml names another
+        // agent and the user chose this one in its place.
+        guard let agent = startFailureSignInAgent else {
+            throw CoordinatorError("The coordinator's agent does not wait for a sign-in.")
+        }
+        let config = try startConfiguration(agent: agent.rawValue)
         guard let launcher else {
             throw CoordinatorError("The agent launcher is not available.")
         }
@@ -2616,12 +2626,13 @@ final class CoordinatorController: ObservableObject {
         }
         ToasttyLog.info("Typed the sign-in command into the coordinator's terminal", category: .tasks, metadata: [
             "panel_id": terminal.panelID.uuidString,
+            "agent": agent.rawValue,
         ])
         openFullView(showingTerminal: true)
-        startWhenSignInEnds(location: terminal.location, panelID: terminal.panelID)
+        startWhenSignInEnds(location: terminal.location, panelID: terminal.panelID, agent: agent)
     }
 
-    private func startWhenSignInEnds(location: CoordinatorLocation, panelID: UUID) {
+    private func startWhenSignInEnds(location: CoordinatorLocation, panelID: UUID, agent: AgentKind) {
         signInWatch?.cancel()
         let startCount = startCount
         let watchID = UUID()
@@ -2660,7 +2671,7 @@ final class CoordinatorController: ObservableObject {
             guard let location = self.location, location.panelID == panelID else { return }
             ToasttyLog.info("The sign-in command ended; starting the coordinator's agent", category: .tasks)
             guard (try? await self.startAgent(
-                location, replacingBusyTerminal: false, agent: AgentKind.claude.rawValue
+                location, replacingBusyTerminal: false, agent: agent.rawValue
             )) != nil else { return }
             // The sign-in showed the terminal. The agent does not run
             // there, so the chat shows again.

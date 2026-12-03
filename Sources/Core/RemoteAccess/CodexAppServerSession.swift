@@ -96,6 +96,10 @@ public struct CodexAppServerSession: DirectSessionDriver {
     ]
 
     public private(set) var phase: DirectSessionPhase = .starting
+    /// The process failed because Codex has no ChatGPT plan sign-in: at its
+    /// start, or later, when a turn was refused for it. `codex login` is the
+    /// fix.
+    public private(set) var failedForMissingSignIn = false
     /// Codex's own ID of the conversation and its rollout file, from the
     /// answer to the thread request.
     public private(set) var conversation: DirectSessionConversation?
@@ -121,6 +125,8 @@ public struct CodexAppServerSession: DirectSessionDriver {
     private var turnClientRequestIDs: [String] = []
     /// Codex's text for the error that ends the running turn.
     private var turnErrorMessage: String?
+    /// Codex's kind of that error, such as `unauthorized`.
+    private var turnErrorKind: String?
     /// Codex's last message of the running turn.
     private var turnLastMessage: String?
     private var sentMessages: [String: RemoteMessageDeliveryMode] = [:]
@@ -129,6 +135,9 @@ public struct CodexAppServerSession: DirectSessionDriver {
     /// What each file change of the running turn would write, by item ID. A
     /// request to approve a change names only the item.
     private var fileChangePreviews: [String: String] = [:]
+    /// The account request was sent again after an error; see
+    /// `receiveError`.
+    private var accountReadRetried = false
     /// What the log says about the start, as the answers to the start
     /// requests give it.
     private var startDetails: [String: String] = [:]
@@ -417,6 +426,7 @@ public struct CodexAppServerSession: DirectSessionDriver {
             let account = result["account"] as? [String: Any]
             if requirements.requiresPlanSignIn, account?["type"] as? String != "chatgpt" {
                 let found = Self.nonEmptyString(account?["type"]).map { "It uses \"\($0)\"." } ?? "It has no sign-in."
+                failedForMissingSignIn = true
                 return fail(
                     "Codex started without a ChatGPT plan sign-in, so its work would be billed another way or would fail. "
                         + "\(found) Toastty sent it no message. Sign in with `codex login`, then start the coordinator again."
@@ -518,6 +528,15 @@ public struct CodexAppServerSession: DirectSessionDriver {
         case .initialize:
             return fail("Codex refused Toastty's start request: \(message).")
         case .account:
+            // Codex 0.172.0 refuses this request once when it cannot
+            // refresh the sign-in that it saved, as after a revoked
+            // sign-in, and then reads no account. The error has no kind,
+            // and a failed request to the network gives one too, so the
+            // answer to a second request decides.
+            if accountReadRetried == false {
+                accountReadRetried = true
+                return [.write(requestLine(.account, method: "account/read", params: ["refreshToken": false]))]
+            }
             return fail("Codex did not tell Toastty which account it uses: \(message). Toastty sent it no message.")
         case .skills:
             return fail("Codex did not tell Toastty which skills it offers: \(message). Toastty sent it no message.")
@@ -556,6 +575,7 @@ public struct CodexAppServerSession: DirectSessionDriver {
             // next request can bill an API key.
             if requirements.requiresPlanSignIn, let mode = Self.nonEmptyString(params["authMode"]),
                mode.hasPrefix("chatgpt") == false {
+                failedForMissingSignIn = true
                 return fail(
                     "Codex changed to a sign-in that is not a ChatGPT plan (\(mode)). Toastty stopped it. "
                         + "Sign in with `codex login`, then start the coordinator again."
@@ -587,7 +607,9 @@ public struct CodexAppServerSession: DirectSessionDriver {
             return []
         case "error":
             if params["willRetry"] as? Bool != true {
-                turnErrorMessage = Self.nonEmptyString((params["error"] as? [String: Any])?["message"])
+                let error = params["error"] as? [String: Any]
+                turnErrorMessage = Self.nonEmptyString(error?["message"])
+                turnErrorKind = Self.errorKind(error)
             }
             return []
         case "serverRequest/resolved":
@@ -616,6 +638,7 @@ public struct CodexAppServerSession: DirectSessionDriver {
         let failed = status == "failed"
         let errorMessage = (Self.nonEmptyString((turn["error"] as? [String: Any])?["message"]) ?? turnErrorMessage)
             .map(Self.readableError)
+        let errorKind = Self.errorKind(turn["error"] as? [String: Any]) ?? turnErrorKind
         let answered = turnClientRequestIDs
         let turnID = activeTurnID
         let lastMessage = turnLastMessage
@@ -624,6 +647,7 @@ public struct CodexAppServerSession: DirectSessionDriver {
         resetStreamingTurn()
         turnClientRequestIDs = []
         turnErrorMessage = nil
+        turnErrorKind = nil
         turnLastMessage = nil
         fileChangePreviews = [:]
         // Codex withdraws the requests of a turn that ended.
@@ -640,7 +664,27 @@ public struct CodexAppServerSession: DirectSessionDriver {
             errorMessage: failed ? errorMessage : nil,
             lastMessage: lastMessage
         )))
+        // Codex could not refresh its sign-in, as after a sign-out
+        // elsewhere: it reads no sign-in any more, so no later turn can
+        // work. The turn's sender hears of the failure first.
+        if failed, errorKind == Self.unauthorizedErrorKind, requirements.requiresPlanSignIn {
+            failedForMissingSignIn = true
+            return outputs + fail(
+                "Codex lost its ChatGPT plan sign-in: it refused a message of the coordinator's turn"
+                    + (errorMessage.map { " (\($0))" } ?? "")
+                    + ". Sign in with `codex login`, then start the coordinator again."
+            )
+        }
         return outputs
+    }
+
+    /// The kind that Codex gives an error that has no sign-in behind it.
+    static let unauthorizedErrorKind = "unauthorized"
+
+    /// The kind of a turn's error, `codexErrorInfo`, when it is a plain
+    /// name. Other kinds are objects with an HTTP status.
+    private static func errorKind(_ error: [String: Any]?) -> String? {
+        nonEmptyString(error?["codexErrorInfo"])
     }
 
     // MARK: - Items
