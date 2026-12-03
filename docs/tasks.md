@@ -1242,6 +1242,12 @@ expires after 24 hours. A task that replaces the question or starts a new
 turn before delivery cancels the pending answer.
 If Return could not be confirmed, check the task's terminal.
 
+After a restart, the card keeps the saved question visible while Toastty
+checks the restored conversation. When Toastty confirms the original
+conversation, use **Approve** or **Decline** on the saved question. If the
+card says it needs a new request, open the task from the card and ask its
+agent to send a new approval request.
+
 A release task can ask about read-only fleet verification using
 `toastty task needs-reply --fleet-version <version> --fleet-targets <id,id>`.
 List exactly the targets whose installed-version receipts and Recovery
