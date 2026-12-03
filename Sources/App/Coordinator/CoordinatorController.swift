@@ -576,7 +576,7 @@ final class CoordinatorController: ObservableObject {
     private weak var terminals: TerminalRuntimeRegistry?
     // Workspace and window changes can schedule an automatic focus restore
     // during the switch. Keep the user's explicit request independent of it.
-    private let showTerminalFocus = TerminalFocusCoordinator()
+    private let showTerminalFocus: TerminalFocusCoordinator
 
     /// Connects the keyboard of the chat and the terminal under it:
     /// keyboard focus meant for the covered terminal goes to the chat's
@@ -696,7 +696,8 @@ final class CoordinatorController: ObservableObject {
         defaults: UserDefaults? = nil,
         directSessionEnabled: @escaping (AgentKind) -> Bool = { _ in false },
         terminalEnvironment: @escaping (UUID) -> [String: String] = { _ in [:] },
-        directSessionStartTimeout: Duration = .seconds(30)
+        directSessionStartTimeout: Duration = .seconds(30),
+        showTerminalFocus: TerminalFocusCoordinator = TerminalFocusCoordinator()
     ) {
         chatReadThrough = CoordinatorChatReadThrough(defaults: defaults)
         self.defaults = defaults
@@ -719,6 +720,7 @@ final class CoordinatorController: ObservableObject {
         self.directSessionEnabled = directSessionEnabled
         self.terminalEnvironment = terminalEnvironment
         self.directSessionStartTimeout = directSessionStartTimeout
+        self.showTerminalFocus = showTerminalFocus
         // First, so that a coordinator whose mark the layout lost comes
         // back as one the layout restored.
         restoreWorkspaceMark()
