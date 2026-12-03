@@ -130,7 +130,9 @@ enum RemoteTaskBoardProjection {
                 // (`CoordinatorMentionCandidate.candidates(from:)`).
                 doneAt: item.record?.doneAt ?? item.activityAt,
                 release: release(item.record),
-                questionAnswers: item.record?.questionAnswers?.map(\.remote)
+                questionAnswers: item.record?.questionAnswers?.map(\.remote),
+                // Only a release's card still shows them.
+                scratchpads: release(item.record) == nil ? nil : scratchpads(item.record)
             )
         }
     }
@@ -198,8 +200,14 @@ enum RemoteTaskBoardProjection {
             attention: attention(item.stage),
             release: release(item.record),
             question: question(item),
-            questionAnswers: item.record?.questionAnswers?.map(\.remote) ?? []
+            questionAnswers: item.record?.questionAnswers?.map(\.remote) ?? [],
+            scratchpads: scratchpads(item.record)
         )
+    }
+
+    /// The task's Scratchpads, the newest first.
+    static func scratchpads(_ record: TaskRecord?) -> [RemoteTaskScratchpad] {
+        (record?.scratchpads ?? []).reversed().map { RemoteTaskScratchpad(documentID: $0.documentID, title: $0.title) }
     }
 
     /// The task's open question, with an ID, while the task is not

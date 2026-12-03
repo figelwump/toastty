@@ -362,19 +362,24 @@ final class ConversationUIRenderTests: XCTestCase {
         func pullRequest(_ number: Int, _ state: RemoteTaskPullRequestState, _ checks: RemoteTaskPullRequestChecks?) -> RemoteTaskPullRequest {
             RemoteTaskPullRequest(number: number, url: URL(string: "https://github.com/example/toastty/pull/\(number)")!, state: state, checks: checks)
         }
-        func task(_ id: UUID, _ title: String, group: RemoteTaskGroup, pullRequest: RemoteTaskPullRequest?, control: RemoteTaskMergeControl?) -> RemoteTaskSummary {
+        func task(
+            _ id: UUID, _ title: String, group: RemoteTaskGroup, pullRequest: RemoteTaskPullRequest?,
+            control: RemoteTaskMergeControl?, scratchpads: [String] = []
+        ) -> RemoteTaskSummary {
             RemoteTaskSummary(
                 id: id, title: title, group: group, mark: group == .needsYou ? .review : .done,
                 statusLine: "Ready for review", stageTitle: "Needs you", stageReason: "a pull request waits",
                 taskSpaceWorkspaceID: UUID(), pullRequest: pullRequest, activityAt: Date(timeIntervalSince1970: 0),
-                mergeControl: control
+                mergeControl: control,
+                scratchpads: scratchpads.map { RemoteTaskScratchpad(documentID: UUID(), title: $0) }
             )
         }
         return [
             reviewTaskID: task(reviewTaskID, "Remote run build cache cleanup", group: .needsYou,
                                pullRequest: pullRequest(506, .open, .passing),
                                control: RemoteTaskMergeControl(kind: .merge, title: "Merge PR #506",
-                                                               action: RemoteTaskActionItem(action: .merge, title: "Merge PR #506"))),
+                                                               action: RemoteTaskActionItem(action: .merge, title: "Merge PR #506")),
+                               scratchpads: ["Verification report"]),
             blockedTaskID: task(blockedTaskID, "Fix the Quick Entry snapshot test", group: .needsYou,
                                 pullRequest: pullRequest(512, .open, .failing),
                                 control: RemoteTaskMergeControl(kind: .openPullRequest, title: "Open PR #512", detail: "Checks failing",
@@ -384,7 +389,9 @@ final class ConversationUIRenderTests: XCTestCase {
             noPullRequestTaskID: task(noPullRequestTaskID, "Where the unread dot comes from", group: .needsYou,
                                       pullRequest: nil,
                                       control: RemoteTaskMergeControl(kind: .completeTask, title: "Complete Task",
-                                                                      action: RemoteTaskActionItem(action: .markDone, title: "Complete Task"))),
+                                                                      action: RemoteTaskActionItem(action: .markDone, title: "Complete Task")),
+                                      scratchpads: ["Where the dot comes from", "Read times of 200 answers, with the ones that the dot missed",
+                                                    "Dot colors: options", "First notes", "Old sketch"]),
         ]
     }
 
@@ -417,7 +424,7 @@ final class ConversationUIRenderTests: XCTestCase {
         let cards = ToasttyMessageCards(
             tasks: Self.reviewCardTasks(),
             canActOnTasks: true,
-            actions: ToasttyMessageCardActions(run: { _, _ in })
+            actions: ToasttyMessageCardActions(run: { _, _ in }, openScratchpad: { _, _ in })
         )
         func transcript(cards: ToasttyMessageCards?) -> some View {
             ToasttyTranscriptView(

@@ -1578,6 +1578,20 @@ relaunch resumes does not show it.
   `plugins/toastty/skills/toastty-coordinator/SKILL.md` (Question cards).
   A paired iPhone shows the same cards and sends the answers through the
   Mac, which checks the task's question again.
+- <a id="card-scratchpads"></a>**Scratchpads on a card.** A review card, an
+  open question card and a released card show the task's Scratchpads by their
+  titles, such as "Verification report": the newest first, three at most,
+  then **+N more**, which shows the rest. Toastty reads them from the task,
+  not from the coordinator's message. They are the Scratchpads that the
+  task's space shows, and after the space closes, the ones that it showed
+  then. A click opens one without leaving the chat: in the full view as a tab
+  of the coordinator's own right panel, and from the dock as a preview over
+  the workspace beside it. The preview only shows the Scratchpad, and follows
+  each new revision. Esc, Cmd+W or a click beside it closes it, with the
+  workspace and the keyboard as you left them. **Open task** goes to the
+  task's space with the Scratchpad selected, or to the Tasks view when the
+  space is closed. A paired iPhone shows the Scratchpad in a sheet. When
+  Toastty no longer has the Scratchpad, the click says so.
 - **Terminal.** The **Terminal** button in the full view's panel header
   shows the terminal in place of the chat, and **Chat** switches back. Use the
   terminal for logins, folder trust, permissions, and unsupported questions.

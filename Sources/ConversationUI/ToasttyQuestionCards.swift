@@ -187,6 +187,7 @@ private struct ToasttyOpenQuestionCardView: View {
             ForEach(Array(question.content.questions.enumerated()), id: \.offset) { index, item in
                 questionView(item, index: index)
             }
+            ToasttyMessageCardShortcuts(card: card, task: question.task, row: row)
             ToasttyMessageCardButtons(card: card, row: row, copiesMessage: copiesMessage, hasPrimary: canAnswer) {
                 sendButton
             }

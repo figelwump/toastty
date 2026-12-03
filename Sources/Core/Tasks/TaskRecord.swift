@@ -67,6 +67,10 @@ public struct TaskRecord: Codable, Equatable, Identifiable, Sendable {
     /// The task's pull request, copied from the task space's `github-pr`
     /// annotation so it outlives the task space.
     public var pullRequestURL: String?
+    /// The task's Scratchpads, such as its verification report, in the order
+    /// in which the task got them. Copied from the task space, so they
+    /// outlive it. Optional so records saved before it existed still load.
+    public var scratchpads: [TaskScratchpad]?
     /// Set by an agent whose work has no pull request, when it is ready for
     /// the user to look at.
     public var readyForReviewAt: Date?

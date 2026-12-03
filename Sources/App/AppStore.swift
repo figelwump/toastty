@@ -494,6 +494,7 @@ final class AppStore: ObservableObject {
         preferredWindowID: UUID?
     ) -> FocusedBrowserPanelCommandSelection? {
         guard let selection = commandSelection(preferredWindowID: preferredWindowID),
+              selection.window.workspaceIsCovered == false,
               let focusedPanel = Self.focusedCommandPanel(in: selection.workspace),
               case .web(let webState) = focusedPanel.panelState,
               webState.definition == .browser else {
@@ -511,6 +512,7 @@ final class AppStore: ObservableObject {
         preferredWindowID: UUID?
     ) -> FocusedLocalDocumentPanelCommandSelection? {
         guard let selection = commandSelection(preferredWindowID: preferredWindowID),
+              selection.window.workspaceIsCovered == false,
               let focusedPanel = Self.focusedCommandPanel(in: selection.workspace),
               case .web(let webState) = focusedPanel.panelState,
               webState.definition == .localDocument else {
@@ -529,9 +531,10 @@ final class AppStore: ObservableObject {
     /// the hidden terminal's font. `coordinatorDockHasKeyboard` says whether
     /// the field of the coordinator's dock has a window's keyboard: the
     /// commands then change the chat's text, not the focused panel's.
-    /// While the Tasks view covers the workspace, the commands have no
-    /// target, so they do not change a panel the user cannot see. The dock
-    /// stays visible beside the Tasks view, so its chat keeps its target.
+    /// While the Tasks view or a Scratchpad preview covers the workspace,
+    /// the commands have no target, so they do not change a panel the user
+    /// cannot see. The dock stays visible beside it, so its chat keeps its
+    /// target.
     func focusedScaleCommandTarget(
         preferredWindowID: UUID?,
         coordinatorChatCovers: (UUID) -> Bool = { _ in false },
@@ -541,7 +544,7 @@ final class AppStore: ObservableObject {
         if coordinatorDockHasKeyboard(selection.windowID) {
             return .coordinatorChat(windowID: selection.windowID)
         }
-        guard selection.window.showsTasksView == false,
+        guard selection.window.workspaceIsCovered == false,
               let focusedPanel = Self.focusedCommandPanel(in: selection.workspace) else {
             return nil
         }

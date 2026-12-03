@@ -170,10 +170,13 @@ final class ScratchpadPanelRuntime: NSObject, ObservableObject, PanelHostLifecyc
             responderDidRequestFocus?(panelID)
         }
         webView.navigationDelegate = self
-        webView.configuration.userContentController.add(self, name: Self.scriptMessageHandlerName)
+        // The web view keeps its message handlers: a weak one lets the
+        // runtime go with its panel or preview.
+        let messageHandler = WeakScriptMessageHandler(target: self)
+        webView.configuration.userContentController.add(messageHandler, name: Self.scriptMessageHandlerName)
         // Generated HTML cannot access this handler or forge trusted clicks in the isolated world.
         webView.configuration.userContentController.add(
-            self, contentWorld: .defaultClient, name: Self.externalLinkHandlerName
+            messageHandler, contentWorld: .defaultClient, name: Self.externalLinkHandlerName
         )
         webView.configuration.userContentController.addUserScript(WKUserScript(
             source: Self.externalLinkJavaScript,
@@ -1159,6 +1162,19 @@ extension ScratchpadPanelRuntime {
             return
         }
         openExternalLink(panelID, url)
+    }
+}
+
+@MainActor
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    private weak var target: (any WKScriptMessageHandler)?
+
+    init(target: any WKScriptMessageHandler) {
+        self.target = target
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
     }
 }
 
