@@ -98,6 +98,8 @@ chat_check = load('chat_check', 'remote-coordinator-chat-check.py')
 require, wait_for, Instance = coordinator_check.require, coordinator_check.wait_for, coordinator_check.Instance
 
 SECOND_TOKEN = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip('=')
+# A PNG file's first bytes, as a phone uploads one.
+PHONE_PNG = bytes([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13])
 NO_APPROVAL_TOKEN = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip('=')
 WAKE = '[Toastty] Wake'
 
@@ -1279,22 +1281,22 @@ def run(check, agent_type, frames, only=()):
 
     crashed_turn_tool_calls = agent.sleep_calls
 
+    def message(request_id, timeout=180):
+        return find(lambda e: e['kind'] == 'user_message' and e['payload'].get('clientRequestID') == request_id,
+                    f'the message {request_id}', timeout=timeout)
+
+    def copies(marker):
+        """How many messages that the agent received as the user's have `marker`."""
+        return len([t for t in user_texts() if marker in t])
+
     # 14. What a paired phone reads and does after a quit. A message that a phone queued waits through
     #     a kill of the app as a held "not sent" entry, and the phone lets it go. The phone reads the
     #     cut-off turn and dismisses its notice. After Claude Code ends by itself, the phone reads why,
     #     resumes the agent, and the conversation keeps its ID; the phone then sends the cut-off
     #     message again.
     def phone_after_a_quit():
-        def message(request_id, timeout=180):
-            return find(lambda e: e['kind'] == 'user_message' and e['payload'].get('clientRequestID') == request_id,
-                        f'the message {request_id}', timeout=timeout)
-
-        def copies(marker):
-            return len([t for t in user_texts() if marker in t])
-
         settle()
         conversation_id = conversation()['conversationID']
-        files = agent.conversations()
         require('cutOffTurn' not in queue() and 'endedAgent' not in queue(),
                 f'The queue has a notice before any quit: {queue()}')
 
@@ -1359,7 +1361,9 @@ def run(check, agent_type, frames, only=()):
             require(copies('PHONE-STEER-OK') == 1,
                     f"The phone's steer is in the transcript {copies('PHONE-STEER-OK')} times")
 
-        # b. The agent ends by itself during a turn. The app keeps running.
+        # b. The agent ends by itself during a turn. The app keeps running. Take the agent's
+        #    conversations here: when this part runs first, the agent wrote none before part a.
+        files = agent.conversations()
         end_id = phone_send(sleeps(2, 'RAN-AFTER-SEND-AGAIN'), 'end')
         end_receipt = receipt(end_id)
         find(lambda e: e['kind'] == 'tool_started' and e['payload'].get('toolName') == agent.shell_tool,
@@ -1406,7 +1410,178 @@ def run(check, agent_type, frames, only=()):
              conversationBeforeResume=conversation_id, conversationAfterResume=after_resume,
              cutOffAfterResume=again['cutOffTurn'], resumed=resumed['process']['command'][-200:])
 
-    # 15. The way back: with the setting off, the same conversation goes on in the terminal. The part
+    def phone_send_file(text, name, epoch, filename, data, token=steer.TOKEN):
+        """A message with one attached file, which a paired phone queues during a turn. Returns its request ID."""
+        request_id = next_id(name)
+        body = dict(conversationID=conversation()['conversationID'], clientRequestID=request_id,
+                    expectedInputEpoch=epoch, text=text, deliveryMode='queue',
+                    attachments=[dict(id=str(uuid.uuid4()).upper(), filename=filename,
+                                      data=base64.b64encode(data).decode())])
+        code, result = gateway.call('POST', '/api/conversation.message.send-with-attachments', body, token=token)
+        require(code == 200 and result.get('status') == 'queued', f"The phone's message with a file was not queued: {code} {result}")
+        return request_id
+
+    def uploads():
+        """The folders of the files that paired phones uploaded, which Toastty keeps for 7 days."""
+        root = runtime_home / 'remote-access/attachments'
+        return sorted(path for path in root.glob('*') if path.is_dir()) if root.is_dir() else []
+
+    def queued_during_a_turn(marker, name):
+        """A phone's message, queued while a turn of sleeps runs. Returns its request ID and the turn's epoch."""
+        busy_id = phone_send(sleeps(4, f'{marker}-BUSY'), f'{name}-busy')
+        busy_receipt = receipt(busy_id)
+        find(lambda e: e['kind'] == 'tool_started' and e['payload'].get('toolName') == agent.shell_tool,
+             'the first sleep', after=busy_receipt)
+        epoch = wait_for('the turn to run', working, timeout=60)['inputControl']['turnEpoch']
+        return phone_send(word(f'{marker}-OK'), name, mode='queue', epoch=epoch), epoch
+
+    def held_rows(request_ids, description, timeout=90):
+        """The coordinator's queue once it holds each message as one that was not sent, under the phone's ID."""
+        def holds():
+            current = queue()
+            held = {e['id']: e for e in current.get('entries', []) if e.get('isHeld')}
+            return current if all(i in held for i in request_ids) else None
+        current = wait_for(description, holds, timeout=timeout)
+        rows = {e['id']: e for e in current['entries'] if e['id'] in request_ids}
+        require(all(r.get('quitBeforeTaken') is True for r in rows.values()) and current.get('heldSetToken'),
+                f'The phone\'s messages are not held as not sent: {current}')
+        return current, rows
+
+    # 15. The agent ends by itself while a phone's messages wait in the conversation's queue. The
+    #     coordinator holds them as "not sent" entries under the phone's IDs, with the file copied into
+    #     its folder, and nothing runs until the phone lets them go.
+    def phone_queue_when_the_agent_ends():
+        settle()
+        conversation_id = conversation()['conversationID']
+        text_id, epoch = queued_during_a_turn('HELD-TEXT', 'held-text')
+        before = set(uploads())
+        file_id = phone_send_file(word('HELD-FILE-OK'), 'held-file', epoch, 'phone-photo.png', PHONE_PNG)
+        upload = sorted(set(uploads()) - before)
+        require(len(upload) == 1, f'The phone\'s file was not stored as one upload: {uploads()}')
+        child = stream_processes(app_pid())[0]['pid']
+        mark_log()
+        os.kill(child, 9)
+        ended, rows = held_rows((text_id, file_id), "the phone's messages held after the agent's end")
+        require(ended.get('endedAgent') and not ended.get('conversationID'),
+                f'The queue does not say that the agent ended: {ended}')
+        require(rows[file_id].get('fileNames') == ['phone-photo.png'], f'The held message lost its file: {rows}')
+        held_log = log_records("Held the messages that waited for the coordinator's ended conversation")
+        require(held_log and held_log[-1].get('count') == '2' and held_log[-1].get('keeps_uploads') == '0',
+                f'The coordinator did not hold both messages: {held_log}')
+        copies_on_disk = sorted((folder / 'attachments').glob('*/phone-photo.png'))
+        require(len(copies_on_disk) == 1 and copies_on_disk[0].read_bytes() == PHONE_PNG,
+                f"The file is not in the coordinator's folder: {copies_on_disk}")
+        wait_for('the upload to go', lambda: not upload[0].exists(), timeout=30)
+        # Resume from the phone starts the agent. The held messages wait for the phone.
+        mark_log()
+        resumed = queue_action('coordinator_resume_agent', conversation_id)
+        require(resumed == 'updated', f'The phone\'s Resume of the agent gave {resumed}')
+        started_direct(resumes=True)
+        time.sleep(15)
+        require(copies('HELD-TEXT-OK') == 0 and copies('HELD-FILE-OK') == 0,
+                'Toastty sent a held message without the user')
+        after_resume, _ = held_rows((text_id, file_id), 'the held messages after Resume', timeout=30)
+        let_go = queue_action('coordinator_resume', conversation_id, heldSetToken=after_resume['heldSetToken'])
+        require(let_go == 'updated', f'The phone\'s Resume of the held messages gave {let_go}')
+        reply('HELD-TEXT-OK', after=message(text_id))
+        reply('HELD-FILE-OK', after=message(file_id))
+        settle()
+        require(copies('HELD-TEXT-OK') == 1 and copies('HELD-FILE-OK') == 1,
+                f"The held messages are in the transcript {copies('HELD-TEXT-OK')} and {copies('HELD-FILE-OK')} times")
+        file_texts = [t for t in user_texts() if 'HELD-FILE-OK' in t]
+        require(copies_on_disk[0].parent.name in file_texts[0] and 'phone-photo.png' in file_texts[0],
+                f"The message does not name the coordinator's copy: {file_texts}")
+        step('the agent ended with two phone messages waiting: both were held as not sent, the file moved into the '
+             "coordinator's folder, and each ran once after the phone let them go",
+             held=rows, heldLog=held_log[-1], copy=str(copies_on_disk[0]), deliveredText=file_texts[0][-300:])
+
+    # 16. A coordinator in a terminal. A phone's queued message waits through a kill of the app, and
+    #     through the end of the agent in the terminal: each time it is held as not sent, and it runs once
+    #     after the phone lets it go. Toastty follows a terminal Codex session only with its hooks, so the
+    #     part is Claude Code's only.
+    def phone_queue_in_a_terminal():
+        if agent.name != 'claude':
+            step(f'skipped: Toastty follows a terminal {agent.display} session only with its hooks')
+            return
+        if not any(e['kind'] == 'assistant_message' for e in events()):
+            ask(word('BEFORE-TERMINAL-QUEUE'), 'BEFORE-TERMINAL-QUEUE', 'before-terminal-queue')
+        queue_file = runtime_home / 'coordinator-queue.json'
+
+        def in_the_terminal(description):
+            wait_for(description, lambda: (s := status()).get('agentState') == 'running' and s.get('sessionID') and s,
+                     timeout=180)
+            wait_for(f"{agent.display}'s composer in the terminal", lambda: agent.terminal_composer(screen()), timeout=180)
+            require(not stream_processes(app_pid()), 'A direct session started with the setting off')
+            settle()
+            return conversation()['conversationID']
+
+        def terminal_agent_pids():
+            """The agent's processes below the app that are not a direct session's."""
+            rows, children = {}, {}
+            for line in subprocess.check_output(['ps', '-axo', 'pid=,ppid=,command='], text=True).splitlines():
+                parts = line.split(None, 2)
+                if len(parts) == 3:
+                    rows[int(parts[0])] = parts[2]
+                    children.setdefault(int(parts[1]), []).append(int(parts[0]))
+            below, found = list(children.get(app_pid(), [])), []
+            while below:
+                pid = below.pop()
+                below.extend(children.get(pid, []))
+                command = rows.get(pid, '')
+                if Path(command.split()[0]).name == Path(agent.cli).name and agent.process_marker not in command:
+                    found.append(pid)
+            return found
+
+        kill_app(child_deadline=30)
+        mark_log()
+        launch(terminal)
+        conversation_id = in_the_terminal(f'{agent.display} to run in the terminal')
+
+        # a. A kill of the app while the phone's message waits.
+        kept_id, _ = queued_during_a_turn('TERMINAL-KEPT', 'terminal-kept')
+        wait_for("the saved copy of the phone's message", lambda: queue_file.is_file() and kept_id in queue_file.read_text(),
+                 timeout=30)
+        kill_app(child_deadline=30)
+        mark_log()
+        launch(terminal)
+        conversation_id = in_the_terminal(f'{agent.display} to be resumed in the terminal')
+        after_kill, kept_rows = held_rows((kept_id,), "the phone's message held after the kill")
+        time.sleep(10)
+        require(copies('TERMINAL-KEPT-OK') == 0, 'Toastty sent the held message without the user')
+        let_go = queue_action('coordinator_resume', conversation_id, heldSetToken=after_kill['heldSetToken'])
+        require(let_go == 'updated', f'The phone\'s Resume of the held message gave {let_go}')
+        reply('TERMINAL-KEPT-OK')
+        settle()
+        require(copies('TERMINAL-KEPT-OK') == 1, f"The kept message is in the transcript {copies('TERMINAL-KEPT-OK')} times")
+
+        # b. The agent in the terminal ends by itself while the phone's message waits.
+        ended_id, _ = queued_during_a_turn('TERMINAL-ENDED', 'terminal-ended')
+        pids = terminal_agent_pids()
+        require(pids, f'No {agent.display} process in the terminal')
+        mark_log()
+        for pid in pids:
+            os.kill(pid, 9)
+        wait_for('the agent to end', lambda: status().get('agentState') == 'notRunning', timeout=60)
+        after_end, ended_rows = held_rows((ended_id,), "the phone's message held after the agent's end")
+        held_log = log_records("Held the messages that waited for the coordinator's ended conversation")
+        require(held_log and held_log[-1].get('count') == '1', f'The coordinator did not hold the message: {held_log}')
+        # Open on the Mac goes on with the conversation in the terminal. The message waits for the phone.
+        open_coordinator()
+        conversation_id = in_the_terminal(f'{agent.display} to go on in the terminal')
+        time.sleep(10)
+        require(copies('TERMINAL-ENDED-OK') == 0, 'Toastty sent the held message without the user')
+        current, _ = held_rows((ended_id,), 'the held message after Open', timeout=30)
+        let_go = queue_action('coordinator_resume', conversation_id, heldSetToken=current['heldSetToken'])
+        require(let_go == 'updated', f'The phone\'s Resume of the held message gave {let_go}')
+        reply('TERMINAL-ENDED-OK')
+        settle()
+        require(copies('TERMINAL-ENDED-OK') == 1,
+                f"The message is in the transcript {copies('TERMINAL-ENDED-OK')} times")
+        step("a terminal coordinator held the phone's queued message after a kill of the app and after its agent's "
+             'end, and each ran once after the phone let it go',
+             afterKill=kept_rows, afterEnd=ended_rows, heldLog=held_log[-1], killed=pids, screen=screen()[-400:])
+
+    # 17. The way back: with the setting off, the same conversation goes on in the terminal. The part
     #     makes its own record of the agent's conversations before it stops the app, so it also runs alone.
     def terminal_again():
         if not any(e['kind'] == 'assistant_message' for e in events()):
@@ -2130,8 +2305,9 @@ sys.exit(child.wait())
         start()
         parts = (phone_message, mac_message, idle_wake, busy_turn, steered_turn, stopped_turn, permission_request,
                  question, text_command, compaction, continue_in_terminal, back_to_a_direct_session,
-                 closed_workspace, crash_at_the_prompt, crash_during_a_turn, phone_after_a_quit, terminal_again,
-                 sign_in, replay_streamed_text, streamed_text)
+                 closed_workspace, crash_at_the_prompt, crash_during_a_turn, phone_after_a_quit,
+                 phone_queue_when_the_agent_ends, phone_queue_in_a_terminal, terminal_again, sign_in,
+                 replay_streamed_text, streamed_text)
         unknown = set(only) - {body.__name__ for body in parts}
         require(not unknown, f'No such part: {sorted(unknown)}')
         for body in parts:

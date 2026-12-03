@@ -777,7 +777,8 @@ final class LocalConversationFixture {
         inCoordinatorWorkspace: Bool = false,
         agent: AgentKind = .codex,
         initialTranscript: Data = Data(),
-        sendConfirmationTimeout: Duration = .seconds(10)
+        sendConfirmationTimeout: Duration = .seconds(10),
+        terminalRuntimeRegistry: TerminalRuntimeRegistry = TerminalRuntimeRegistry()
     ) throws {
         store = AppStore(state: .bootstrap(), persistTerminalFontPreference: false)
         if inCoordinatorWorkspace {
@@ -853,7 +854,7 @@ final class LocalConversationFixture {
             secondPanelID = nil
         }
 
-        terminalRuntimeRegistry = TerminalRuntimeRegistry()
+        self.terminalRuntimeRegistry = terminalRuntimeRegistry
         let gatewayServer = LocalConversationGatewayServerSpy()
         server = gatewayServer
         let runtimePaths = ToasttyRuntimePaths.resolve(

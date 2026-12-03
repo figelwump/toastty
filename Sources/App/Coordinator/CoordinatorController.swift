@@ -582,7 +582,7 @@ final class CoordinatorController: ObservableObject {
     weak var responderBeforeScratchpadPreview: NSResponder?
     // Workspace and window changes can schedule an automatic focus restore
     // during the switch. Keep the user's explicit request independent of it.
-    private let showTerminalFocus = TerminalFocusCoordinator()
+    private let showTerminalFocus: TerminalFocusCoordinator
 
     /// Connects the keyboard of the chat and the terminal under it:
     /// keyboard focus meant for the covered terminal goes to the chat's
@@ -707,7 +707,8 @@ final class CoordinatorController: ObservableObject {
         defaults: UserDefaults? = nil,
         directSessionEnabled: @escaping (AgentKind) -> Bool = { _ in false },
         terminalEnvironment: @escaping (UUID) -> [String: String] = { _ in [:] },
-        directSessionStartTimeout: Duration = .seconds(30)
+        directSessionStartTimeout: Duration = .seconds(30),
+        showTerminalFocus: TerminalFocusCoordinator = TerminalFocusCoordinator()
     ) {
         chatReadThrough = CoordinatorChatReadThrough(defaults: defaults)
         self.defaults = defaults
@@ -730,6 +731,7 @@ final class CoordinatorController: ObservableObject {
         self.directSessionEnabled = directSessionEnabled
         self.terminalEnvironment = terminalEnvironment
         self.directSessionStartTimeout = directSessionStartTimeout
+        self.showTerminalFocus = showTerminalFocus
         // First, so that a coordinator whose mark the layout lost comes
         // back as one the layout restored.
         restoreWorkspaceMark()
@@ -3718,9 +3720,9 @@ final class CoordinatorController: ObservableObject {
         // device that sent one shows it as this entry. They come after the
         // paused entries: they were queued behind what waited.
         var fromDevices = 0
-        for message in snapshot.deviceQueued ?? []
-        where (queued + paused).contains(where: { $0.id == message.id }) == false {
-            paused.append(QueuedEntry(id: message.id, text: message.text, byUser: true, quitBeforeTaken: true))
+        for saved in snapshot.deviceQueued ?? []
+        where (queued + paused).contains(where: { $0.id == saved.id }) == false {
+            paused.append(heldEntry(fromDevice: DeviceQueuedMessage(saved)).entry)
             fromDevices += 1
         }
         queueWorkspaceID = workspaceID
@@ -3799,30 +3801,132 @@ final class CoordinatorController: ObservableObject {
             typingEntryID: typingEntryID,
             deviceQueued: deviceQueuedMessages.isEmpty
                 ? nil
-                : deviceQueuedMessages.map { .init(id: $0.id, text: $0.text) }
+                : deviceQueuedMessages.map {
+                    .init(id: $0.id, text: $0.text, files: $0.files.isEmpty ? nil : $0.files)
+                }
         )
     }
 
     /// A message that a paired device queued for the coordinator's
-    /// conversation, with the text as Toastty would type it.
+    /// conversation.
     struct DeviceQueuedMessage: Equatable {
         var id: String
+        /// The device's text. Without the attached files when `files` lists
+        /// them.
         var text: String
+        /// The files that the device attached, as Toastty stored the
+        /// upload, with the names that the user gave them.
+        var files: [CoordinatorQueueSnapshot.AttachedFile] = []
+
+        init(id: String, text: String, files: [CoordinatorQueueSnapshot.AttachedFile] = []) {
+            self.id = id
+            self.text = text
+            self.files = files
+        }
+
+        init(_ saved: CoordinatorQueueSnapshot.DeviceEntry) {
+            self.init(id: saved.id, text: saved.text, files: saved.files ?? [])
+        }
+
+        /// The text as Toastty types it: the device's text, then the
+        /// uploads it names.
+        var typedText: String {
+            RemoteAttachmentDeliveryText.text(text, paths: files.map(\.path))
+        }
     }
 
     /// The messages of paired devices that wait in the send queue of the
     /// coordinator's conversation now. That queue is in memory, so a quit
-    /// of Toastty would lose them: for a direct session they are saved with
-    /// the coordinator's queue, and the next launch puts them back as paused
-    /// entries that say they were not sent (`restoreQueue`). A coordinator
-    /// in a terminal keeps none.
+    /// of Toastty would lose them: they are saved with the coordinator's
+    /// queue, and the next launch puts them back as paused entries that say
+    /// they were not sent (`restoreQueue`).
     func noteDeviceQueuedMessages(_ messages: [DeviceQueuedMessage]) {
         dropQueueOfAClosedCoordinator()
-        let isDirect = session.map { sessionRuntimeStore.isDirectSession(sessionID: $0.sessionID) } ?? false
-        let messages = isDirect ? messages : []
         guard messages != deviceQueuedMessages else { return }
         deviceQueuedMessages = messages
         saveQueue()
+    }
+
+    /// The device messages that `holdMessagesOfEndedConversation` took.
+    struct HeldDeviceMessages: Equatable {
+        /// The messages that wait with the paused entries now.
+        var ids: Set<String> = []
+        /// The held messages whose uploads must stay: their files could not
+        /// be copied, so the entry names the uploads, or the queue file
+        /// could not be written, so the saved copy still names them.
+        var keepsUploads: Set<String> = []
+    }
+
+    /// The coordinator's conversation ended while paired devices' messages
+    /// waited in its send queue, which ends with it: its agent ended by
+    /// itself, or another agent took its terminal. Each message waits with
+    /// the paused entries, as after a quit (`restoreQueue`): under the
+    /// device's ID, marked as not sent, its files copied into the
+    /// coordinator's folder. Toastty does not send it without a person.
+    /// Without a coordinator nothing is held.
+    func holdMessagesOfEndedConversation(_ messages: [DeviceQueuedMessage]) -> HeldDeviceMessages {
+        dropQueueOfAClosedCoordinator()
+        guard queueWorkspaceID != nil else { return HeldDeviceMessages() }
+        var held = HeldDeviceMessages()
+        var paused = pausedEntries
+        for message in messages {
+            held.ids.insert(message.id)
+            // Held already, as after a relaunch that brought it back.
+            guard (queuedEntries + paused).contains(where: { $0.id == message.id }) == false else { continue }
+            let (entry, namesUploads) = heldEntry(fromDevice: message)
+            paused.append(entry)
+            if namesUploads { held.keepsUploads.insert(message.id) }
+        }
+        // The saved copy of each one is the held entry now.
+        deviceQueuedMessages.removeAll { held.ids.contains($0.id) }
+        if paused != pausedEntries {
+            pausedEntries = paused
+            heldSetToken = UUID().uuidString
+            queuedCount = queuedEntries.count + pausedEntries.count
+        }
+        if saveQueue() == false {
+            // A relaunch would restore the saved copies, which name the
+            // uploads.
+            held.keepsUploads.formUnion(messages.filter { $0.files.isEmpty == false }.map(\.id))
+        }
+        ToasttyLog.info("Held the messages that waited for the coordinator's ended conversation", category: .tasks, metadata: [
+            "count": String(held.ids.count),
+            "keeps_uploads": String(held.keepsUploads.count),
+        ])
+        return held
+    }
+
+    /// The paused entry for a paired device's message that the
+    /// coordinator never took: under the device's ID, so the device shows
+    /// it as this entry, and marked as not sent. Its files are copied into
+    /// a folder of the coordinator's that the entry owns, so they stay
+    /// while it waits and Remove deletes them, as for the Mac's own
+    /// messages. `namesUploads` is true when the copy failed: the entry
+    /// names the device's uploads then.
+    private func heldEntry(fromDevice message: DeviceQueuedMessage) -> (entry: QueuedEntry, namesUploads: Bool) {
+        guard message.files.isEmpty == false else {
+            return (QueuedEntry(id: message.id, text: message.text, byUser: true, quitBeforeTaken: true), false)
+        }
+        let folder = UUID()
+        do {
+            let copies = try attachments.stage(
+                message.files.map { URL(filePath: $0.path) },
+                names: message.files.map(\.name),
+                messageID: folder
+            )
+            let text = RemoteAttachmentDeliveryText.text(
+                message.text, paths: copies.map { $0.path(percentEncoded: false) }
+            )
+            return (QueuedEntry(
+                id: message.id, text: text, byUser: true, quitBeforeTaken: true,
+                attachmentFolders: [folder.uuidString]
+            ), false)
+        } catch {
+            ToasttyLog.warning("Could not copy the files of a paired device's message for the coordinator", category: .tasks, metadata: [
+                "message_id": message.id, "error": error.localizedDescription,
+            ])
+            return (QueuedEntry(id: message.id, text: message.typedText, byUser: true, quitBeforeTaken: true), true)
+        }
     }
 
     /// Whether the saved file lists the entry `id`, so a relaunch would
