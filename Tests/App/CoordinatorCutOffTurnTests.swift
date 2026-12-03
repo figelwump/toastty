@@ -344,6 +344,108 @@ struct CoordinatorCutOffTurnTests {
         #expect(fixture.controller.pausedEntries.isEmpty)
     }
 
+    /// A phone's message with a file went straight to the direct session, so
+    /// its text names the phone's upload. After a quit, the upload stays
+    /// while the message waits for the user: before the recovery, with the
+    /// paused messages and in the cut-off turn's notice. After that it goes
+    /// with the other old uploads.
+    @MainActor
+    @Test func anUploadStaysWhileARecoveredPhoneMessageNamesIt() async throws {
+        let fixture = try CoordinatorChatFixture(
+            pairsNativeDevice: true, savesQueue: true, savesWorkspaceRecord: true, agent: .claude
+        )
+        defer { fixture.tearDown() }
+        let conversations = fixture.conversations
+        conversations.enableGateway()
+        conversations.service.installCoordinatorQueue(from: fixture.controller)
+        fixture.chat.show(panelID: fixture.panelID)
+        try await fixture.waitUntil("the open prompt") { fixture.controller.promptIsOpenForTesting }
+        conversations.sessionRuntimeStore.markDirectSession(sessionID: conversations.sessionID)
+        let session = DirectSessionStandIn(
+            panelID: fixture.panelID, sessionID: conversations.sessionID, service: conversations.service
+        )
+        conversations.service.attachDirectSession(session)
+
+        let uploadsFolder = conversations.service.attachmentStoreDirectoryURL
+        func uploads() throws -> Set<String> {
+            Set(try FileManager.default.contentsOfDirectory(atPath: uploadsFolder.path))
+        }
+        let conversationID = try await fixture.waitFor("the conversation") { fixture.chat.summary?.conversationID }
+        func send(_ id: String, epoch: RemoteInputEpoch) async throws -> RemoteMessageSendResult? {
+            try await conversations.gatewaySendWithAttachments(RemoteMessageSendRequest(
+                conversationID: conversationID, clientRequestID: id, expectedInputEpoch: epoch,
+                text: "Read \(id)", attachments: [.init(filename: "\(id).txt", data: Data(id.utf8))]
+            ), credential: conversations.nativeCredential)
+        }
+        var usedEpoch: RemoteInputEpoch?
+        /// The phone sends a message with a file, and its turn ends. Returns
+        /// the text that Claude got and the folder of the upload it names.
+        func sendFromPhone(_ id: String) async throws -> (text: String, upload: String) {
+            let before = (try? uploads()) ?? []
+            let epoch = try await fixture.waitFor("the next open prompt") {
+                let summary = conversations.service.facadeSessionList(at: .now).conversations
+                    .first { $0.conversationID == conversationID }
+                guard case .openPrompt(let epoch)? = summary?.inputAvailability,
+                      epoch != usedEpoch else { return nil as RemoteInputEpoch? }
+                return epoch
+            }
+            usedEpoch = epoch
+            let result = try await send(id, epoch: epoch)
+            #expect(result == .accepted(epoch: epoch))
+            let text = try #require((try session.lastWritten()["message"] as? [String: Any])?["content"] as? String)
+            let upload = try #require(try uploads().subtracting(before).first)
+            #expect(text.contains(uploadsFolder.appendingPathComponent(upload).path + "/"))
+            let messageID = try session.lastMessageID()
+            session.agentWrites(#"{"type":"system","subtype":"init","session_id":"native-direct","apiKeySource":"none"}"#)
+            session.agentWrites(#"{"type":"user","uuid":"\#(messageID)","isReplay":true,"message":{"role":"user","content":"Hi"}}"#)
+            session.agentWrites(#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","user_message_uuids":["\#(messageID)"]}"#)
+            return (text, upload)
+        }
+        let cutOff = try await sendFromPhone("cut-off")
+        let untaken = try await sendFromPhone("untaken")
+        _ = try await sendFromPhone("finished")
+        let staleEpoch = try #require(usedEpoch)
+        /// More than 7 days pass, and the phone uploads another file, which
+        /// removes the old uploads. The Mac refuses that message, because
+        /// its prompt is gone, and deletes its file.
+        func removeOldUploads() async throws {
+            for upload in try uploads() {
+                try FileManager.default.setAttributes(
+                    [.modificationDate: Date().addingTimeInterval(-RemoteMessageAttachmentStore.retention - 60)],
+                    ofItemAtPath: uploadsFolder.appendingPathComponent(upload).path
+                )
+            }
+            guard case .rejected = try await send(UUID().uuidString, epoch: staleEpoch) else {
+                Issue.record("Expected the Mac to refuse the message")
+                return
+            }
+        }
+
+        // Toastty quit during the turn of the first two messages. Claude
+        // took the first one.
+        try Self.saveRecord(fixture, messagesInTurn: [
+            .init(id: "cut-off", messageID: "uuid-taken", text: cutOff.text, byUser: true),
+            .init(id: "untaken", messageID: "uuid-untaken", text: untaken.text, byUser: true),
+        ])
+        fixture.relaunch()
+        conversations.service.installCoordinatorQueue(from: fixture.controller)
+        try await removeOldUploads()
+        #expect(try uploads() == [cutOff.upload, untaken.upload])
+
+        fixture.controller.recoverDirectTurnForTesting(resumes: true)
+        #expect(fixture.controller.cutOffMessage?.text == cutOff.text)
+        #expect(fixture.controller.pausedEntries.map(\.text) == [untaken.text])
+        try await removeOldUploads()
+        #expect(try uploads() == [cutOff.upload, untaken.upload])
+
+        // No message waits any more.
+        fixture.controller.dismissCutOffMessage()
+        let waiting = try #require(fixture.controller.pausedEntries.first)
+        _ = try fixture.controller.removeQueuedEntry(id: waiting.id, discardingAttachments: true)
+        try await removeOldUploads()
+        #expect(try uploads().isEmpty)
+    }
+
     /// An attached file in a folder of its own that is older than the time
     /// that Toastty keeps one.
     @MainActor
