@@ -217,7 +217,10 @@ struct ToasttyCoordinatorMessageCardsModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content.toasttyMessageCards(ToasttyMessageCards(
-            tasks: Self.tasks(board: controller.snapshot.taskBoard, finished: controller.finishedTasks),
+            tasks: Self.tasks(
+                board: controller.snapshot.taskBoard, finished: controller.finishedTasks,
+                startedMerges: Set(controller.startedMerges.keys)
+            ),
             canActOnTasks: runner != nil && controller.canActOnTasks,
             actions: ToasttyMessageCardActions(
                 run: { [runner] item, task in
@@ -235,10 +238,14 @@ struct ToasttyCoordinatorMessageCardsModifier: ViewModifier {
 
     /// The tasks on the board, over the finished ones: a finished task whose
     /// task space is still open is on both, and the board has its actions.
-    static func tasks(board: MobileTaskBoard?, finished: ToasttyFinishedTasks) -> [UUID: RemoteTaskSummary] {
+    /// A merge that the user just started on this phone shows at once.
+    static func tasks(
+        board: MobileTaskBoard?, finished: ToasttyFinishedTasks, startedMerges: Set<UUID> = []
+    ) -> [UUID: RemoteTaskSummary] {
         var tasks = finished.summariesByID
         for task in board?.tasks ?? [] where task.hasRecord {
             tasks[task.id] = task
+            if startedMerges.contains(task.id) { tasks[task.id]?.mergeControl?.isMergeStarting = true }
         }
         return tasks
     }

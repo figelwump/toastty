@@ -276,7 +276,8 @@ enum CoordinatorMessageCardHost {
     ) -> RemoteTaskBoardProjection.Context {
         RemoteTaskBoardProjection.Context(
             state: store.state,
-            mergeRequest: { [weak sessionRuntimeStore] workspaceID in sessionRuntimeStore?.workspaceMergeRequests[workspaceID] }
+            mergeRequest: { [weak sessionRuntimeStore] workspaceID in sessionRuntimeStore?.workspaceMergeRequests[workspaceID] },
+            isMergeStarting: { [weak coordinator = board.coordinator] in coordinator?.isMergeStarting(taskID: $0) ?? false }
         )
     }
 }

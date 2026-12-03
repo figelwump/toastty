@@ -176,6 +176,12 @@ extension TaskCoordinator {
         ])
     }
 
+    /// The user asked for the merge, and no agent checks it yet: Toastty
+    /// starts the task's agent, or waits for its prompt.
+    func isMergeStarting(taskID: UUID) -> Bool {
+        mergeDeliveryTasks[taskID] != nil && records.record(id: taskID)?.mergeRequestedAt != nil
+    }
+
     /// Stops a merge the user accepted: the agent's check, or Toastty's
     /// wait for GitHub's checks. The wait ends here, and the done mark goes
     /// too; the pull request script also refuses a waiting merge without

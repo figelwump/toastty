@@ -13,7 +13,9 @@ import XCTest
 /// (a blocker, a merge under way, a closed pull request, a device that may
 /// not act); a Complete Task drawn for a task that its control does not
 /// let complete; the message's buttons in a card that does not end the
-/// message; a card that stays open after its pull request merged or its
+/// message; a merge under way that takes the button away, leaves it enabled,
+/// or says itself in the header too; a merge under way that a device without
+/// the button does not show; a card that stays open after its pull request merged or its
 /// task finished; a card for a task that the host does not know, for a
 /// watched task space, or of an unknown kind, drawn with buttons; the
 /// checks said twice; the tasks of cards in a user's message counted; a
@@ -210,11 +212,6 @@ final class ToasttyMessageCardsTests: XCTestCase {
             XCTAssertEqual(waiting.checks, checks)
         }
 
-        let merging = Self.task(mergeControl: RemoteTaskMergeControl(kind: .merging, title: "Merging PR #506…"))
-        guard case .review(let underWay) = Self.presentation(merging) else { return XCTFail("not a review") }
-        XCTAssertNil(underWay.action)
-        XCTAssertEqual(underWay.status, "Merging PR #506…")
-
         // A merge control whose tap is not a merge, such as a task space
         // closed and opened again with another control.
         let archiveOnly = Self.task(mergeControl: RemoteTaskMergeControl(kind: .merge, title: "Merge PR #506", action: Self.archive))
@@ -232,6 +229,40 @@ final class ToasttyMessageCardsTests: XCTestCase {
         XCTAssertNil(closedPR.action)
         XCTAssertEqual(closedPR.status, "Closed")
         XCTAssertNil(closedPR.checks)
+    }
+
+    /// From the tap to the end of the merge, the disabled button says that
+    /// it merges, and the header does not. The record draws it, so a
+    /// relaunch and another device draw the same.
+    func testAMergeUnderWayKeepsTheButtonDisabledWithItsTitle() throws {
+        let starting = RemoteTaskMergeControl(
+            kind: .merge, title: "Merge PR #506", action: Self.merge, menu: [Self.archive], isMergeStarting: true
+        )
+        let merging = RemoteTaskMergeControl(kind: .merging, title: "Merging PR #506…")
+        for state in [RemoteTaskPullRequestState.open, .draft] {
+            for control in [starting, merging] {
+                let task = Self.task(
+                    pullRequest: RemoteTaskPullRequest(number: 506, url: Self.pullRequestURL, state: state, checks: .passing),
+                    mergeControl: control
+                )
+                guard case .review(let review) = Self.presentation(task) else { return XCTFail("not a review") }
+                XCTAssertEqual(review.buttonTitle, "Merging PR #506…")
+                XCTAssertNil(review.action)
+                XCTAssertNil(review.status)
+                XCTAssertEqual(review.checks, .passing)
+                XCTAssertNil(ToasttyMessageCards.mainAction(for: task))
+
+                // A device that may not act draws no button: its header says it.
+                guard case .review(let readOnly) = Self.presentation(task, canAct: false) else { return XCTFail("not a review") }
+                XCTAssertNil(readOnly.buttonTitle)
+                XCTAssertEqual(readOnly.status, "Merging PR #506…")
+            }
+        }
+
+        // The merge stopped: the record offers it again, or says what holds it.
+        guard case .review(let stopped) = Self.presentation(Self.task()) else { return XCTFail("not a review") }
+        XCTAssertEqual(stopped.buttonTitle, "Merge PR #506")
+        XCTAssertEqual(stopped.action, Self.merge)
     }
 
     /// The host's click runs the same rule as the card's drawing.

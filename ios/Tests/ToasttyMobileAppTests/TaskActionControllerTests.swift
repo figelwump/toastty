@@ -1,3 +1,4 @@
+import ConversationUI
 import RemoteProtocol
 import XCTest
 @testable import ToasttyMobileApp
@@ -139,6 +140,97 @@ final class TaskActionControllerTests: XCTestCase {
 
         XCTAssertEqual(recorder.requests.count, 1)
         XCTAssertFalse(controller.isTaskActionInFlight(task.id))
+    }
+
+    // MARK: - The coordinator's review card, from the tap to the record
+
+    /// The card says that it merges from the tap until the Mac's board does,
+    /// and only for the task that merges.
+    func testAMergeShowsOnItsCardFromTheTapUntilTheBoardShowsIt() async throws {
+        let controller = liveController()
+        let gate = RequestGate()
+        install(RequestRecorder(outcomes: [.answered(.performed)], gate: gate), in: controller)
+        let task = try reviewTask(controller)
+        XCTAssertEqual(cardMergeStarts(controller), [])
+
+        let merge = Task { await controller.performTaskAction(mergeItem, on: task) }
+        try await waitUntil { controller.isTaskActionInFlight(task.id) }
+        XCTAssertEqual(cardMergeStarts(controller), [task.id])
+        let shown = try XCTUnwrap(cardTasks(controller)[task.id])
+        XCTAssertNil(ToasttyMessageCards.mainAction(for: shown), "A second tap sends nothing")
+
+        await gate.open()
+        _ = await merge.value
+        // The answer came before the board: no flicker back to Merge, also
+        // when a snapshot from before the merge arrives late.
+        present(ToasttyMobileFixture.taskHome, in: controller)
+        XCTAssertEqual(cardMergeStarts(controller), [task.id])
+
+        // The board shows the merge, then that it stopped: Merge is back.
+        present(try taskHome(control: RemoteTaskMergeControl(kind: .merging, title: "Merging PR #36…")), in: controller)
+        XCTAssertEqual(cardMergeStarts(controller), [])
+        XCTAssertEqual(cardTasks(controller)[task.id]?.mergeControl?.kind, .merging)
+        present(ToasttyMobileFixture.taskHome, in: controller)
+        XCTAssertEqual(cardMergeStarts(controller), [])
+    }
+
+    func testAMergeThatDoesNotStartGivesTheCardItsMergeBack() async throws {
+        let outcomes: [[ToasttyTaskActionSendOutcome]] = [
+            [.answered(.rejected(reason: .notOffered, message: "Checks running"))],
+            [.notSent, .notSent],
+            [.unconfirmed, .unconfirmed],
+            [.answered(.unrecognized)],
+        ]
+        for outcome in outcomes {
+            let controller = liveController()
+            install(RequestRecorder(outcomes: outcome), in: controller)
+            let failure = await controller.performTaskAction(mergeItem, on: try reviewTask(controller))
+            XCTAssertNotNil(failure)
+            XCTAssertEqual(cardMergeStarts(controller), [], "\(outcome)")
+        }
+
+        // The Mac started the merge, and it stopped before any snapshot
+        // showed it.
+        let controller = liveController()
+        controller.startedMergeLimit = .milliseconds(20)
+        install(RequestRecorder(outcomes: [.answered(.performed)]), in: controller)
+        _ = await controller.performTaskAction(mergeItem, on: try reviewTask(controller))
+        try await waitUntil { self.cardMergeStarts(controller).isEmpty }
+    }
+
+    /// The phone asks first: until the user's yes, and after a no, the card
+    /// keeps its Merge.
+    func testTheQuestionBeforeAMergeChangesNothingOnTheCard() throws {
+        let controller = liveController()
+        let presentation = ToasttyTaskActionPresentation()
+        presentation.request(mergeItem, task: try reviewTask(controller), controller: controller)
+        XCTAssertNotNil(presentation.confirmation)
+        XCTAssertEqual(cardMergeStarts(controller), [])
+        presentation.confirmation = nil
+        XCTAssertEqual(cardMergeStarts(controller), [])
+    }
+
+    private func cardTasks(_ controller: HomeScreenController) -> [UUID: RemoteTaskSummary] {
+        ToasttyCoordinatorMessageCardsModifier.tasks(
+            board: controller.snapshot.taskBoard, finished: controller.finishedTasks,
+            startedMerges: Set(controller.startedMerges.keys)
+        )
+    }
+
+    private func cardMergeStarts(_ controller: HomeScreenController) -> [UUID] {
+        cardTasks(controller).values.filter { $0.mergeControl?.isMergeStarting == true }.map(\.id)
+    }
+
+    private func present(_ snapshot: MobileHomeSnapshot, in controller: HomeScreenController) {
+        controller.update(snapshot: snapshot, connectionState: .live, freshness: .live)
+    }
+
+    private func taskHome(control: RemoteTaskMergeControl) throws -> MobileHomeSnapshot {
+        let home = ToasttyMobileFixture.taskHome
+        var board = try XCTUnwrap(home.taskBoard?.source)
+        let index = try XCTUnwrap(board.tasks.firstIndex { $0.id == ToasttyMobileFixture.reviewTaskID })
+        board.tasks[index].mergeControl = control
+        return MobileHomeSnapshot(hostName: home.hostName, workspaces: home.workspaces, taskBoard: MobileTaskBoard(board))
     }
 
     func testMergeMarkDoneAndDeleteAskFirstAndTheRestRunAtOnce() throws {
