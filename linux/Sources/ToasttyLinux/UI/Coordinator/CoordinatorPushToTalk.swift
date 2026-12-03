@@ -1,19 +1,20 @@
 import CGtk
 
-/// Only starts in the focused coordinator composer, but follows the physical
-/// key at window level so a different focused widget cannot lose its release.
+/// Captures the chord at window level before the focused widget sees it.
 @MainActor
 final class CoordinatorPushToTalk {
-    static let key = UInt32(GDK_KEY_F8)
-    static let label = "F8"
+    static let key = UInt32(GDK_KEY_s)
+    static let modifiers = GDK_CONTROL_MASK.rawValue | GDK_SHIFT_MASK.rawValue
+    static let label = "Ctrl+Shift+S"
 
     enum Press {
         case ignored
         case handled(release: (@MainActor () -> Void)?)
+        case onKeyUp(@MainActor () -> Void)
 
         var isHandled: Bool {
-            if case .handled = self { return true }
-            return false
+            if case .ignored = self { return false }
+            return true
         }
     }
 
@@ -24,7 +25,7 @@ final class CoordinatorPushToTalk {
 
         init(_ keyval: UInt32, keycode: UInt32) {
             // Broadway and virtual keyboards may not supply a hardware code.
-            self = keycode == 0 ? .symbol(keyval) : .physical(keycode)
+            self = keycode == 0 ? .symbol(gdk_keyval_to_lower(keyval)) : .physical(keycode)
         }
     }
 
@@ -36,7 +37,7 @@ final class CoordinatorPushToTalk {
 
     func install(on window: WidgetPtr) {
         // A legacy controller can consume the release too, so a newly focused
-        // terminal doesn't get an F8 up event it never saw go down.
+        // terminal doesn't get an S up event it never saw go down.
         let controller = gtk_event_controller_legacy_new()!
         gtk_event_controller_set_propagation_phase(controller, GTK_PHASE_CAPTURE)
         gtk_event_controller_set_propagation_limit(controller, GTK_LIMIT_NONE)
@@ -58,8 +59,7 @@ final class CoordinatorPushToTalk {
         gtk_widget_add_controller(window, controller)
 
         Signal.notify(window, "is-active") { [weak self] in
-            // The window won't receive key-up after Alt-Tab, even if the
-            // composer still owns its local focus.
+            // The window won't receive key-up after Alt-Tab.
             if !gtk_window_is_active(cast(window)).bool { self?.endHold() }
         }
         Signal.notify(window, "focus-widget") { [weak self] in
@@ -75,18 +75,37 @@ final class CoordinatorPushToTalk {
     func keyPressed(_ keyval: UInt32, keycode: UInt32, modifiers: GdkModifierType) -> Bool {
         let key = Key(keyval, keycode: keycode)
         if let held { return held.key == key && held.press.isHandled }
-        guard keyval == Self.key else { return false }
-        // Remember ignored presses too. Auto-repeat must not start recording
-        // if the original press was outside the composer or used modifiers.
-        let press = modifiers.rawValue & gtk_accelerator_get_default_mod_mask().rawValue == 0 ? begin() : .ignored
+        guard gdk_keyval_to_lower(keyval) == Self.key else { return false }
+        // Don't start recording from a repeat of an ordinary S press.
+        let state = modifiers.rawValue & gtk_accelerator_get_default_mod_mask().rawValue
+        let press = state == Self.modifiers ? begin() : .ignored
         held = (key, press)
         return press.isHandled
     }
 
     func keyReleased(_ keyval: UInt32, keycode: UInt32) -> Bool {
-        guard let held, held.key == Key(keyval, keycode: keycode) else { return false }
-        endHold()
-        return held.press.isHandled
+        guard let held else { return false }
+        if held.key == Key(keyval, keycode: keycode) {
+            self.held = nil
+            switch held.press {
+            case let .handled(release): release?()
+            case let .onKeyUp(action): action()
+            case .ignored: break
+            }
+            return held.press.isHandled
+        }
+        switch Int32(keyval) {
+        case GDK_KEY_Control_L, GDK_KEY_Control_R, GDK_KEY_Shift_L, GDK_KEY_Shift_R:
+            // The chord already ended, but swallow repeats and release of S.
+            // First-time setup waits for S to come up before taking focus.
+            if case let .handled(release) = held.press {
+                self.held = (held.key, .handled(release: nil))
+                release?()
+            }
+        default:
+            break
+        }
+        return false
     }
 
     func endHold() {
