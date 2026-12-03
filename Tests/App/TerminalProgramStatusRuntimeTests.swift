@@ -281,6 +281,9 @@ struct TerminalProgramStatusRuntimeTests {
         // Without hooks, the terminal status still shows Codex's turn.
         store.handleProgramStatusEvent(.report(.init(state: .working, app: "codex")), panelID: panelID)
         #expect(store.programStatusRuntime.recordsByPanel[panelID]?.presentation?.record.state == .working)
+        // Codex 0.173's working report during MCP startup does not make the
+        // session busy, so a held message still goes in.
+        #expect(store.sessionRegistry.activeSession(for: panelID)?.status?.kind == .idle)
     }
 
     @Test(arguments: [TerminalProgramStatusReport.State.working, .blocked, .done, .error])

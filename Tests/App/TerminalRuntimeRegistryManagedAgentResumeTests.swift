@@ -269,6 +269,13 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
         let released = try XCTUnwrap(sessions.sessionRegistry.activeSession(for: panels[0]))
         XCTAssertFalse(released.isStartingRestore)
         XCTAssertEqual(released.status, SessionStatus(kind: .idle, summary: "Waiting", detail: "Ready for prompt"))
+        // Codex 0.173 reports working while its MCP servers start, then idle
+        // again. The session stays released and ready for a held message.
+        report(.working, to: 0)
+        report(.idle, to: 0)
+        let afterStartup = try XCTUnwrap(sessions.sessionRegistry.activeSession(for: panels[0]))
+        XCTAssertFalse(afterStartup.isStartingRestore)
+        XCTAssertEqual(afterStartup.status, released.status)
 
         // The resume command ended or never started Codex, so a later report
         // can come from another process. The saved conversation stays.
