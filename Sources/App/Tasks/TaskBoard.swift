@@ -281,11 +281,9 @@ enum TaskBoard {
         let kinds = Set(statuses.map(\.status.kind))
         if kinds.contains(.needsApproval) { return .needsInput }
         if kinds.contains(.error) { return .error }
-        if statuses.contains(where: { !$0.isStartingRestore && ($0.status.kind == .working || $0.projection != .none) }) {
-            return .working
-        }
-        if statuses.contains(where: \.isStartingRestore) { return .starting }
-        return hasUnreadTurn(statuses, in: workspace) ? .finished : .idle
+        if kinds.contains(.working) || statuses.contains(where: { $0.projection != .none }) { return .working }
+        if hasUnreadTurn(statuses, in: workspace) { return .finished }
+        return statuses.contains(where: \.isStartingRestore) ? .starting : .idle
     }
 
     /// Whether an agent in the task space was started with its first prompt
@@ -502,10 +500,11 @@ enum TaskBoard {
               record.mergedAt == nil,
               pullRequestState?.state != .merged else { return nil }
         switch agent {
-        case .working, .starting:
+        case .working:
             return .checking
-        case .idle, .finished:
-            let lastStatus = statuses.compactMap(\.statusUpdatedAt).max() ?? .distantPast
+        case .idle, .finished, .starting:
+            // A restored agent that has not reported yet is idle since its start.
+            let lastStatus = statuses.compactMap { $0.isStartingRestore ? $0.startedAt : $0.statusUpdatedAt }.max() ?? .distantPast
             return lastStatus < requestedAt ? .checking : nil
         case .none, .needsInput, .error:
             return nil
