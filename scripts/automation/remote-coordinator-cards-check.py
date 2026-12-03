@@ -703,6 +703,10 @@ def sender(run):
             except Exception as error:  # noqa: BLE001 - a surface that fails is a cell that fails
                 found.append(repr(error)[:600])
             run.cell(f'A task\'s message with a block of cards, {state}', surface, found)
+        # The Mac's two surfaces can share which lines are open.
+        shown = line(surface)
+        if shown and surface != 'phone' and 'from-a-task' in texts(surface):
+            run.ui.ax('click-at', int(shown[1]), int(shown[2]))
 
 
 def relaunch(run):
