@@ -2512,7 +2512,7 @@ final class RemoteAccessService: ObservableObject {
                 // The held message, or its saved copy, names them. The
                 // attachment store's sweep removes them with its other old
                 // uploads.
-                stagedAttachmentsByQueuedRequestID.removeValue(forKey: entry.clientRequestID)
+                releaseQueuedUploads(of: entry)
             } else {
                 discardQueuedEntries([entry])
             }
@@ -4376,7 +4376,7 @@ final class RemoteAccessService: ObservableObject {
     private func performRemoteAttachmentSend(_ request: RemoteMessageSendRequest, device: RemoteDeviceRecord) async -> RemoteMessageSendResult {
         if coordinator.hasProcessed(request.clientRequestID, for: request.conversationID) { return .duplicate }
         let staged: RemoteMessageAttachmentStore.Staged
-        do { staged = try await attachmentStore.stage(request.attachments) }
+        do { staged = try await attachmentStore.stage(request.attachments, forQueuedMessage: request.deliveryMode == .queue) }
         catch RemoteMessageAttachmentStore.StorageError.invalidAttachments { return .rejected(reason: .invalidAttachments) }
         catch { return .rejected(reason: .attachmentStorageUnavailable) }
         let result: RemoteMessageSendResult
@@ -4891,13 +4891,13 @@ final class RemoteAccessService: ObservableObject {
         }
         logQueueDelivery(entry, for: conversationID, outcome: String(describing: result))
         if dropsEntry {
-            if let removed = sendQueue.remove(clientRequestID: entry.clientRequestID, for: conversationID) {
-                // A delivered entry's staged files are now the agent's to read;
-                // only the bookkeeping entry is released here.
-                stagedAttachmentsByQueuedRequestID.removeValue(forKey: removed.clientRequestID)
-            }
+            let removed = sendQueue.remove(clientRequestID: entry.clientRequestID, for: conversationID)
             if case .rejected = result {
+                if let removed { discardQueuedEntries([removed]) }
                 noteQueuedSendDropped(entry, for: conversationID)
+            } else if let removed {
+                // A delivered entry's staged files are now the agent's to read.
+                releaseQueuedUploads(of: removed)
             }
             broadcastSessionList()
         }
@@ -4966,6 +4966,13 @@ final class RemoteAccessService: ObservableObject {
             guard let staged = stagedAttachmentsByQueuedRequestID.removeValue(forKey: entry.clientRequestID) else { continue }
             Task { [attachmentStore] in await attachmentStore.discard(staged) }
         }
+    }
+
+    /// The entry left the queue, and its staged files stay for now: the
+    /// attachment store removes them with its other old uploads.
+    private func releaseQueuedUploads(of entry: RemoteSendQueue.Entry) {
+        guard let staged = stagedAttachmentsByQueuedRequestID.removeValue(forKey: entry.clientRequestID) else { return }
+        Task { [attachmentStore] in await attachmentStore.release(staged) }
     }
 
     private func logQueueDelivery(

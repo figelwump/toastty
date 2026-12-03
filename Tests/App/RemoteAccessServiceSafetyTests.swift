@@ -5260,6 +5260,104 @@ extension RemoteAccessServiceSafetyTests {
         #expect(delivered == [steer.text, queued.text])
     }
 
+    /// The Mac removes an upload 7 days after it arrived. An upload that a
+    /// queued message names stays until the message leaves the queue: a
+    /// sent one's files then stay 7 days more for the agent, and a removed
+    /// one's files go at once.
+    @MainActor
+    @Test func anUploadStaysWhileAQueuedMessageNamesIt() async throws {
+        let fixture = try RemoteBootstrapFixture(pairNativeDevice: true)
+        defer { fixture.removeRuntimeFiles() }
+        #expect(fixture.confirmCurrentLaunchBinding())
+        var delivered: [String] = []
+        fixture.terminalRuntimeRegistry.setAutomationPromptStateHandlerForTesting { _ in .idleAtPrompt }
+        fixture.terminalRuntimeRegistry.setAutomationSendTextHandlerForTesting { text, _, _, _ in
+            delivered.append(text)
+            return true
+        }
+        let device = try #require(fixture.service.devices.first { $0.authKind == .native })
+        let transcript = try FileHandle(forWritingTo: URL(filePath: fixture.resumeRecord.sessionFilePath))
+        defer { try? transcript.close() }
+        try transcript.write(contentsOf: Self.codexLine(
+            #"{"type":"user_message","message":"Go","images":[],"local_images":[],"audio":[],"local_audio":[],"text_elements":[]}"#,
+            at: "2026-08-07T10:00:05.000Z"
+        ))
+        let working = try await Self.waitForSummary(fixture) { $0.inputControl?.turnEpoch != nil }
+        let turnEpoch = try #require(working.inputControl?.turnEpoch)
+
+        let fileManager = FileManager.default
+        func uploads() throws -> Set<String> {
+            Set(try fileManager.contentsOfDirectory(atPath: fixture.attachmentRoot.path))
+        }
+        /// Queues a message with a file, as the phone does, and returns the
+        /// folder of its upload. Each upload also removes the old ones.
+        func queue(_ id: String) async throws -> String {
+            let before = try uploads()
+            let request = RemoteMessageSendRequest(
+                conversationID: fixture.conversationID, clientRequestID: id, expectedInputEpoch: turnEpoch,
+                text: "Read \(id)", attachments: [.init(filename: "\(id).txt", data: Data(id.utf8))], deliveryMode: .queue
+            )
+            let http = RemoteGatewayHTTPRequest(
+                method: "POST", path: RemoteAttachmentPolicy.sendPath,
+                headers: [
+                    "authorization": "Bearer \(try #require(fixture.nativeCredential))",
+                    "tailscale-user-login": "owner@example.com",
+                ],
+                body: try JSONEncoder().encode(request)
+            )
+            guard case .deferredAttachments(let deviceID, let body) = fixture.gatewayHandler.handle(http, at: Date()) else {
+                throw CocoaError(.coderInvalidValue)
+            }
+            let response = await fixture.gatewayHandler.resolveAttachments(deviceID: deviceID, body: body)
+            guard case .queued = try JSONDecoder().decode(RemoteMessageSendResult.self, from: response.body) else {
+                throw CocoaError(.coderInvalidValue)
+            }
+            return try #require(try uploads().subtracting(before).first)
+        }
+        /// More than 7 days pass for an upload.
+        func age(_ upload: String) throws {
+            try fileManager.setAttributes(
+                [.modificationDate: Date().addingTimeInterval(-RemoteMessageAttachmentStore.retention - 60)],
+                ofItemAtPath: fixture.attachmentRoot.appendingPathComponent(upload).path
+            )
+        }
+
+        // Removed from the queue: the upload goes at once, also an old one.
+        let sent = try await queue("sent")
+        let removed = try await queue("removed")
+        try age(sent)
+        try age(removed)
+        let waiting = try await queue("waiting")
+        #expect(try uploads() == [sent, removed, waiting])
+        #expect(fixture.service.performQueueUpdate(
+            .init(conversationID: fixture.conversationID, action: .remove, clientRequestID: "removed"), device: device
+        ) == .updated)
+        await SessionRuntimeStoreTestSupport.waitUntil { (try? uploads()) == [sent, waiting] }
+        #expect(try uploads() == [sent, waiting])
+
+        // Sent after more than 7 days: the agent gets the file, and the
+        // next sweep leaves it time to read it.
+        try transcript.write(contentsOf: Self.codexLine(
+            #"{"type":"task_complete","turn_id":"turn-1","last_agent_message":"Done.","started_at":1786000805,"completed_at":1786000821,"duration_ms":16000}"#,
+            at: "2026-08-07T10:00:21.000Z"
+        ))
+        _ = try await Self.waitForSummary(fixture) { $0.inputControl?.queuedMessages.count == 1 }
+        #expect(delivered.count == 1)
+        let text = try #require(delivered.first)
+        let directory = fixture.attachmentRoot.appendingPathComponent(sent)
+        let file = try #require(try fileManager.contentsOfDirectory(atPath: directory.path).first)
+        #expect(text.contains(directory.appendingPathComponent(file).path))
+        #expect(try Data(contentsOf: directory.appendingPathComponent(file)) == Data("sent".utf8))
+        let last = try await queue("last")
+        #expect(try uploads() == [sent, waiting, last])
+
+        // 7 days after it was sent, no queued message names it: it goes.
+        try age(sent)
+        try age(waiting)
+        let newest = try await queue("newest")
+        #expect(try uploads() == [waiting, last, newest])
+    }
+
     @MainActor
     @Test func queuedMessagesAreRemovableAndExpireWithTheirBinding() async throws {
         let fixture = try RemoteBootstrapFixture(pairNativeDevice: true)
