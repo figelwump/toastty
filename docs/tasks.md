@@ -1334,6 +1334,18 @@ you when it is not sure, and creates the task.
   not type a message that the file lists as waiting, because a relaunch
   could then type it a second time: the message waits, the chat says that
   Toastty could not save it, and Toastty tries again every 5 seconds.
+- **A phone's queued message.** A message that a paired iPhone queued in the
+  coordinator's chat waits in the conversation's own queue, and Toastty
+  saves a copy of it in `coordinator-queue.json`. When Toastty quits, or the
+  coordinator's agent ends or goes on in another conversation before it took
+  the message, the message waits as **Paused** under the phone's own ID,
+  with the warning "Not sent: Toastty or Claude Code quit before the
+  coordinator took this message". The warning names the coordinator's
+  agent. The Mac's chat shows the message at once; the iPhone shows it once
+  the coordinator's conversation runs again. Toastty does not send the
+  message by itself. Its files are copied into
+  `~/.toastty/coordinator/attachments/<folder>/` under the names you gave
+  them, so they stay while it waits, and Remove deletes them.
 - **Create the task directly** with `Option+Cmd+Return` or **Create**.
   This is the panel without a coordinator: the task goes to the workspace
   and the agent of the pills, and a pill that shows Auto uses the value it
@@ -1806,10 +1818,12 @@ that the coordinator never took has the "Not sent" warning, with Resume and
 Remove. When Claude Code ended by itself, the Coordinator tab gives the
 reason and Resume, which goes on with the conversation as Resume in the
 Mac's chat does; the iPhone cannot restart the coordinator. A message that
-an iPhone queued while a turn ran also waits through a quit of Toastty:
-after the relaunch it is a held "Not sent" message on both devices, and
-Toastty does not send it by itself. The iPhone shows such a message once,
-as that row, also when the Mac brought it back under a new ID.
+an iPhone queued while a turn ran also waits through a quit of Toastty or
+an end of Claude Code: it is a held "Not sent" message on both devices, and
+Toastty does not send it by itself (see
+[A phone's queued message](#quick-entry-with-the-coordinator)). The iPhone
+shows such a message once, as that row, also when the Mac brought it back
+under a new ID.
 
 Limits of the prototype:
 

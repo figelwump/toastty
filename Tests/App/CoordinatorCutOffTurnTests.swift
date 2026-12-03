@@ -97,7 +97,10 @@ struct CoordinatorCutOffTurnTests {
         if #available(macOS 15.0, *) {
             #expect(CoordinatorChatView.text(for: cutOffNotice).contains("Toastty or Claude Code quit during it"))
         }
-        #expect(Self.warnings(fixture.chat) == [CoordinatorChatModel.quitBeforeTakenWarning, CoordinatorChatModel.quitBeforeTakenWarning])
+        let notSent = "Not sent: Toastty or Claude Code quit before the coordinator took this message, "
+            + "so the conversation does not have it. Send it, edit it, or remove it."
+        #expect(CoordinatorChatModel.quitBeforeTakenWarning(agentName: "Claude Code") == notSent)
+        #expect(Self.warnings(fixture.chat) == [notSent, notSent])
         #expect(session.written.isEmpty)
 
         // A second relaunch keeps both.
