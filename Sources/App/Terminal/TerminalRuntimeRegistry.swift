@@ -2475,13 +2475,15 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
         panelID: UUID,
         previousChildren: Set<pid_t>,
         expectedWorkingDirectory: String?,
-        isRestoredLaunch: Bool
+        isRestoredLaunch: Bool,
+        terminalDeviceName: @escaping () -> String?
     ) {
         registerChildPIDAfterSurfaceCreation(
             panelID: panelID,
             previousChildren: previousChildren,
             expectedWorkingDirectory: expectedWorkingDirectory,
-            isRestoredLaunch: isRestoredLaunch
+            isRestoredLaunch: isRestoredLaunch,
+            terminalDeviceName: terminalDeviceName
         )
     }
 
@@ -2598,13 +2600,15 @@ private extension TerminalRuntimeRegistry {
         panelID: UUID,
         previousChildren: Set<pid_t>,
         expectedWorkingDirectory: String?,
-        isRestoredLaunch: Bool
+        isRestoredLaunch: Bool,
+        terminalDeviceName: (() -> String?)? = nil
     ) {
         metadataService?.registerChildPIDAfterSurfaceCreation(
             panelID: panelID,
             previousChildren: previousChildren,
             expectedWorkingDirectory: expectedWorkingDirectory,
-            isRestoredLaunch: isRestoredLaunch
+            isRestoredLaunch: isRestoredLaunch,
+            terminalDeviceName: terminalDeviceName
         )
     }
 

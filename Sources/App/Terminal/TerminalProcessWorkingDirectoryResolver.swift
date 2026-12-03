@@ -48,6 +48,7 @@ final class TerminalProcessWorkingDirectoryResolver {
         let loginPID: pid_t
         let shellPID: pid_t?
         let shellWorkingDirectory: String?
+        let shellTerminalDevice: UInt32?
     }
 
     private let appPID: pid_t
@@ -77,6 +78,12 @@ final class TerminalProcessWorkingDirectoryResolver {
     /// Restored launches must not bind login PIDs speculatively before a shell
     /// exists and exposes a readable cwd.
     private var restoredLaunchPanelIDs: Set<UUID> = []
+    /// Reads the tty of a panel's surface (for example `/dev/ttys004`). The
+    /// surface opens its pty off the main thread, so the name can be missing
+    /// right after creation and is read again at each selection. A shell on
+    /// that tty belongs to the panel whatever its cwd is, which settles
+    /// terminals that start together in the same directory.
+    private var terminalDeviceNameProviderByPanelID: [UUID: () -> String?] = [:]
 
     init() {
         appPID = getpid()
@@ -97,10 +104,12 @@ final class TerminalProcessWorkingDirectoryResolver {
         panelID: UUID,
         previousChildren: Set<pid_t>,
         expectedWorkingDirectory: String?,
-        isRestoredLaunch: Bool
+        isRestoredLaunch: Bool,
+        terminalDeviceName: (() -> String?)? = nil
     ) {
         let canonicalExpectedWorkingDirectory = Self.canonicalWorkingDirectory(expectedWorkingDirectory)
         let requiresResolvedShellWorkingDirectory = isRestoredLaunch
+        terminalDeviceNameProviderByPanelID[panelID] = terminalDeviceName
         if let canonicalExpectedWorkingDirectory {
             expectedWorkingDirectoryByPanelID[panelID] = canonicalExpectedWorkingDirectory
         } else {
@@ -198,6 +207,7 @@ final class TerminalProcessWorkingDirectoryResolver {
         pendingLoginPIDByPanelID.removeValue(forKey: panelID)
         expectedWorkingDirectoryByPanelID.removeValue(forKey: panelID)
         restoredLaunchPanelIDs.remove(panelID)
+        terminalDeviceNameProviderByPanelID.removeValue(forKey: panelID)
     }
 
     func prune(panelIDs: Set<UUID>) {
@@ -214,6 +224,9 @@ final class TerminalProcessWorkingDirectoryResolver {
             panelIDs.contains(panelID)
         }
         restoredLaunchPanelIDs = restoredLaunchPanelIDs.filter { panelIDs.contains($0) }
+        terminalDeviceNameProviderByPanelID = terminalDeviceNameProviderByPanelID.filter { panelID, _ in
+            panelIDs.contains(panelID)
+        }
     }
 
     // MARK: - Registration Helpers
@@ -405,7 +418,8 @@ final class TerminalProcessWorkingDirectoryResolver {
                 RegistrationCandidate(
                     loginPID: loginPID,
                     shellPID: shellPID,
-                    shellWorkingDirectory: shellWorkingDirectory
+                    shellWorkingDirectory: shellWorkingDirectory,
+                    shellTerminalDevice: shellPID.flatMap(processTerminalDevice)
                 )
             )
         }
@@ -527,15 +541,23 @@ final class TerminalProcessWorkingDirectoryResolver {
         requireResolvedShellWorkingDirectory: Bool = false
     ) -> RegistrationCandidate? {
         guard !candidates.isEmpty else { return nil }
-        let filteredCandidates: [RegistrationCandidate]
+        let cwdFilteredCandidates: [RegistrationCandidate]
         if requireResolvedShellWorkingDirectory {
-            filteredCandidates = candidates.filter {
+            cwdFilteredCandidates = candidates.filter {
                 Self.canonicalWorkingDirectory($0.shellWorkingDirectory) != nil
             }
         } else {
-            filteredCandidates = candidates
+            cwdFilteredCandidates = candidates
         }
+        let terminalDeviceSelection = Self.registrationCandidateIndices(
+            forTerminalDevice: panelTerminalDevice(panelID: panelID),
+            candidateTerminalDevices: cwdFilteredCandidates.map(\.shellTerminalDevice)
+        )
+        let filteredCandidates = terminalDeviceSelection.indices.map { cwdFilteredCandidates[$0] }
         guard !filteredCandidates.isEmpty else { return nil }
+        if terminalDeviceSelection.isExactMatch, filteredCandidates.count == 1 {
+            return filteredCandidates[0]
+        }
         let expectedWorkingDirectory = expectedWorkingDirectoryByPanelID[panelID]
         let matchingIndices: [Int]
         if let expectedWorkingDirectory {
@@ -602,6 +624,37 @@ final class TerminalProcessWorkingDirectoryResolver {
         return nil
     }
 
+    /// Narrows candidates by the panel's tty. Candidates on the panel's tty
+    /// win outright. With none, candidates known to be on another tty are
+    /// dropped and the rest (shell not started or unreadable) stay for the cwd
+    /// heuristics. An unknown panel tty leaves every candidate in place.
+    static func registrationCandidateIndices(
+        forTerminalDevice panelTerminalDevice: UInt32?,
+        candidateTerminalDevices: [UInt32?]
+    ) -> (indices: [Int], isExactMatch: Bool) {
+        guard let panelTerminalDevice else {
+            return (Array(candidateTerminalDevices.indices), false)
+        }
+        let exactIndices = candidateTerminalDevices.indices.filter {
+            candidateTerminalDevices[$0] == panelTerminalDevice
+        }
+        if exactIndices.isEmpty == false {
+            return (exactIndices, true)
+        }
+        return (candidateTerminalDevices.indices.filter { candidateTerminalDevices[$0] == nil }, false)
+    }
+
+    private func panelTerminalDevice(panelID: UUID) -> UInt32? {
+        guard let name = terminalDeviceNameProviderByPanelID[panelID]?(), name.isEmpty == false else {
+            return nil
+        }
+        var status = stat()
+        guard stat(name, &status) == 0, (status.st_mode & S_IFMT) == S_IFCHR else {
+            return nil
+        }
+        return UInt32(bitPattern: status.st_rdev)
+    }
+
     private func registrationCandidateMetadata(
         panelID: UUID,
         candidates: [RegistrationCandidate],
@@ -613,11 +666,13 @@ final class TerminalProcessWorkingDirectoryResolver {
             "candidate_count": String(candidates.count),
             "expected_cwd_present": expectedWorkingDirectory == nil ? "false" : "true",
             "expected_cwd_sample": Self.truncatedWorkingDirectorySample(expectedWorkingDirectory),
+            "panel_tty": panelTerminalDevice(panelID: panelID).map { String($0) } ?? "nil",
             "candidate_summary": candidates
                 .map { candidate in
                     let shellPID = candidate.shellPID.map(String.init) ?? "nil"
                     let shellWorkingDirectory = Self.truncatedWorkingDirectorySample(candidate.shellWorkingDirectory)
-                    return "login=\(candidate.loginPID),shell=\(shellPID),cwd=\(shellWorkingDirectory)"
+                    let terminalDevice = candidate.shellTerminalDevice.map { String($0) } ?? "nil"
+                    return "login=\(candidate.loginPID),shell=\(shellPID),cwd=\(shellWorkingDirectory),tty=\(terminalDevice)"
                 }
                 .joined(separator: " | "),
         ]
@@ -989,6 +1044,24 @@ final class TerminalProcessWorkingDirectoryResolver {
         )
     }
 
+    private func processTerminalDevice(pid: pid_t) -> UInt32? {
+        var info = proc_bsdinfo()
+        let result = withUnsafeMutablePointer(to: &info) { infoPointer in
+            proc_pidinfo(
+                pid,
+                PROC_PIDTBSDINFO,
+                0,
+                infoPointer,
+                Int32(MemoryLayout<proc_bsdinfo>.stride)
+            )
+        }
+
+        guard result == Int32(MemoryLayout<proc_bsdinfo>.stride), info.e_tdev != UInt32.max else {
+            return nil
+        }
+        return info.e_tdev
+    }
+
     private func processExecutablePath(pid: pid_t) -> String? {
         // `proc_pidpath` writes up to 4 * `MAXPATHLEN` bytes on Darwin and
         // returns the path byte count excluding the trailing NUL.
@@ -1049,6 +1122,22 @@ final class TerminalProcessWorkingDirectoryResolver {
                let signature = processStartSignature(pid: shellPID) {
                 let resolvedWorkingDirectory = processWorkingDirectory(pid: shellPID)
                     .flatMap(Self.canonicalWorkingDirectory)
+                if let panelTerminalDevice = panelTerminalDevice(panelID: panelID),
+                   let shellTerminalDevice = processTerminalDevice(pid: shellPID),
+                   shellTerminalDevice != panelTerminalDevice {
+                    pendingLoginPIDByPanelID.removeValue(forKey: panelID)
+                    markPendingDeferredRegistration(panelID: panelID)
+                    ToasttyLog.info(
+                        "Rejected resolved terminal shell because it runs on another panel's tty",
+                        category: .terminal,
+                        metadata: [
+                            "panel_id": panelID.uuidString,
+                            "login_pid": String(loginPID),
+                            "shell_pid": String(shellPID),
+                        ]
+                    )
+                    return nil
+                }
                 if requiresResolvedShellWorkingDirectory {
                     guard let resolvedWorkingDirectory else {
                         return nil

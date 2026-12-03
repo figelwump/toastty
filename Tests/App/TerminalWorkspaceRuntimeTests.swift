@@ -96,12 +96,14 @@ private final class TestTerminalSurfaceControllerDelegate: TerminalSurfaceContro
         panelID: UUID,
         previousChildren: Set<pid_t>,
         expectedWorkingDirectory: String?,
-        isRestoredLaunch: Bool
+        isRestoredLaunch: Bool,
+        terminalDeviceName: @escaping () -> String?
     ) {
         _ = panelID
         _ = previousChildren
         _ = expectedWorkingDirectory
         _ = isRestoredLaunch
+        _ = terminalDeviceName
     }
 
     func requestImmediateProcessWorkingDirectoryRefresh(

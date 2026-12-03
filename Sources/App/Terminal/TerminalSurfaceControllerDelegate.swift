@@ -42,7 +42,8 @@ protocol TerminalSurfaceControllerDelegate: AnyObject {
         panelID: UUID,
         previousChildren: Set<pid_t>,
         expectedWorkingDirectory: String?,
-        isRestoredLaunch: Bool
+        isRestoredLaunch: Bool,
+        terminalDeviceName: @escaping () -> String?
     )
     func requestImmediateProcessWorkingDirectoryRefresh(
         panelID: UUID,

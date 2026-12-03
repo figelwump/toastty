@@ -3,6 +3,36 @@
 import XCTest
 
 final class TerminalProcessWorkingDirectoryResolverTests: XCTestCase {
+    func testTerminalDeviceSelectsCandidateOnThePanelsTTY() {
+        let selection = TerminalProcessWorkingDirectoryResolver.registrationCandidateIndices(
+            forTerminalDevice: 0x1000_0004,
+            candidateTerminalDevices: [0x1000_0003, 0x1000_0004, nil]
+        )
+
+        XCTAssertEqual(selection.indices, [1])
+        XCTAssertTrue(selection.isExactMatch)
+    }
+
+    func testTerminalDeviceDropsCandidatesOnOtherTTYsWhenNoneMatches() {
+        let selection = TerminalProcessWorkingDirectoryResolver.registrationCandidateIndices(
+            forTerminalDevice: 0x1000_0004,
+            candidateTerminalDevices: [0x1000_0003, nil, 0x1000_0005]
+        )
+
+        XCTAssertEqual(selection.indices, [1])
+        XCTAssertFalse(selection.isExactMatch)
+    }
+
+    func testUnknownPanelTerminalDeviceKeepsEveryCandidate() {
+        let selection = TerminalProcessWorkingDirectoryResolver.registrationCandidateIndices(
+            forTerminalDevice: nil,
+            candidateTerminalDevices: [0x1000_0003, nil]
+        )
+
+        XCTAssertEqual(selection.indices, [0, 1])
+        XCTAssertFalse(selection.isExactMatch)
+    }
+
     func testObservedLaunchContextSnapshotParsesToasttyEnvironmentValues() throws {
         let panelID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
         let commandOutput = """

@@ -368,13 +368,15 @@ final class TerminalMetadataService {
         panelID: UUID,
         previousChildren: Set<pid_t>,
         expectedWorkingDirectory: String?,
-        isRestoredLaunch: Bool
+        isRestoredLaunch: Bool,
+        terminalDeviceName: (() -> String?)? = nil
     ) {
         processWorkingDirectoryResolver.registerNewChild(
             panelID: panelID,
             previousChildren: previousChildren,
             expectedWorkingDirectory: expectedWorkingDirectory,
-            isRestoredLaunch: isRestoredLaunch
+            isRestoredLaunch: isRestoredLaunch,
+            terminalDeviceName: terminalDeviceName
         )
     }
 

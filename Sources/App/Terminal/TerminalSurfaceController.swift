@@ -1207,6 +1207,17 @@ final class TerminalSurfaceController: PanelHostLifecycleControlling {
         return AppState.clampedTerminalFontPoints(configuredPoints)
     }
 
+    private func surfaceTerminalDeviceName() -> String? {
+        guard let ghosttySurface else { return nil }
+        let name = ghostty_surface_tty_name(ghosttySurface)
+        defer { ghostty_string_free(name) }
+        guard let pointer = name.ptr, name.len > 0 else { return nil }
+        return String(
+            decoding: UnsafeRawBufferPointer(start: pointer, count: Int(name.len)),
+            as: UTF8.self
+        )
+    }
+
     private func synchronizeGhosttySurfaceFont(to targetPoints: Double, on surface: ghostty_surface_t) {
         let baselinePoints = resolvedGhosttyConfiguredFontBaselinePoints()
         let clampedTargetPoints = AppState.clampedTerminalFontPoints(targetPoints)
@@ -1439,7 +1450,10 @@ final class TerminalSurfaceController: PanelHostLifecycleControlling {
             panelID: panelID,
             previousChildren: previousChildPIDs,
             expectedWorkingDirectory: createdSurface.workingDirectory,
-            isRestoredLaunch: isRestoredLaunch
+            isRestoredLaunch: isRestoredLaunch,
+            terminalDeviceName: { [weak self] in
+                MainActor.assumeIsolated { self?.surfaceTerminalDeviceName() }
+            }
         )
 
         // The requested cwd is just launch config, not authoritative live shell
