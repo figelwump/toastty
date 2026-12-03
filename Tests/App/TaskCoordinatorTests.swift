@@ -577,6 +577,8 @@ struct TaskCoordinatorTests {
             return
         }
         #expect(reason.contains("quit before setup finished"))
+        // A new stop: the quit can have come right after a retry.
+        #expect(fixture.savedRecord(taskID)?.stopCount == 1)
 
         try relaunched.retry(taskID: taskID)
         await fixture.waitForSetup(taskID)

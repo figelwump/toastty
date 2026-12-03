@@ -554,6 +554,12 @@ It checks, in this order:
   is gone. The phone's `coordinator_resume_agent` starts the agent, nothing
   runs for 15 seconds, and after the phone's `coordinator_resume` each
   message runs once; the message names the coordinator's copy of the file.
+- Remove of a phone's held row (`phone_remove_keeps_the_macs_file`). The
+  check pastes an image into the Mac chat's field and sends it. The phone
+  queues a message with a file under an ID that names the folder of the
+  Mac's image, the agent ends, and the phone removes the held row: the
+  phone's file goes, and the Mac's image stays. The part needs the mini's
+  screen unlocked and replaces the mini's clipboard.
 - The same for a coordinator in a terminal (`phone_queue_in_a_terminal`,
   Claude Code only). The check relaunches with the setting off. A message
   that the phone queued is saved in `coordinator-queue.json`, waits through

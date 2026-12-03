@@ -707,9 +707,21 @@ final class RemoteAccessService: ObservableObject {
     }
     /// What `noteCoordinatorDeviceQueue` last gave the coordinator.
     private var reportedCoordinatorDeviceMessages: [CoordinatorController.DeviceQueuedMessage] = []
+    /// Names one queued entry. A device chooses its request ID, so entries of
+    /// two conversations can have the same one.
+    private struct QueuedEntryKey: Hashable {
+        var conversationID: RemoteConversationID
+        var clientRequestID: String
+
+        init(_ request: RemoteMessageSendRequest) {
+            conversationID = request.conversationID
+            clientRequestID = request.clientRequestID
+        }
+    }
+
     /// Staged attachment directories owned by queued entries, so a removed or
     /// expired entry can release its files.
-    private var stagedAttachmentsByQueuedRequestID: [String: RemoteMessageAttachmentStore.Staged] = [:]
+    private var stagedAttachmentsByQueuedEntry: [QueuedEntryKey: RemoteMessageAttachmentStore.Staged] = [:]
     /// Limit Steer to providers that can read text during the running turn.
     /// Claude Code labels it queued, but reads it after active tool calls
     /// finish. Toastty's queue instead waits for the next open prompt.
@@ -2479,7 +2491,7 @@ final class RemoteAccessService: ObservableObject {
     /// are recorded, the text names them, as Toastty would type it.
     private func coordinatorDeviceMessage(_ entry: RemoteSendQueue.Entry) -> CoordinatorController.DeviceQueuedMessage? {
         guard case .device = entry.origin else { return nil }
-        guard let staged = stagedAttachmentsByQueuedRequestID[entry.clientRequestID] else {
+        guard let staged = stagedAttachmentsByQueuedEntry[QueuedEntryKey(entry.request)] else {
             return .init(id: entry.clientRequestID, text: entry.deliveredText ?? entry.request.text)
         }
         return .init(
@@ -2513,7 +2525,7 @@ final class RemoteAccessService: ObservableObject {
                 // The held message, or its saved copy, names them. The
                 // attachment store's sweep removes them with its other old
                 // uploads.
-                stagedAttachmentsByQueuedRequestID.removeValue(forKey: entry.clientRequestID)
+                stagedAttachmentsByQueuedEntry.removeValue(forKey: QueuedEntryKey(entry.request))
             } else {
                 discardQueuedEntries([entry])
             }
@@ -4538,7 +4550,7 @@ final class RemoteAccessService: ObservableObject {
                 lastRemoteUserInputAtByPanelID[panelID] = entry.enqueuedAt
             }
             if let staged {
-                stagedAttachmentsByQueuedRequestID[request.clientRequestID] = staged
+                stagedAttachmentsByQueuedEntry[QueuedEntryKey(request)] = staged
                 // The coordinator's copy names the uploads with the user's
                 // names from now on.
                 noteCoordinatorDeviceQueue()
@@ -4895,7 +4907,7 @@ final class RemoteAccessService: ObservableObject {
             if let removed = sendQueue.remove(clientRequestID: entry.clientRequestID, for: conversationID) {
                 // A delivered entry's staged files are now the agent's to read;
                 // only the bookkeeping entry is released here.
-                stagedAttachmentsByQueuedRequestID.removeValue(forKey: removed.clientRequestID)
+                stagedAttachmentsByQueuedEntry.removeValue(forKey: QueuedEntryKey(removed.request))
             }
             if case .rejected = result {
                 noteQueuedSendDropped(entry, for: conversationID)
@@ -4964,7 +4976,7 @@ final class RemoteAccessService: ObservableObject {
 
     private func discardQueuedEntries(_ entries: [RemoteSendQueue.Entry]) {
         for entry in entries {
-            guard let staged = stagedAttachmentsByQueuedRequestID.removeValue(forKey: entry.clientRequestID) else { continue }
+            guard let staged = stagedAttachmentsByQueuedEntry.removeValue(forKey: QueuedEntryKey(entry.request)) else { continue }
             Task { [attachmentStore] in await attachmentStore.discard(staged) }
         }
     }

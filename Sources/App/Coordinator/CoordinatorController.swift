@@ -414,10 +414,11 @@ final class CoordinatorController: ObservableObject {
         /// the user sends it again or removes it.
         var quitBeforeTaken = false
         /// The folders of attached files that the message owns, by name
-        /// (`CoordinatorAttachments`): its own, and the folders of the
-        /// copies that it carried over from an Edit. Remove deletes these
-        /// and no other. Its text never adds a folder: a list of files in
-        /// it can name the folder of another message.
+        /// (`CoordinatorAttachments`): the one that Toastty made for its
+        /// files, and the folders of the copies that it carried over from
+        /// an Edit. Remove deletes these and no other. Neither its ID nor
+        /// its text adds a folder. A paired device chooses the ID of its
+        /// message, and both can name the folder of another message.
         let attachmentFolders: [String]
         /// The ID that the message was sent under before `recoverDirectTurn`
         /// gave it a new one: its sender's, such as a paired phone's
@@ -430,7 +431,7 @@ final class CoordinatorController: ObservableObject {
             byUser: Bool,
             typingWasInterrupted: Bool = false,
             quitBeforeTaken: Bool = false,
-            attachmentFolders: [String]? = nil,
+            attachmentFolders: [String] = [],
             originalID: String? = nil
         ) {
             self.id = id
@@ -439,8 +440,8 @@ final class CoordinatorController: ObservableObject {
             self.typingWasInterrupted = typingWasInterrupted
             self.quitBeforeTaken = quitBeforeTaken
             self.originalID = originalID
-            var folders = [id]
-            for folder in attachmentFolders ?? [] where folders.contains(folder) == false {
+            var folders: [String] = []
+            for folder in attachmentFolders where folders.contains(folder) == false {
                 folders.append(folder)
             }
             self.attachmentFolders = folders
@@ -2539,8 +2540,7 @@ final class CoordinatorController: ObservableObject {
         // interrupted one.
         // Nor as the saved copy of a paired device's message, which the
         // conversation's queue had not yet reported as given to the process.
-        let takenIDs = Set(outcome.taken.map(\.id))
-        paused.removeAll { takenIDs.contains($0.id) && ($0.typingWasInterrupted || $0.quitBeforeTaken) }
+        paused.removeAll { entry in outcome.taken.contains { Self.isPausedCopy(entry, of: $0) } }
         // In the order they were sent, before the entries that waited. Each
         // gets a new ID: the conversation refuses an ID that it took in this
         // run as a duplicate, and the process can end without a quit. The ID
@@ -2554,14 +2554,17 @@ final class CoordinatorController: ObservableObject {
             guard (queuedEntries + paused).contains(where: { $0.id == recoveredID }) == false,
                   queuedEntries.contains(where: { $0.id == message.id }) == false else { continue }
             let notTaken = outcome.notTaken.contains(message)
-            let earlier = paused.firstIndex(where: { $0.id == message.id }).map { paused.remove(at: $0) }
+            let earlier = paused.firstIndex(where: { Self.isPausedCopy($0, of: message) }).map { paused.remove(at: $0) }
             front.append(QueuedEntry(
                 id: recoveredID,
-                text: message.text,
+                // The text names the files in the folders that the entry
+                // owns: for a device's message, the copies and not the
+                // uploads.
+                text: earlier?.text ?? message.text,
                 byUser: message.byUser,
                 typingWasInterrupted: notTaken == false,
                 quitBeforeTaken: notTaken,
-                attachmentFolders: (earlier?.attachmentFolders ?? message.attachmentFolders ?? []) + [message.id],
+                attachmentFolders: earlier?.attachmentFolders ?? message.attachmentFolders ?? [],
                 // A phone that sent it knows it by this ID, also after a
                 // second recovery.
                 originalID: message.originalID ?? message.id
@@ -2584,6 +2587,22 @@ final class CoordinatorController: ObservableObject {
             "unknown": String(outcome.unknown.count),
             "resumes": resumes ? "true" : "false",
         ])
+    }
+
+    /// Whether the paused `entry` is the same message as `message`, which
+    /// the direct session's process got before a quit. The ID alone does not
+    /// say so: a paired device chooses the ID of its message, and it can be
+    /// the ID of another message that waits here.
+    private static func isPausedCopy(
+        _ entry: QueuedEntry,
+        of message: CoordinatorWorkspaceRecord.UnfinishedMessage
+    ) -> Bool {
+        guard entry.id == message.id else { return false }
+        // Sent from this queue: the quit interrupted its typing.
+        if message.attachmentFolders != nil { return entry.typingWasInterrupted }
+        // Sent by a device: its entry is marked as not sent under the
+        // device's own ID (`heldEntry`). A recovered entry has another ID.
+        return entry.quitBeforeTaken && entry.originalID == nil
     }
 
     /// Sends the message whose turn a quit cut off again, as a new message:
@@ -3024,8 +3043,8 @@ final class CoordinatorController: ObservableObject {
     /// change while it waits and is typed at most once. Such text never
     /// goes in front of entries that wait in the queue.
     ///
-    /// `attachmentFolders` names folders of attached files that the message
-    /// owns besides its own (`QueuedEntry.attachmentFolders`).
+    /// `attachmentFolders` names the folders of attached files that the
+    /// message owns (`QueuedEntry.attachmentFolders`).
     @discardableResult
     func send(
         _ text: String,

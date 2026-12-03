@@ -547,12 +547,13 @@ extension TaskCoordinator {
                 $0.cleanup = TaskCleanup(kind: .merge, stepsDone: [detail], finishedAt: self.now())
             }
         case .stopped(let reason):
-            guard record.release == nil else { return }
             // While the task space is open, the coordinator's stopped
             // request shows the reason and offers the retry. After it
             // closed, only the record can.
-            guard store.state.workspacesByID[workspaceID] == nil else { return }
-            records.update(id: record.id) {
+            let recordShowsReason = record.release == nil && store.state.workspacesByID[workspaceID] == nil
+            saveOrDefer(taskID: record.id) {
+                $0.countCleanupStop()
+                guard recordShowsReason else { return }
                 var cleanup = $0.cleanup ?? TaskCleanup(kind: .merge)
                 cleanup.problem = reason
                 $0.cleanup = cleanup

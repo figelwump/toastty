@@ -1020,7 +1020,6 @@ final class WorkspaceMergeCoordinator {
                 update(workspaceID, retry.request)
             } else {
                 fail(workspaceID, request, outcome.detail)
-                report(workspaceID, .stopped(reason: outcome.detail))
             }
             // New work or a changed pull request during the run drops the
             // request instead of offering a retry.
@@ -1162,6 +1161,7 @@ final class WorkspaceMergeCoordinator {
         var failed = request
         failed.phase = .failed(reason: reason)
         update(workspaceID, failed)
+        report(workspaceID, .stopped(reason: reason))
     }
 
     // MARK: - Persistence

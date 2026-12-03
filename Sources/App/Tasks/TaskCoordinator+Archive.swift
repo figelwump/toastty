@@ -217,7 +217,11 @@ extension TaskCoordinator {
         }
         func stop(_ reason: String) {
             cleanup.problem = reason
-            save()
+            let snapshot = cleanup
+            records.update(id: taskID) {
+                $0.cleanup = snapshot
+                $0.countCleanupStop()
+            }
             ToasttyLog.warning("A task's cleanup stopped", category: .tasks, metadata: [
                 "task_id": taskID.uuidString,
                 "kind": kind.rawValue,
