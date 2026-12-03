@@ -22,7 +22,8 @@ struct SidebarBucketsTests {
 
     private func names(_ entries: [SidebarBucketEntry<String>]) -> [String] {
         entries.map { entry in
-            (entry.isLinkedChild ? "  " : "") + entry.payload + (entry.isContext ? " (dimmed)" : "")
+            (entry.isLinkedChild ? "  " : "") + entry.payload
+                + (entry.isGroupingParent ? " (parent)" : entry.isContext ? " (dimmed)" : "")
                 + (entry.listsApartFromParent ? " ↖" : "")
         }
     }
@@ -231,11 +232,13 @@ struct SidebarBucketsTests {
             row("Idle", .idle),
         ]
         let list = SidebarBuckets.needsYou(candidates, pin: nil)
-        // A child lists under its parent only when both need the user, and
-        // no row lists dimmed.
+        // A child lists under its parent, which repeats as a grouping row
+        // when its own state does not list it. Only a child whose parent
+        // is not on the card names it with ↖.
         #expect(names(list.entries(.needsYou)) == [
-            "Asking child ↖", "Asking parent", "  Asking child 2", "Child of another project ↖",
+            "Calm parent (parent)", "  Asking child", "Asking parent", "  Asking child 2", "Child of another project ↖",
         ])
+        #expect(list.displayed[key("Calm parent")] == nil)
         #expect(list.entries(.readyToReview).isEmpty)
     }
 
@@ -250,10 +253,13 @@ struct SidebarBucketsTests {
             row("Idle", .idle),
         ]
         let list = SidebarBuckets.needsYou(candidates, pin: nil)
-        // A family lists where its most urgent row needs the user, with a
-        // parent that waits for review dimmed above its asking child.
-        #expect(names(list.entries(.needsYou)) == ["Asks", "Review parent (dimmed)", "  Asking child"])
-        #expect(names(list.entries(.readyToReview)) == ["Pull request", "Review child ↖"])
+        // Each row lists in its own bucket. A parent that waits for review
+        // lists there at full strength, and repeats as a grouping row above
+        // its asking child.
+        #expect(names(list.entries(.needsYou)) == ["Asks", "Review parent (parent)", "  Asking child"])
+        #expect(names(list.entries(.readyToReview)) == [
+            "Pull request", "Review parent", "Running parent (parent)", "  Review child",
+        ])
         #expect(list.entries(.running).isEmpty && list.entries(.idle).isEmpty)
         #expect(SidebarBuckets.counts(candidates)[.readyToReview] == 3)
 
@@ -303,5 +309,64 @@ struct SidebarBucketsTests {
         candidates[0] = row("Thumbnail", .running)
         list = SidebarBuckets.needsYou(candidates, pin: pin)
         #expect(names(list.entries(.needsYou)) == ["Hostname"])
+    }
+
+    /// The case that made parents come and go: a parent's own state
+    /// changes while its children wait. The children stay in their own
+    /// buckets under the parent, and only the parent's row changes.
+    @Test func needsYouKeepsChildrenInPlaceWhileTheirParentChanges() {
+        var candidates = [
+            row("Parent", .running),
+            row("Asks", .needsYou, parent: "Parent"),
+            row("Pull request", .readyToReview, parent: "Parent"),
+            row("Works", .running, parent: "Parent"),
+        ]
+        var list = SidebarBuckets.needsYou(candidates, pin: nil)
+        #expect(names(list.entries(.needsYou)) == ["Parent (parent)", "  Asks"])
+        #expect(names(list.entries(.readyToReview)) == ["Parent (parent)", "  Pull request"])
+        #expect(SidebarBuckets.counts(candidates) == [.needsYou: 1, .readyToReview: 1, .running: 2])
+
+        // The parent finishes a turn the user has not read.
+        candidates[0] = row("Parent", .needsYou)
+        list = SidebarBuckets.needsYou(candidates, pin: nil)
+        #expect(names(list.entries(.needsYou)) == ["Parent", "  Asks"])
+        #expect(names(list.entries(.readyToReview)) == ["Parent (parent)", "  Pull request"])
+
+        // The user selects the parent and reads it: it holds its place
+        // while selected, then turns back into a grouping row.
+        let pin = SidebarBuckets.pin(previous: nil, selected: key("Parent"), displayed: list.displayed)
+        candidates[0] = row("Parent", .idle)
+        list = SidebarBuckets.needsYou(candidates, pin: pin)
+        #expect(names(list.entries(.needsYou)) == ["Parent (dimmed)", "  Asks"])
+        #expect(names(list.entries(.readyToReview)) == ["Parent (parent)", "  Pull request"])
+        list = SidebarBuckets.needsYou(candidates, pin: nil)
+        #expect(names(list.entries(.needsYou)) == ["Parent (parent)", "  Asks"])
+
+        // The asking child starts work: the parent leaves Needs you with it.
+        candidates[1] = row("Asks", .running, parent: "Parent")
+        list = SidebarBuckets.needsYou(candidates, pin: nil)
+        #expect(list.entries(.needsYou).isEmpty)
+        #expect(names(list.entries(.readyToReview)) == ["Parent (parent)", "  Pull request"])
+    }
+
+    /// One level only. A grandchild lists under its parent where the
+    /// parent can group it, and alone, naming the parent, where the parent
+    /// lists under a task of its own.
+    @Test func needsYouGroupsAGrandchildOnlyWhereItsParentIsARoot() {
+        var candidates = [
+            row("Grandparent", .running),
+            row("Parent", .readyToReview, parent: "Grandparent"),
+            row("Grandchild", .needsYou, parent: "Parent"),
+        ]
+        var list = SidebarBuckets.needsYou(candidates, pin: nil)
+        #expect(names(list.entries(.needsYou)) == ["Parent (parent) ↖", "  Grandchild"])
+        #expect(names(list.entries(.readyToReview)) == ["Grandparent (parent)", "  Parent"])
+
+        // A sibling that asks brings the grandparent into Needs you, so the
+        // parent lands under it and cannot group the grandchild.
+        candidates.append(row("Sibling asks", .needsYou, parent: "Grandparent"))
+        list = SidebarBuckets.needsYou(candidates, pin: nil)
+        #expect(names(list.entries(.needsYou)) == ["Grandparent (parent)", "  Sibling asks", "Grandchild ↖"])
+        #expect(names(list.entries(.readyToReview)) == ["Grandparent (parent)", "  Parent"])
     }
 }

@@ -46,6 +46,8 @@ final class MobileTaskBoardTests: XCTestCase {
         XCTAssertEqual(review.mergeControl?.title, "Merge PR #263")
         XCTAssertEqual(review.mergeControl?.action?.action, .merge)
         XCTAssertEqual(review.mergeControl?.menu.map(\.action), [.archive])
+        // The user asked for the merge, and the Mac starts its agent.
+        XCTAssertEqual(review.mergeControl?.isMergeStarting, true)
         XCTAssertEqual(review.actions.map(\.action), [.merge, .archive])
         XCTAssertEqual(question.mergeControl?.kind, .archive)
         XCTAssertEqual(question.actions.map(\.action), [.markDone, .archive])

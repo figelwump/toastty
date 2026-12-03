@@ -78,6 +78,7 @@ extension HomeScreenController {
         // A second tap while the first request is on its way does nothing.
         guard tasksWithActionInFlight.insert(task.id).inserted else { return nil }
         defer { tasksWithActionInFlight.remove(task.id) }
+        let mergeMark = item.action == .merge ? beginMerge(of: task.id) : nil
         let request = RemoteTaskActionRequest(
             taskID: task.id,
             action: item.action,
@@ -92,6 +93,9 @@ extension HomeScreenController {
             { await self.sendTaskActionRequest(request) },
             isPermissionRefusal: { if case .rejected(.permissionDenied, _) = $0 { true } else { false } }
         )
+        if let mergeMark {
+            endMergeRequest(of: task.id, mark: mergeMark, started: outcome == .answered(.performed))
+        }
         switch outcome {
         case .answered(.performed):
             announceTaskAction(Self.performedMessage(item.action, task: task))

@@ -13,6 +13,12 @@ public struct TaskWebhookTaskState: Codable, Equatable, Sendable {
         /// Why the task needs the user, inside needsYou.
         public var attention: String?
         public var merged: Bool
+        /// Which stop this is, inside an attention that a retry can return
+        /// to: a setup, a move, a cleanup or an agent's turn that failed. It
+        /// only grows, so a higher number is a new attempt that failed, and
+        /// counts as a change also when the stage looks the same. 0 for
+        /// every other stage.
+        public var stop: Int
         /// The task's alerts for the coordinator, in `TaskAlert.allCases`
         /// order. No webhook event reads them: `events(from:to:)` looks at
         /// the stage only, and the payload does not carry them.
@@ -23,19 +29,29 @@ public struct TaskWebhookTaskState: Codable, Equatable, Sendable {
         public var critical: TaskCritical?
 
         public init(
-            group: String, attention: String? = nil, merged: Bool = false, alerts: [TaskAlert] = [],
+            group: String, attention: String? = nil, merged: Bool = false, stop: Int = 0, alerts: [TaskAlert] = [],
             critical: TaskCritical? = nil
         ) {
             self.group = group
             self.attention = attention
             self.merged = merged
+            self.stop = stop
             self.alerts = alerts
             self.critical = critical
         }
 
-        /// The same stage, whatever the alerts.
+        /// The same stage and the same stop, whatever the alerts.
         func hasSameStage(as other: Key) -> Bool {
-            group == other.group && attention == other.attention && merged == other.merged
+            group == other.group && attention == other.attention && merged == other.merged && stop == other.stop
+        }
+
+        /// Takes the stage of `other`, and keeps the alerts and the critical
+        /// level.
+        mutating func setStage(from other: Key) {
+            group = other.group
+            attention = other.attention
+            merged = other.merged
+            stop = other.stop
         }
 
         /// A stage the record decides, not the live agent: it cannot
@@ -96,12 +112,13 @@ extension TaskWebhookTaskState.Key {
     /// A key saved before Toastty had alerts has none. An alert this build
     /// does not know, saved by a newer one, is left out, so the saved
     /// baseline still loads. A key saved before the critical level has
-    /// none.
+    /// none, and one saved before stops were counted has stop 0.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         group = try container.decode(String.self, forKey: .group)
         attention = try container.decodeIfPresent(String.self, forKey: .attention)
         merged = try container.decode(Bool.self, forKey: .merged)
+        stop = try container.decodeIfPresent(Int.self, forKey: .stop) ?? 0
         alerts = try container.decodeIfPresent([String].self, forKey: .alerts)?.compactMap(TaskAlert.init(rawValue:)) ?? []
         critical = try container.decodeIfPresent(TaskCritical.self, forKey: .critical)
     }
@@ -114,6 +131,10 @@ extension TaskWebhookTaskState.Key {
 /// boundary sends nothing. Stages the record decides (done, to ship,
 /// archived), a merge, a deletion and a change of the critical level count
 /// at once.
+///
+/// A retry that fails within the settle interval returns to the stage that
+/// counted before. The key's `stop` tells it from a flicker: a new stop
+/// settles and counts as a change of the stage does.
 ///
 /// The alerts settle on a clock of their own and always wait the settle
 /// interval. A change of the alerts while a stage settles does not restart
@@ -177,12 +198,18 @@ public struct TaskWebhookEventDetector: Codable, Equatable, Sendable {
             return []
         }
         var changes: [Change] = []
-        for (id, state) in current.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
+        for (id, observed) in current.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
+            var state = observed
             guard let previous = settled[id] else {
                 // A new task: what it is now counts as a change from nothing.
                 settled[id] = state
                 changes.append(Change(taskID: id, events: Self.events(from: nil, to: state.key), state: state, previous: nil))
                 continue
+            }
+            if previous.key.group == state.key.group, previous.key.attention == state.key.attention {
+                // Only a higher number is a new stop: one of two agents that
+                // failed can close, which leaves the older failure.
+                state.key.stop = max(previous.key.stop, state.key.stop)
             }
             if previous.key == state.key {
                 candidates[id] = nil
@@ -203,9 +230,7 @@ public struct TaskWebhookEventDetector: Codable, Equatable, Sendable {
             guard stageCounts || alertsCount || criticalCounts else { continue }
             var counted = state
             if stageCounts == false {
-                counted.key.group = previous.key.group
-                counted.key.attention = previous.key.attention
-                counted.key.merged = previous.key.merged
+                counted.key.setStage(from: previous.key)
             }
             if alertsCount == false {
                 counted.key.alerts = previous.key.alerts
@@ -244,7 +269,7 @@ public struct TaskWebhookEventDetector: Codable, Equatable, Sendable {
         let previousGroup = previous?.group
         switch current.group {
         case "needsYou":
-            if previousGroup != "needsYou" || previous?.attention != current.attention {
+            if previousGroup != "needsYou" || previous?.attention != current.attention || previous?.stop != current.stop {
                 events.append(.needsYou)
             }
         case "running":

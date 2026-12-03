@@ -1304,9 +1304,7 @@ struct CoordinatorWakeTests {
 
     // MARK: - Real tasks
 
-    @Test func aRealTasksStageReachesTheCoordinatorAndItsOwnTurnsWakeNothing() async throws {
-        let fixture = try Fixture()
-        let clock = Clock()
+    private func makeBoard(_ fixture: Fixture) -> TaskBoardStore {
         let board = TaskBoardStore(
             coordinator: fixture.tasks.coordinator,
             store: fixture.store,
@@ -1317,6 +1315,13 @@ struct CoordinatorWakeTests {
         )
         fixture.tasks.coordinator.board = board
         fixture.sessions.taskCoordinator = fixture.tasks.coordinator
+        return board
+    }
+
+    @Test func aRealTasksStageReachesTheCoordinatorAndItsOwnTurnsWakeNothing() async throws {
+        let fixture = try Fixture()
+        let clock = Clock()
+        let board = makeBoard(fixture)
         let executor = TaskAppControlTests().makeExecutor(fixture.tasks, coordinator: fixture.tasks.coordinator)
         try await fixture.openAtPrompt()
         let service = makeService(fixture, clock: clock) { TaskWebhookService.taskStates(board.items()) }
@@ -1367,5 +1372,89 @@ struct CoordinatorWakeTests {
         #expect(stage != "running")
         // The digest uses the words task list reports.
         #expect(fixture.typedTexts.last == digest(line(created.id, "Fix the unread dot", stage, at: clock.now)))
+    }
+
+    /// A retry that fails within Toastty's settle time leaves the task in
+    /// the stage it had, and it is still news.
+    @Test func aRetryThatFailsAtOnceWakesTheCoordinatorAndSendsAnEventAgain() async throws {
+        let fixture = try Fixture()
+        let clock = Clock()
+        let board = makeBoard(fixture)
+        let transport = RecordingTransport()
+        try await fixture.openAtPrompt()
+        let service = makeService(fixture, clock: clock, settleInterval: 3, transport: transport) {
+            TaskWebhookService.taskStates(board.items())
+        }
+        var settings = TaskWebhookService.Settings()
+        settings.url = "https://hooks.example.com/w"
+        let webhook = try service.add(name: "bot", settings: settings, secret: "s3cret-key-0123456789", requester: .init())
+        try service.approve(id: webhook.id, shownDigest: webhook.settingsDigest)
+        service.pass()
+        /// Passes a second apart, as the app runs them.
+        func runPasses(_ seconds: Int) async {
+            for _ in 0..<seconds {
+                clock.advance(1)
+                fixture.tasks.clock = clock.now
+                service.pass()
+            }
+            await fixture.settle()
+        }
+        var told = (wakes: 0, events: 0)
+        func expect(new count: Int, _ what: Comment) {
+            let now = (wakes: fixture.typedTexts.count, events: transport.types.filter { $0 == "task.needs_you" }.count)
+            #expect(now.wakes - told.wakes == count, what)
+            #expect(now.events - told.events == count, what)
+            told = now
+        }
+
+        fixture.tasks.clock = clock.now
+        fixture.tasks.router.sendFailure = .uncertain
+        fixture.tasks.router.failingSendCount = 1
+        let created = try await fixture.tasks.coordinator.create(TaskCreateRequest(
+            text: "Fix the unread dot", workspaceID: fixture.tasks.workspaceID, agent: "codex"
+        ))
+        await fixture.tasks.waitForSetup(created.id)
+        await runPasses(5)
+        expect(new: 1, "the first failure")
+
+        // The receiver of an event asks what changed.
+        let executor = TaskAppControlTests().makeExecutor(fixture.tasks, coordinator: fixture.tasks.coordinator)
+        func cursor() throws -> AutomationJSONValue { try #require(try executor.runQuery(id: "task.list", args: [:])["cursor"]) }
+        func changed(since cursor: AutomationJSONValue) throws -> Int {
+            let listed = try executor.runQuery(id: "task.list", args: ["changedSince": cursor])
+            guard case .array(let tasks)? = listed["tasks"] else { return 0 }
+            return tasks.count
+        }
+
+        for retry in 1...2 {
+            try await runTurn(fixture)
+            let before = try cursor()
+            #expect(try changed(since: before) == 0)
+            fixture.tasks.router.failingSendCount = 1
+            try fixture.tasks.coordinator.retry(taskID: created.id)
+            await fixture.tasks.waitForSetup(created.id)
+            await runPasses(8)
+            expect(new: 1, "retry \(retry) fails at once")
+            #expect(fixture.typedTexts.last?.contains("needsYou (setupFailed)") == true)
+            #expect(try changed(since: before) == 1)
+        }
+
+        // The agent then starts, and its turns fail one after the other.
+        try await runTurn(fixture)
+        try fixture.tasks.coordinator.retry(taskID: created.id)
+        await fixture.tasks.waitForSetup(created.id)
+        let session = try #require(fixture.tasks.record(created.id)?.operation.agentLaunch?.sessionID)
+        for turn in 1...2 {
+            fixture.sessions.updateStatus(sessionID: session, status: SessionStatus(kind: .working, summary: "Working"), at: Date())
+            fixture.sessions.updateStatus(sessionID: session, status: SessionStatus(kind: .error, summary: "Error"), at: Date())
+            await runPasses(8)
+            expect(new: 1, "turn \(turn) fails at once")
+            #expect(fixture.typedTexts.last?.contains("needsYou (agentError)") == true)
+            try await runTurn(fixture)
+        }
+        // The same error, reported again, is no new failure.
+        fixture.sessions.updateStatus(sessionID: session, status: SessionStatus(kind: .error, summary: "Error", detail: "Again"), at: Date())
+        await runPasses(8)
+        expect(new: 0, "the error repeats")
     }
 }

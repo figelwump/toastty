@@ -1976,7 +1976,8 @@ final class RemoteAccessService: ObservableObject {
     private func taskProjectionContext() -> RemoteTaskBoardProjection.Context {
         RemoteTaskBoardProjection.Context(
             state: store.state,
-            mergeRequest: { [sessionRuntimeStore] workspaceID in sessionRuntimeStore.workspaceMergeRequests[workspaceID] }
+            mergeRequest: { [sessionRuntimeStore] workspaceID in sessionRuntimeStore.workspaceMergeRequests[workspaceID] },
+            isMergeStarting: { [weak coordinator = taskBoard?.coordinator] in coordinator?.isMergeStarting(taskID: $0) ?? false }
         )
     }
 

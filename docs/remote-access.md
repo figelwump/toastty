@@ -1259,8 +1259,8 @@ carries it while anything is held in either queue. Two new actions on
 `POST /api/conversation.queue.update` change the coordinator's queue, on its
 live conversation only: `coordinator_remove` names an entry by
 `clientRequestID` and deletes the attachment folders that the entry owns:
-its own, and those of the copies it carried over from an Edit, never a
-folder that its text names. The Mac saves its queue without the entry
+the one that Toastty made for its files, and those of the copies it carried
+over from an Edit, never a folder that its text or its ID names. The Mac saves its queue without the entry
 first; when that fails, the entry and its files stay and the answer is
 `failed`, which the phone shows on the row. An older phone cannot decode
 `failed`, so it treats the request as failed and keeps the row, which the

@@ -253,7 +253,8 @@ public struct GatewayCompatibilityDecoder: Sendable {
             title: title,
             detail: object.lossyString("detail"),
             action: object.lossyObject("action").flatMap(decodeTaskActionItem),
-            menu: ((try? object.requiredArray("menu")) ?? []).compactMap(decodeTaskActionItem)
+            menu: ((try? object.requiredArray("menu")) ?? []).compactMap(decodeTaskActionItem),
+            isMergeStarting: (try? object.optionalBool("isMergeStarting")) ?? nil
         )
     }
 

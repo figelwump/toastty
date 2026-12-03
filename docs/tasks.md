@@ -911,7 +911,8 @@ with your policy.
 - **Stage.** A stage that lasts under 3 seconds does not move
   `stage.changedAt`: when an agent's status flickers between two tool calls
   and the stage returns, the earlier time stays. [Webhook events](#webhooks-for-task-events)
-  use the same rule. Toastty saves the time with the task record, so a task
+  use the same rule, except that a retry that fails again is a new event.
+  Toastty saves the time with the task record, so a task
   whose stage is the same after a relaunch keeps its earlier time. A linked
   pull request counts as waiting for review until GitHub's first answer, as in
   the first minutes after a relaunch. That guess does not move the time:
@@ -1301,10 +1302,11 @@ you when it is not sure, and creates the task.
   (`task create --file`), which copies them again. Toastty removes a
   message's copies when you remove the waiting message, and otherwise 7 days
   after it made them, once no waiting message owns or names them. Remove
-  deletes only the folders that the message owns: its own, and the folder
-  of each file that it kept from an Edit. A list of files that you paste or
-  that `coordinator send` brings never makes Remove delete another
-  message's copies. A copy's name keeps only letters, digits, `.`, `_`
+  deletes only the folders that the message owns: the one that Toastty made
+  for its files, and the folder of each file that it kept from an Edit. A
+  list of files that you paste or that `coordinator send` brings never
+  makes Remove delete another message's copies, and neither does the ID
+  that a paired device gives its message. A copy's name keeps only letters, digits, `.`, `_`
   and `-`.
 - **Nothing is lost.** Toastty saves your message in
   `~/.toastty/coordinator-queue.json` until the coordinator's prompt takes
@@ -2572,7 +2574,8 @@ not wake the coordinator to tell it what you just did.
 The changes come from the detector behind the
 [webhook events](#webhooks-for-task-events): a stage that comes from an
 agent's status counts after it holds for 3 seconds, so a status that
-flickers wakes nothing. The coordinator is told the changes of every task,
+flickers wakes nothing. A retry that fails again wakes the coordinator again,
+also when it fails at once. The coordinator is told the changes of every task,
 with Idle, and also a change that has no webhook event, such as To ship to
 Done after a release. It needs no approval, because nothing leaves the Mac.
 
@@ -2811,7 +2814,8 @@ toastty webhook add grok https://hooks.example.com/wake --auth bearer \
    3 when you deny, and 4 when `--timeout` runs out.
 3. Toastty then POSTs a small JSON event when a task enters Needs you, or
    needs you for a new reason (`task.needs_you`), merges (`task.merged`),
-   finishes (`task.done`), or is archived or deleted. `--events` can also add
+   finishes (`task.done`), or is archived or deleted. A retry that fails
+   again sends `task.needs_you` again, also when it fails at once. `--events` can also add
    `running`, `idle` and `critical` (see below). `--root` and
    `--external-ref-prefix` limit the events to some tasks.
 
@@ -2864,7 +2868,10 @@ can hold a token, and never the secret.
 Delivery:
 
 - A stage that comes from the agent's status counts after it holds for 3
-  seconds, so a passing status sends nothing. Merges, Done, archives,
+  seconds, so a passing status sends nothing. A failed setup, worktree move,
+  cleanup or agent turn that is tried again and fails again is a new stop: it
+  sends one more `task.needs_you`, 3 seconds after the new failure, also when
+  `stage` is the same as in the event before. Merges, Done, archives,
   deletions and changes of the critical level count at once. A review stage and a merge made on GitHub show
   after the next pull request check, up to 2 minutes later.
 - Toastty saves each event before it sends it, sends one at a time to each
