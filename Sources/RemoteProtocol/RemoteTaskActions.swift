@@ -98,19 +98,26 @@ public struct RemoteTaskMergeControl: Codable, Equatable, Sendable {
     public var action: RemoteTaskActionItem?
     /// The ▼ menu, in the Mac's order.
     public var menu: [RemoteTaskActionItem]
+    /// The user asked for the merge, and the Mac still starts the agent that
+    /// checks it or waits for that agent's prompt. The control reads
+    /// `merging` once the agent works on it. Absent otherwise, and from
+    /// older hosts.
+    public var isMergeStarting: Bool?
 
     public init(
         kind: RemoteTaskMergeControlKind,
         title: String,
         detail: String? = nil,
         action: RemoteTaskActionItem? = nil,
-        menu: [RemoteTaskActionItem] = []
+        menu: [RemoteTaskActionItem] = [],
+        isMergeStarting: Bool? = nil
     ) {
         self.kind = kind
         self.title = RemoteTaskSummary.bounded(title)
         self.detail = detail.map(RemoteTaskSummary.bounded)
         self.action = action
         self.menu = menu
+        self.isMergeStarting = isMergeStarting
     }
 
     /// Every action the control offers, by tap or from its menu.
