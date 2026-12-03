@@ -159,6 +159,7 @@ final class ManagedAgentNativeSessionObserverRegistry: ManagedAgentNativeSession
     /// Resolves existing Claude panel owners before accepting a native session.
     /// Codex ownership decisions use CodexReconciliation instead.
     private let resumeRecordOwnerResolver: ResumeRecordOwnerResolver?
+    private let resumeObservationChanged: @MainActor (String, String?) -> Void
     private let recordHandler: ResumeRecordHandler
 
     init(
@@ -167,6 +168,7 @@ final class ManagedAgentNativeSessionObserverRegistry: ManagedAgentNativeSession
         nowProvider: @escaping @Sendable () -> Date = Date.init,
         ownershipStateProvider: @escaping OwnershipStateProvider = { .empty },
         resumeRecordOwnerResolver: ResumeRecordOwnerResolver? = nil,
+        resumeObservationChanged: @escaping @MainActor (String, String?) -> Void = { _, _ in },
         recordHandler: @escaping ResumeRecordHandler
     ) {
         self.scanner = scanner
@@ -174,6 +176,7 @@ final class ManagedAgentNativeSessionObserverRegistry: ManagedAgentNativeSession
         self.nowProvider = nowProvider
         self.ownershipStateProvider = ownershipStateProvider
         self.resumeRecordOwnerResolver = resumeRecordOwnerResolver
+        self.resumeObservationChanged = resumeObservationChanged
         self.recordHandler = recordHandler
     }
 
@@ -205,6 +208,9 @@ final class ManagedAgentNativeSessionObserverRegistry: ManagedAgentNativeSession
                     panelID: panelID,
                     hasActiveSameAgentSession: activeOwnerSession?.agent == agent
                 )
+            },
+            resumeObservationChanged: { [weak sessionRuntimeStore] sessionID, conversationID in
+                sessionRuntimeStore?.setObservedResumeConversation(sessionID: sessionID, conversationID: conversationID)
             },
             recordHandler: { [weak store, weak sessionRuntimeStore] managedSessionID, panelID, record in
                 guard let scopedRecord = Self.resumeRecord(
@@ -337,7 +343,11 @@ final class ManagedAgentNativeSessionObserverRegistry: ManagedAgentNativeSession
 
         var normalizedObservation = observation
         normalizedObservation.cwd = cwd
+        let previousExpectedID = observationsBySessionID[observation.managedSessionID]?.expectedNativeSessionID
         observationsBySessionID[observation.managedSessionID] = normalizedObservation
+        if previousExpectedID != normalizedObservation.expectedNativeSessionID {
+            resumeObservationChanged(observation.managedSessionID, normalizedObservation.expectedNativeSessionID)
+        }
         scanCountBySessionID[observation.managedSessionID] = 0
         latestScanSummaryBySessionID.removeValue(forKey: observation.managedSessionID)
         refusedOwnedClaimKeysBySessionID.removeValue(forKey: observation.managedSessionID)
@@ -367,7 +377,7 @@ final class ManagedAgentNativeSessionObserverRegistry: ManagedAgentNativeSession
     }
 
     func cancelObservation(sessionID: String) {
-        observationsBySessionID.removeValue(forKey: sessionID)
+        _ = removeObservation(sessionID: sessionID)
         scanCountBySessionID.removeValue(forKey: sessionID)
         latestScanSummaryBySessionID.removeValue(forKey: sessionID)
         refusedOwnedClaimKeysBySessionID.removeValue(forKey: sessionID)
@@ -375,6 +385,14 @@ final class ManagedAgentNativeSessionObserverRegistry: ManagedAgentNativeSession
             observationLoopTask?.cancel()
             observationLoopTask = nil
         }
+    }
+
+    private func removeObservation(sessionID: String) -> ManagedAgentNativeSessionObservationContext? {
+        let observation = observationsBySessionID.removeValue(forKey: sessionID)
+        if observation?.expectedNativeSessionID != nil {
+            resumeObservationChanged(sessionID, nil)
+        }
+        return observation
     }
 
     func evaluatePendingObservationsForTesting() async {
@@ -514,8 +532,7 @@ final class ManagedAgentNativeSessionObserverRegistry: ManagedAgentNativeSession
                 continue
             }
             let managedSessionID = pending.observation.managedSessionID
-            guard let observation = observationsBySessionID[managedSessionID] else { continue }
-            observationsBySessionID.removeValue(forKey: managedSessionID)
+            guard let observation = removeObservation(sessionID: managedSessionID) else { continue }
             scanCountBySessionID.removeValue(forKey: managedSessionID)
             latestScanSummaryBySessionID.removeValue(forKey: managedSessionID)
             refusedOwnedClaimKeysBySessionID.removeValue(forKey: managedSessionID)
@@ -644,7 +661,7 @@ final class ManagedAgentNativeSessionObserverRegistry: ManagedAgentNativeSession
                 continue
             }
 
-            observationsBySessionID.removeValue(forKey: managedSessionID)
+            _ = removeObservation(sessionID: managedSessionID)
             scanCountBySessionID.removeValue(forKey: managedSessionID)
             latestScanSummaryBySessionID.removeValue(forKey: managedSessionID)
             refusedOwnedClaimKeysBySessionID.removeValue(forKey: managedSessionID)
@@ -787,7 +804,7 @@ final class ManagedAgentNativeSessionObserverRegistry: ManagedAgentNativeSession
             return observation.managedSessionID
         }
         for sessionID in timedOutSessionIDs {
-            guard let observation = observationsBySessionID.removeValue(forKey: sessionID) else {
+            guard let observation = removeObservation(sessionID: sessionID) else {
                 continue
             }
             let elapsedSeconds = now.timeIntervalSince(observation.launchStart)
@@ -861,6 +878,33 @@ actor ManagedAgentNativeSessionFileScanner: ManagedAgentNativeSessionScanning {
 
     func candidates(for observation: ManagedAgentNativeSessionObservationContext) async -> [ManagedAgentNativeSessionCandidate] {
         await scan(for: observation).candidates
+    }
+
+    /// Looks up an explicit provider ID for a task saved before Toastty kept
+    /// the conversation with the task. A working directory alone is never
+    /// enough to identify a transcript.
+    func savedTaskConversation(agent: AgentKind, id: UUID, cwd: String) -> ManagedAgentResumeRecord? {
+        let nativeID = id.uuidString.lowercased()
+        let path: String
+        switch agent {
+        case .codex:
+            let matches = codexSessionMetadataMatching(sessionID: nativeID)
+                .filter { $0.cwd == normalizedPath(cwd) }
+            guard matches.count == 1, let match = matches.first else { return nil }
+            path = match.sessionFilePath
+        case .claude:
+            let project = claudeProjectsDirectory.appendingPathComponent(claudeProjectDirectoryName(for: cwd))
+            let file = project.appendingPathComponent(nativeID + ".jsonl")
+            guard jsonObjects(fromPrefixOf: file, maxLines: 20).contains(where: {
+                ($0["sessionId"] as? String).flatMap(UUID.init(uuidString:)) == id
+                    && normalizedPath($0["cwd"] as? String) == normalizedPath(cwd)
+            }) else { return nil }
+            path = file.path
+        default:
+            return nil
+        }
+        return ManagedAgentResumeRecord(agent: agent, nativeSessionID: nativeID,
+                                        sessionFilePath: path, cwd: cwd, capturedAt: Date())
     }
 
     func scan(for observation: ManagedAgentNativeSessionObservationContext) async -> ManagedAgentNativeSessionScanResult {

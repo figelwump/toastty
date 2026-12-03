@@ -50,8 +50,8 @@ protocol CoordinatorAgentLaunching: AnyObject {
         scopedWorkspaceIDs: Set<UUID>?
     ) async throws -> ManagedAgentLaunchPlan
 
-    /// Types the sign-in command of the profile's Claude Code into the
-    /// given terminal's shell. It starts no agent session.
+    /// Types the sign-in command of the profile's agent, Claude Code or
+    /// Codex, into the given terminal's shell. It starts no agent session.
     func typeSignInCommand(profileID: String, panelID: UUID) throws
 }
 
@@ -77,7 +77,7 @@ extension CoordinatorAgentLaunching {
 
 extension AgentLaunchService: CoordinatorAgentLaunching {
     func typeSignInCommand(profileID: String, panelID: UUID) throws {
-        try typeClaudeSignInCommand(profileID: profileID, panelID: panelID)
+        try typeAgentSignInCommand(profileID: profileID, panelID: panelID)
     }
 
     func planCoordinatorLaunch(
@@ -143,13 +143,13 @@ struct CoordinatorError: LocalizedError, Equatable {
     /// An installed agent that can start the coordinator in place of a
     /// configured one that is not installed.
     let alternativeAgent: CoordinatorAgentChoice?
-    /// The agent has no Claude plan sign-in: a sign-in is the fix.
-    let needsSignIn: Bool
+    /// The agent that has no plan sign-in: its sign-in is the fix.
+    let signInAgent: AgentKind?
 
-    init(_ message: String, alternativeAgent: CoordinatorAgentChoice? = nil, needsSignIn: Bool = false) {
+    init(_ message: String, alternativeAgent: CoordinatorAgentChoice? = nil, signInAgent: AgentKind? = nil) {
         self.message = message
         self.alternativeAgent = alternativeAgent
-        self.needsSignIn = needsSignIn
+        self.signInAgent = signInAgent
     }
 
     var errorDescription: String? { message }
@@ -189,8 +189,8 @@ final class CoordinatorController: ObservableObject {
         var session: SessionRecord?
         /// Why the last start did not work, until the next start.
         var startFailure: String?
-        /// The start did not work because Claude Code has no Claude plan
-        /// sign-in. `signIn` is the fix.
+        /// The start did not work, or the agent ended, because the agent
+        /// has no plan sign-in. `signIn` is the fix.
         var startFailureNeedsSignIn = false
         /// The sign-in command runs in the coordinator's terminal, and the
         /// agent starts again when it ends; see `signIn`.
@@ -358,8 +358,9 @@ final class CoordinatorController: ObservableObject {
     private struct FailedStart {
         var workspaceID: UUID
         var reason: String
-        /// Claude Code has no Claude plan sign-in; see `signIn`.
-        var needsSignIn = false
+        /// The agent that has no plan sign-in, Claude Code or Codex; see
+        /// `signIn`.
+        var signInAgent: AgentKind?
         /// The agent ended by itself after its start: the direct session's
         /// process, or the agent in the coordinator's terminal. Its name,
         /// such as "Claude Code".
@@ -367,10 +368,6 @@ final class CoordinatorController: ObservableObject {
         /// Open can go on with that agent's conversation: Toastty has its
         /// transcript.
         var canResume = false
-        /// The agent that ended, or the start that failed, was a direct
-        /// session's. A paired device says only a direct session's end
-        /// (`endedDirectSessionReason`).
-        var isDirectSession = false
     }
 
     /// Waits for the end of the sign-in command in the coordinator's
@@ -458,7 +455,7 @@ final class CoordinatorController: ObservableObject {
             guard byUser else { return false }
             switch CoordinatorMessageHeader.kind(of: text) {
             case .plain, .reply, .answers: return true
-            case .digest, .fromSender, .quickEntry: return false
+            case .digest, .fromSender, .quickEntry, .cardAnswerSent: return false
             }
         }
     }
@@ -968,8 +965,13 @@ final class CoordinatorController: ObservableObject {
         return failedStart.reason
     }
 
-    private var startFailureNeedsSignIn: Bool {
-        failedStart?.needsSignIn == true && failedStart?.workspaceID == location?.workspaceID
+    private var startFailureNeedsSignIn: Bool { startFailureSignInAgent != nil }
+
+    /// The agent whose missing sign-in made the last start fail, or made
+    /// the agent end.
+    private var startFailureSignInAgent: AgentKind? {
+        guard let failedStart, failedStart.workspaceID == location?.workspaceID else { return nil }
+        return failedStart.signInAgent
     }
 
     /// The name of the coordinator's agent, such as "Claude Code", when it
@@ -996,27 +998,28 @@ final class CoordinatorController: ObservableObject {
 
     // MARK: - What a paired device's chat says
 
-    /// Why no direct session runs, while none starts: its process ended by
-    /// itself, or its last start failed. It is what the chat's notice says,
-    /// also on a paired device. `nil` for a coordinator in a terminal.
-    var endedDirectSessionReason: String? {
-        guard session == nil, isStarting == false, let failedStart, failedStart.workspaceID == location?.workspaceID,
-              failedStart.isDirectSession else { return nil }
+    /// Why the coordinator's agent does not run, while none starts: it
+    /// ended by itself, as a direct session's process or in the
+    /// coordinator's terminal, or its last start failed. It is what the
+    /// chat's notice says, also on a paired device.
+    var endedAgentReason: String? {
+        guard session == nil, isStarting == false, let failedStart,
+              failedStart.workspaceID == location?.workspaceID else { return nil }
         return failedStart.reason
     }
 
-    /// A paired device's Resume goes on with the conversation: the direct
-    /// session ended by itself, and Toastty has its transcript.
+    /// A paired device's Resume goes on with the conversation: the agent
+    /// ended by itself, and Toastty has its transcript.
     ///
     /// Not after a lost sign-in: a start without the sign-in fails again,
     /// and the Mac offers Sign In in its place.
-    var canResumeEndedDirectSession: Bool {
-        endedDirectSessionReason != nil && canResumeEndedAgent && startFailureNeedsSignIn == false
+    var canResumeEndedAgentFromDevice: Bool {
+        endedAgentReason != nil && canResumeEndedAgent && startFailureNeedsSignIn == false
     }
 
     /// Sends when what a paired device's chat says beyond the queue may
     /// have changed: the cut-off turn, or the end and the start of the
-    /// direct session.
+    /// coordinator's agent.
     var deviceNoticeChanges: AnyPublisher<Void, Never> {
         Publishers.Merge3(
             $cutOffMessage.dropFirst().map { _ in () },
@@ -1030,8 +1033,8 @@ final class CoordinatorController: ObservableObject {
     /// nobody may sit at the Mac, and the chat's notice says why the start
     /// failed. Returns false when there is nothing to resume.
     @discardableResult
-    func resumeEndedDirectSessionFromDevice() -> Bool {
-        guard canResumeEndedDirectSession else { return false }
+    func resumeEndedAgentFromDevice() -> Bool {
+        guard canResumeEndedAgentFromDevice else { return false }
         perform(
             .resume,
             presentFailure: { title, message in
@@ -1093,10 +1096,11 @@ final class CoordinatorController: ObservableObject {
     var status: Status? {
         guard let location else { return nil }
         let session = session
-        let isStarting = isStarting || (session == nil && awaitsRestore(location))
+        let isStarting = isStarting || session?.isStartingRestore == true || (session == nil && awaitsRestore(location))
         return Status(
             location: location,
-            agentState: session != nil ? .running : (isStarting ? .starting : .notRunning),
+            agentState: session?.isStartingRestore == true || session == nil && isStarting
+                ? .starting : (session != nil ? .running : .notRunning),
             session: session,
             startFailure: session == nil && isStarting == false ? startFailure : nil,
             startFailureNeedsSignIn: session == nil && isStarting == false && startFailureNeedsSignIn,
@@ -1299,6 +1303,20 @@ final class CoordinatorController: ObservableObject {
             store: store,
             sessionRuntimeStore: sessionRuntimeStore
         )
+    }
+
+    /// A stopped card's Show Terminal: the terminal that waits, in its own
+    /// window and task space, with the keyboard, and the chat beside it in
+    /// the dock. One navigation to the panel itself, so no other unread
+    /// panel of the task space is opened and marked read on the way.
+    @discardableResult
+    func showTaskTerminalFromChat(panelID: UUID) -> Bool {
+        if let location {
+            _ = store.send(.setCoordinatorDockVisible(windowID: location.windowID, visible: true))
+        }
+        guard store.focusPanel(containing: panelID) else { return false }
+        terminals?.takeKeyboardFocus(panelID: panelID)
+        return true
     }
 
     // MARK: - Open and restart
@@ -1696,8 +1714,7 @@ final class CoordinatorController: ObservableObject {
                 failedStart = FailedStart(
                     workspaceID: workspaceID,
                     reason: reason,
-                    needsSignIn: (error as? CoordinatorError)?.needsSignIn == true,
-                    isDirectSession: startsDirectSession
+                    signInAgent: (error as? CoordinatorError)?.signInAgent
                 )
             }
             ToasttyLog.warning("The coordinator's agent did not start", category: .tasks, metadata: [
@@ -2194,11 +2211,11 @@ final class CoordinatorController: ObservableObject {
         let deadline = ContinuousClock.now + directSessionStartTimeout
         while true {
             if let reason = session.endReason {
-                throw CoordinatorError(reason, needsSignIn: session.stoppingClaudeFailure == .signedOut)
+                throw CoordinatorError(reason, signInAgent: session.failedForMissingSignIn ? session.agent : nil)
             }
             switch session.phase {
             case .failed(let reason):
-                throw CoordinatorError(reason, needsSignIn: session.stoppingClaudeFailure == .signedOut)
+                throw CoordinatorError(reason, signInAgent: session.failedForMissingSignIn ? session.agent : nil)
             case .ready where (session.agent != .claude
                                || sessionRuntimeStore.hasStartReportFromHook(sessionID: session.sessionID))
                 && sessionRuntimeStore.nativeSessionBindingConfirmation(for: session.sessionID) != nil:
@@ -2290,7 +2307,7 @@ final class CoordinatorController: ObservableObject {
         guard isStarting == false else { return }
         // Before the session leaves the conversation list, so that the
         // chat keeps its rows when it reads the change.
-        noteDirectSessionEnded(reason: reason, agent: session.agent, needsSignIn: session.stoppingClaudeFailure == .signedOut)
+        noteDirectSessionEnded(reason: reason, agent: session.agent, needsSignIn: session.failedForMissingSignIn)
         directSession = nil
         directSessionHost?.detachDirectSession(session)
         sessionRuntimeStore.stopSession(sessionID: sessionID, at: now())
@@ -2309,12 +2326,11 @@ final class CoordinatorController: ObservableObject {
         failedStart = FailedStart(
             workspaceID: location.workspaceID,
             reason: reason,
-            needsSignIn: needsSignIn,
+            signInAgent: needsSignIn ? agent : nil,
             endedAgentName: agent.displayName,
             canResume: directSessionToResume(
                 panelID: location.panelID, workspaceID: location.workspaceID, agent: agent
-            ) != nil,
-            isDirectSession: true
+            ) != nil
         )
     }
 
@@ -2566,10 +2582,11 @@ final class CoordinatorController: ObservableObject {
         }
     }
 
-    /// Sign In, on the notice of a start that failed because Claude Code
-    /// has no Claude plan sign-in. A direct session refuses `/login`, so
+    /// Sign In, on the notice of a start that failed, or of an agent that
+    /// ended, because the agent has no plan sign-in: Claude Code's Claude
+    /// plan or Codex's ChatGPT plan. A direct session cannot sign in, so
     /// the sign-in runs in the coordinator's terminal, which is a plain
-    /// shell: Toastty types the sign-in command there and shows the
+    /// shell: Toastty types the agent's sign-in command there and shows the
     /// terminal. The user finishes the sign-in in the browser.
     ///
     /// When the command ends, Toastty starts the agent again by itself, as
@@ -2581,9 +2598,12 @@ final class CoordinatorController: ObservableObject {
         guard isStarting == false, session == nil else {
             throw CoordinatorError("The coordinator's agent runs or starts already.")
         }
-        // The start that failed was Claude's, also when tasks.toml names
-        // another agent and the user chose Claude in its place.
-        let config = try startConfiguration(agent: AgentKind.claude.rawValue)
+        // The agent whose start failed, also when tasks.toml names another
+        // agent and the user chose this one in its place.
+        guard let agent = startFailureSignInAgent else {
+            throw CoordinatorError("The coordinator's agent does not wait for a sign-in.")
+        }
+        let config = try startConfiguration(agent: agent.rawValue)
         guard let launcher else {
             throw CoordinatorError("The agent launcher is not available.")
         }
@@ -2595,12 +2615,13 @@ final class CoordinatorController: ObservableObject {
         }
         ToasttyLog.info("Typed the sign-in command into the coordinator's terminal", category: .tasks, metadata: [
             "panel_id": terminal.panelID.uuidString,
+            "agent": agent.rawValue,
         ])
         openFullView(showingTerminal: true)
-        startWhenSignInEnds(location: terminal.location, panelID: terminal.panelID)
+        startWhenSignInEnds(location: terminal.location, panelID: terminal.panelID, agent: agent)
     }
 
-    private func startWhenSignInEnds(location: CoordinatorLocation, panelID: UUID) {
+    private func startWhenSignInEnds(location: CoordinatorLocation, panelID: UUID, agent: AgentKind) {
         signInWatch?.cancel()
         let startCount = startCount
         let watchID = UUID()
@@ -2639,7 +2660,7 @@ final class CoordinatorController: ObservableObject {
             guard let location = self.location, location.panelID == panelID else { return }
             ToasttyLog.info("The sign-in command ended; starting the coordinator's agent", category: .tasks)
             guard (try? await self.startAgent(
-                location, replacingBusyTerminal: false, agent: AgentKind.claude.rawValue
+                location, replacingBusyTerminal: false, agent: agent.rawValue
             )) != nil else { return }
             // The sign-in showed the terminal. The agent does not run
             // there, so the chat shows again.
@@ -2961,6 +2982,7 @@ final class CoordinatorController: ObservableObject {
         // During a restart the running agent is about to end.
         guard isStarting == false,
               let session,
+              !session.isStartingRestore,
               session.status?.kind != .needsApproval,
               ProviderTranscriptSupport.isManagedProvider(session.agent),
               // The host checks the same before it types.
@@ -3447,7 +3469,7 @@ final class CoordinatorController: ObservableObject {
         // During a restart the agent that still runs is about to end with
         // its terminal: text typed there would be lost. The start drains
         // the queue when it ends.
-        guard isStarting == false else {
+        guard !isStarting, session?.isStartingRestore != true else {
             return .held(.agentStarting, recheckAt: nil)
         }
         if session?.status?.claudeFableQuota != nil, !entry.byUser {
@@ -3685,9 +3707,9 @@ final class CoordinatorController: ObservableObject {
         // device that sent one shows it as this entry. They come after the
         // paused entries: they were queued behind what waited.
         var fromDevices = 0
-        for message in snapshot.deviceQueued ?? []
-        where (queued + paused).contains(where: { $0.id == message.id }) == false {
-            paused.append(QueuedEntry(id: message.id, text: message.text, byUser: true, quitBeforeTaken: true))
+        for saved in snapshot.deviceQueued ?? []
+        where (queued + paused).contains(where: { $0.id == saved.id }) == false {
+            paused.append(heldEntry(fromDevice: DeviceQueuedMessage(saved)).entry)
             fromDevices += 1
         }
         queueWorkspaceID = workspaceID
@@ -3766,30 +3788,132 @@ final class CoordinatorController: ObservableObject {
             typingEntryID: typingEntryID,
             deviceQueued: deviceQueuedMessages.isEmpty
                 ? nil
-                : deviceQueuedMessages.map { .init(id: $0.id, text: $0.text) }
+                : deviceQueuedMessages.map {
+                    .init(id: $0.id, text: $0.text, files: $0.files.isEmpty ? nil : $0.files)
+                }
         )
     }
 
     /// A message that a paired device queued for the coordinator's
-    /// conversation, with the text as Toastty would type it.
+    /// conversation.
     struct DeviceQueuedMessage: Equatable {
         var id: String
+        /// The device's text. Without the attached files when `files` lists
+        /// them.
         var text: String
+        /// The files that the device attached, as Toastty stored the
+        /// upload, with the names that the user gave them.
+        var files: [CoordinatorQueueSnapshot.AttachedFile] = []
+
+        init(id: String, text: String, files: [CoordinatorQueueSnapshot.AttachedFile] = []) {
+            self.id = id
+            self.text = text
+            self.files = files
+        }
+
+        init(_ saved: CoordinatorQueueSnapshot.DeviceEntry) {
+            self.init(id: saved.id, text: saved.text, files: saved.files ?? [])
+        }
+
+        /// The text as Toastty types it: the device's text, then the
+        /// uploads it names.
+        var typedText: String {
+            RemoteAttachmentDeliveryText.text(text, paths: files.map(\.path))
+        }
     }
 
     /// The messages of paired devices that wait in the send queue of the
     /// coordinator's conversation now. That queue is in memory, so a quit
-    /// of Toastty would lose them: for a direct session they are saved with
-    /// the coordinator's queue, and the next launch puts them back as paused
-    /// entries that say they were not sent (`restoreQueue`). A coordinator
-    /// in a terminal keeps none.
+    /// of Toastty would lose them: they are saved with the coordinator's
+    /// queue, and the next launch puts them back as paused entries that say
+    /// they were not sent (`restoreQueue`).
     func noteDeviceQueuedMessages(_ messages: [DeviceQueuedMessage]) {
         dropQueueOfAClosedCoordinator()
-        let isDirect = session.map { sessionRuntimeStore.isDirectSession(sessionID: $0.sessionID) } ?? false
-        let messages = isDirect ? messages : []
         guard messages != deviceQueuedMessages else { return }
         deviceQueuedMessages = messages
         saveQueue()
+    }
+
+    /// The device messages that `holdMessagesOfEndedConversation` took.
+    struct HeldDeviceMessages: Equatable {
+        /// The messages that wait with the paused entries now.
+        var ids: Set<String> = []
+        /// The held messages whose uploads must stay: their files could not
+        /// be copied, so the entry names the uploads, or the queue file
+        /// could not be written, so the saved copy still names them.
+        var keepsUploads: Set<String> = []
+    }
+
+    /// The coordinator's conversation ended while paired devices' messages
+    /// waited in its send queue, which ends with it: its agent ended by
+    /// itself, or another agent took its terminal. Each message waits with
+    /// the paused entries, as after a quit (`restoreQueue`): under the
+    /// device's ID, marked as not sent, its files copied into the
+    /// coordinator's folder. Toastty does not send it without a person.
+    /// Without a coordinator nothing is held.
+    func holdMessagesOfEndedConversation(_ messages: [DeviceQueuedMessage]) -> HeldDeviceMessages {
+        dropQueueOfAClosedCoordinator()
+        guard queueWorkspaceID != nil else { return HeldDeviceMessages() }
+        var held = HeldDeviceMessages()
+        var paused = pausedEntries
+        for message in messages {
+            held.ids.insert(message.id)
+            // Held already, as after a relaunch that brought it back.
+            guard (queuedEntries + paused).contains(where: { $0.id == message.id }) == false else { continue }
+            let (entry, namesUploads) = heldEntry(fromDevice: message)
+            paused.append(entry)
+            if namesUploads { held.keepsUploads.insert(message.id) }
+        }
+        // The saved copy of each one is the held entry now.
+        deviceQueuedMessages.removeAll { held.ids.contains($0.id) }
+        if paused != pausedEntries {
+            pausedEntries = paused
+            heldSetToken = UUID().uuidString
+            queuedCount = queuedEntries.count + pausedEntries.count
+        }
+        if saveQueue() == false {
+            // A relaunch would restore the saved copies, which name the
+            // uploads.
+            held.keepsUploads.formUnion(messages.filter { $0.files.isEmpty == false }.map(\.id))
+        }
+        ToasttyLog.info("Held the messages that waited for the coordinator's ended conversation", category: .tasks, metadata: [
+            "count": String(held.ids.count),
+            "keeps_uploads": String(held.keepsUploads.count),
+        ])
+        return held
+    }
+
+    /// The paused entry for a paired device's message that the
+    /// coordinator never took: under the device's ID, so the device shows
+    /// it as this entry, and marked as not sent. Its files are copied into
+    /// a folder of the coordinator's that the entry owns, so they stay
+    /// while it waits and Remove deletes them, as for the Mac's own
+    /// messages. `namesUploads` is true when the copy failed: the entry
+    /// names the device's uploads then.
+    private func heldEntry(fromDevice message: DeviceQueuedMessage) -> (entry: QueuedEntry, namesUploads: Bool) {
+        guard message.files.isEmpty == false else {
+            return (QueuedEntry(id: message.id, text: message.text, byUser: true, quitBeforeTaken: true), false)
+        }
+        let folder = UUID()
+        do {
+            let copies = try attachments.stage(
+                message.files.map { URL(filePath: $0.path) },
+                names: message.files.map(\.name),
+                messageID: folder
+            )
+            let text = RemoteAttachmentDeliveryText.text(
+                message.text, paths: copies.map { $0.path(percentEncoded: false) }
+            )
+            return (QueuedEntry(
+                id: message.id, text: text, byUser: true, quitBeforeTaken: true,
+                attachmentFolders: [folder.uuidString]
+            ), false)
+        } catch {
+            ToasttyLog.warning("Could not copy the files of a paired device's message for the coordinator", category: .tasks, metadata: [
+                "message_id": message.id, "error": error.localizedDescription,
+            ])
+            return (QueuedEntry(id: message.id, text: message.typedText, byUser: true, quitBeforeTaken: true), true)
+        }
     }
 
     /// Whether the saved file lists the entry `id`, so a relaunch would

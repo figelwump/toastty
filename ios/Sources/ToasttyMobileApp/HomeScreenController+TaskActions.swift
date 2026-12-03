@@ -25,6 +25,9 @@ struct ToasttyTaskActionFailure: Identifiable, Equatable {
     let id = UUID()
     let title: String
     let message: String
+    /// The Mac refused the action, or the phone did not send it: nothing
+    /// happened. False when the outcome is unknown.
+    var sentNothing = false
 }
 
 extension HomeScreenController {
@@ -55,16 +58,21 @@ extension HomeScreenController {
     /// was lost goes once more under the same ID, so the Mac runs it at most
     /// once. Returns why the action did not run, or `nil` once the Mac ran
     /// or started it.
+    /// Send answers on a coordinator's question card, as a task action.
+    static let answerQuestionItem = RemoteTaskActionItem(action: .answerQuestion, title: "Send answers")
+
     func performTaskAction(
         _ item: RemoteTaskActionItem,
         on task: RemoteTaskSummary,
-        closePullRequest: Bool = false
+        closePullRequest: Bool = false,
+        question: RemoteTaskQuestionAnswerRequest? = nil
     ) async -> ToasttyTaskActionFailure? {
         let failureTitle = "Couldn\u{2019}t \(Self.verb(item)) \u{201C}\(task.title)\u{201D}"
         guard canActOnTasks else {
             return ToasttyTaskActionFailure(
                 title: failureTitle,
-                message: "Toastty isn\u{2019}t connected to a Mac that takes task actions from this iPhone."
+                message: "Toastty isn\u{2019}t connected to a Mac that takes task actions from this iPhone.",
+                sentNothing: true
             )
         }
         // A second tap while the first request is on its way does nothing.
@@ -77,7 +85,8 @@ extension HomeScreenController {
             // The Mac refuses when the task's pull request is no longer the
             // one this phone showed, as in the merge confirmation.
             expectedPullRequestNumber: task.pullRequest?.number,
-            closePullRequest: item.action == .archive && closePullRequest
+            closePullRequest: item.action == .archive && closePullRequest,
+            question: item.action == .answerQuestion ? question : nil
         )
         let outcome = await sendRetryingOnce(
             { await self.sendTaskActionRequest(request) },
@@ -88,7 +97,9 @@ extension HomeScreenController {
             announceTaskAction(Self.performedMessage(item.action, task: task))
             return nil
         case .answered(.rejected(let reason, let message)):
-            return ToasttyTaskActionFailure(title: failureTitle, message: Self.message(for: reason, macMessage: message))
+            return ToasttyTaskActionFailure(
+                title: failureTitle, message: Self.message(for: reason, macMessage: message), sentNothing: true
+            )
         case .answered(.unrecognized):
             return ToasttyTaskActionFailure(
                 title: failureTitle,
@@ -181,6 +192,7 @@ extension HomeScreenController {
         case .keepAsIs: "keep"
         case .retry: "retry"
         case .delete: "delete"
+        case .answerQuestion: "send your answers to"
         }
     }
 
@@ -196,6 +208,8 @@ extension HomeScreenController {
         case .keepAsIs: return "Left \(title) as it is."
         case .retry: return "Retrying \(title) on your Mac."
         case .delete: return "Deleted \(title)."
+        // The Mac has saved them; the card shows when the task gets them.
+        case .answerQuestion: return "Your Mac has your answers for \(title)."
         }
     }
 

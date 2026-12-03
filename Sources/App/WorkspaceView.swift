@@ -727,7 +727,25 @@ struct WorkspaceView: View {
         WorkspaceHeaderTitleText(
             workspace: selectedWorkspace,
             taskBoard: taskBoard,
-            sessionRuntimeStore: sessionRuntimeStore
+            sessionRuntimeStore: sessionRuntimeStore,
+            windowWorkspaceIDs: store.window(id: windowID)?.workspaceIDs ?? [],
+            openTask: { taskID in
+                taskBoard.openTask(
+                    taskID: taskID,
+                    from: windowID,
+                    store: store,
+                    sessionRuntimeStore: sessionRuntimeStore,
+                    source: .ui("topbar_task_family")
+                )
+            },
+            showTaskInTasksView: { taskID in
+                taskBoard.showTasksView(
+                    windowID: windowID,
+                    selecting: .task(taskID),
+                    store: store,
+                    source: .ui("topbar_task_family")
+                )
+            }
         )
     }
 
@@ -1464,6 +1482,8 @@ struct WorkspaceView: View {
             isTabSelected: isTabSelected,
             projection: projection
         )
+        let presentsTerminals = isWorkspaceSelected && isTabSelected && !tab.rightAuxPanelMaximized
+            && !(taskBoard.isEnabled && store.window(id: windowID)?.showsTasksView == true)
 
         return ZStack(alignment: .topLeading) {
             ForEach(projection.slots + hiddenTerminalSlots) { placement in
@@ -1474,6 +1494,7 @@ struct WorkspaceView: View {
                     tab: tab,
                     isWorkspaceSelected: isWorkspaceSelected,
                     isTabSelected: isTabSelected && isSlotVisible,
+                    isTerminalPresented: presentsTerminals && isSlotVisible,
                     store: store,
                     terminalProfileStore: terminalProfileStore,
                     terminalRuntimeRegistry: terminalRuntimeRegistry,
@@ -3615,11 +3636,16 @@ private struct FocusModeViewportChrome: View {
 }
 
 /// Observes the task board, so that a task's new title, from its agent
-/// session's name, redraws the top bar's title.
+/// session's name, redraws the top bar's title. A task space's title is a
+/// button that opens the task's details.
 private struct WorkspaceHeaderTitleText: View {
     let workspace: WorkspaceState?
     @ObservedObject var taskBoard: TaskBoardStore
     let sessionRuntimeStore: SessionRuntimeStore
+    /// The window's workspaces, for the sidebar's order of child tasks.
+    var windowWorkspaceIDs: [UUID] = []
+    var openTask: (UUID) -> Void = { _ in }
+    var showTaskInTasksView: (UUID) -> Void = { _ in }
 
     var body: some View {
         let title = workspace.map { workspace in
@@ -3629,15 +3655,37 @@ private struct WorkspaceHeaderTitleText: View {
                 registry: sessionRuntimeStore.sessionRegistry
             )
         } ?? ""
-        Text(title)
-            .font(ToastyTheme.fontTitle)
-            .foregroundStyle(ToastyTheme.primaryText)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            // The title column stops at `workspaceTitleMaxWidth`; a long
-            // task title shows in full on hover.
-            .help(title)
-            .accessibilityIdentifier("topbar.workspace.title")
+        Group {
+            if let taskID = workspace?.taskID,
+               taskBoard.coordinator?.records.record(id: taskID) != nil {
+                WorkspaceHeaderTaskTitleButton(
+                    title: title,
+                    taskID: taskID,
+                    taskBoard: taskBoard,
+                    windowWorkspaceIDs: windowWorkspaceIDs,
+                    openTask: openTask,
+                    showInTasksView: { showTaskInTasksView(taskID) }
+                )
+                // Another task's button starts closed, also when the
+                // workspace changes while this one's details are open.
+                .id(taskID)
+            } else {
+                Text(title)
+                    .font(ToastyTheme.fontTitle)
+                    .foregroundStyle(ToastyTheme.primaryText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    // The title column stops at `workspaceTitleMaxWidth`; a
+                    // long task title shows in full on hover.
+                    .help(title)
+                    .accessibilityIdentifier("topbar.workspace.title")
+            }
+        }
+        // When the tabs leave the title column less room than the ▾ needs,
+        // the column clips it short of the first tab, leaving room for the
+        // hover fill around the title.
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipShape(Rectangle().inset(by: -6))
     }
 }
 
@@ -3992,6 +4040,7 @@ private struct SlotPlacementView: View {
     let tab: WorkspaceTabState
     let isWorkspaceSelected: Bool
     let isTabSelected: Bool
+    let isTerminalPresented: Bool
     @ObservedObject var store: AppStore
     @ObservedObject var terminalProfileStore: TerminalProfileStore
     @ObservedObject var terminalRuntimeRegistry: TerminalRuntimeRegistry
@@ -4018,6 +4067,7 @@ private struct SlotPlacementView: View {
                     panelState: panelState,
                     isWorkspaceSelected: isWorkspaceSelected,
                     isTabSelected: isTabSelected,
+                    isTerminalPresented: isTerminalPresented,
                     focusedPanelID: focusedPanelID,
                     hasUnreadNotification: tab.unreadPanelIDs.contains(placement.panelID),
                     panelSessionStatus: panelSessionStatusesByPanelID[placement.panelID],
@@ -4062,6 +4112,7 @@ struct PanelCardView: View {
     let panelState: PanelState
     let isWorkspaceSelected: Bool
     let isTabSelected: Bool
+    let isTerminalPresented: Bool
     let focusedPanelID: UUID?
     let hasUnreadNotification: Bool
     let panelSessionStatus: WorkspaceSessionStatus?
@@ -4105,11 +4156,13 @@ struct PanelCardView: View {
                     // The coordinator's chat covers its terminal, which
                     // stays mounted and keeps running under it.
                     let coveredByChat = coordinatorController?.coversTerminal(panelID: panelID) == true
+                    let isPresented = isTerminalPresented && !coveredByChat
                     TerminalPanelHostView(
                         workspaceID: workspaceID,
                         panelID: panelID,
                         hostState: TerminalPanelHostState(terminalState: terminalState),
-                        focused: isFocused && coveredByChat == false,
+                        focused: isFocused && isPresented,
+                        isPresented: isPresented,
                         windowFontPoints: windowFontPoints,
                         runtimeContext: terminalRuntimeContext
                     )

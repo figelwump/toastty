@@ -9,12 +9,10 @@ import RemoteProtocol
 @MainActor
 enum RemoteTaskBoardProjection {
     /// What the Merge control and the action list read besides the items:
-    /// the workspace tree, the merge Toastty runs for a task space, and
-    /// whether tasks.toml configures triage.
+    /// the workspace tree and the merge Toastty runs for a task space.
     struct Context {
         var state: AppState
         var mergeRequest: (UUID) -> WorkspaceMergeRequest? = { _ in nil }
-        var isTriageConfigured: () -> Bool = { false }
     }
 
     static func board(items: [TaskBoardItem], state: AppState) -> RemoteTaskBoard {
@@ -128,7 +126,9 @@ enum RemoteTaskBoardProjection {
                 pullRequest: pullRequest(item),
                 // As the Mac's own mention list reads it
                 // (`CoordinatorMentionCandidate.candidates(from:)`).
-                doneAt: item.record?.doneAt ?? item.activityAt
+                doneAt: item.record?.doneAt ?? item.activityAt,
+                release: release(item.record),
+                questionAnswers: item.record?.questionAnswers?.map(\.remote)
             )
         }
     }
@@ -186,14 +186,30 @@ enum RemoteTaskBoardProjection {
             pullRequest: pullRequest(item),
             activityAt: item.activityAt,
             mergeControl: mergeControl(item, context: context),
-            actions: actions(item, isTriageConfigured: context.isTriageConfigured()),
+            actions: actions(item),
             releaseAfterMergeRequestedAt: TaskBoardPresentation.releaseAfterMergeRequestedAt(item),
             parentTaskID: parent?.taskID,
             parentTaskTitle: parent?.title,
             childProgress: family.childProgress(of: item),
             macStep: macStep(item),
-            critical: item.critical
+            critical: item.critical,
+            attention: attention(item.stage),
+            release: release(item.record),
+            question: question(item),
+            questionAnswers: item.record?.questionAnswers?.map(\.remote) ?? []
         )
+    }
+
+    /// The task's open question, with an ID, while the task is not
+    /// finished. A coordinator's question card answers one without
+    /// `--approval`; the Mac checks the same again when a card answers it
+    /// (`TaskCoordinator.answerQuestion`).
+    static func question(_ item: TaskBoardItem) -> RemoteTaskQuestion? {
+        guard let request = item.record?.replyRequest, let id = request.id else { return nil }
+        switch item.stage.group {
+        case .toShip, .done, .archived: return nil
+        default: return RemoteTaskQuestion(id: id, text: request.question, isApproval: request.approvalID != nil)
+        }
     }
 
     static let pickWorkspaceMacStep =
@@ -212,8 +228,8 @@ enum RemoteTaskBoardProjection {
 
     /// The task's menu as the Mac's sidebar and Tasks view offer it, less
     /// where to go and what stays on the Mac: Merge Without Checks.
-    static func actions(_ item: TaskBoardItem, isTriageConfigured: @autoclosure () -> Bool) -> [RemoteTaskActionItem] {
-        TaskBoardPresentation.menuItems(item, isTriageConfigured: isTriageConfigured()).joined().compactMap { menuItem in
+    static func actions(_ item: TaskBoardItem) -> [RemoteTaskActionItem] {
+        TaskBoardPresentation.menuItems(item).joined().compactMap { menuItem in
             switch menuItem {
             case .openTaskSpace, .openPullRequest, .trackAsTask:
                 return nil
@@ -221,8 +237,6 @@ enum RemoteTaskBoardProjection {
                 return remoteAction(action).map { RemoteTaskActionItem(action: $0, title: action.title) }
             case .retry(_, let title):
                 return RemoteTaskActionItem(action: .retry, title: title)
-            case .retryTriage:
-                return RemoteTaskActionItem(action: .retry, title: menuItem.title)
             case .delete:
                 return RemoteTaskActionItem(action: .delete, title: menuItem.title)
             }
@@ -312,6 +326,34 @@ enum RemoteTaskBoardProjection {
         case .done: .done
         case .archived: .archived
         }
+    }
+
+    /// Why the task needs the user, as `task get` names it.
+    static func attention(_ stage: TaskStage) -> RemoteTaskAttention? {
+        guard case .needsYou(let attention) = stage else { return nil }
+        switch attention {
+        case .pickWorkspace: return .pickWorkspace
+        case .setupFailed: return .setupFailed
+        case .moveFailed: return .moveFailed
+        case .taskSpaceClosed: return .taskSpaceClosed
+        case .agentNeedsInput: return .agentNeedsInput
+        case .startWaitsInTerminal: return .startWaitsInTerminal
+        case .awaitingReply: return .awaitingReply
+        case .agentError: return .agentError
+        case .review: return .review
+        case .readyForReview: return .readyForReview
+        case .agentFinished: return .agentFinished
+        case .cleanupStopped: return .cleanupStopped
+        }
+    }
+
+    /// A release task's tags, once its agent reported them and Toastty
+    /// found them on the remote. A release that has not reported, such as
+    /// one that waits for "Publish now?", has none: its card cannot say
+    /// that it released.
+    static func release(_ record: TaskRecord?) -> RemoteTaskRelease? {
+        guard let completion = record?.release?.completion else { return nil }
+        return RemoteTaskRelease(tags: completion.tags.map(\.tag))
     }
 
     /// The part of the row status the stage decides, as

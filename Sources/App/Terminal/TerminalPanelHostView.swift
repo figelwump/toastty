@@ -6,6 +6,7 @@ struct TerminalPanelHostView: NSViewRepresentable {
     let panelID: UUID
     let hostState: TerminalPanelHostState
     let focused: Bool
+    let isPresented: Bool
     let windowFontPoints: Double
     let runtimeContext: TerminalWindowRuntimeContext
 
@@ -27,6 +28,7 @@ struct TerminalPanelHostView: NSViewRepresentable {
     }
 
     func updateNSView(_ containerView: TerminalPanelContainerView, context: Context) {
+        containerView.presentsTerminal = isPresented
         let coordinator = context.coordinator
         let controller = runtimeContext.controller(for: panelID, workspaceID: workspaceID)
         let attachment = coordinator.containerCoordinator.attachment(
@@ -73,6 +75,7 @@ struct TerminalPanelHostView: NSViewRepresentable {
 
 final class TerminalPanelContainerView: NSView {
     var onLayout: ((NSView) -> Void)?
+    var presentsTerminal: Bool?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)

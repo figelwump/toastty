@@ -346,16 +346,21 @@ extension TaskCoordinator {
 
     /// `task.needs-reply`: the agent ends its turn with a question for the
     /// user. The task waits in Needs you, even after the user reads the
-    /// turn, until the task's agent starts new work.
+    /// turn, until the task's agent starts new work. `askingSessionID` is
+    /// the managed session that ran the command: a question that the
+    /// task's own agent asked gets an ID and its conversation, so that a
+    /// coordinator's question card can answer it, and only into that
+    /// conversation.
     @discardableResult
     func needsReply(
-        taskID: UUID, question: String?, approval: Bool = false, fleetChecks: TaskFleetChecks? = nil
+        taskID: UUID, question: String?, approval: Bool = false, fleetChecks: TaskFleetChecks? = nil,
+        askingSessionID: String? = nil
     ) throws -> TaskRecord {
         guard let record = records.record(id: taskID) else {
             throw TaskError("No task has ID \(taskID.uuidString).")
         }
         let question = fleetChecks?.question ?? question.flatMap(taskNonEmpty)
-        let origin: TaskReplyRequest.Origin?
+        var origin: TaskReplyRequest.Origin?
         if approval {
             guard let question, question.utf8.count <= 2_048 else {
                 throw TaskError("An approval question needs a question of at most 2,048 bytes.")
@@ -367,15 +372,22 @@ extension TaskCoordinator {
                 throw TaskError("The task's agent must be running to ask a checked approval question.")
             }
             origin = .init(sessionID: session.sessionID, conversationID: session.nativeConversationID, provider: session.agent.rawValue)
-        } else {
-            origin = nil
+        } else if let askingSessionID, let session = liveAgentSession(of: record, ownAgentOnly: true),
+                  session.sessionID == askingSessionID {
+            // A question card's answer goes only to the conversation that
+            // asked. A question that another caller set has none, and no
+            // card answers it.
+            origin = .init(sessionID: session.sessionID, conversationID: session.nativeConversationID, provider: session.agent.rawValue)
         }
+        let at = now()
         let request = TaskReplyRequest(
-            askedAt: now(), question: question, approvalID: approval ? UUID() : nil,
+            id: origin == nil ? nil : UUID(), askedAt: at, question: question, approvalID: approval ? UUID() : nil,
             fleetChecks: fleetChecks, approvalOrigin: origin
         )
+        let endsQuestion = noteQuestionEnds(record, at: at)
         try saveMergeState(taskID: taskID) { saved in
             if saved.lastApprovalAnswer?.delivery == .queued { saved.lastApprovalAnswer?.delivery = .cancelled }
+            endsQuestion?(&saved)
             saved.replyRequest = request
         }
         return records.record(id: taskID)!
@@ -391,8 +403,10 @@ extension TaskCoordinator {
         guard let record = records.record(taskSpaceWorkspaceID: workspaceID),
               record.replyRequest != nil || record.waiting?.wokenAt != nil,
               liveAgentSession(of: record)?.sessionID == sessionID else { return }
+        let endsQuestion = noteQuestionEnds(record, at: now())
         saveOrDefer(taskID: record.id) {
             if $0.lastApprovalAnswer?.delivery == .queued { $0.lastApprovalAnswer?.delivery = .cancelled }
+            endsQuestion?(&$0)
             $0.replyRequest = nil
             if $0.waiting?.wokenAt != nil { $0.waiting = nil }
         }
@@ -762,10 +776,14 @@ extension TaskCoordinator {
             }
         }
         mergeDeliveryTasks.removeValue(forKey: record.id)?.cancel()
+        // A merge that Toastty starts ends a wait, such as one for another
+        // pull request to merge first: what the task shows next is this
+        // merge, or why it stopped.
         try saveMergeState(taskID: record.id) {
             $0.mergeRequestedAt = $0.mergeRequestedAt ?? self.now()
             $0.mergeCancelledAt = nil
             $0.mergeFailure = nil
+            $0.waiting = nil
         }
         guard let answer = merges.merge(
             workspaceID: target.taskSpaceID,

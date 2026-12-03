@@ -41,13 +41,16 @@ settings unless they set their own values.
   the project is in To ship. Do not start one while a release task of the
   same repository is open. If the command refuses, tell the user why. Then
   tell the user the release task as a link, with the agent, model and effort
-  you passed, or "the default".
+  you passed, or "the default". Run
+  `toastty coordinator watch --task <release task's id>`, so that its end
+  wakes you.
 - **Then follow the release task** like any other task. Relay the user's
   existing approval for the versions, targets, and verification it covers.
   Bring added scope to the user, including a read-only check that adds a
   target, requires new access, or discloses additional data. Pass the user's
   answer on as Send says. The release agent confirms completion after all
-  approved lanes and checks finish.
+  approved lanes and checks finish. Then tell the user in a `released`
+  card; see Cards in Talk to the user.
 - **"Publish now?" is always the user's.** Right before a release goes
   live, a release task can ask a question that starts with "Publish now?".
   Never answer it yourself, also when an earlier approval, a rule in

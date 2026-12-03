@@ -63,6 +63,10 @@ public actor ConversationRuntime {
         public var projectionRunID: RemoteProjectionRunID?
         public var projectionGeneration: UInt64?
         public var events: [CompatibleConversationEvent]
+        /// Receipt time of the last accepted Mac event page in this catch-up.
+        public var pageConfirmedAt: Date?
+        /// A fresh read after a resnapshot cannot inherit the previous viewport.
+        public var resnapshotCount: UInt64 = 0
         public var cursor: ConversationEventCursor?
         public var oldestObservedSequence: UInt64?
         public var latestSequence: UInt64
@@ -210,8 +214,10 @@ public actor ConversationRuntime {
         }
         state.connectionGeneration = connectionGeneration
         state.isLoadingOlder = false
+        state.pageConfirmedAt = nil
         catchUpIsResnapshot = resnapshot
         if resnapshot {
+            state.resnapshotCount &+= 1
             projectionRunBeforeResnapshot = state.projectionRunID
             resetProjection()
             bufferedLivePages.removeAll(keepingCapacity: true)
@@ -764,6 +770,7 @@ public actor ConversationRuntime {
     }
 
     private func updatePageMetadata(_ page: CompatibleConversationEventPage) {
+        state.pageConfirmedAt = Date()
         state.latestSequence = max(state.latestSequence, page.latestSequence)
         if let firstAvailableSequence = page.firstAvailableSequence {
             state.firstAvailableSequence = max(
