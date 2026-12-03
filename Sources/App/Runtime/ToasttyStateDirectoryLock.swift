@@ -321,9 +321,10 @@ enum ToasttyStateDirectoryInUseNotice {
         }
         application.yieldActivation(to: runningApplication)
         runningApplication.activate(options: [.activateAllWindows])
-        // The switch occurs after this call returns. In one of two runs on the
-        // Mac mini, the running copy stayed behind when this copy exited at
-        // once. Wait for the switch before this copy exits.
+        // Best effort. When the alert closes, macOS gives focus back to the app
+        // that was in front before it. Sometimes that undoes this request, and
+        // macOS then refuses further requests from this copy. Wait a short time
+        // for the switch before this copy exits.
         let deadline = Date().addingTimeInterval(2)
         while runningApplication.isActive == false, Date() < deadline {
             RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
