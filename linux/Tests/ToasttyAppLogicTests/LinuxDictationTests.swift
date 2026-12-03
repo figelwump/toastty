@@ -75,6 +75,29 @@ struct LinuxDictationTests {
         #expect(transcript == "Add to draft.")
     }
 
+    @Test func holdingShowsLiveWordsAndReleaseUsesTheLiveTranscript() async throws {
+        let live = ImmediateLiveStub(final: "Live words.")
+        let dictation = CoordinatorDictation(
+            keys: KeyStub("test-key"),
+            requestPermission: { true },
+            startRecording: { CaptureStub() },
+            transcribe: { _, _ in
+                Issue.record("Uploaded the clip although the live transcript finished")
+                return ""
+            },
+            startLive: { _, onUpdate in live.start(onUpdate) }
+        )
+        var transcript: String?
+        let release = try releaseAction(dictation.beginPushToTalk { transcript = $0 })
+        try await waitFor { dictation.phase == .recording }
+        live.say("Live")
+        try await waitFor { dictation.liveTranscript == "Live" }
+        release()
+        try await waitFor { dictation.phase == .idle }
+        #expect(transcript == "Live words.")
+        #expect(dictation.liveTranscript.isEmpty)
+    }
+
     @Test func earlyReleasePreventsCaptureStarting() async throws {
         var grantPermission: CheckedContinuation<Bool, Never>?
         let dictation = CoordinatorDictation(
@@ -204,4 +227,22 @@ private final class LinuxDictationReplyStub: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() {}
+}
+
+private final class ImmediateLiveStub: CoordinatorLiveTranscription, @unchecked Sendable {
+    private let final: String
+    private let lock = NSLock()
+    private var onUpdate: (@Sendable (CoordinatorLiveUpdate) -> Void)?
+
+    init(final: String) { self.final = final }
+
+    func start(_ onUpdate: @escaping @Sendable (CoordinatorLiveUpdate) -> Void) -> ImmediateLiveStub {
+        lock.withLock { self.onUpdate = onUpdate }
+        return self
+    }
+
+    func say(_ text: String) { lock.withLock { onUpdate }?(.text(text)) }
+    func append(_ pcm: Data) {}
+    func finish() async throws -> String { final }
+    func cancel() {}
 }
