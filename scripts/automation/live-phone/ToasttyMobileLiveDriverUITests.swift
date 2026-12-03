@@ -8,7 +8,9 @@ import XCTest
 /// files.
 ///
 /// Nothing here asserts: a failed assertion makes xcodebuild collect
-/// simulator diagnostics for ten minutes. The check judges the answers.
+/// simulator diagnostics for ten minutes. A query that matches two elements
+/// fails the test too, so the check finds elements in the tree and gives
+/// points to tap. The check judges the answers.
 final class ToasttyMobileLiveDriverUITests: XCTestCase {
     @MainActor
     func testFollowTheCheck() throws {
@@ -71,10 +73,6 @@ final class ToasttyMobileLiveDriverUITests: XCTestCase {
             } catch {
                 return ["error": "\(error)"]
             }
-        case "tab":
-            let tab = app.tabBars.buttons[command["title"] as? String ?? ""]
-            guard tab.waitForExistence(timeout: number("timeout")) else { return ["error": "no such tab"] }
-            tab.tap()
         case "home":
             XCUIDevice.shared.press(.home)
         case "activate":

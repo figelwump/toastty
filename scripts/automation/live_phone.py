@@ -135,10 +135,8 @@ class Phone:
         self.root, self.artifacts, self.device = root, artifacts, device
         self.gateway_port, self.proxy_port = gateway_port, proxy_port
         self.origin = f'http://127.0.0.1:{proxy_port}'
-        self.commands = root / 'phone-commands'
-        self.commands.mkdir()
         self.frames = artifacts / 'frames'
-        self.number = 0
+        self.starts = 0
         self.proxy = self.process = self.simulator = None
         self.failure = None
         self.ready = threading.Event()
@@ -168,24 +166,38 @@ class Phone:
             subprocess.run(['xcrun', 'simctl', 'boot', self.simulator], check=True, timeout=300)
             subprocess.run(['xcrun', 'simctl', 'bootstatus', self.simulator, '-b'], check=True, timeout=600, capture_output=True)
             environment = dict(host, TUIST_TOASTTY_MOBILE_GATEWAY_URL=self.origin)
-            log = open(self.artifacts / 'phone-xcodebuild.log', 'w')
+            self.log = open(self.artifacts / 'phone-xcodebuild.log', 'w')
             subprocess.run([node, 'ios/scripts/toastty-ios.mjs', 'generate'], cwd=WORKTREE, env=environment,
-                           stdout=log, stderr=subprocess.STDOUT, check=True, timeout=900)
+                           stdout=self.log, stderr=subprocess.STDOUT, check=True, timeout=900)
             credential = base64.b64encode(json.dumps(dict(
                 gatewayURL=self.origin, deviceID=self.device.id, deviceName=PHONE_NAME,
                 token=self.device.token)).encode()).decode()
-            environment.update(TEST_RUNNER_TOASTTY_MOBILE_PROBE_CREDENTIAL=credential,
-                               TEST_RUNNER_TOASTTY_MOBILE_PROBE_COMMANDS=str(self.commands))
-            self.process = subprocess.Popen([
-                'xcodebuild', 'test', '-workspace', 'ios/ToasttyMobile.xcworkspace', '-scheme', 'ToasttyMobileApp',
-                '-configuration', 'Debug', '-destination', f'platform=iOS Simulator,id={self.simulator}',
-                '-derivedDataPath', str(self.root / 'phone-dd'), '-resultBundlePath', str(self.root / 'phone.xcresult'),
-                '-parallel-testing-enabled', 'NO', 'ONLY_ACTIVE_ARCH=YES',
-                f'-only-testing:ToasttyMobileUITests/{DRIVER}',
-            ], cwd=WORKTREE, env=environment, stdout=log, stderr=subprocess.STDOUT)
+            environment.update(TEST_RUNNER_TOASTTY_MOBILE_PROBE_CREDENTIAL=credential)
+            self.environment = environment
+            subprocess.run(self._xcodebuild('build-for-testing'), cwd=WORKTREE, env=environment,
+                           stdout=self.log, stderr=subprocess.STDOUT, check=True, timeout=1800)
+            self._run_app()
         except Exception as error:  # noqa: BLE001 - the first command reports it
             self.failure = repr(error)
         self.ready.set()
+
+    def _xcodebuild(self, action, *arguments):
+        return ['xcodebuild', action, '-workspace', 'ios/ToasttyMobile.xcworkspace', '-scheme', 'ToasttyMobileApp',
+                '-configuration', 'Debug', '-destination', f'platform=iOS Simulator,id={self.simulator}',
+                '-derivedDataPath', str(self.root / 'phone-dd'), 'ONLY_ACTIVE_ARCH=YES', *arguments]
+
+    def _run_app(self):
+        """Starts the phone app and the test that follows the commands."""
+        self.starts += 1
+        self.number = 0
+        self.commands = self.root / f'phone-commands-{self.starts}'
+        self.commands.mkdir()
+        self.environment['TEST_RUNNER_TOASTTY_MOBILE_PROBE_COMMANDS'] = str(self.commands)
+        self.process = subprocess.Popen(self._xcodebuild(
+            'test-without-building', '-resultBundlePath', str(self.root / f'phone-{self.starts}.xcresult'),
+            '-parallel-testing-enabled', 'NO', '-collect-test-diagnostics', 'never',
+            f'-only-testing:ToasttyMobileUITests/{DRIVER}',
+        ), cwd=WORKTREE, env=self.environment, stdout=self.log, stderr=subprocess.STDOUT)
 
     def stop(self):
         try:
@@ -212,16 +224,20 @@ class Phone:
     # MARK: Commands
 
     def ask(self, name, timeout=90, **arguments):
-        require(self.ready.wait(timeout=1200), 'The phone app was not built in time')
+        require(self.ready.wait(timeout=2400), 'The phone app was not built in time')
         require(self.failure is None, f'The phone app did not start: {self.failure}')
+        if self.process.poll() is not None and self.starts < 5 and name != 'quit':
+            # A fault of the driver, such as a lost app, ends its test.
+            self._run_app()
+            self.open_coordinator()
         self.number += 1
         request = self.commands / f'{self.number}.request'
         answer = self.commands / f'{self.number}.answer'
         temporary = request.with_suffix('.writing')
         temporary.write_text(json.dumps(dict(name=name, **arguments)))
         os.replace(temporary, request)
-        # The first answer also waits for the build and the app's launch.
-        deadline = time.time() + (1500 if self.number == 1 else timeout)
+        # The first answer also waits for the app's launch.
+        deadline = time.time() + (300 if self.number == 1 else timeout)
         while not answer.exists():
             require(self.process.poll() is None, 'The phone\'s test ended; see phone-xcodebuild.log')
             require(time.time() < deadline, f'The phone did not answer: {name} {arguments}')
@@ -338,5 +354,15 @@ class Phone:
         return self.find(identifier)
 
     def open_coordinator(self):
-        self.ask('tab', title='Coordinator', timeout=120)
-        self.wait('toastty-mobile-coordinator-title', timeout=60)
+        """Opens the Coordinator tab, which shows once the app has the Mac's
+        tasks."""
+        deadline = time.time() + 180
+        while time.time() < deadline:
+            # The tab bar is at the bottom; 9 is a button.
+            tabs = [e for e in self.elements() if e.record['label'].startswith('Coordinator') and e.record['type'] == 9]
+            if tabs:
+                self.tap_element(max(tabs, key=lambda e: e.y))
+                if self.exists('toastty-mobile-coordinator-title'):
+                    return
+            time.sleep(1)
+        raise AssertionError('The phone does not show the coordinator\'s chat')

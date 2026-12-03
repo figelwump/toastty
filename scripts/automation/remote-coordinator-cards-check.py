@@ -698,8 +698,13 @@ def run_check(run):
     require('trusted=true' in trust and 'locked=false' in trust,
             f'BLOCKED: the cards need Accessibility and an unlocked screen: {trust}')
     run.dock_space = run.workspaces[0]['workspaceID']
-    run.phone.open_coordinator()
-    run.step('the coordinator runs, and the phone shows its chat', directSession=direct)
+    try:
+        run.phone.open_coordinator()
+        phone = None
+    except Exception as error:  # noqa: BLE001 - the Mac's cells still count
+        phone = repr(error)[:900]
+    run.check('the phone shows the coordinator\'s chat of the live Mac', phone is None, phone or '')
+    run.step('the coordinator runs', directSession=direct, phone=phone)
     for name, section in SECTIONS.items():
         if run.options.only and name not in run.options.only:
             continue
