@@ -323,6 +323,8 @@ final class CoordinatorController: ObservableObject {
     /// The coordinator's agent as a process of Toastty's own, while one
     /// runs. See `AgentDirectSession`.
     private var directSession: AgentDirectSession?
+    /// A new process can report its conversation before it takes over.
+    private var startingDirectSessionID: String?
     /// The direct session's messages whose turn has not ended, with who
     /// sent each, as `CoordinatorWorkspaceRecord` saves them. After a quit,
     /// or after the process ended by itself, they wait here for the next
@@ -368,6 +370,8 @@ final class CoordinatorController: ObservableObject {
         /// Open can go on with that agent's conversation: Toastty has its
         /// transcript.
         var canResume = false
+        /// After a failed Restart, Resume goes back to the agent that ended.
+        var resumeAgent: AgentKind?
     }
 
     /// Waits for the end of the sign-in command in the coordinator's
@@ -1477,7 +1481,9 @@ final class CoordinatorController: ObservableObject {
                 ])
                 throw error
             }
-        case .resume: try await open(windowID: windowID, select: false, agent: agent)
+        case .resume:
+            let resumeAgent = failedStart?.workspaceID == location?.workspaceID ? failedStart?.resumeAgent : nil
+            try await open(windowID: windowID, select: false, agent: agent ?? resumeAgent?.rawValue)
         }
     }
 
@@ -1692,6 +1698,7 @@ final class CoordinatorController: ObservableObject {
 
     private func startAgent(_ location: CoordinatorLocation, replacingBusyTerminal: Bool, agent: String?) async throws -> String {
         let workspaceID = location.workspaceID
+        let previousDirectSession = directSession
         startingWorkspaceID = workspaceID
         failedStart = nil
         startCount += 1
@@ -1710,12 +1717,25 @@ final class CoordinatorController: ObservableObject {
             return sessionID
         } catch {
             let reason = Self.startFailureReason(for: error)
-            if self.location?.workspaceID == workspaceID {
-                failedStart = FailedStart(
-                    workspaceID: workspaceID,
-                    reason: reason,
-                    signInAgent: (error as? CoordinatorError)?.signInAgent
-                )
+            let signInAgent = (error as? CoordinatorError)?.signInAgent
+            // While a start is under way, the exit callback leaves cleanup
+            // to the start. If the replacement failed, the old process may
+            // also have ended, before or after the replacement was attached.
+            if let previousDirectSession, let endReason = previousDirectSession.endReason {
+                if self.location?.workspaceID == workspaceID, self.location?.panelID == previousDirectSession.panelID {
+                    let recoveryAgent = signInAgent
+                        ?? (previousDirectSession.failedForMissingSignIn ? previousDirectSession.agent : nil)
+                    noteDirectSessionEnded(
+                        reason: reason,
+                        agent: previousDirectSession.agent,
+                        signInAgent: recoveryAgent,
+                        resumeAgent: previousDirectSession.agent
+                    )
+                }
+                removeEndedDirectSession(previousDirectSession, reason: endReason)
+            }
+            if self.location?.workspaceID == workspaceID, failedStart == nil {
+                failedStart = FailedStart(workspaceID: workspaceID, reason: reason, signInAgent: signInAgent)
             }
             ToasttyLog.warning("The coordinator's agent did not start", category: .tasks, metadata: [
                 "reason": reason,
@@ -2012,8 +2032,6 @@ final class CoordinatorController: ObservableObject {
             recoverDirectTurn(resumes: resume.map {
                 $0.agentKind == saved?.agentKind && $0.nativeSessionID == saved?.nativeSessionID
             } ?? false)
-        } else if resume == nil {
-            cutOffMessage = nil
         }
         let previous = directSession
         let terminal = try terminalForStart(location, directory: directory, replacingBusyTerminal: replacingBusyTerminal)
@@ -2037,6 +2055,10 @@ final class CoordinatorController: ObservableObject {
             throw error
         }
         sessionRuntimeStore.markDirectSession(sessionID: plan.sessionID)
+        startingDirectSessionID = plan.sessionID
+        defer {
+            if startingDirectSessionID == plan.sessionID { startingDirectSessionID = nil }
+        }
         // A plan for the same panel ended the session of the process that
         // ran there.
         if let previous, previous.panelID == terminal.panelID {
@@ -2044,9 +2066,6 @@ final class CoordinatorController: ObservableObject {
         }
 
         var session: AgentDirectSession?
-        // The new process's turn starts empty. A process that goes on after
-        // a failed start keeps its own list.
-        let previousMessages = directMessagesInTurn
         do {
             let skills = plan.environment[ToasttyLaunchContextEnvironment.skillsRootKey] == nil
                 ? []
@@ -2127,22 +2146,16 @@ final class CoordinatorController: ObservableObject {
                 onEnd: { [weak self] reason in self?.directSessionEnded(sessionID: plan.sessionID, reason: reason) }
             )
             session = started
-            directMessagesInTurn = []
-            directSession = started
             directSessionHost.attachDirectSession(started)
             try started.start(launch: launch)
             try await waitForDirectSessionStart(started)
-            // Every check passed: senders may reach the agent now.
+            // The previous process owns its turn and recovery state until
+            // the replacement has passed every check.
+            directMessagesInTurn = []
+            if resume == nil { cutOffMessage = nil }
+            directSession = started
             started.admit()
         } catch {
-            // The process of another terminal still runs: a Restart that
-            // failed leaves the old agent alone, and this controller keeps
-            // it, so that a later Restart or a close can end it.
-            if directSession === session || directSession == nil {
-                directSession = previous.flatMap { $0.panelID != terminal.panelID ? $0 : nil }
-                // The old process goes on with the messages of its turn.
-                if directSession != nil { directMessagesInTurn = previousMessages }
-            }
             if let session {
                 session.stop()
                 directSessionHost.detachDirectSession(session)
@@ -2180,7 +2193,7 @@ final class CoordinatorController: ObservableObject {
     /// a resumed conversation would show no history until a message.
     private func noteDirectConversation(_ conversation: DirectSessionConversation, sessionID: String, directory: String) {
         guard let record = sessionRuntimeStore.sessionRegistry.activeSession(sessionID: sessionID),
-              directSession?.sessionID == sessionID else { return }
+              directSession?.sessionID == sessionID || startingDirectSessionID == sessionID else { return }
         var resumeRecord = ManagedAgentResumeRecord(
             agent: record.agent,
             nativeSessionID: conversation.nativeSessionID,
@@ -2213,6 +2226,10 @@ final class CoordinatorController: ObservableObject {
             if let reason = session.endReason {
                 throw CoordinatorError(reason, signInAgent: session.failedForMissingSignIn ? session.agent : nil)
             }
+            guard startingDirectSessionID == session.sessionID,
+                  sessionRuntimeStore.sessionRegistry.activeSession(sessionID: session.sessionID) != nil else {
+                throw CoordinatorError("The coordinator's agent ended while it started.")
+            }
             switch session.phase {
             case .failed(let reason):
                 throw CoordinatorError(reason, signInAgent: session.failedForMissingSignIn ? session.agent : nil)
@@ -2222,9 +2239,6 @@ final class CoordinatorController: ObservableObject {
                 return
             case .ready, .starting:
                 break
-            }
-            guard directSession === session else {
-                throw CoordinatorError("The coordinator's agent ended while it started.")
             }
             guard ContinuousClock.now < deadline else {
                 if session.phase == .ready, session.agent == .claude {
@@ -2302,35 +2316,40 @@ final class CoordinatorController: ObservableObject {
     /// after the start. The conversation stays saved: Open goes on with it.
     private func directSessionEnded(sessionID: String, reason: String) {
         guard let session = directSession, session.sessionID == sessionID else { return }
-        // A start under way reports its own failure, from the session's
-        // `endReason`, and clears up after it.
+        // A replacement in progress settles this exit when its own
+        // start succeeds or fails.
         guard isStarting == false else { return }
         // Before the session leaves the conversation list, so that the
         // chat keeps its rows when it reads the change.
-        noteDirectSessionEnded(reason: reason, agent: session.agent, needsSignIn: session.failedForMissingSignIn)
-        directSession = nil
-        directSessionHost?.detachDirectSession(session)
-        sessionRuntimeStore.stopSession(sessionID: sessionID, at: now())
-        ToasttyLog.warning("The coordinator's direct session ended", category: .tasks, metadata: [
-            "session_id": sessionID,
-            "reason": reason,
-            "can_resume": failedStart?.canResume == true ? "true" : "false",
-        ])
+        noteDirectSessionEnded(reason: reason, agent: session.agent, signInAgent: session.failedForMissingSignIn ? session.agent : nil)
+        removeEndedDirectSession(session, reason: reason)
         drain()
     }
 
-    private func noteDirectSessionEnded(reason: String, agent: AgentKind, needsSignIn: Bool = false) {
+    private func removeEndedDirectSession(_ session: AgentDirectSession, reason: String) {
+        if directSession === session { directSession = nil }
+        directSessionHost?.detachDirectSession(session)
+        sessionRuntimeStore.stopSession(sessionID: session.sessionID, at: now())
+        ToasttyLog.warning("The coordinator's direct session ended", category: .tasks, metadata: [
+            "session_id": session.sessionID,
+            "reason": reason,
+            "can_resume": failedStart?.canResume == true ? "true" : "false",
+        ])
+    }
+
+    private func noteDirectSessionEnded(reason: String, agent: AgentKind, signInAgent: AgentKind?, resumeAgent: AgentKind? = nil) {
         // The session's end is the direct session's, not a terminal agent's.
         terminalAgent = nil
         guard let location else { return }
         failedStart = FailedStart(
             workspaceID: location.workspaceID,
             reason: reason,
-            signInAgent: needsSignIn ? agent : nil,
+            signInAgent: signInAgent,
             endedAgentName: agent.displayName,
             canResume: directSessionToResume(
                 panelID: location.panelID, workspaceID: location.workspaceID, agent: agent
-            ) != nil
+            ) != nil,
+            resumeAgent: resumeAgent
         )
     }
 
@@ -3221,7 +3240,7 @@ final class CoordinatorController: ObservableObject {
     /// What the end of the direct session's process notes, with no
     /// process: tests call this, then take the session away.
     func noteDirectSessionEndedForTesting(reason: String, agent: AgentKind = .claude, needsSignIn: Bool = false) {
-        noteDirectSessionEnded(reason: reason, agent: agent, needsSignIn: needsSignIn)
+        noteDirectSessionEnded(reason: reason, agent: agent, signInAgent: needsSignIn ? agent : nil)
     }
 
     /// The agent's conversation shows an open prompt now.

@@ -4,22 +4,34 @@ import RemoteProtocol
 import Testing
 @testable import ToasttyApp
 
-/// Sign In and Continue in Terminal for a coordinator that is a direct
-/// session: both hand work to the coordinator's terminal, which is a plain
-/// shell. The controller runs a real `AgentDirectSession` here, against a
-/// script that stands in for Claude Code in stream-json mode. The test
-/// gives the start report of Claude Code's hooks itself.
+/// Direct-session starts, sign-in and terminal handoff. The controller runs
+/// an `AgentDirectSession` against a provider stand-in. The tests give the
+/// start report of Claude Code's hooks themselves.
 @MainActor
 struct CoordinatorTerminalHandoffTests {
+    private static let standInStart = #"""
+    #!/bin/sh
+    directory=$(dirname "$0")
+    printf '%s\n' "$*" >> "$directory/starts"
+    if [ -f "$directory/hold-start" ]; then
+      for i in $(seq 1 200); do
+        [ -f "$directory/hold-start" ] || break
+        sleep 0.05
+      done
+    fi
+    if [ -f "$directory/fail-start" ]; then
+      echo "The fixture refused the start" >&2
+      exit 23
+    fi
+    """#
+
     /// Answers Toastty's start request with a Claude plan when the file
     /// `signed-in` is beside the script, and with no plan otherwise. A
     /// message starts a turn that does not end. When the file is gone by
     /// then, Claude Code refuses the message as it does after a sign-out.
     /// Each start adds its arguments to the file `starts`.
     static let claudeStandIn = #"""
-    #!/bin/sh
-    directory=$(dirname "$0")
-    printf '%s\n' "$*" >> "$directory/starts"
+    \#(standInStart)
     while IFS= read -r line; do
       case "$line" in
         *'"subtype":"initialize"'*)
@@ -49,15 +61,13 @@ struct CoordinatorTerminalHandoffTests {
     /// Stands in for `codex app-server` 0.172.0, with the lines that it
     /// writes for the requests of Toastty's driver. Its account is a
     /// ChatGPT plan when the file `signed-in` is beside the script, and
-    /// none otherwise. A message starts a turn that does not end. When the
-    /// file is gone by then, Codex refuses the turn as it does when it
-    /// cannot refresh its sign-in. Each start adds its arguments to the
-    /// file `starts`, and each conversation request its method to the
-    /// file `threads`.
+    /// none otherwise. A turn stays open by default. The `complete-turn`
+    /// marker makes it complete. With no sign-in, the stand-in can refuse
+    /// the turn as Codex does when it cannot refresh its sign-in. Each
+    /// start writes its arguments to `starts`, and each conversation
+    /// request writes its method to `threads`.
     static let codexStandIn = #"""
-    #!/bin/sh
-    directory=$(dirname "$0")
-    printf '%s\n' "$*" >> "$directory/starts"
+    \#(standInStart)
     thread=codex-thread
     rollout="$directory/rollout-$thread.jsonl"
     while IFS= read -r line; do
@@ -84,8 +94,11 @@ struct CoordinatorTerminalHandoffTests {
         *'"method":"turn/start"'*)
           printf '{"id":%s,"result":{"turn":{"id":"turn-1","items":[],"status":"inProgress","error":null}}}\n' "$id"
           printf '{"method":"turn/started","params":{"threadId":"%s","turn":{"id":"turn-1","items":[],"status":"inProgress","error":null}}}\n' "$thread"
-          if [ ! -f "$directory/signed-in" ]; then
-            client=$(printf '%s' "$line" | sed -n 's/.*"clientUserMessageId":"\([^"]*\)".*/\1/p')
+          client=$(printf '%s' "$line" | sed -n 's/.*"clientUserMessageId":"\([^"]*\)".*/\1/p')
+          if [ -f "$directory/complete-turn" ]; then
+            printf '{"method":"item/completed","params":{"threadId":"%s","turnId":"turn-1","item":{"type":"userMessage","id":"item-1","clientId":"%s","content":[{"type":"text","text":"completed","text_elements":[]}]}}}\n' "$thread" "$client"
+            printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"turn-1","items":[],"status":"completed","error":null}}}\n' "$thread"
+          elif [ ! -f "$directory/signed-in" ]; then
             printf '{"method":"item/completed","params":{"threadId":"%s","turnId":"turn-1","item":{"type":"userMessage","id":"item-1","clientId":"%s","content":[{"type":"text","text":"refused","text_elements":[]}]}}}\n' "$thread" "$client"
             error='{"message":"Your access token could not be refreshed. Please log out and sign in again.","codexErrorInfo":"unauthorized","additionalDetails":null,"misalignment":null}'
             printf '{"method":"error","params":{"error":%s,"willRetry":false,"threadId":"%s","turnId":"turn-1"}}\n' "$error" "$thread"
@@ -132,17 +145,24 @@ struct CoordinatorTerminalHandoffTests {
             if agent == .codex {
                 base.tasks.config.coordinator = TasksConfig.Coordinator(agent: "codex")
             }
-            let script = bin.appendingPathComponent(agent.rawValue)
-            try Data((agent == .codex ? CoordinatorTerminalHandoffTests.codexStandIn : CoordinatorTerminalHandoffTests.claudeStandIn).utf8)
-                .write(to: script)
-            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+            try installStandIn(agent)
             base.controller.directSessionHost = host
+        }
+
+        func installStandIn(_ agent: AgentKind) throws {
+            let script = bin.appendingPathComponent(agent.rawValue)
+            let standIn = agent == .codex ? CoordinatorTerminalHandoffTests.codexStandIn : CoordinatorTerminalHandoffTests.claudeStandIn
+            try Data(standIn.utf8).write(to: script)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         }
 
         var controller: CoordinatorController { base.controller }
         var router: TestTerminalCommandRouter { base.tasks.router }
         private var bin: URL { base.tasks.root.appendingPathComponent("bin", isDirectory: true) }
         var transcript: URL { base.tasks.root.appendingPathComponent("\(nativeSessionID).jsonl") }
+        var savedWorkspace: CoordinatorWorkspaceRecord? {
+            CoordinatorWorkspaceRecord.load(from: base.tasks.root.appendingPathComponent("runtime-home/coordinator-workspace.json"))
+        }
 
         func panelID() throws -> UUID {
             try #require(controller.location?.panelID)
@@ -158,6 +178,27 @@ struct CoordinatorTerminalHandoffTests {
         /// or Codex.
         func signOutOfTheAgent() throws {
             try FileManager.default.removeItem(at: bin.appendingPathComponent("signed-in"))
+        }
+
+        func holdNextStart() throws {
+            try Data().write(to: bin.appendingPathComponent("hold-start"))
+        }
+
+        func releaseStart() throws {
+            try FileManager.default.removeItem(at: bin.appendingPathComponent("hold-start"))
+        }
+
+        func refuseStart(_ refused: Bool) throws {
+            let marker = bin.appendingPathComponent("fail-start")
+            if refused {
+                try Data().write(to: marker)
+            } else {
+                try FileManager.default.removeItem(at: marker)
+            }
+        }
+
+        func completeCodexTurn() throws {
+            try Data().write(to: bin.appendingPathComponent("complete-turn"))
         }
 
         /// The method of each conversation request to Codex's stand-in,
@@ -222,6 +263,98 @@ struct CoordinatorTerminalHandoffTests {
             #expect(try base.status().agentIsDirectSession)
             #expect(controller.offersContinueInTerminal)
         }
+    }
+
+    // MARK: - Restart
+
+    @Test(arguments: [AgentKind.claude, .codex], [true, false])
+    func failedRestartKeepsOnlyASessionThatStillRuns(agent: AgentKind, oldSessionLosesSignIn: Bool) async throws {
+        let fixture = try Fixture(agent: agent)
+        try fixture.signInToTheAgent()
+        try Data("{}\n".utf8).write(to: fixture.transcript)
+        let hooks = agent == .claude ? fixture.reportStartsFromTheHooks() : nil
+        defer { hooks?.cancel() }
+        let first = try await fixture.controller.open()
+        let original = try #require(fixture.host.attached.first as? AgentDirectSession)
+        let panelID = try fixture.panelID()
+        try fixture.holdNextStart()
+        try fixture.signOutOfTheAgent()
+
+        let restart = Task { try await fixture.controller.restart() }
+        defer { restart.cancel() }
+        await fixture.base.waitUntil("the replacement process to start") {
+            fixture.host.attached.count == 2
+        }
+        try #require(fixture.host.attached.count == 2)
+        if oldSessionLosesSignIn {
+            #expect(original.send(text: "What needs me?", clientRequestID: "m1", deliveryMode: .prompt) == .delivered)
+            await fixture.base.waitUntil("the original session to end") { original.endReason != nil }
+            try #require(original.failedForMissingSignIn)
+        } else if agent == .codex {
+            try fixture.completeCodexTurn()
+            #expect(original.send(text: "Finish this turn.", clientRequestID: "m1", deliveryMode: .prompt) == .delivered)
+            #expect(fixture.savedWorkspace?.directSession?.messagesInTurn?.map(\.id) == ["m1"])
+            await fixture.base.waitUntil("the original turn to complete") { original.messagesInTurn.isEmpty }
+            #expect(fixture.savedWorkspace?.directSession?.messagesInTurn == nil)
+        }
+        try fixture.releaseStart()
+        await #expect(throws: CoordinatorError.self) { try await restart.value }
+        #expect(try fixture.panelID() == panelID)
+
+        let status = try fixture.base.status()
+        if oldSessionLosesSignIn {
+            let sessionID = try #require(first.sessionID)
+            #expect(status.agentState == .notRunning)
+            #expect(status.session == nil)
+            #expect(fixture.base.sessions.sessionRegistry.activeSession(sessionID: sessionID) == nil)
+            #expect(fixture.host.attached.isEmpty)
+            #expect(status.startFailureNeedsSignIn)
+            #expect(fixture.controller.canResumeEndedAgent)
+            #expect(fixture.controller.canResumeEndedAgentFromDevice == false)
+            try fixture.controller.signIn()
+            let command = try #require(fixture.router.sentTextByPanelID[panelID])
+            #expect(command.hasSuffix(agent == .codex ? "/bin/codex login\n" : "/bin/claude auth login\n"))
+        } else {
+            #expect(status.agentState == .running)
+            #expect(status.session?.sessionID == first.sessionID)
+            #expect(fixture.host.attached.count == 1 && fixture.host.attached.first === original)
+            #expect(original.acceptsInput)
+            #expect(status.startFailure == nil)
+            if agent == .codex {
+                #expect(status.session?.status?.kind == .ready)
+            }
+        }
+    }
+
+    @Test func resumeAfterAFailedProviderSwitchReopensTheOriginalConversation() async throws {
+        let fixture = try Fixture(agent: .codex)
+        try fixture.installStandIn(.claude)
+        try fixture.signInToTheAgent()
+        _ = try await fixture.controller.open()
+        let original = try #require(fixture.host.attached.first as? AgentDirectSession)
+        let originalBinding = try #require(fixture.base.sessions.nativeSessionBindingConfirmation(for: original.sessionID))
+
+        fixture.base.tasks.config.coordinator = TasksConfig.Coordinator(agent: "claude")
+        try fixture.holdNextStart()
+        try fixture.refuseStart(true)
+        let restart = Task { try await fixture.controller.restart() }
+        defer { restart.cancel() }
+        await fixture.base.waitUntil("the replacement process to start") { fixture.host.attached.count == 2 }
+        try #require(fixture.host.attached.count == 2)
+        original.fail("The original process ended.")
+        try fixture.releaseStart()
+        await #expect(throws: CoordinatorError.self) { try await restart.value }
+        #expect(fixture.controller.canResumeEndedAgentFromDevice)
+
+        try fixture.refuseStart(false)
+        let resumed = await fixture.controller.perform(.resume, presentFailure: { _, reason in Issue.record("\(reason)") }).value
+        #expect(resumed)
+        let current = try fixture.base.session()
+        #expect(current.agent == .codex)
+        #expect(current.sessionID != original.sessionID)
+        let binding = try #require(fixture.base.sessions.nativeSessionBindingConfirmation(for: current.sessionID))
+        #expect(binding.nativeSessionID == originalBinding.nativeSessionID)
+        #expect(try fixture.codexThreadRequests() == ["thread/start", "thread/resume"])
     }
 
     // MARK: - Sign In
