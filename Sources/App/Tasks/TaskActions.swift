@@ -124,7 +124,7 @@ enum TaskActions {
             _ = try coordinator.adopt(workspaceID: workspaceID)
         case .action(let action, let taskID, _):
             try run(action, taskID: taskID, coordinator: coordinator)
-        case .retry(let taskID, _), .retryTriage(let taskID):
+        case .retry(let taskID, _):
             try coordinator.retry(taskID: taskID)
         case .delete(let taskID):
             try coordinator.delete(taskID: taskID)
@@ -150,12 +150,12 @@ enum TaskActions {
         switch item {
         case .openTaskSpace, .openPullRequest: return true
         case .trackAsTask(let workspaceID): subject = .taskSpace(workspaceID)
-        case .action(_, let taskID, _), .retry(let taskID, _), .retryTriage(let taskID), .delete(let taskID):
+        case .action(_, let taskID, _), .retry(let taskID, _), .delete(let taskID):
             subject = .task(taskID)
         }
         guard let board = coordinator.board,
               let current = board.items().first(where: { $0.id == subject }) else { return false }
-        return TaskBoardPresentation.menuItems(current, isTriageConfigured: coordinator.isTriageConfigured)
+        return TaskBoardPresentation.menuItems(current)
             .joined()
             .contains(item.withoutShortcut)
     }
@@ -167,7 +167,7 @@ enum TaskActions {
         case .openTaskSpace, .openPullRequest: return "Unable to Open"
         case .trackAsTask: return "Unable to Track as Task"
         case .action(let action, let id, _): (start, taskID) = (action.failureTitle, id)
-        case .retry(let id, _), .retryTriage(let id): (start, taskID) = ("Unable to Retry", id)
+        case .retry(let id, _): (start, taskID) = ("Unable to Retry", id)
         case .delete(let id): (start, taskID) = ("Unable to Delete", id)
         }
         guard let title = coordinator.records.record(id: taskID)?.title else { return start }

@@ -1942,7 +1942,7 @@ final class RemoteAccessService: ObservableObject {
     private func makeTaskBoard() -> RemoteTaskBoard? {
         guard let taskBoard, taskBoard.isEnabled else { return nil }
         let items = taskBoard.items()
-        var board = RemoteTaskBoardProjection.board(items: items, context: taskProjectionContext(taskBoard))
+        var board = RemoteTaskBoardProjection.board(items: items, context: taskProjectionContext())
         board.finishedTasksRevision = finishedTasks(items: items).revision
         return board
     }
@@ -1963,11 +1963,10 @@ final class RemoteAccessService: ObservableObject {
         return finished
     }
 
-    private func taskProjectionContext(_ taskBoard: TaskBoardStore) -> RemoteTaskBoardProjection.Context {
+    private func taskProjectionContext() -> RemoteTaskBoardProjection.Context {
         RemoteTaskBoardProjection.Context(
             state: store.state,
-            mergeRequest: { [sessionRuntimeStore] workspaceID in sessionRuntimeStore.workspaceMergeRequests[workspaceID] },
-            isTriageConfigured: { [weak coordinator = taskBoard.coordinator] in coordinator?.isTriageConfigured ?? false }
+            mergeRequest: { [sessionRuntimeStore] workspaceID in sessionRuntimeStore.workspaceMergeRequests[workspaceID] }
         )
     }
 
@@ -1979,7 +1978,7 @@ final class RemoteAccessService: ObservableObject {
         guard let item = items.first(where: { $0.id == .task(taskID) }) else { return nil }
         return (item, RemoteTaskBoardProjection.summary(
             item,
-            context: taskProjectionContext(taskBoard),
+            context: taskProjectionContext(),
             family: RemoteTaskBoardProjection.Family(items: items)
         ))
     }

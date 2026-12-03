@@ -189,6 +189,39 @@ struct TaskStageTests {
     }
 
     @Test
+    func aWaitingMarkOutranksAReadyPullRequestAndAWatch() {
+        // A merge the user accepted that waits for another pull request: the
+        // pull request is ready, and the agent watches the other task.
+        var waits = started()
+        waits.waitsOutside = true
+        let ready = TaskLiveFacts(taskSpaceOpen: true, agent: .idle, pullRequest: openPR, hasPullRequestLink: true)
+        #expect(stage(started(), ready) == .needsYou(.review))
+        #expect(stage(waits, ready) == .idle)
+        var watching = ready
+        watching.waitsOnTask = true
+        #expect(stage(waits, watching) == .idle)
+        #expect(stage(waits, TaskLiveFacts(taskSpaceOpen: true, agent: .idle, pullRequest: nil, hasPullRequestLink: true)) == .idle)
+        // The turn that set the mark still needs reading, live work and a
+        // merge under way show first, and a question comes first.
+        var unread = ready
+        unread.agent = .finished
+        #expect(stage(waits, unread) == .needsYou(.agentFinished))
+        var working = ready
+        working.agent = .working
+        #expect(stage(waits, working) == .running)
+        var merging = ready
+        merging.merge = .waitingForChecks
+        #expect(stage(waits, merging) == .running)
+        var asked = waits
+        asked.replyRequestedAt = date
+        #expect(stage(asked, ready) == .needsYou(.awaitingReply))
+        // A merge on GitHub ends the wait.
+        var merged = ready
+        merged.pullRequest = mergedPR
+        #expect(stage(waits, merged) == .done)
+    }
+
+    @Test
     func aQuestionWaitsForTheUsersReplyWhetherTheTurnIsReadOrNot() {
         var asked = started()
         asked.replyRequestedAt = date
