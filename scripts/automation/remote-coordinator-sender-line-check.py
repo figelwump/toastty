@@ -102,6 +102,10 @@ class Run(review.Run):
         require(done.returncode == 0, f'coordinator send failed: {done.stdout} {done.stderr}')
         return json.loads(done.stdout).get('result') or {}
 
+    def frame(self, identifier):
+        code, output = self.ui.ax('frame', identifier, check=False)
+        return tuple(map(float, output.split())) if code == 0 else None
+
     def line_is_open(self):
         return self.ui.chat().count(HIDDEN) > self.baseline
 
