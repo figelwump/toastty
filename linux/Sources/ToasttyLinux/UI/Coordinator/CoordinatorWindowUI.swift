@@ -28,6 +28,7 @@ final class CoordinatorWindowUI {
     private let resize: SplitViewResizeHandle
     let dockChat: CoordinatorChatView
     let panelChat: CoordinatorChatView
+    private var pushToTalk: CoordinatorPushToTalk?
     private let panelAccessories: WidgetPtr
     /// The header buttons move between frames when the coordinator restarts.
     private var panelAccessoriesRef: GObjectRef!
@@ -122,9 +123,20 @@ final class CoordinatorWindowUI {
             guard let self else { return }
             _ = self.ui.store.send(.setCoordinatorDockWidth(windowID: self.windowID, width: width))
         }
+
+        let window = controller.window
+        let pushToTalk = CoordinatorPushToTalk { [weak self] in
+            guard let self, gtk_window_is_active(cast(window)).bool,
+                  adw_application_window_get_visible_dialog(cast(window)) == nil else { return .ignored }
+            let dockPress = self.dockChat.composer.beginPushToTalk()
+            return dockPress.isHandled ? dockPress : self.panelChat.composer.beginPushToTalk()
+        }
+        pushToTalk.install(on: window)
+        self.pushToTalk = pushToTalk
     }
 
     func teardown() {
+        pushToTalk = nil
         dockChat.teardown()
         panelChat.teardown()
         if let frame = decoratedFrame {

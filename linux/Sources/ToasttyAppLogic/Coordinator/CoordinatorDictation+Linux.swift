@@ -3,6 +3,12 @@ import Foundation
 import Glibc
 
 extension CoordinatorDictation {
+    enum PushToTalkStart {
+        case unavailable
+        case needsKey
+        case started(release: @MainActor () -> Void)
+    }
+
     convenience init() {
         let directory = ToasttyRuntimePaths.resolve().configDirectoryURL
         self.init(
@@ -11,6 +17,29 @@ extension CoordinatorDictation {
             startRecording: { try LinuxDictationRecording() },
             transcribe: { try await OpenAIDictationClient.transcribe($0, key: $1, format: .wav) }
         )
+    }
+
+    /// A release belongs to the recording started by this press, not to a
+    /// later recording started by the microphone button or another composer.
+    func beginPushToTalk(onTranscript: @escaping @MainActor (String) -> Void) -> PushToTalkStart {
+        guard !isBusy else { return .unavailable }
+        if toggle(onTranscript: onTranscript) == .needsKey { return .needsKey }
+        guard phase == .requestingPermission else { return .unavailable }
+
+        var ownsRecording = true
+        let observation = $phase.sink { phase in
+            if phase == .idle || phase == .transcribing { ownsRecording = false }
+        }
+        return .started { [weak self] in
+            observation.cancel()
+            guard ownsRecording, let self else { return }
+            ownsRecording = false
+            switch self.phase {
+            case .requestingPermission: self.cancel()
+            case .recording: self.toggle(onTranscript: onTranscript)
+            case .idle, .transcribing: break
+            }
+        }
     }
 }
 
