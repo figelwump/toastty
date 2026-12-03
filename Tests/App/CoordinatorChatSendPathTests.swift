@@ -2276,14 +2276,14 @@ final class CoordinatorChatFixture {
 
     /// Toastty quits, and its controller is gone when this returns. The
     /// controller lives until the `git` commands that it runs at launch end.
-    /// After a `relaunch` without this, it can still type its waiting
-    /// messages, which the new controller types too.
+    /// After a `relaunch` without this, it can still type the messages that
+    /// wait in its memory.
     func quit() async throws {
         chat.hide()
         typedObserver = nil
-        weak var quitController = controller
+        let isGone = { [weak controller = controller] in controller == nil }
         launched = nil
-        try await waitUntil("the end of the controller that quit", timeout: .seconds(60)) { quitController == nil }
+        try await waitUntil("the end of the controller that quit", timeout: .seconds(60), isGone)
     }
 
     /// Toastty quit and launched again: a new controller over the same
