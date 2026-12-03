@@ -177,6 +177,18 @@ final class ToasttyOfferSelections {
     /// coordinator's text.
     var closedCardsShowingNote: Set<CardKey> = []
 
+    /// The card that the chat just scrolled to, for a moment.
+    private(set) var markedCard: CardKey?
+
+    func mark(_ card: CardKey) {
+        markedCard = card
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(650))
+            guard self?.markedCard == card else { return }
+            withAnimation(.easeOut(duration: 0.95)) { self?.markedCard = nil }
+        }
+    }
+
     /// One question of a coordinator's question card. The task's question
     /// ID is part of it: two blocks of one message can give two cards the
     /// same ID.

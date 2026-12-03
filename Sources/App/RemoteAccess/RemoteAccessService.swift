@@ -3949,7 +3949,9 @@ final class RemoteAccessService: ObservableObject {
                       case .page(let page) = self.projectionStore.conversationEvents(
                           for: conversationID, before: nil, limit: CoordinatorChatModel.pageSize
                       ) else { return nil }
-                return page
+                return CoordinatorTranscriptPage(
+                    events: page, cardMessages: self.projectionStore.cardMessages(for: conversationID)
+                )
             }
         ) { [weak self] conversationID, event in
             self?.handleTailerEvent(conversationID, event, generation: generation)
@@ -5963,7 +5965,11 @@ extension RemoteAccessService: LocalConversationAccess {
         return tailersByConversationID[conversationID]?.id
     }
 
-    fileprivate func verifiedPage(subscriptionID: UUID) -> ConversationEventPage? {
+    fileprivate func cardMessages(subscriptionID: UUID) -> [ConversationEvent] {
+        localConversationID(subscriptionID: subscriptionID).map { projectionStore.cardMessages(for: $0) } ?? []
+    }
+
+    fileprivate func verifiedPage(subscriptionID: UUID) -> CoordinatorTranscriptPage? {
         guard let id = localConversationID(subscriptionID: subscriptionID) else { return nil }
         return tailersByConversationID[id]?.verifiedPage
     }
@@ -6128,7 +6134,9 @@ private final class ServiceConversationSubscription: LocalConversationSubscripti
         service?.transcriptReadID(subscriptionID: id)
     }
 
-    var verifiedInitialPage: ConversationEventPage? { service?.verifiedPage(subscriptionID: id) }
+    var verifiedInitialPage: CoordinatorTranscriptPage? { service?.verifiedPage(subscriptionID: id) }
+
+    var cardMessages: [ConversationEvent] { service?.cardMessages(subscriptionID: id) ?? [] }
 
     var isReadingInitialTranscript: Bool {
         service?.isReadingInitialTranscript(subscriptionID: id) ?? false

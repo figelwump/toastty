@@ -37,7 +37,11 @@ public struct ToasttyTranscriptView: View {
     /// row. `nil` draws none. The transcript reads only whether it has one:
     /// the row that draws the text observes the text.
     let liveMessage: ToasttyLiveMessage?
+    /// A card that the transcript scrolls to when the request changes.
+    let cardReveal: ToasttyCardReveal?
     @Binding private var jumpToLiveEdgeRequest: UInt64
+    /// Set by a host that also draws the cards outside the transcript.
+    @Environment(ToasttyOfferSelections.self) private var sharedSelections: ToasttyOfferSelections?
 
     @State private var toolBatchDisclosure = ToasttyToolBatchDisclosureState()
     @State private var turnFold = ToasttyTurnFoldState()
@@ -96,6 +100,7 @@ public struct ToasttyTranscriptView: View {
         offers: ToasttyOfferCards? = nil,
         newMessages: ToasttyNewMessagesMarker? = nil,
         liveMessage: ToasttyLiveMessage? = nil,
+        cardReveal: ToasttyCardReveal? = nil,
         transcriptHandoff: ToasttyTranscriptHandoff? = nil
     ) {
         self.state = state
@@ -116,6 +121,7 @@ public struct ToasttyTranscriptView: View {
         self.offers = offers
         self.newMessages = newMessages
         self.liveMessage = liveMessage
+        self.cardReveal = cardReveal
         let opensAtSavedLiveEdge = transcriptHandoff == .liveEdge && state.phase == .live && !state.rows.isEmpty
         let target: TranscriptHandoffTarget?
         if case .reading(let anchors) = transcriptHandoff, state.phase == .live {
@@ -332,13 +338,16 @@ public struct ToasttyTranscriptView: View {
                         return blockID
                     }
                 }
+                #if os(iOS)
                 // The coordinator's cards that wait for the user, over the
                 // transcript's bottom, so the chat's size does not change.
-                // It moves up while Jump to latest shows under it.
+                // It moves up while Jump to latest shows under it. The Mac's
+                // chat lists the cards above its message field.
                 .overlay(alignment: .bottom) {
                     ToasttyWaitingCardsPill(transcript: state.preparedTranscript)
                         .padding(.bottom, showsJumpToLatest ? 56 : 14)
                 }
+                #endif
                 .overlay(alignment: .bottomTrailing) {
                     if showsJumpToLatest {
                         Button {
@@ -520,6 +529,12 @@ public struct ToasttyTranscriptView: View {
                     guard let handoffTarget else { return }
                     await restoreHandoff(handoffTarget, using: proxy)
                 }
+                .onChange(of: cardReveal) { _, reveal in
+                    guard let reveal else { return }
+                    // After this pass: the rows that the host loaded for the
+                    // card, and the scroll that they ask for, come first.
+                    DispatchQueue.main.async { revealCard(reveal, using: proxy) }
+                }
                 .onChange(of: liveEdgeVisibilityKey, initial: true) { _, key in
                     guard key.isEligible else { return }
                     onVisibleLiveEdge()
@@ -531,7 +546,7 @@ public struct ToasttyTranscriptView: View {
             .environment(\.toasttyMessageReply, replyToMessage.map(ToasttyMessageReplyAction.init))
             .environment(\.toasttyOfferCards, offers)
             .environment(\.toasttyDrawsOfferCards, offers != nil)
-            .environment(offerSelections)
+            .environment(sharedSelections ?? offerSelections)
             .environment(\.toasttyRevealRow, ToasttyRevealRowAction { blockID, card in
                 revealBlock(blockID, card: card, using: proxy)
             })
@@ -667,9 +682,11 @@ public struct ToasttyTranscriptView: View {
             .padding(.vertical, 44)
         }
 
+        #if os(iOS)
         // Room for the count of the coordinator's cards that wait, which
         // floats over the transcript's bottom.
         ToasttyWaitingCardsRoom(transcript: state.preparedTranscript)
+        #endif
 
         // The preceding 12-point stack spacing plus this target's height
         // preserve the original 14-point bottom inset while making that inset
@@ -1324,6 +1341,17 @@ public struct ToasttyTranscriptView: View {
         } else {
             move()
         }
+    }
+
+    /// Scrolls to one of the coordinator's cards and marks it for a moment.
+    private func revealCard(_ reveal: ToasttyCardReveal, using proxy: ScrollViewProxy) {
+        guard let block = state.preparedTranscript.cardBlocks.first(where: { block in
+            block.blockID.rowID == reveal.rowID && block.group.cards.contains { $0.id == reveal.cardID }
+        }) else { return }
+        revealBlock(
+            block.blockID, card: ToasttyMessageCardScrollID(rowID: reveal.rowID, cardID: reveal.cardID), using: proxy
+        )
+        (sharedSelections ?? offerSelections).mark(.init(rowID: reveal.rowID, cardID: reveal.cardID))
     }
 
     /// How long the transcript's own move to a row's top may take to land,

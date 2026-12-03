@@ -3,6 +3,13 @@ import CryptoKit
 import Foundation
 import RemoteProtocol
 
+/// The newest page of the coordinator's conversation, and the messages with
+/// its cards in the whole conversation: the chat lists every card that waits.
+struct CoordinatorTranscriptPage: Sendable {
+    var events: ConversationEventPage
+    var cardMessages: [ConversationEvent]
+}
+
 /// One disposable page for the coordinator in this runtime. The chat can
 /// display it, but its old cursors and runtime state never enter a projection.
 struct CoordinatorTranscriptPageCache: Sendable {
@@ -19,6 +26,8 @@ struct CoordinatorTranscriptPageCache: Sendable {
         let length: UInt64
         let digest: Data
         let page: ConversationEventPage
+        /// Absent in a file from before the chat listed its waiting cards.
+        let cardMessages: [ConversationEvent]?
     }
 
     private static let maximumBytes = 8 * 1024 * 1024
@@ -27,7 +36,7 @@ struct CoordinatorTranscriptPageCache: Sendable {
     /// appended since quit. A rewrite, shrink or replacement is a cache miss.
     func read(
         from handle: FileHandle, path: String, conversationID: RemoteConversationID, provider: AgentKind
-    ) -> ConversationEventPage? {
+    ) -> CoordinatorTranscriptPage? {
         guard let cached = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? cached.close() }
         guard let data = try? cached.read(upToCount: Self.maximumBytes + 1), data.count <= Self.maximumBytes,
@@ -57,17 +66,18 @@ struct CoordinatorTranscriptPageCache: Sendable {
               current.st_size == file.st_size,
               current.st_ctimespec.tv_sec == file.st_ctimespec.tv_sec,
               current.st_ctimespec.tv_nsec == file.st_ctimespec.tv_nsec else { return nil }
-        return entry.page
+        return CoordinatorTranscriptPage(events: entry.page, cardMessages: entry.cardMessages ?? [])
     }
 
     func save(
-        _ page: ConversationEventPage, for handle: FileHandle, path: String, provider: AgentKind,
+        _ page: CoordinatorTranscriptPage, for handle: FileHandle, path: String, provider: AgentKind,
         length: UInt64, digest: SHA256
     ) {
         guard !Task.isCancelled, let file = Self.fileStatus(handle) else { return }
         let entry = Entry(
             version: 1, nativeSessionID: nativeSessionID, path: path, provider: provider,
-            device: file.st_dev, inode: file.st_ino, length: length, digest: Data(digest.finalize()), page: page
+            device: file.st_dev, inode: file.st_ino, length: length, digest: Data(digest.finalize()), page: page.events,
+            cardMessages: page.cardMessages
         )
         guard let data = try? JSONEncoder().encode(entry), data.count <= Self.maximumBytes else { return }
         // The page contains messages. Create the temporary file with private

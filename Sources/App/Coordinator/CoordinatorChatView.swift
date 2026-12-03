@@ -30,6 +30,7 @@ struct CoordinatorChatView: View {
     var host: CoordinatorChatModel.Host = .panel
     var settledDockWidth: CGFloat?
     @StateObject private var linkOpener = CoordinatorChatLinkOpener()
+    @State private var waitingCardRows = ToasttyWaitingCardRowsState()
 
     /// The size of the notice's text before the text scale: the caption
     /// style's size on macOS.
@@ -70,34 +71,11 @@ struct CoordinatorChatView: View {
                     Self.openCriticalTask(taskID, board: board, store: store, controller: controller, windowID: windowID)
                 }
             }
-            CoordinatorChatTranscriptPane(
-                model: model,
-                presentation: model.presentation,
-                sessionStatus: model.sessionStatus,
-                workingIndicator: model.workingIndicator,
-                jumpToLiveEdgeRequest: model.jumpToLiveEdgeRequest,
-                newMessages: model.newMessages,
-                answerStates: model.interactionAnswerStates,
-                offerAnswers: model.offerAnswers,
-                endedAgentName: controller.endedAgentName,
-                liveMessage: model.showsLiveMessage ? model.liveMessage : nil
-            )
-            .equatable()
-            .modifier(TranscriptViewport(settledDockWidth: settledDockWidth))
-            .overlay {
-                if model.showsIntroduction {
-                    introduction
+            GeometryReader { geometry in
+                VStack(spacing: 0) {
+                    transcript
+                    waitingCards(chatHeight: geometry.size.height, items: items)
                 }
-            }
-            if let coordinator = sessionRuntimeStore.taskCoordinator, let webhooks = coordinator.webhooks {
-                CoordinatorTaskApprovalCards(
-                    items: items, coordinator: coordinator, webhooks: webhooks, sessionRuntimeStore: sessionRuntimeStore
-                ) { record, request in
-                    let question = request.fleetChecks.map { "\($0.question) \($0.detail)" } ?? request.question ?? ""
-                    model.reply(toApprovalOf: record.id, title: record.title, question: question)
-                }
-                .frame(maxWidth: Self.maximumContentWidth)
-                .padding(.horizontal, 16)
             }
             composerArea(mentionCandidates: CoordinatorMentionCandidate.candidates(from: items))
         }
@@ -111,7 +89,8 @@ struct CoordinatorChatView: View {
         .environment(\.conversationLinkPresenter, chips.presenter)
         // The cards read the records of the tasks they name when they draw.
         .toasttyMessageCards(CoordinatorMessageCardHost.cards(
-            taskIDs: model.cardTaskIDs,
+            taskIDs: model.cardTaskIDs.union(waitingCardRows.taskIDs),
+            askingTaskIDs: Set(model.cardMessages.flatMap(\.askingTaskIDs)),
             items: items,
             board: board,
             store: store,
@@ -131,6 +110,7 @@ struct CoordinatorChatView: View {
                 )
             }
         ))
+        .toasttySharedCardSelections()
         .environment(\.conversationTextScale, model.textScale)
         .environment(\.openURL, linkOpener.action)
         .environment(\.showQuestionTerminal, showQuestionTerminal)
@@ -151,6 +131,61 @@ struct CoordinatorChatView: View {
         .onDisappear { model.hide(panelID: panelID, host: host) }
         .onChange(of: isOnScreen && hasPanelFocus, initial: true) { _, takesKeyboard in
             if takesKeyboard { model.requestComposerFocus() }
+        }
+    }
+
+    private var transcript: some View {
+        CoordinatorChatTranscriptPane(
+            model: model,
+            presentation: model.presentation,
+            sessionStatus: model.sessionStatus,
+            workingIndicator: model.workingIndicator,
+            jumpToLiveEdgeRequest: model.jumpToLiveEdgeRequest,
+            newMessages: model.newMessages,
+            answerStates: model.interactionAnswerStates,
+            offerAnswers: model.offerAnswers,
+            endedAgentName: controller.endedAgentName,
+            liveMessage: model.showsLiveMessage ? model.liveMessage : nil,
+            cardReveal: model.cardReveal
+        )
+        .equatable()
+        .modifier(TranscriptViewport(settledDockWidth: settledDockWidth))
+        .overlay {
+            if model.showsIntroduction {
+                introduction
+            }
+        }
+    }
+
+    /// The coordinator's cards and the tasks' permission requests that wait
+    /// for the user, above the composer.
+    private func waitingCards(chatHeight: CGFloat, items: [TaskBoardItem]) -> some View {
+        // Without webhooks, no permission request can be answered here.
+        let coordinator = sessionRuntimeStore.taskCoordinator.flatMap { $0.webhooks == nil ? nil : $0 }
+        let record = { (taskID: UUID) in items.lazy.compactMap(\.record).first { $0.id == taskID } }
+        return ToasttyWaitingCardRowsView(
+            state: waitingCardRows,
+            messages: model.cardMessages,
+            requests: coordinator.map { CoordinatorTaskApprovals.requests(items: items, coordinator: $0) } ?? [],
+            requestEnding: { CoordinatorTaskApprovals.ending(of: $0, record: record($0.taskID)) },
+            chatHeight: chatHeight,
+            savedHeight: model.waitingCardsHeights[host].map { CGFloat($0) },
+            saveHeight: { [model, host] height in model.setWaitingCardsHeight(height.map(Double.init), host: host) },
+            maximumContentWidth: Self.maximumContentWidth,
+            // The dock is narrow.
+            showsQuestions: host == .panel,
+            reply: { [model] in model.reply(to: $0) },
+            showInChat: { [model] in model.showInChat($0, cardID: $1) }
+        ) { request in
+            if let coordinator, let webhooks = coordinator.webhooks, let record = record(request.taskID) {
+                CoordinatorTaskApprovalCard(
+                    requestID: request.id, record: record, coordinator: coordinator, webhooks: webhooks,
+                    sessionRuntimeStore: sessionRuntimeStore
+                ) { record, request in
+                    let question = request.fleetChecks.map { "\($0.question) \($0.detail)" } ?? request.question ?? ""
+                    model.reply(toApprovalOf: record.id, title: record.title, question: question)
+                }
+            }
         }
     }
 
@@ -500,6 +535,7 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
     /// The answer that the agent writes. The pane compares the object and
     /// not its text: the row that draws the text observes it.
     let liveMessage: ToasttyLiveMessage?
+    let cardReveal: ToasttyCardReveal?
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.model === rhs.model
@@ -512,6 +548,7 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
             && lhs.offerAnswers == rhs.offerAnswers
             && lhs.endedAgentName == rhs.endedAgentName
             && lhs.liveMessage === rhs.liveMessage
+            && lhs.cardReveal == rhs.cardReveal
     }
 
     var body: some View {
@@ -538,7 +575,8 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
                 ask: { model.ask(about: $0, offeredAt: $1) }
             )),
             newMessages: newMessages,
-            liveMessage: liveMessage
+            liveMessage: liveMessage,
+            cardReveal: cardReveal
         )
     }
 }

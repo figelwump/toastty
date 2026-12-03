@@ -24,8 +24,8 @@ own Accessibility tree that:
   card, and the ready task as a `review` card;
 - the chat draws the stopped card with its reason and Show Terminal, and no
   block data;
-- the count over the chat's bottom says that two cards wait, and a click on
-  it shows the oldest, the stopped card;
+- the rows above the message field say that two cards wait, and Show in chat
+  in the stopped card's row scrolls the chat to that card;
 - the coordinator reports the new task as a `note` card, which the chat
   draws as one line that opens to its text; the line stays after the task
   is done;
@@ -161,6 +161,14 @@ class Run(review.Run):
         code, output = self.ui.ax('frame', identifier, check=False)
         return tuple(map(float, output.split())) if code == 0 else None
 
+    def show_in_chat(self, card_id):
+        """Opens the card from its row above the message field and scrolls the
+        chat to it."""
+        self.ui.ax('press', f'toastty-waiting-row-{card_id}')
+        wait_for('Show in chat', lambda: self.ui.exists(f'toastty-card-{card_id}-show-in-chat'), timeout=20)
+        self.ui.ax('press', f'toastty-card-{card_id}-show-in-chat')
+        time.sleep(1.5)
+
     def tell_in_chat(self, text):
         """The user's message, typed into the chat's composer."""
         self.wait_idle()
@@ -249,16 +257,15 @@ def run_check(run):
     run.capture('stopped-and-review-cards-full-view')
     run.step('the full view draws the stopped card and the count', card=run.texts(stopped_prefix)[:800])
 
-    # 4. The count shows the oldest card that waits: the stopped one.
+    # 4. The stopped card's row shows the card in the chat.
+    run.show_in_chat(stopped[0]['id'])
     transcript = run.frame('toastty-mobile-transcript')
-    ui.ax('press', WAITING)
-    time.sleep(1.5)
     card = run.frame(stopped_prefix)
     shown = bool(transcript and card and transcript[1] - 2 <= card[1] <= transcript[1] + transcript[3] / 2)
-    run.check('a click on the count shows the oldest card that waits, near the chat\'s top', shown,
+    run.check('Show in chat in the card\'s row shows the card, near the chat\'s top', shown,
               dict(transcript=transcript, card=card))
-    run.capture('count-shows-the-oldest')
-    run.step('the count showed the oldest card', transcript=transcript, card=card)
+    run.capture('row-shows-the-card-in-the-chat')
+    run.step('the row showed the card in the chat', transcript=transcript, card=card)
 
     # 5. A task that the user asks for comes as a note: one line, which
     # opens to the coordinator's text.
@@ -295,15 +302,14 @@ def run_check(run):
 
     # 6. Show Terminal opens the stopped task's space, with the chat in the
     # dock, which draws the same cards. Later messages pushed the card up:
-    # the count brings it back, as it is still the oldest that waits.
-    ui.ax('press', WAITING)
-    time.sleep(1.5)
+    # its row brings it back.
+    run.show_in_chat(stopped[0]['id'])
     card = run.frame(stopped_prefix)
     transcript = run.frame('toastty-mobile-transcript')
-    run.check('after more messages, the count shows the stopped card again',
+    run.check('after more messages, the row shows the stopped card in the chat again',
               bool(transcript and card and transcript[1] - 2 <= card[1] <= transcript[1] + transcript[3] / 2),
               dict(transcript=transcript, card=card))
-    run.capture('count-shows-the-oldest-again')
+    run.capture('row-shows-the-card-again')
     ui.ax('press', f'{stopped_prefix}-terminal')
     wait_for('the stopped task\'s space', lambda: run.selected_workspace() == stuck.space, timeout=20)
     wait_for('the chat in the dock', lambda: ui.exists('coordinator.dock'), timeout=20)

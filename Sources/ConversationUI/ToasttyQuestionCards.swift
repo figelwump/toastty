@@ -188,6 +188,7 @@ private struct ToasttyOpenQuestionCardView: View {
                 questionView(item, index: index)
             }
             ToasttyMessageCardShortcuts(card: card, task: question.task, row: row)
+        } buttons: {
             ToasttyMessageCardButtons(card: card, row: row, copiesMessage: copiesMessage, hasPrimary: canAnswer) {
                 sendButton
             }

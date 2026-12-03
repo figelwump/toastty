@@ -15,8 +15,12 @@ import RemoteProtocol
 /// stopped card's Show Terminal.
 @MainActor
 enum CoordinatorMessageCardHost {
+    /// The cards draw the tasks in `taskIDs`. Those in `askingTaskIDs` are
+    /// the tasks of every card in the conversation that can ask the user for
+    /// something: only an unfinished one can still wait.
     static func cards(
         taskIDs: Set<UUID>,
+        askingTaskIDs: Set<UUID> = [],
         items: [TaskBoardItem],
         board: TaskBoardStore,
         store: AppStore,
@@ -27,9 +31,11 @@ enum CoordinatorMessageCardHost {
     ) -> ToasttyMessageCards {
         let context = projectionContext(board: board, store: store, sessionRuntimeStore: sessionRuntimeStore)
         var tasks: [UUID: RemoteTaskSummary] = [:]
-        if taskIDs.isEmpty == false {
+        if taskIDs.isEmpty == false || askingTaskIDs.isEmpty == false {
             for item in items {
-                guard case .task(let taskID) = item.id, taskIDs.contains(taskID) else { continue }
+                guard case .task(let taskID) = item.id,
+                      taskIDs.contains(taskID) || (askingTaskIDs.contains(taskID) && isFinished(item) == false)
+                else { continue }
                 tasks[taskID] = RemoteTaskBoardProjection.summary(item, context: context)
             }
         }
@@ -53,6 +59,13 @@ enum CoordinatorMessageCardHost {
                 openScratchpad: { scratchpad, shown in openScratchpad(scratchpad, shown.id) }
             )
         )
+    }
+
+    private static func isFinished(_ item: TaskBoardItem) -> Bool {
+        switch item.stage.group {
+        case .toShip, .done, .archived: true
+        default: false
+        }
     }
 
     /// A stopped card's Show Terminal. While the task's record, read again

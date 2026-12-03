@@ -252,7 +252,7 @@ final class CoordinatorChatViewTests: XCTestCase {
     }
 
     /// Keeps a picture of the view on the test result for visual review.
-    private func attachImage(of hostingView: NSView, name: String) throws {
+    func attachImage(of hostingView: NSView, name: String) throws {
         let bitmap = try XCTUnwrap(hostingView.bitmapImageRepForCachingDisplay(in: hostingView.bounds))
         hostingView.cacheDisplay(in: hostingView.bounds, to: bitmap)
         let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
@@ -781,13 +781,13 @@ final class CoordinatorChatViewTests: XCTestCase {
         }
     }
 
-    private static func pump(_ duration: TimeInterval) {
+    static func pump(_ duration: TimeInterval) {
         RunLoop.main.run(until: Date().addingTimeInterval(duration))
     }
 
     /// Sends a mouse event at a point measured from the view's top leading
     /// corner.
-    private static func send(_ type: NSEvent.EventType, at point: CGPoint, in view: NSView) throws {
+    static func send(_ type: NSEvent.EventType, at point: CGPoint, in view: NSView) throws {
         let viewPoint = view.isFlipped ? point : CGPoint(x: point.x, y: view.bounds.height - point.y)
         let window = try XCTUnwrap(view.window)
         let event = try XCTUnwrap(NSEvent.mouseEvent(
@@ -997,12 +997,14 @@ final class CoordinatorChatViewTests: XCTestCase {
             }
         }
         let width: CGFloat = 440
-        /// The cards as the chat draws them, and the card's own height.
+        /// The first item's card as its row opens it, and the card's own height.
         func render(_ items: [TaskBoardItem], name: String) throws -> (texts: [String], height: CGFloat) {
             final class Height { var value: CGFloat = 0 }
             let height = Height()
-            let cards = CoordinatorTaskApprovalCards(
-                items: items, coordinator: coordinator, webhooks: webhooks, sessionRuntimeStore: sessionRuntimeStore
+            let record = try XCTUnwrap(items.first?.record)
+            let cards = CoordinatorTaskApprovalCard(
+                requestID: try XCTUnwrap(record.replyRequest?.approvalID), record: record,
+                coordinator: coordinator, webhooks: webhooks, sessionRuntimeStore: sessionRuntimeStore
             ) { _, _ in }
                 .environment(\.conversationLinkPresenter, CoordinatorTaskChips(items: items).presenter)
                 .frame(width: width)
@@ -1021,6 +1023,16 @@ final class CoordinatorChatViewTests: XCTestCase {
 
         let mergeTitle = "Fix sidebar badge flicker"
         let signingTitle = "EmptyOS Mac app from the Swift target"
+        // Each question that waits is one row.
+        func requests() throws -> [ToasttyWaitingRequest] {
+            CoordinatorTaskApprovals.requests(
+                items: try items([(merge, mergeTitle), (signing, signingTitle)]), coordinator: coordinator
+            )
+        }
+        let asked = try requests()
+        XCTAssertEqual(asked.map(\.taskID), [merge.id, signing.id])
+        XCTAssertEqual(asked.map(\.detail), ["Permission", "Permission"])
+        XCTAssertEqual(asked.first?.id, mergeQuestion)
         let short = try render(items([(merge, mergeTitle), (signing, signingTitle)]), name: "task-approval-short")
         XCTAssertTrue(short.texts.contains { $0.hasPrefix("from") && $0.contains(mergeTitle) },
                       "The card must name the task that asks: \(short.texts)")
@@ -1040,6 +1052,9 @@ final class CoordinatorChatViewTests: XCTestCase {
 
         let answer = try coordinator.answerApproval(taskID: merge.id, questionID: mergeQuestion, decision: .approve)
         XCTAssertEqual(answer.delivery, .queued)
+        XCTAssertEqual(try requests().map(\.taskID), [signing.id], "An answered question waits for nothing")
+        XCTAssertEqual(CoordinatorTaskApprovals.ending(of: asked[0], record: fixture.record(merge.id)), "Approved")
+        XCTAssertEqual(CoordinatorTaskApprovals.ending(of: asked[1], record: fixture.record(merge.id)), "No longer waits")
         let answered = try render(items([(merge, mergeTitle)]), name: "task-approval-answered")
         XCTAssertTrue(answered.texts.contains { $0.hasPrefix("Approved by you for") && $0.contains(mergeTitle) },
                       "The answered card must say what was answered for which task: \(answered.texts)")
@@ -1198,6 +1213,6 @@ final class CoordinatorChatViewTests: XCTestCase {
 }
 
 /// A window that remembers whether the test's pointer has entered it.
-private final class PointerWindow: NSWindow {
+final class PointerWindow: NSWindow {
     var hasEntered = false
 }
