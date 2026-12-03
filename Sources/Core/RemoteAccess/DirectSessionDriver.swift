@@ -13,6 +13,10 @@ import RemoteProtocol
 /// drive it with recorded lines.
 public protocol DirectSessionDriver: Sendable {
     var phase: DirectSessionPhase { get }
+    /// The process failed because the agent has no plan sign-in: at its
+    /// start, or later, when a turn was refused for it. The host can offer
+    /// the agent's sign-in for this failure, and for no other.
+    var failedForMissingSignIn: Bool { get }
     /// The oldest request that waits for the user's answer, or `nil` when
     /// none waits. The driver knows the moment a request starts to wait and
     /// the moment it has its answer; no hook reports the second.

@@ -1031,6 +1031,42 @@ final class LiveConversationControllerTests: XCTestCase {
         XCTAssertEqual(reopenedDismissed, ["phone-steer"])
     }
 
+    /// A message that this phone queued, and that the coordinator holds
+    /// after its agent ended, shows once: as the held row under this
+    /// phone's own ID. The row names the agent of the coordinator's
+    /// conversation, as the session list gives it.
+    func testAHeldPhoneMessageShowsOnceAndNamesTheCoordinatorsAgent() {
+        let subject = LiveConversationController(
+            conversationID: conversationID.rawValue,
+            runtime: ConversationRuntime(conversationID: conversationID)
+        )
+        subject.consume(state(runID: runID(1), events: [event(1)], phase: .live))
+        subject.consumeIsCoordinatorChat(true, agent: .codex)
+        subject.consumeSendReconciliation(.init(records: [sendRecord("phone-1", .pending(.accepted))]))
+        subject.consumeCoordinatorQueue(RemoteCoordinatorQueue(
+            revision: "r1", conversationID: conversationID, heldSetToken: "ended",
+            entries: [RemoteCoordinatorQueueEntry(
+                id: "phone-1", text: "Also check the staging deploy", isHeld: true, quitBeforeTaken: true
+            )]
+        ), mayChange: false)
+        func warnings() -> [String?] {
+            subject.transcriptPresentation.sendItems.map { item in
+                guard case .queued(let queued) = item.content else { return nil }
+                return queued.warning
+            }
+        }
+
+        XCTAssertEqual(subject.transcriptPresentation.sendItems.map(\.clientRequestID), ["phone-1"])
+        XCTAssertEqual(warnings(), [
+            "Not sent: Toastty or Codex quit before the coordinator took this message, "
+                + "so the conversation does not have it. Send it or remove it in the Mac's chat.",
+        ])
+
+        // Another agent took the coordinator's conversation.
+        subject.consumeIsCoordinatorChat(true, agent: .claude)
+        XCTAssertEqual(warnings().first??.hasPrefix("Not sent: Toastty or Claude Code quit"), true)
+    }
+
     func testDismissReceiptDelegatesOnlyTheSelectedRequestID() async {
         let recorder = ReceiptDismissRecorder()
         let subject = LiveConversationController(

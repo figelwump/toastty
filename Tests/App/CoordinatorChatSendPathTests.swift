@@ -2190,14 +2190,16 @@ final class CoordinatorChatFixture {
         agent: AgentKind = .codex,
         initialUserMessages: [String] = [],
         chatDefaults: UserDefaults? = nil,
-        sendConfirmationTimeout: Duration = .seconds(10)
+        sendConfirmationTimeout: Duration = .seconds(10),
+        terminalRuntimeRegistry: TerminalRuntimeRegistry = TerminalRuntimeRegistry()
     ) throws {
         let conversations = try LocalConversationFixture(
             pairsNativeDevice: pairsNativeDevice,
             inCoordinatorWorkspace: true,
             agent: agent,
             initialTranscript: try Self.userMessagesTranscript(initialUserMessages),
-            sendConfirmationTimeout: sendConfirmationTimeout
+            sendConfirmationTimeout: sendConfirmationTimeout,
+            terminalRuntimeRegistry: terminalRuntimeRegistry
         )
         self.conversations = conversations
         delivered = conversations.captureDeliveredText()
@@ -2253,7 +2255,8 @@ final class CoordinatorChatFixture {
             promptState: { [weak registry = conversations.terminalRuntimeRegistry] panelID in
                 registry?.promptState(panelID: panelID) ?? .unavailable
             },
-            defaults: defaults
+            defaults: defaults,
+            showTerminalFocus: TerminalFocusCoordinator(isApplicationActive: { clock.appIsActive })
         )
         controller.connectKeyboard(to: conversations.terminalRuntimeRegistry)
         controller.conversationAccess = conversations.service

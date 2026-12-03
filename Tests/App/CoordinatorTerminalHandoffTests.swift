@@ -15,14 +15,18 @@ struct CoordinatorTerminalHandoffTests {
     /// `signed-in` is beside the script, and with no plan otherwise. A
     /// message starts a turn that does not end. When the file is gone by
     /// then, Claude Code refuses the message as it does after a sign-out.
-    /// Each start adds its arguments to the file `starts`.
+    /// Each start adds its arguments to the file `starts`. With the file
+    /// `exits`, the process ends at once; with the file `silent`, it never
+    /// answers the start request.
     static let claudeStandIn = #"""
     #!/bin/sh
     directory=$(dirname "$0")
     printf '%s\n' "$*" >> "$directory/starts"
+    if [ -f "$directory/exits" ]; then exit 1; fi
     while IFS= read -r line; do
       case "$line" in
         *'"subtype":"initialize"'*)
+          if [ -f "$directory/silent" ]; then continue; fi
           id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
           if [ -f "$directory/signed-in" ]; then account='{"subscriptionType":"Claude Max"}'; else account='{"tokenSource":"none"}'; fi
           printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"account":%s,"commands":[{"name":"toastty-coordinator"}]}}}\n' "$id" "$account"
@@ -41,6 +45,56 @@ struct CoordinatorTerminalHandoffTests {
           fi
           printf '{"type":"assistant","message":{"id":"refused","model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"%s"}]},"parent_tool_use_id":null,"session_id":"native-direct","error":"authentication_failed","is_api_error_message":true,"user_message_uuid":"%s","api_error_status":%s}\n' "$message" "$id" "$status"
           printf '{"type":"result","subtype":"success","is_error":true,"session_id":"native-direct","terminal_reason":"api_error","user_message_uuid":"%s","api_error_status":%s}\n' "$id" "$status"
+          ;;
+      esac
+    done
+    """#
+
+    /// Stands in for `codex app-server` 0.172.0, with the lines that it
+    /// writes for the requests of Toastty's driver. Its account is a
+    /// ChatGPT plan when the file `signed-in` is beside the script, and
+    /// none otherwise. A message starts a turn that does not end. When the
+    /// file is gone by then, Codex refuses the turn as it does when it
+    /// cannot refresh its sign-in. Each start adds its arguments to the
+    /// file `starts`, and each conversation request its method to the
+    /// file `threads`.
+    static let codexStandIn = #"""
+    #!/bin/sh
+    directory=$(dirname "$0")
+    printf '%s\n' "$*" >> "$directory/starts"
+    thread=codex-thread
+    rollout="$directory/rollout-$thread.jsonl"
+    while IFS= read -r line; do
+      id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
+      case "$line" in
+        *'"method":"initialize"'*)
+          printf '{"id":%s,"result":{"codexHome":"%s"}}\n' "$id" "$directory"
+          ;;
+        *'"method":"account/read"'*)
+          if [ -f "$directory/signed-in" ]; then
+            printf '{"id":%s,"result":{"account":{"type":"chatgpt","planType":"pro"},"requiresOpenaiAuth":true}}\n' "$id"
+          else
+            printf '{"id":%s,"result":{"account":null,"userId":null,"requiresOpenaiAuth":true,"workspaceRouting":null}}\n' "$id"
+          fi
+          ;;
+        *'"method":"skills/list"'*)
+          printf '{"id":%s,"result":{"data":[{"cwd":"%s","skills":[{"name":"toastty-coordinator","enabled":true}],"errors":[]}]}}\n' "$id" "$directory"
+          ;;
+        *'"method":"thread/start"'*|*'"method":"thread/resume"'*)
+          printf '%s\n' "$line" | sed -n 's/.*"method":"\(thread\/[a-z]*\)".*/\1/p' >> "$directory/threads"
+          [ -f "$rollout" ] || printf '{}\n' > "$rollout"
+          printf '{"id":%s,"result":{"thread":{"id":"%s","path":"%s","cliVersion":"0.172.0","status":{"type":"idle"},"turns":[]},"model":"gpt-6.2-sol","modelProvider":"openai","approvalPolicy":"on-request"}}\n' "$id" "$thread" "$rollout"
+          ;;
+        *'"method":"turn/start"'*)
+          printf '{"id":%s,"result":{"turn":{"id":"turn-1","items":[],"status":"inProgress","error":null}}}\n' "$id"
+          printf '{"method":"turn/started","params":{"threadId":"%s","turn":{"id":"turn-1","items":[],"status":"inProgress","error":null}}}\n' "$thread"
+          if [ ! -f "$directory/signed-in" ]; then
+            client=$(printf '%s' "$line" | sed -n 's/.*"clientUserMessageId":"\([^"]*\)".*/\1/p')
+            printf '{"method":"item/completed","params":{"threadId":"%s","turnId":"turn-1","item":{"type":"userMessage","id":"item-1","clientId":"%s","content":[{"type":"text","text":"refused","text_elements":[]}]}}}\n' "$thread" "$client"
+            error='{"message":"Your access token could not be refreshed. Please log out and sign in again.","codexErrorInfo":"unauthorized","additionalDetails":null,"misalignment":null}'
+            printf '{"method":"error","params":{"error":%s,"willRetry":false,"threadId":"%s","turnId":"turn-1"}}\n' "$error" "$thread"
+            printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"turn-1","items":[],"status":"failed","error":%s}}}\n' "$thread" "$error"
+          fi
           ;;
       esac
     done
@@ -75,10 +129,19 @@ struct CoordinatorTerminalHandoffTests {
         let host = Host()
         let nativeSessionID = UUID().uuidString.lowercased()
 
-        init() throws {
-            base = try CoordinatorControllerTests.Fixture(directSession: true)
-            let script = bin.appendingPathComponent("claude")
-            try Data(CoordinatorTerminalHandoffTests.claudeStandIn.utf8).write(to: script)
+        /// With `.codex`, the coordinator's agent is Codex, and its stand-in
+        /// is `codexStandIn`.
+        init(agent: AgentKind = .claude, directSessionStartTimeout: Duration = .seconds(10)) throws {
+            base = try CoordinatorControllerTests.Fixture(
+                directSession: true,
+                directSessionStartTimeout: directSessionStartTimeout
+            )
+            if agent == .codex {
+                base.tasks.config.coordinator = TasksConfig.Coordinator(agent: "codex")
+            }
+            let script = bin.appendingPathComponent(agent.rawValue)
+            try Data((agent == .codex ? CoordinatorTerminalHandoffTests.codexStandIn : CoordinatorTerminalHandoffTests.claudeStandIn).utf8)
+                .write(to: script)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
             base.controller.directSessionHost = host
         }
@@ -92,18 +155,61 @@ struct CoordinatorTerminalHandoffTests {
             try #require(controller.location?.panelID)
         }
 
-        /// The user finished the sign-in: Claude Code has a plan from now on.
-        func signInToClaude() throws {
+        /// The user finished the sign-in: the stand-in has a plan from now
+        /// on, Claude Code's or Codex's.
+        func signInToTheAgent() throws {
             try Data().write(to: bin.appendingPathComponent("signed-in"))
         }
 
-        /// The sign-in is gone, as after a sign-out in another Claude Code.
-        func signOutOfClaude() throws {
+        /// The sign-in is gone, as after a sign-out in another Claude Code
+        /// or Codex.
+        func signOutOfTheAgent() throws {
             try FileManager.default.removeItem(at: bin.appendingPathComponent("signed-in"))
+        }
+
+        /// The method of each conversation request to Codex's stand-in,
+        /// oldest first: `thread/start` or `thread/resume`.
+        func codexThreadRequests() throws -> [String] {
+            try String(contentsOf: bin.appendingPathComponent("threads"), encoding: .utf8)
+                .split(separator: "\n").map(String.init)
         }
 
         func denyClaudeAccess() throws {
             try Data().write(to: bin.appendingPathComponent("access-denied"))
+        }
+
+        /// The next starts of the stand-in end at once (`exits`), or never
+        /// answer the start request (`silent`), until `removeFlag`.
+        func setFlag(_ name: String) throws {
+            try Data().write(to: bin.appendingPathComponent(name))
+        }
+
+        func removeFlag(_ name: String) throws {
+            try FileManager.default.removeItem(at: bin.appendingPathComponent(name))
+        }
+
+        func panelResumeRecord() -> ManagedAgentResumeRecord? {
+            guard let location = controller.location, let panelID = location.panelID,
+                  case .terminal(let terminal)? = base.store.state.workspacesByID[location.workspaceID]?
+                      .panelState(for: panelID) else { return nil }
+            return terminal.resumeRecord
+        }
+
+        /// The conversation that `coordinator-workspace.json` saved for
+        /// the direct session.
+        func savedDirectSession() -> CoordinatorWorkspaceRecord.DirectSession? {
+            CoordinatorWorkspaceRecord.load(
+                from: base.tasks.root.appendingPathComponent("runtime-home/coordinator-workspace.json")
+            )?.directSession
+        }
+
+        /// Ends the running direct session's managed session. The
+        /// controller ends its process, and the session store drops the
+        /// panel's saved conversation, as a stop does.
+        func stopDirectSession() async throws {
+            let sessionID = try #require(controller.session?.sessionID)
+            base.sessions.stopSession(sessionID: sessionID, at: Date())
+            await base.waitUntil("the direct session ends") { controller.session == nil }
         }
 
         /// The arguments of each start of the stand-in, oldest first.
@@ -148,7 +254,7 @@ struct CoordinatorTerminalHandoffTests {
 
         /// Starts the coordinator as a direct session that runs.
         func openAsDirectSession() async throws {
-            try signInToClaude()
+            try signInToTheAgent()
             try Data("{}\n".utf8).write(to: transcript)
             let hooks = reportStartsFromTheHooks()
             defer { hooks.cancel() }
@@ -208,7 +314,7 @@ struct CoordinatorTerminalHandoffTests {
         try fixture.controller.signIn()
         fixture.router.promptStateByPanelID[panelID] = .busy
         try await Task.sleep(for: CoordinatorController.signInPollInterval * 2)
-        try fixture.signInToClaude()
+        try fixture.signInToTheAgent()
         fixture.router.promptStateByPanelID[panelID] = .idleAtPrompt
         await fixture.base.waitUntil("the start after the sign-in", timeout: .seconds(10)) {
             (try? fixture.base.status())?.agentState == .running && fixture.controller.showsTerminal == false
@@ -255,7 +361,7 @@ struct CoordinatorTerminalHandoffTests {
         // The sign-in ends, and the coordinator starts.
         let hooks = fixture.reportStartsFromTheHooks()
         defer { hooks.cancel() }
-        try fixture.signInToClaude()
+        try fixture.signInToTheAgent()
         fixture.router.promptStateByPanelID[panelID] = .idleAtPrompt
         await fixture.base.waitUntil("the start after the sign-in", timeout: .seconds(10)) {
             (try? fixture.base.status())?.agentState == .running
@@ -281,7 +387,7 @@ struct CoordinatorTerminalHandoffTests {
         defer { hooks.cancel() }
         fixture.router.promptStateByPanelID[panelID] = .busy
         try await Task.sleep(for: CoordinatorController.signInPollInterval * 2)
-        try fixture.signInToClaude()
+        try fixture.signInToTheAgent()
         fixture.router.promptStateByPanelID[panelID] = .idleAtPrompt
         // The start ends after the agent runs: it waits for the hooks' report.
         await fixture.base.waitUntil("the start after the sign-in", timeout: .seconds(10)) {
@@ -306,7 +412,7 @@ struct CoordinatorTerminalHandoffTests {
 
         // The user signs out in another Claude Code. Claude Code refuses
         // the next message, and Toastty ends the session.
-        try fixture.signOutOfClaude()
+        try fixture.signOutOfTheAgent()
         let direct = try #require(fixture.host.attached.first)
         #expect(direct.send(text: "What needs me?", clientRequestID: "m1", deliveryMode: .prompt) == .delivered)
         await fixture.base.waitUntil("the end of the session", timeout: .seconds(10)) {
@@ -328,13 +434,71 @@ struct CoordinatorTerminalHandoffTests {
         try await Task.sleep(for: CoordinatorController.signInPollInterval * 2)
         let hooks = fixture.reportStartsFromTheHooks()
         defer { hooks.cancel() }
-        try fixture.signInToClaude()
+        try fixture.signInToTheAgent()
         fixture.router.promptStateByPanelID[panelID] = .idleAtPrompt
         await fixture.base.waitUntil("the start after the sign-in", timeout: .seconds(10)) {
             (try? fixture.base.status())?.agentState == .running && fixture.controller.isStarting == false
         }
         #expect(try fixture.base.status().agentIsDirectSession)
         #expect(try fixture.starts().last?.contains("--resume \(fixture.nativeSessionID)") == true)
+    }
+
+    /// Codex as the coordinator: a start without a sign-in, and a sign-in
+    /// lost while the session runs, offer Sign In, which types
+    /// `codex login`. The start after it goes on with the same
+    /// conversation.
+    @Test func aCodexCoordinatorWithoutItsSignInOffersCodexsSignIn() async throws {
+        let fixture = try Fixture(agent: .codex)
+        await #expect(throws: CoordinatorError.self) { try await fixture.controller.open() }
+        let panelID = try fixture.panelID()
+        var status = try fixture.base.status()
+        #expect(status.agentState == .notRunning)
+        #expect(status.startFailureNeedsSignIn)
+        #expect(status.startFailure?.contains("without a ChatGPT plan sign-in") == true)
+
+        // Sign In types Codex's sign-in, not Claude's.
+        try fixture.controller.signIn()
+        let command = try #require(fixture.router.sentTextByPanelID[panelID])
+        #expect(command.hasSuffix("/bin/codex login\n"))
+        #expect(command.hasPrefix("TOASTTY_MANAGED_AGENT_SHIM_BYPASS=1 "))
+        #expect(try fixture.base.status().awaitsSignIn)
+        fixture.router.promptStateByPanelID[panelID] = .busy
+        try await Task.sleep(for: CoordinatorController.signInPollInterval * 2)
+        try fixture.signInToTheAgent()
+        fixture.router.promptStateByPanelID[panelID] = .idleAtPrompt
+        await fixture.base.waitUntil("the start after the sign-in", timeout: .seconds(10)) {
+            (try? fixture.base.status())?.agentState == .running && fixture.controller.isStarting == false
+        }
+        #expect(try fixture.base.session().agent == .codex)
+        #expect(try fixture.base.status().agentIsDirectSession)
+        #expect(try fixture.codexThreadRequests() == ["thread/start"])
+
+        // The sign-in is gone. Codex refuses the next turn, and Toastty
+        // ends the session and offers Sign In, not Resume.
+        try fixture.signOutOfTheAgent()
+        let direct = try #require(fixture.host.attached.first)
+        #expect(direct.send(text: "What needs me?", clientRequestID: "m1", deliveryMode: .prompt) == .delivered)
+        await fixture.base.waitUntil("the end of the session", timeout: .seconds(10)) {
+            (try? fixture.base.status())?.startFailureNeedsSignIn == true
+        }
+        status = try fixture.base.status()
+        #expect(status.agentState == .notRunning)
+        #expect(status.startFailure?.contains("lost its ChatGPT plan sign-in") == true)
+        #expect(fixture.controller.canResumeEndedAgent)
+        #expect(fixture.controller.canResumeEndedAgentFromDevice == false)
+
+        // Sign In, and the start after it, go on with the conversation.
+        try fixture.controller.signIn()
+        #expect(fixture.router.sentTextByPanelID[panelID]?.hasSuffix("/bin/codex login\n") == true)
+        fixture.router.promptStateByPanelID[panelID] = .busy
+        try await Task.sleep(for: CoordinatorController.signInPollInterval * 2)
+        try fixture.signInToTheAgent()
+        fixture.router.promptStateByPanelID[panelID] = .idleAtPrompt
+        await fixture.base.waitUntil("the start after the second sign-in", timeout: .seconds(10)) {
+            (try? fixture.base.status())?.agentState == .running && fixture.controller.isStarting == false
+        }
+        #expect(try fixture.base.session().agent == .codex)
+        #expect(try fixture.codexThreadRequests() == ["thread/start", "thread/resume"])
     }
 
     @Test func accessDenialOffersResumeOfTheSameConversationWithoutSignIn() async throws {
@@ -414,7 +578,7 @@ struct CoordinatorTerminalHandoffTests {
         #expect(try fixture.base.status().awaitsSignIn)
 
         // The user signs in and restarts by hand while the command runs.
-        try fixture.signInToClaude()
+        try fixture.signInToTheAgent()
         let hooks = fixture.reportStartsFromTheHooks()
         defer { hooks.cancel() }
         _ = try await fixture.controller.restart()
@@ -536,5 +700,211 @@ struct CoordinatorTerminalHandoffTests {
         #expect(fixture.controller.offersContinueInTerminal)
         #expect(fixture.host.attached.count == 1)
         #expect(fixture.router.sendAttemptCount == 0)
+    }
+
+    // MARK: - A failed start keeps the saved conversation
+
+    enum StartFailure: String, CaseIterable {
+        /// Claude Code never answers the start request.
+        case timeout
+        /// Claude Code has no plan sign-in: a check fails.
+        case failedCheck
+        /// The process ends before it answers.
+        case processEnds
+    }
+
+    /// As after a relaunch: no agent runs, the terminal's panel names the
+    /// direct session's conversation, and the start that resumes it fails.
+    /// The panel keeps that conversation, so the next start, direct or in
+    /// the terminal, goes on with it.
+    @Test(arguments: StartFailure.allCases)
+    func aDirectStartThatFailsKeepsThePanelsSavedConversation(_ failure: StartFailure) async throws {
+        let fixture = try Fixture(directSessionStartTimeout: .seconds(1))
+        try await fixture.openAsDirectSession()
+        let panelID = try fixture.panelID()
+        let saved = try #require(fixture.panelResumeRecord())
+        #expect(saved.nativeSessionID == fixture.nativeSessionID)
+        try await fixture.stopDirectSession()
+        // The layout that the quit app saved still has the conversation.
+        try #require(fixture.base.store.send(.updateTerminalPanelResumeRecord(panelID: panelID, resumeRecord: saved)))
+        #expect(fixture.controller.resumesAsDirectSession(panelID: panelID))
+
+        switch failure {
+        case .timeout: try fixture.setFlag("silent")
+        case .failedCheck: try fixture.signOutOfTheAgent()
+        case .processEnds: try fixture.setFlag("exits")
+        }
+        let startsBefore = try fixture.starts().count
+        await #expect(throws: CoordinatorError.self) { try await fixture.controller.open() }
+        let failed = try #require(fixture.starts().dropFirst(startsBefore).last)
+        #expect(failed.contains("--resume \(fixture.nativeSessionID)"))
+        #expect(try fixture.base.status().agentState == .notRunning)
+
+        // The panel's conversation is the one from before the start.
+        #expect(fixture.panelResumeRecord() == saved)
+        #expect(fixture.controller.resumesAsDirectSession(panelID: panelID))
+        #expect(fixture.savedDirectSession()?.nativeSessionID == fixture.nativeSessionID)
+
+        // The next start goes on with it.
+        switch failure {
+        case .timeout: try fixture.removeFlag("silent")
+        case .failedCheck: try fixture.signInToTheAgent()
+        case .processEnds: try fixture.removeFlag("exits")
+        }
+        let hooks = fixture.reportStartsFromTheHooks()
+        defer { hooks.cancel() }
+        _ = try await fixture.controller.open()
+        #expect(try fixture.base.status().agentState == .running)
+        #expect(try fixture.base.status().agentIsDirectSession)
+        let resumed = try #require(fixture.starts().last)
+        #expect(resumed.contains("--resume \(fixture.nativeSessionID)"))
+        #expect(fixture.controller.hasNewConversation == false)
+    }
+
+    /// A failed direct start, then the user turns the setting off: Open
+    /// resumes the same conversation in the terminal.
+    @Test func aTerminalStartAfterAFailedDirectStartResumesTheSavedConversation() async throws {
+        let fixture = try Fixture(directSessionStartTimeout: .seconds(1))
+        try await fixture.openAsDirectSession()
+        let panelID = try fixture.panelID()
+        let saved = try #require(fixture.panelResumeRecord())
+        try await fixture.stopDirectSession()
+        try #require(fixture.base.store.send(.updateTerminalPanelResumeRecord(panelID: panelID, resumeRecord: saved)))
+        try fixture.setFlag("silent")
+        await #expect(throws: CoordinatorError.self) { try await fixture.controller.open() }
+
+        fixture.base.directSessionSetting.isOn = false
+        _ = try await fixture.controller.open()
+        let command = try #require(fixture.router.sentTextByPanelID[panelID])
+        #expect(command.contains("/bin/claude"))
+        #expect(command.contains("--resume \(fixture.nativeSessionID)"))
+        #expect(command.contains("stream-json") == false)
+        #expect(try fixture.base.status().agentIsDirectSession == false)
+        #expect(fixture.controller.hasNewConversation == false)
+    }
+
+    /// A Restart that fails in the same terminal leaves the panel's
+    /// conversation, and the ID that a paired phone knows it by. Its plan
+    /// for a new conversation dropped both.
+    @Test func aRestartThatFailsKeepsThePanelsConversationAndItsPhoneID() async throws {
+        let fixture = try Fixture(directSessionStartTimeout: .seconds(1))
+        try await fixture.openAsDirectSession()
+        let panelID = try fixture.panelID()
+        let saved = try #require(fixture.panelResumeRecord())
+        try await fixture.stopDirectSession()
+        try #require(fixture.base.store.send(.updateTerminalPanelResumeRecord(panelID: panelID, resumeRecord: saved)))
+        let phoneID = RemoteConversationID(rawValue: UUID())
+        try #require(fixture.base.store.send(.updateTerminalPanelRemoteConversationID(
+            panelID: panelID, remoteConversationID: phoneID
+        )))
+        try fixture.setFlag("silent")
+
+        await #expect(throws: CoordinatorError.self) { try await fixture.controller.restart() }
+        #expect(try fixture.panelID() == panelID)
+        #expect(try fixture.starts().last?.contains("--resume") == false)
+        #expect(fixture.panelResumeRecord() == saved)
+        let location = try #require(fixture.controller.location)
+        guard case .terminal(let terminal)? = fixture.base.store.state.workspacesByID[location.workspaceID]?
+            .panelState(for: panelID) else {
+            Issue.record("The coordinator's terminal is gone")
+            return
+        }
+        #expect(terminal.remoteConversationID == phoneID)
+    }
+
+    /// A start that fails for the sign-in, then Sign In: the end of the
+    /// sign-in command drops the panel's record, as the end of any command
+    /// does. The start after the sign-in goes on with the panel's
+    /// conversation, here one that ran only in the terminal, and not with
+    /// the direct session's older one.
+    @Test func theStartAfterASignInGoesOnWithThePanelsConversation() async throws {
+        let fixture = try Fixture()
+        try await fixture.openAsDirectSession()
+        let panelID = try fixture.panelID()
+        try await fixture.stopDirectSession()
+        let terminalTranscript = fixture.base.tasks.root.appendingPathComponent("terminal-conversation.jsonl")
+        try Data("{}\n".utf8).write(to: terminalTranscript)
+        let saved = ManagedAgentResumeRecord(
+            agent: .claude,
+            nativeSessionID: UUID().uuidString.lowercased(),
+            sessionFilePath: terminalTranscript.path,
+            cwd: fixture.base.directory.path,
+            capturedAt: Date()
+        )
+        try #require(fixture.base.store.send(.updateTerminalPanelResumeRecord(panelID: panelID, resumeRecord: saved)))
+        try fixture.signOutOfTheAgent()
+        await #expect(throws: CoordinatorError.self) { try await fixture.controller.open() }
+        #expect(try fixture.base.status().startFailureNeedsSignIn)
+        #expect(fixture.panelResumeRecord() == saved)
+
+        try fixture.controller.signIn()
+        fixture.router.promptStateByPanelID[panelID] = .busy
+        try await Task.sleep(for: CoordinatorController.signInPollInterval * 2)
+        try fixture.signInToTheAgent()
+        // The command ends.
+        try #require(fixture.base.store.send(.updateTerminalPanelResumeRecord(panelID: panelID, resumeRecord: nil)))
+        let hooks = fixture.reportStartsFromTheHooks()
+        defer { hooks.cancel() }
+        let startsBefore = try fixture.starts().count
+        fixture.router.promptStateByPanelID[panelID] = .idleAtPrompt
+        await fixture.base.waitUntil("the start after the sign-in", timeout: .seconds(10)) {
+            (try? fixture.base.status())?.agentState == .running && fixture.controller.isStarting == false
+        }
+        #expect(try fixture.base.status().agentIsDirectSession)
+        let resumed = try #require(fixture.starts().dropFirst(startsBefore).last)
+        #expect(resumed.contains("--resume \(saved.nativeSessionID)"), "\(resumed)")
+    }
+
+    // MARK: - Open in the terminal after the panel lost the conversation
+
+    /// A runtime home that a failed direct start damaged: the panel has no
+    /// saved conversation, and `coordinator-workspace.json` still has the
+    /// direct session's. With the setting off, Open resumes it in the
+    /// terminal. Restart starts a new conversation.
+    @Test(arguments: [false, true])
+    func openInTheTerminalResumesTheSavedDirectConversation(restarts: Bool) async throws {
+        let fixture = try Fixture()
+        try await fixture.openAsDirectSession()
+        let panelID = try fixture.panelID()
+        try await fixture.stopDirectSession()
+        #expect(fixture.panelResumeRecord() == nil)
+        #expect(fixture.savedDirectSession()?.nativeSessionID == fixture.nativeSessionID)
+
+        fixture.base.directSessionSetting.isOn = false
+        #expect(fixture.controller.resumesAsDirectSession(panelID: panelID) == false)
+        let result = restarts ? try await fixture.controller.restart() : try await fixture.controller.open()
+        #expect(result.startedAgent)
+        let typedPanelID = try #require(result.location.panelID)
+        let command = try #require(fixture.router.sentTextByPanelID[typedPanelID])
+        #expect(command.contains("/bin/claude"))
+        #expect(command.contains("stream-json") == false)
+        #expect(try fixture.base.status().agentIsDirectSession == false)
+        if restarts {
+            #expect(command.contains("--resume") == false, "\(command)")
+            #expect(fixture.controller.hasNewConversation)
+        } else {
+            #expect(command.contains("--resume \(fixture.nativeSessionID)"), "\(command)")
+            #expect(fixture.controller.hasNewConversation == false)
+            // The conversation runs in the terminal now: its panel has it,
+            // and the direct session's record is gone.
+            #expect(fixture.panelResumeRecord()?.nativeSessionID == fixture.nativeSessionID)
+        }
+        #expect(fixture.savedDirectSession() == nil)
+    }
+
+    /// Open in the terminal does not take a saved direct conversation
+    /// whose transcript is gone: it starts a new one.
+    @Test func openInTheTerminalStartsANewConversationWhenTheSavedTranscriptIsGone() async throws {
+        let fixture = try Fixture()
+        try await fixture.openAsDirectSession()
+        let panelID = try fixture.panelID()
+        try await fixture.stopDirectSession()
+        try FileManager.default.removeItem(at: fixture.transcript)
+
+        fixture.base.directSessionSetting.isOn = false
+        _ = try await fixture.controller.open()
+        let command = try #require(fixture.router.sentTextByPanelID[panelID])
+        #expect(command.contains("--resume") == false, "\(command)")
+        #expect(fixture.controller.hasNewConversation)
     }
 }

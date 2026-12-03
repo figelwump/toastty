@@ -831,7 +831,7 @@ final class LiveSessionsController {
         controller.setCoveredBySavedPage(isCoveredBySavedPage)
         controller.consumeConnectionState(coordinatorState)
         controller.consumeInputControl(inputControl(for: conversationID))
-        controller.consumeIsCoordinatorChat(isCoordinatorConversation(conversationID))
+        controller.consumeIsCoordinatorChat(isCoordinatorConversation(conversationID), agent: provider(of: conversationID))
         controller.consumeSceneActivity(isActive: isSceneActive)
         controller.consumeCoordinatorChatRead(
             isSupported: acceptsCoordinatorChatRead,
@@ -1067,7 +1067,9 @@ final class LiveSessionsController {
         }
         applyPresentation()
         if let controller = activeConversationController {
-            controller.consumeIsCoordinatorChat(isCoordinatorConversation(controller.conversationID))
+            controller.consumeIsCoordinatorChat(
+                isCoordinatorConversation(controller.conversationID), agent: provider(of: controller.conversationID)
+            )
             controller.consumeCoordinatorChatRead(
                 isSupported: acceptsCoordinatorChatRead,
                 readPoint: homeController.snapshot.coordinatorChatRead
@@ -1197,6 +1199,11 @@ final class LiveSessionsController {
     /// tab sees it.
     private func isCoordinatorConversation(_ conversationID: UUID) -> Bool {
         homeController.snapshot.coordinatorConversation?.id == conversationID
+    }
+
+    /// The conversation's agent, from the latest session snapshot.
+    private func provider(of conversationID: UUID) -> AgentKind? {
+        sessionsState.snapshot?.conversations.first { $0.conversationID.rawValue == conversationID }?.provider
     }
 
     /// The host's queue, steer, and stop controls for a conversation from

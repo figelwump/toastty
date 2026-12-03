@@ -729,7 +729,9 @@ extension ToasttyComposerPresentationTests {
 
     /// A held row that the coordinator never took says so in the Mac's
     /// words, with this phone's buttons, or with the Mac's when this phone
-    /// cannot change the queue. An entry without the mark says nothing.
+    /// cannot change the queue. It names the agent of the coordinator's
+    /// conversation, and Claude Code when the phone does not know it. An
+    /// entry without the mark says nothing.
     func testACoordinatorRowSaysThatItsMessageWasNotSent() {
         let queue = RemoteCoordinatorQueue(
             revision: "r", conversationID: RemoteConversationID(rawValue: UUID()), heldSetToken: "relaunch",
@@ -738,26 +740,33 @@ extension ToasttyComposerPresentationTests {
                 RemoteCoordinatorQueueEntry(id: "held", text: "Held", isHeld: true),
             ]
         )
-        func warnings(mayChange: Bool) -> [String?] {
-            ToasttySendPresentationAdapter.makeItems(
+        func warnings(mayChange: Bool, agentName: String? = nil) -> [String?] {
+            var coordinatorQueue = ToasttySendPresentationAdapter.CoordinatorQueue(queue: queue, mayChange: mayChange)
+            if let agentName { coordinatorQueue.agentName = agentName }
+            return ToasttySendPresentationAdapter.makeItems(
                 from: SendReconciliationState(), readsCoordinatorMessages: true,
-                coordinatorQueue: .init(queue: queue, mayChange: mayChange)
+                coordinatorQueue: coordinatorQueue
             ).map { item in
                 guard case .queued(let queued) = item.content else { return nil }
                 return queued.warning
             }
         }
 
-        XCTAssertEqual(warnings(mayChange: true), [ToasttySendPresentationAdapter.quitBeforeTakenWarning, nil])
-        XCTAssertEqual(
-            ToasttySendPresentationAdapter.quitBeforeTakenWarning,
+        XCTAssertEqual(warnings(mayChange: true), [
             "Not sent: Toastty or Claude Code quit before the coordinator took this message, "
-                + "so the conversation does not have it. Choose Resume to send it, or Remove."
-        )
-        XCTAssertEqual(warnings(mayChange: false), [ToasttySendPresentationAdapter.quitBeforeTakenWarningForTheMac, nil])
-        XCTAssertTrue(ToasttySendPresentationAdapter.quitBeforeTakenWarningForTheMac.hasSuffix(
-            "Send it or remove it in the Mac's chat."
-        ))
+                + "so the conversation does not have it. Choose Resume to send it, or Remove.",
+            nil,
+        ])
+        XCTAssertEqual(warnings(mayChange: true, agentName: AgentKind.codex.productName), [
+            "Not sent: Toastty or Codex quit before the coordinator took this message, "
+                + "so the conversation does not have it. Choose Resume to send it, or Remove.",
+            nil,
+        ])
+        XCTAssertEqual(warnings(mayChange: false, agentName: "Codex"), [
+            "Not sent: Toastty or Codex quit before the coordinator took this message, "
+                + "so the conversation does not have it. Send it or remove it in the Mac's chat.",
+            nil,
+        ])
     }
 
     /// A digest or a message from `coordinator send` that waits in the

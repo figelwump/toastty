@@ -16,33 +16,8 @@ public extension AgentKind {
         }
     }
 
-    var displayName: String {
-        switch self {
-        case .claude:
-            return "Claude Code"
-        case .codex:
-            return "Codex"
-        case .cursor:
-            return "Cursor"
-        case .grok:
-            return "Grok Build"
-        case .mimocode:
-            return "MiMo Code"
-        case .opencode:
-            return "OpenCode"
-        case .pi:
-            return "Pi"
-        case .processWatch:
-            return "Process Watch"
-        default:
-            return rawValue
-                .split(separator: "-")
-                .map { component in
-                    component.prefix(1).uppercased() + component.dropFirst()
-                }
-                .joined(separator: " ")
-        }
-    }
+    /// The agent's name as Toastty writes it (`productName`).
+    var displayName: String { productName }
 }
 
 public enum ManagedAgentCommandResolver {
