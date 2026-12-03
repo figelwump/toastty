@@ -319,8 +319,11 @@ enum ToasttyStateDirectoryInUseNotice {
               response & 0x3 == CFOptionFlags(kCFUserNotificationDefaultResponse) else {
             return
         }
+        // UserNotificationCenter owns the alert, so this copy is not the
+        // active app here, and `activate(from: .current)` is ignored for an
+        // inactive caller.
         application.yieldActivation(to: runningApplication)
-        runningApplication.activate(from: .current, options: [.activateAllWindows])
+        runningApplication.activate(options: [.activateAllWindows])
     }
 
     static func runningBundlePath(processID: Int32) -> String? {
