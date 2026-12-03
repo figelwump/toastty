@@ -590,7 +590,7 @@ struct TaskAppControlTests {
             args: ["taskID": .string(id.uuidString), "workspace": .string(fixture.workspaceID.uuidString)],
             context: context()
         )
-        #expect(placed.result.map(setupState) == "routing")
+        #expect(placed.result.map(setupState) == "settingUp")
         await fixture.waitUntil("the task starts") { fixture.record(id)?.setup == .started }
         let got = try executor.runQuery(id: "task.get", args: ["taskID": .string(id.uuidString)])
         #expect(got["workspaceID"] == .string(fixture.workspaceID.uuidString))
@@ -765,31 +765,42 @@ struct TaskAppControlTests {
         #expect(opened.title == "minecraft-mods")
     }
 
-    @Test func triagesSuggestionIsInTheChoicesAndRootDirectoryOpensIt() async throws {
+    @Test func legacyConfigKeepsWorkspaceChoicesAndAllowsAnExplicitDirectory() async throws {
         let fixture = try TaskCoordinatorTests.Fixture()
-        fixture.config.triage = TasksConfig.Triage(command: "fake-triage")
         let website = fixture.root.appendingPathComponent("website", isDirectory: true)
         try FileManager.default.createDirectory(at: website.appendingPathComponent(".git"), withIntermediateDirectories: true)
-        fixture.config.workspaces = [TasksConfig.Workspace(path: website.path)]
+        let marker = fixture.root.appendingPathComponent("legacy-command-ran")
+        fixture.config = try TasksConfigFile.parse(contents: """
+        [triage]
+        command = "touch '\(marker.path)'"
+        [defaults]
+        agent = "claude"
+        model = "claude-opus-5-5"
+        effort = "high"
+        """)
         let websiteRoot = TasksConfigFile.normalizedPath(website.path)
         let executor = makeExecutor(fixture, coordinator: fixture.coordinator)
-        fixture.triage.answer(.success(TaskTriage.Answer(workspace: website.path, reason: "The website is not open.")))
         let outcome = try await executor.runActionAsync(
             id: "task.create",
             args: ["text": .string("pricing typo"), "agent": .string("codex"), "model": .string("gpt-6.1-sol"), "effort": .string("high"), "prompt": .string("Fix it.")],
             context: context()
         )
         let id = try taskID(outcome.result)
-        await fixture.waitUntil("triage ends") { fixture.record(id)?.setup != .routing }
+        #expect(fixture.record(id)?.setup == .needsWorkspace(reason: TaskCoordinator.noWorkspaceReason))
 
         let got = try executor.runQuery(id: "task.get", args: ["taskID": .string(id.uuidString)])
-        #expect(got["suggestedWorkspace"] == .object(["title": .string("website"), "rootDirectory": .string(websiteRoot)]))
+        #expect(got["suggestedWorkspace"] == .null)
+        #expect(got["triageNote"] == .null)
         let choices = try executor.runQuery(id: "task.workspace-choices", args: ["taskID": .string(id.uuidString)])
-        // For a directory, rootDirectory is also the task.set-workspace argument.
-        #expect(choices["suggested"] == .object([
-            "title": .string("website"),
-            "rootDirectory": .string(websiteRoot),
-        ]))
+        #expect(choices["suggested"] == nil)
+        guard case .array(let open)? = choices["open"] else { throw TaskError("Missing open workspaces.") }
+        #expect(open.count == 1)
+
+        // An older caller can still ask to retry this task. It stays in the picker.
+        _ = try executor.runAction(
+            id: "task.retry", args: ["taskID": .string(id.uuidString)], context: context()
+        )
+        #expect(fixture.record(id)?.setup == .needsWorkspace(reason: TaskCoordinator.noWorkspaceReason))
 
         await expectInvalidPayload("rootDirectory must be an absolute path or start with ~") {
             _ = try executor.runAction(
@@ -807,6 +818,20 @@ struct TaskAppControlTests {
         let openedID = try #require(fixture.record(id)?.workspaceID)
         #expect(fixture.store.state.workspacesByID[openedID]?.rootDirectory == websiteRoot)
         #expect(fixture.store.state.workspacesByID[openedID]?.title == "website")
+        #expect(fixture.record(id)?.resolved?.agent == "codex")
+        #expect(fixture.record(id)?.resolved?.model == "gpt-6.1-sol")
+        #expect(fixture.record(id)?.resolved?.effort == "high")
+        #expect(fixture.record(id)?.resolved?.prompt == "Fix it.")
+        let defaulted = try await executor.runActionAsync(
+            id: "task.create", args: ["text": .string("Follow up"), "workspace": .string(openedID.uuidString)],
+            context: context()
+        )
+        let defaultID = try taskID(defaulted.result)
+        await fixture.waitForSetup(defaultID)
+        #expect(fixture.record(defaultID)?.resolved?.agent == "claude")
+        #expect(fixture.record(defaultID)?.resolved?.model == "claude-opus-5-5")
+        #expect(fixture.record(defaultID)?.resolved?.effort == "high")
+        #expect(FileManager.default.fileExists(atPath: marker.path) == false)
     }
 
     /// Text typed through `LiveTaskSessions`, in order.

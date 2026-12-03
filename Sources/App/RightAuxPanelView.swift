@@ -106,6 +106,7 @@ struct RightAuxPanelView: View {
             panelState: tab.panelState,
             isWorkspaceSelected: isWorkspaceSelected && isWorkspaceTabSelected && isRightAuxPanelVisible,
             isTabSelected: true,
+            isTerminalPresented: false,
             focusedPanelID: workspaceTab.rightAuxPanel.focusedPanelID,
             hasUnreadNotification: workspaceTab.unreadPanelIDs.contains(tab.panelID),
             panelSessionStatus: nil,

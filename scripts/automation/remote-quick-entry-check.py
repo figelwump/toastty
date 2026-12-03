@@ -11,8 +11,8 @@ and reads the panel through Accessibility, with quick-entry-ui-driver.swift.
 The check starts its own second instance of the wrapper's build, with a
 throwaway runtime home and user home, as remote-task-create-check.py does.
 Its `tasks.toml` sets the shortcut to Control+Option+Shift+T, so it does not
-compete with the wrapper's own instance, which holds the default, and has no
-`[triage]` table. With Finder in front, it checks that:
+compete with the wrapper's own instance, which holds the default. With
+Finder in front, it checks that:
 - the shortcut opens the panel while Finder stays the active app, with the
   selected workspace and the `[defaults]` preset already chosen;
 - Command+1 opens the Workspace picker, typing filters it and Return picks
@@ -23,7 +23,7 @@ compete with the wrapper's own instance, which holds the default, and has no
   written and the preset's model and effort;
 - the panel closes and Finder is still in front;
 - `toastty task create` without --workspace saves a task that waits in Needs
-  you for a workspace, with a reason that does not mention triage;
+  you for a workspace;
 - Esc in a picker closes only the picker; Esc then closes a second panel
   without creating a task, and Command+T in the panel opens no tab in
   Toastty;

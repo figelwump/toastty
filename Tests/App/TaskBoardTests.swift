@@ -1196,6 +1196,12 @@ struct TaskBoardTests {
             await board.pullRequests?.refresh(link).value
         }
 
+        // Right after a relaunch no agent has reported, and GitHub has not
+        // answered. The pull request can be a draft: no watch fires on it yet.
+        fixture.sessionRuntimeStore.stopSession(sessionID: session, at: Date())
+        #expect(try item().stage == .needsYou(.review))
+        #expect(fixture.coordinator.stageConditionsByTaskID()[task.id] == nil)
+
         // No gh: one request, no second one with fewer fields.
         let callsBefore = gitHub.calls.count
         await lookup(Self.ghMissing)
@@ -1203,6 +1209,7 @@ struct TaskBoardTests {
         var current = try item()
         #expect(current.stage == .needsYou(.review))
         #expect(current.pullRequestLookupProblem == .ghMissing)
+        #expect(fixture.coordinator.stageConditionsByTaskID()[task.id] == [.readyForReview])
         #expect(TaskBoardPresentation.statusLine(current) == "⚠ install gh to check the PR")
         #expect(TaskBoardPresentation.stageDescription(current).why.contains("brew install gh"))
 
@@ -1512,6 +1519,23 @@ struct TaskBoardTests {
         await answer("UNKNOWN", checks: "[\(running)]")
         #expect(cache.state(for: link)?.mergeBlocker == .checksFailing)
 
+        // A check run queued for over an hour without starting, such as a
+        // fork's copy of an upstream workflow whose runner never comes, no
+        // longer counts as running. GitHub still blocks a required one.
+        let queuedNow = #"{"__typename":"CheckRun","status":"QUEUED","startedAt":"1970-01-01T00:00:00Z"}"#
+        let queuedLong = #"{"__typename":"CheckRun","status":"QUEUED","startedAt":"1969-12-31T22:00:00Z"}"#
+        await answer("UNSTABLE", checks: "[\(passed),\(queuedNow)]")
+        #expect(cache.state(for: link)?.mergeBlocker == .checksRunning)
+        await answer("UNSTABLE", checks: "[\(passed),\(queuedLong)]")
+        #expect(cache.state(for: link)?.mergeability?.checks == .passing)
+        #expect(cache.state(for: link)?.mergeBlocker == nil)
+        await answer("BLOCKED", checks: "[\(passed),\(queuedLong)]")
+        #expect(cache.state(for: link)?.mergeBlocker == .blocked)
+        // gh writes a missing start time as Go's zero time: its age is unknown.
+        let queuedNoTime = #"{"__typename":"CheckRun","status":"QUEUED","startedAt":"0001-01-01T00:00:00Z"}"#
+        await answer("UNSTABLE", checks: "[\(passed),\(queuedNoTime)]")
+        #expect(cache.state(for: link)?.mergeBlocker == .checksRunning)
+
         await answer("CLEAN", review: "APPROVED", checks: "[\(passed)]")
         #expect(cache.state(for: link)?.mergeBlocker == nil)
         // A value this build does not know reads as unknown, so it keeps
@@ -1571,25 +1595,55 @@ struct TaskBoardTests {
         )
         #expect(try item().stage == .idle)
 
-        // A restored session starts under a new session ID before its agent
-        // reports a prompt.
+        // After a relaunch, the saved agent resumes under a new session ID and
+        // reports its prompt later. Until then the task keeps its stage, so
+        // the relaunch wakes no coordinator and fires no stage watch.
         let windowID = try #require(fixture.store.state.windows.first?.id)
-        fixture.sessionRuntimeStore.stopSession(sessionID: session, at: endedAt.addingTimeInterval(2))
-        fixture.sessionRuntimeStore.startSession(
-            sessionID: "restored-\(session)", agent: .codex, panelID: panel, windowID: windowID, workspaceID: taskSpace,
-            codexStatusTrackingSource: .externallyReported, cwd: nil, repoRoot: nil, launchReason: .restore,
-            isStartingRestore: true, at: endedAt.addingTimeInterval(3)
-        )
-        let starting = try item()
-        #expect(starting.stage == .starting)
-        #expect(TaskBoardPresentation.statusLine(starting) == "Codex · starting")
-        fixture.sessionRuntimeStore.noteManagedLaunchCommandSubmitted(
-            sessionID: "restored-\(session)", shellWasAtPrompt: false, at: endedAt.addingTimeInterval(3)
-        )
-        fixture.sessionRuntimeStore.updateStatus(
-            sessionID: "restored-\(session)", status: SessionStatus(kind: .idle, summary: "Waiting"), at: endedAt.addingTimeInterval(3)
-        )
-        #expect(try item().stage == .idle)
+        let runtime = fixture.sessionRuntimeStore
+        fixture.config = TasksConfig(workspaces: [TasksConfig.Workspace(path: fixture.projectRoot, releaseTags: "v*")])
+        board.reloadConfig()
+        var running = session
+        let stages: [(TaskStage, SidebarSubspacePresentation.RowStatus)] = [
+            (.done, .done), (.toShip, .toShip), (.needsYou(.readyForReview), .review), (.idle, .idle),
+        ]
+        for (index, (stage, rowStatus)) in stages.enumerated() {
+            let restoredAt = endedAt.addingTimeInterval(2 + Double(index) / 10)
+            _ = fixture.store.send(.setWorkspaceDone(workspaceID: taskSpace, doneAt: stage == .done ? restoredAt : nil))
+            try fixture.coordinator.records.save(id: task.id) {
+                $0.doneAt = stage == .done ? restoredAt : nil
+                $0.mergedAt = stage == .toShip ? restoredAt : nil
+                $0.readyForReviewAt = stage == .needsYou(.readyForReview) ? restoredAt : nil
+            }
+            let before = TaskWebhookService.taskStates(board.items())
+            #expect(try item().stage == stage)
+
+            runtime.stopSession(sessionID: running, at: restoredAt)
+            running = stage == .idle ? "restored-\(session)" : "restored-\(index)"
+            runtime.startSession(
+                sessionID: running, agent: .codex, panelID: panel, windowID: windowID, workspaceID: taskSpace,
+                codexStatusTrackingSource: .externallyReported, cwd: nil, repoRoot: nil, launchReason: .restore,
+                isStartingRestore: true, at: restoredAt
+            )
+            let starting = try item()
+            #expect(starting.agent == .starting)
+            #expect(starting.stage == stage)
+            #expect(starting.taskSpaceStatus == rowStatus)
+            #expect(SidebarBucket.task(starting) == SidebarBucket(stage))
+            #expect(TaskWebhookService.taskStates(board.items()) == before)
+            // The phone lists the session by this status.
+            let shown = try #require(runtime.panelStatus(for: panel)?.status)
+            #expect(RemoteAccessService.remotePresentationStatus(for: shown.kind, isUnread: false) == .idle)
+            #expect(shown.detail == "Starting")
+            if stage == .idle {
+                #expect(TaskBoardPresentation.statusLine(starting) == "Codex · starting")
+            }
+
+            runtime.noteManagedLaunchCommandSubmitted(sessionID: running, shellWasAtPrompt: false, at: restoredAt)
+            runtime.updateStatus(sessionID: running, status: SessionStatus(kind: .idle, summary: "Waiting"), at: restoredAt)
+            #expect(try item().agent == .idle)
+            #expect(try item().stage == stage)
+            #expect(TaskWebhookService.taskStates(board.items()) == before)
+        }
 
         // An agent that ended its turn to wait on another task is running,
         // even with the turn unread.

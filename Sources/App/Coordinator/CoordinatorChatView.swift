@@ -90,7 +90,9 @@ struct CoordinatorChatView: View {
                 }
             }
             if let coordinator = sessionRuntimeStore.taskCoordinator, let webhooks = coordinator.webhooks {
-                CoordinatorTaskApprovalCards(items: items, coordinator: coordinator, webhooks: webhooks) { record, request in
+                CoordinatorTaskApprovalCards(
+                    items: items, coordinator: coordinator, webhooks: webhooks, sessionRuntimeStore: sessionRuntimeStore
+                ) { record, request in
                     let question = request.fleetChecks.map { "\($0.question) \($0.detail)" } ?? request.question ?? ""
                     model.reply(toApprovalOf: record.id, title: record.title, question: question)
                 }
@@ -120,6 +122,13 @@ struct CoordinatorChatView: View {
             },
             showTerminalPanel: { [controller] panelID in
                 controller.showTaskTerminalFromChat(panelID: panelID)
+            },
+            openScratchpad: { [controller, host] scratchpad, taskID in
+                guard controller.openTaskScratchpad(scratchpad, taskID: taskID, from: host) == false else { return }
+                WorkspaceMergeCoordinator.presentAlert(
+                    title: "Unable to Open \u{201C}\(scratchpad.title)\u{201D}",
+                    message: "Toastty no longer has this Scratchpad."
+                )
             }
         ))
         .environment(\.conversationTextScale, model.textScale)
@@ -388,10 +397,10 @@ struct CoordinatorChatView: View {
         // The link's click is the current event: the text view calls this
         // while it handles the click.
         let holdsShift = NSApp.currentEvent?.modifierFlags.contains(.shift) == true
-        let showsTasksView = store.state.window(id: windowID)?.showsTasksView == true
+        let workspaceIsCovered = store.state.window(id: windowID)?.workspaceIsCovered == true
         switch CoordinatorChatLinks.action(
             for: url,
-            webPagesOpenInSystemBrowser: holdsShift || showsTasksView,
+            webPagesOpenInSystemBrowser: holdsShift || workspaceIsCovered,
             taskTarget: { taskID in
                 guard chips.chips[taskID] != nil, let record = board.coordinator?.records.record(id: taskID) else { return nil }
                 if let workspaceID = record.taskSpaceWorkspaceID, store.state.workspacesByID[workspaceID] != nil {

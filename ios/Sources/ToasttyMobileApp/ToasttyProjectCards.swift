@@ -131,7 +131,7 @@ struct ToasttyProjectCards: View {
             )
             .modifier(ToasttyBucketEntryStyle(entry: entry))
             .toasttyListRow()
-            .toasttySubspaceDoneSwipe(subspace, controller: controller)
+            .toasttySubspaceDoneSwipe(subspace, controller: controller, isEnabled: entry.isGroupingParent == false)
         case .task(let task):
             // The card names the project; only Other tasks mixes projects.
             ToasttyTaskRow(
@@ -262,13 +262,22 @@ extension VerticalAlignment {
 
 /// A bucket row, indented under the task that started it with a ↳. A row
 /// whose own state is calmer than its bucket's draws at full strength, as on
-/// the Mac sidebar: its status mark shows its own state.
+/// the Mac sidebar: its status mark shows its own state. A parent that the
+/// Needs you segment repeats only to group its child tasks draws dimmed, and
+/// its status mark is not a done checkbox, as on the Mac sidebar.
 private struct ToasttyBucketEntryStyle: ViewModifier {
     let entry: MobileHomeBucketEntry
 
     func body(content: Content) -> some View {
-        content
-            .toasttyLinkedChild(entry.isLinkedChild)
+        if entry.isGroupingParent {
+            content
+                .environment(\.toasttyIsGroupingParent, true)
+                .opacity(0.5)
+                .accessibilityHint("Shown for its child tasks below")
+        } else {
+            content
+                .toasttyLinkedChild(entry.isLinkedChild)
+        }
     }
 }
 
@@ -602,7 +611,7 @@ struct ToasttyNeedsYouCards: View {
             )
             .modifier(ToasttyBucketEntryStyle(entry: entry))
             .toasttyListRow()
-            .toasttySubspaceDoneSwipe(subspace, controller: controller)
+            .toasttySubspaceDoneSwipe(subspace, controller: controller, isEnabled: entry.isGroupingParent == false)
         case .task(let task):
             ToasttyTaskRow(task: task, freshness: controller.freshness, controller: controller, compact: compact) {
                 openTask(task)

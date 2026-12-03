@@ -118,10 +118,9 @@ reopen rule). Empty text clears it. The page's About card shows it, and
 `workspace.overview` returns it.
 
 **Building a synopsis.** Only for a workspace with no synopsis, when its
-page opens. Toastty runs `[triage] command` from tasks.toml, else
-`claude -p --model haiku --tools ''`, as triage runs its command (an empty
-temporary folder, the login shell's `PATH`, no Toastty session variables,
-stopped after 120 seconds). Its stdin holds instructions and JSON: the
+page opens. Toastty defaults to `claude -p --model haiku --tools ''` in an
+empty temporary folder, with the login shell's `PATH` and no Toastty
+session variables. It stops the command after 120 seconds. Its stdin holds instructions and JSON: the
 workspace's title and folder, the opening of its README, its git remote,
 and its latest eight tasks with their requests and last replies. Its
 stdout is the synopsis: plain text, also read from a code fence, a
@@ -129,13 +128,11 @@ stdout is the synopsis: plain text, also read from a code fence, a
 a synopsis without a session. A synopsis an agent writes meanwhile wins. A
 failure is not retried until Toastty restarts or the synopsis is set or
 cleared. Automation runs leave it off; `TOASTTY_WORKSPACE_SYNOPSIS_COMMAND`
-names another command for tests, and `off` turns it off.
+overrides the command, including in automation. Use `off` to turn it off.
 
 **Placing new tasks.** Each open workspace's synopsis goes with its title
-to triage (`synopsis` in its input, clipped to 1,500 characters) and to
-`task.workspace-choices` (`synopsis` on each open workspace), which the
-coordinator reads. Both choose the workspace whose title and synopsis the
-task belongs to.
+in `task.workspace-choices`. The coordinator can use the synopsis to
+choose where a new task belongs.
 
 **Synopsis shape.** The `toastty-task-start` skill has each task's agent
 rewrite the synopsis when its task finishes (*Record what the task did*):

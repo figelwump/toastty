@@ -61,7 +61,6 @@ struct LinuxTaskStack {
                 guard let sessionRuntimeStore, sessionRuntimeStore.isWorkspaceScoped(sessionID: sessionID) else { return }
                 _ = sessionRuntimeStore.addScope(sessionID: sessionID, workspaceIDs: [workspaceID])
             },
-            triageRunner: TaskLiveTriageRunner(),
             recentWorkspaces: recentWorkspaces
         )
         // A task's temporary folders go when it ends. A folder that the

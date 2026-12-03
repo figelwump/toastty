@@ -432,7 +432,7 @@ final class WorkspaceOverviewService {
     /// Writes the synopsis of a workspace that has none. `nil` turns it
     /// off, as in tests and automation runs that leave it unset.
     var synopsisWriter: (any WorkspaceSynopsisWriting)?
-    /// The command line the writer runs: `[triage] command`, else Claude
+    /// The command line the writer runs: the environment override, else Claude
     /// Code. `TOASTTY_WORKSPACE_SYNOPSIS_COMMAND` replaces it, for tests.
     var synopsisCommandLine: () -> String? = { nil }
     /// Per workspace, for this run of the app: a failure is not retried

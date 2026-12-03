@@ -539,7 +539,7 @@ final class SidebarTasksView {
     private func showTaskMenu(_ item: TaskBoardItem, from widget: WidgetPtr, x: Double, y: Double) {
         menuEntries = []
         let model = g_menu_new()!
-        for section in TaskBoardPresentation.menuItems(item, isTriageConfigured: ui.coordinator.isTriageConfigured) {
+        for section in TaskBoardPresentation.menuItems(item) {
             let part = g_menu_new()!
             for menuItem in section {
                 g_menu_append(part, menuItem.title, "sidebartasks.run::\(menuEntries.count)")

@@ -35,8 +35,7 @@ protocol WorkspaceSynopsisWriting: Sendable {
 
 /// The prompt and the answer of the synopsis writer.
 enum WorkspaceSynopsisPrompt {
-    /// Used when tasks.toml has no `[triage] command`: Claude Code with no
-    /// tools, so it writes only from the input.
+    /// Claude Code with no tools, so it writes only from the input.
     static let defaultCommand = "claude -p --model haiku --tools ''"
     static let timeoutSeconds = 120
     static let readmeCharacters = 3_000
@@ -138,8 +137,8 @@ enum WorkspaceSynopsisPrompt {
     }
 }
 
-/// Runs the synopsis command with `/bin/sh -c`, as triage runs its
-/// command: in an empty temporary folder, with the login shell's PATH and
+/// Runs the synopsis command with `/bin/sh -c` in an empty temporary
+/// folder, with the login shell's PATH and
 /// without the variables that tie a process to a Toastty session. The
 /// prompt goes to stdin; the synopsis comes from stdout.
 struct WorkspaceLiveSynopsisWriter: WorkspaceSynopsisWriting {
@@ -208,7 +207,12 @@ struct WorkspaceLiveSynopsisWriter: WorkspaceSynopsisWriting {
             // json` prints it on stdout), else the end of stderr. Its plain
             // stdout is never taken as a synopsis.
             if case .failure(let failure) = parsed, failure.isCommandError { return .failure(failure) }
-            return .failure(.init(message: TaskLiveTriageRunner.failureDetail(stderr: result.stderrText) ?? "exit status \(code)"))
+            let detail = result.stderrText
+                .split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .last { $0.isEmpty == false }
+                .map { String($0.prefix(200)) }
+            return .failure(.init(message: detail ?? "exit status \(code)"))
         }
     }
 }

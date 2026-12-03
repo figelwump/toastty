@@ -336,10 +336,7 @@ struct TasksView: View {
             )
             .contextMenu {
                 if let coordinator = board.coordinator {
-                    TaskContextMenuItems(sections: TaskBoardPresentation.menuItems(
-                        entry.item,
-                        isTriageConfigured: coordinator.isTriageConfigured
-                    )) { menuItem in
+                    TaskContextMenuItems(sections: TaskBoardPresentation.menuItems(entry.item)) { menuItem in
                         TaskActions.runFromMenu(menuItem, coordinator: coordinator, openTaskSpace: openTaskSpace)
                     }
                 }
@@ -642,8 +639,8 @@ private struct TasksViewDetail: View {
 
                 if let record = item.record, let coordinator = board.coordinator, item.stage.isBeforeStart {
                     // Setup or the move has not finished: the setup card's
-                    // controls, with the workspace picker when triage could
-                    // not place it.
+                    // controls, with the workspace picker when the user has
+                    // yet to pick a workspace.
                     TaskSetupCard(taskID: record.id, records: coordinator.records, coordinator: coordinator)
                 } else {
                     if let text = item.record?.text, text.isEmpty == false, text != item.title {
@@ -771,7 +768,7 @@ private struct TasksViewDetail: View {
             (isPrimary, help, identifier) = (false, nil, "tasks.view.detail.openPullRequest")
         case .delete:
             (isPrimary, help, identifier) = (false, nil, "tasks.view.detail.delete")
-        case .retry, .retryTriage:
+        case .retry:
             // The setup card shows these in the pane.
             (isPrimary, help, identifier) = (false, nil, "tasks.view.detail.retry")
         }

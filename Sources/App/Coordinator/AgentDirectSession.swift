@@ -186,7 +186,8 @@ final class AgentDirectSession: DirectConversationSession {
     }
 
     var phase: DirectSessionPhase { model.phase }
-    var stoppingClaudeFailure: ClaudeStreamFailure? { (model as? ClaudeStreamSession)?.stoppingFailure }
+    /// The session failed because the agent has no plan sign-in.
+    var failedForMissingSignIn: Bool { model.failedForMissingSignIn }
 
     /// Claude Code is at its open prompt as far as its process told: no
     /// turn runs, no request waits and it does not compact. Always `false`

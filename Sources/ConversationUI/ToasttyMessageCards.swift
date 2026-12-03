@@ -26,15 +26,20 @@ public struct ToasttyMessageCardActions: Sendable {
     /// session that stopped. `nil` opens the task's space, as a click on
     /// its chip does.
     public var showTerminal: (@MainActor (_ task: RemoteTaskSummary) -> Void)?
+    /// Opens one of the task's Scratchpads for reading, without leaving the
+    /// chat. `nil` shows no shortcuts to them.
+    public var openScratchpad: (@MainActor (_ scratchpad: RemoteTaskScratchpad, _ task: RemoteTaskSummary) -> Void)?
 
     public init(
         run: @escaping @MainActor (_ item: RemoteTaskActionItem, _ task: RemoteTaskSummary) -> Void,
         answer: @escaping @MainActor (_ answer: ToasttyQuestionCardAnswerRequest) async -> String? = { _ in nil },
-        showTerminal: (@MainActor (_ task: RemoteTaskSummary) -> Void)? = nil
+        showTerminal: (@MainActor (_ task: RemoteTaskSummary) -> Void)? = nil,
+        openScratchpad: (@MainActor (_ scratchpad: RemoteTaskScratchpad, _ task: RemoteTaskSummary) -> Void)? = nil
     ) {
         self.run = run
         self.answer = answer
         self.showTerminal = showTerminal
+        self.openScratchpad = openScratchpad
     }
 }
 
@@ -221,8 +226,9 @@ struct ToasttyReviewCard: Equatable {
     var task: RemoteTaskSummary
     /// The task's pull request, if it has one.
     var pullRequest: RemoteTaskPullRequest? { task.pullRequest }
-    /// What holds the merge or what it does now, as the task's Merge
-    /// control says it, such as "Checks failing" or "Merging PR #506…".
+    /// What holds the merge, as the task's Merge control says it, such as
+    /// "Checks failing". While a merge runs, the main button says so
+    /// (`mergingTitle`); a device that draws no button says it here.
     var status: String?
     /// The checks of the pull request, when the status does not already
     /// say them.
@@ -232,16 +238,22 @@ struct ToasttyReviewCard: Equatable {
     /// blocker, while a merge runs, and on a device that may not act on
     /// tasks.
     var action: RemoteTaskActionItem?
+    /// The title of the disabled main button while a merge runs, such as
+    /// "Merging PR #506…". Absent on a device that may not act on tasks.
+    var mergingTitle: String?
+    /// The main button's title. Without an `action` the button is disabled.
+    var buttonTitle: String? { mergingTitle ?? action?.title }
 
     init(task: RemoteTaskSummary, canActOnTasks: Bool) {
         self.task = task
         let control = task.mergeControl
+        let merging = ToasttyMessageCards.mergingTitle(for: task)
         switch control?.kind {
         case .openPullRequest?:
             status = control?.detail
-        case .merging?, .cleanupStopped?:
+        case .cleanupStopped?:
             status = control?.title
-        case .merge?, .completeTask?, .done?, .archive?, nil:
+        case .merge?, .merging?, .completeTask?, .done?, .archive?, nil:
             status = nil
         }
         switch task.pullRequest?.state {
@@ -249,6 +261,10 @@ struct ToasttyReviewCard: Equatable {
         case .draft?: status = status ?? "Draft"
         case .open?, .merged?, nil: break
         }
+        if let merging {
+            status = canActOnTasks ? nil : merging
+        }
+        mergingTitle = canActOnTasks ? merging : nil
         // A blocker that names the checks says what their mark would say.
         let checks = task.pullRequest?.state == .closed ? nil : task.pullRequest?.checks
         let statusSaysChecks = switch checks {
@@ -274,6 +290,7 @@ extension ToasttyMessageCards {
     /// request. A host applies the same rule again when the user clicks.
     public static func mainAction(for task: RemoteTaskSummary) -> RemoteTaskActionItem? {
         guard task.hasRecord, ToasttyClosedCard(task: task) == nil,
+              mergingTitle(for: task) == nil,
               let control = task.mergeControl, let action = control.action else { return nil }
         switch (control.kind, action.action) {
         case (.merge, .merge):
@@ -283,6 +300,16 @@ extension ToasttyMessageCards {
         default:
             return nil
         }
+    }
+
+    /// What a review card says while a merge of `task` runs or starts, as
+    /// the task's Merge control says it: "Merging PR #506…". `nil` while
+    /// none does.
+    static func mergingTitle(for task: RemoteTaskSummary) -> String? {
+        guard let control = task.mergeControl, task.pullRequest?.state != .closed else { return nil }
+        if control.kind == .merging { return control.title }
+        guard control.isMergeStarting == true else { return nil }
+        return task.pullRequest.map { "Merging PR #\($0.number)…" } ?? "Merging…"
     }
 
     /// The button that a stopped card offers for `task` as its record is
@@ -933,12 +960,17 @@ private struct ToasttyReviewCardView: View {
             details
         } content: {
             ToasttyMessageCardText(cardID: card.id, text: card.text, showsAll: showsAll, toggle: toggleShowsAll, tone: tone)
-            ToasttyMessageCardButtons(card: card, row: row, copiesMessage: copiesMessage, hasPrimary: review.action != nil) {
-                if let action = review.action {
-                    ToasttyMessageCardButton(title: action.title, style: .primary) {
+            ToasttyMessageCardShortcuts(card: card, task: review.task, row: row)
+            ToasttyMessageCardButtons(card: card, row: row, copiesMessage: copiesMessage, hasPrimary: review.buttonTitle != nil) {
+                if let title = review.buttonTitle {
+                    // One button for the merge before and while it runs, so
+                    // that it stays in its place.
+                    ToasttyMessageCardButton(title: title, style: review.action == nil ? .busy : .primary) {
+                        guard let action = review.action else { return }
                         actions.run(action, review.task)
                     }
-                    .accessibilityIdentifier("toastty-card-\(card.id)-\(action.action == .markDone ? "complete" : "merge")")
+                    .disabled(review.action == nil)
+                    .accessibilityIdentifier("toastty-card-\(card.id)-\(review.action?.action == .markDone ? "complete" : "merge")")
                 }
             }
         }
@@ -1070,6 +1102,7 @@ private struct ToasttyReleasedCardView: View {
             }
         } content: {
             ToasttyMessageCardText(cardID: card.id, text: card.text, showsAll: showsAll, toggle: toggleShowsAll, tone: tone)
+            ToasttyMessageCardShortcuts(card: card, task: released.task, row: row)
             ToasttyMessageCardButtons(card: card, row: row, copiesMessage: copiesMessage, hasPrimary: false) {
                 EmptyView()
             }
@@ -1542,10 +1575,13 @@ struct ToasttyMessageCardTaskTitle: View {
     }
 }
 
-/// A card's button: the main one in the app's amber, or a bordered one.
+/// A card's button: the main one in the app's amber, the same one disabled
+/// while what it started runs, or a bordered one.
 struct ToasttyMessageCardButton: View {
     enum Style {
         case primary
+        /// Disabled, with a title to read.
+        case busy
         case secondary
     }
 
@@ -1555,6 +1591,18 @@ struct ToasttyMessageCardButton: View {
     let action: () -> Void
 
     var body: some View {
+        Group {
+            if style == .busy {
+                button.buttonStyle(ToasttyUndimmedButtonStyle())
+            } else {
+                button.buttonStyle(.plain)
+            }
+        }
+        .fixedSize()
+        .accessibilityLabel(title)
+    }
+
+    private var button: some View {
         Button(action: action) {
             HStack(spacing: 5) {
                 if let systemImage {
@@ -1578,14 +1626,12 @@ struct ToasttyMessageCardButton: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .accessibilityLabel(title)
     }
 
     private var foreground: Color {
         switch style {
         case .primary: ConversationDesignTokens.inkOnAmber
+        case .busy: ConversationDesignTokens.amberText
         case .secondary: ConversationDesignTokens.primaryText
         }
     }
@@ -1593,7 +1639,15 @@ struct ToasttyMessageCardButton: View {
     private var background: Color {
         switch style {
         case .primary: ConversationDesignTokens.amber
+        case .busy: ConversationDesignTokens.amber.opacity(0.18)
         case .secondary: Color.white.opacity(0.07)
         }
+    }
+}
+
+/// Draws a disabled button's label as it is. The plain style dims it.
+private struct ToasttyUndimmedButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
     }
 }

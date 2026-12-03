@@ -211,11 +211,16 @@ extension View {
 /// and pull request again.
 struct ToasttyCoordinatorMessageCardsModifier: ViewModifier {
     let controller: HomeScreenController
+    /// Shows one of the task's Scratchpads over the chat.
+    let openScratchpad: @MainActor (RemoteTaskScratchpad, RemoteTaskSummary) -> Void
     @Environment(\.toasttyTaskActionRunner) private var runner
 
     func body(content: Content) -> some View {
         content.toasttyMessageCards(ToasttyMessageCards(
-            tasks: Self.tasks(board: controller.snapshot.taskBoard, finished: controller.finishedTasks),
+            tasks: Self.tasks(
+                board: controller.snapshot.taskBoard, finished: controller.finishedTasks,
+                startedMerges: Set(controller.startedMerges.keys)
+            ),
             canActOnTasks: runner != nil && controller.canActOnTasks,
             actions: ToasttyMessageCardActions(
                 run: { [runner] item, task in
@@ -225,17 +230,22 @@ struct ToasttyCoordinatorMessageCardsModifier: ViewModifier {
                 answer: { [runner] request in
                     guard let runner else { return "Not sent. Toastty could not reach your Mac." }
                     return await runner.answer(request)
-                }
+                },
+                openScratchpad: openScratchpad
             )
         ))
     }
 
     /// The tasks on the board, over the finished ones: a finished task whose
     /// task space is still open is on both, and the board has its actions.
-    static func tasks(board: MobileTaskBoard?, finished: ToasttyFinishedTasks) -> [UUID: RemoteTaskSummary] {
+    /// A merge that the user just started on this phone shows at once.
+    static func tasks(
+        board: MobileTaskBoard?, finished: ToasttyFinishedTasks, startedMerges: Set<UUID> = []
+    ) -> [UUID: RemoteTaskSummary] {
         var tasks = finished.summariesByID
         for task in board?.tasks ?? [] where task.hasRecord {
             tasks[task.id] = task
+            if startedMerges.contains(task.id) { tasks[task.id]?.mergeControl?.isMergeStarting = true }
         }
         return tasks
     }
@@ -883,10 +893,11 @@ struct ToasttyTaskArchiveSheet: View {
 /// shows a block of cards as its text.
 struct ToasttyOptionalCoordinatorCards: ViewModifier {
     let controller: HomeScreenController?
+    let openScratchpad: @MainActor (RemoteTaskScratchpad, RemoteTaskSummary) -> Void
 
     func body(content: Content) -> some View {
         if let controller {
-            content.modifier(ToasttyCoordinatorMessageCardsModifier(controller: controller))
+            content.modifier(ToasttyCoordinatorMessageCardsModifier(controller: controller, openScratchpad: openScratchpad))
         } else {
             content
         }

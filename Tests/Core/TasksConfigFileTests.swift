@@ -25,14 +25,6 @@ struct TasksConfigFileTests {
     func parsesEveryTable() throws {
         let config = try parse(#"""
         # comment
-        [triage]
-        command = "claude -p --model claude-sonnet-5-5 --effort medium"
-        guidelines = """
-        Bugs with a repro: codex. # not a comment
-        Design questions: claude.
-        """
-        timeout_seconds = 90
-
         [defaults]
         agent = "claude"
         model = "claude-opus-5-5"
@@ -48,7 +40,6 @@ struct TasksConfigFileTests {
         shortcut = "opt+shift+t"
 
         [workspace."~/GiantThings/repos/toastty"]
-        guidelines = "iOS tasks: read ios/AGENTS.md first."
         create_hook = "scripts/dev/bootstrap-worktree.sh"
         branch_prefix = "fix"
         release_tags = "v*"  # trailing comment
@@ -62,11 +53,6 @@ struct TasksConfigFileTests {
         release_skill = "website-release"
         """#)
 
-        #expect(config.triage == TasksConfig.Triage(
-            command: "claude -p --model claude-sonnet-5-5 --effort medium",
-            guidelines: "Bugs with a repro: codex. # not a comment\nDesign questions: claude.",
-            timeoutSeconds: 90
-        ))
         #expect(config.defaults == TasksConfig.Defaults(
             agent: "claude",
             model: "claude-opus-5-5",
@@ -82,7 +68,6 @@ struct TasksConfigFileTests {
         #expect(config.workspaces == [
             TasksConfig.Workspace(
                 path: "~/GiantThings/repos/toastty",
-                guidelines: "iOS tasks: read ios/AGENTS.md first.",
                 createHook: "scripts/dev/bootstrap-worktree.sh",
                 branchPrefix: "fix",
                 releaseTags: "v*",
@@ -133,8 +118,10 @@ struct TasksConfigFileTests {
         try TasksConfigFile.ensureTemplateExists(homeDirectoryPath: home.path)
         let url = TasksConfigFile.fileURL(homeDirectoryPath: home.path)
         #expect(try String(contentsOf: url, encoding: .utf8) == TasksConfigFile.templateContents)
-        try "[quick_entry]\nshortcut = \"none\"\n".write(to: url, atomically: true, encoding: .utf8)
+        let existing = Data("# My config\n[quick_entry]\nshortcut = \"none\"\n".utf8)
+        try existing.write(to: url)
         try TasksConfigFile.ensureTemplateExists(homeDirectoryPath: home.path)
+        #expect(try Data(contentsOf: url) == existing)
         #expect(try TasksConfigFile.load(homeDirectoryPath: home.path).quickEntry.shortcut == nil)
     }
 
@@ -150,17 +137,63 @@ struct TasksConfigFileTests {
     }
 
     @Test
-    func triageTimeoutDefaults() throws {
-        #expect(try parse("[triage]\ncommand = \"x\"").triage?.timeoutSeconds == TasksConfig.Triage.defaultTimeoutSeconds)
+    func legacyTriageAndWorkspaceGuidelinesDoNotChangeOtherSettings() throws {
+        let config = try parse(#"""
+        [triage]
+        command = "my-command --text \"a # b\"" # old command
+        guidelines = """
+        [defaults]
+        agent = "ignored"
+        """
+        timeout_seconds = 90
+
+        [defaults]
+        agent = "codex"
+        [workspace."~/Projects/toastty"]
+        guidelines = """Retired workspace instructions."""
+        create_hook = "scripts/dev/bootstrap-worktree.sh"
+        release_prompt = "Use the internal test channel."
+        """#)
+        #expect(config == TasksConfig(
+            defaults: .init(agent: "codex"),
+            workspaces: [.init(
+                path: "~/Projects/toastty",
+                createHook: "scripts/dev/bootstrap-worktree.sh",
+                releasePrompt: "Use the internal test channel."
+            )]
+        ))
+        #expect(try parse("[triage]\ncommand = \"old-command\"\nguidelines_file = \"missing.txt\"") == .empty)
+    }
+
+    @Test
+    func allStarterExamplesParseWhenEnabled() throws {
+        let examples = TasksConfigFile.templateContents.components(separatedBy: .newlines)
+            .filter { $0.hasPrefix("# [") || $0.range(of: #"^# [a-z_]+ = "#, options: .regularExpression) != nil }
+            .map { $0.dropFirst(2) }
+            .joined(separator: "\n")
+        let config = try parse(examples)
+
+        #expect(config.defaults == .init(
+            agent: "claude", model: "claude-opus-5-5", effort: "high",
+            merge: .agent, mergePrompt: "Check the pull request's CI results before merging.",
+            startPrompt: "Include verification results in the handoff.",
+            startSkill: "toastty-task-start", mergeSkill: "toastty-task-merge", releaseSkill: "toastty-release"
+        ))
+        #expect(config.coordinator == .init(agent: "claude", model: "claude-opus-5-5", effort: "high"))
+        #expect(config.quickEntry == .init(shortcut: .default, isShortcutSet: true))
+        #expect(config.workspaces == [.init(
+            path: "~/Projects/toastty", createHook: "sv exec -- scripts/dev/bootstrap-worktree.sh", branchPrefix: "feat",
+            releaseTags: "v*", releaseTracking: .tags, releasePrompt: "Update the internal release calendar after publishing.",
+            merge: .agent, mergePrompt: "Check for unresolved review threads before merging.",
+            startPrompt: "Include the verification report in the task workspace.",
+            startSkill: "toastty-task-start", mergeSkill: "toastty-task-merge", releaseSkill: "toastty-release"
+        )])
     }
 
     @Test(arguments: [
         ("[create]\nscript = \"x\"", 1, "create_hook"),
         ("[start]\nskill = \"task-start\"", 1, "start_skill"),
         ("[defaults]\nskill = \"task-start\"", 2, "start_skill"),
-        ("[triage]\nprofile = \"claude\"", 2, "command"),
-        ("[triage]\nguidance = \"x\"", 2, "renamed to guidelines"),
-        ("[triage]\ntimeout-seconds = 60", 2, "timeout_seconds"),
     ])
     func earlierDraftKeysNameTheirReplacement(contents: String, line: Int, mention: String) {
         let error = parseError(contents)
@@ -182,8 +215,6 @@ struct TasksConfigFileTests {
         ("[defaults]\neffort = \"-x\"", 2, "one word"),
         ("[defaults]\nmerge = \"auto\"", 2, "\"agent\" or \"direct\""),
         ("[defaults]\nagent = 3", 2, "must be a quoted string"),
-        ("[triage]\ntimeout_seconds = 4", 2, "from 5 to 600"),
-        ("[triage]\nguidelines = \"a\"\nguidelines_file = \"b\"", 3, "keep one"),
         ("[triage]\nguidelines = \"\"\"\nnever closed", 2, "unterminated"),
         ("[triage]\ncommand = \"\"\"a\"\"\" extra", 2, "after closing"),
         ("[workspace.toastty]", 1, "in quotes"),

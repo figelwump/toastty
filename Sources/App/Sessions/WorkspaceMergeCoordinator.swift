@@ -960,12 +960,13 @@ final class WorkspaceMergeCoordinator {
     }
 
     /// A session in the workspace that is working or waiting for an
-    /// approval, if any.
+    /// approval, if any. A restored agent that is still starting counts:
+    /// messages can wait for its prompt.
     private func agentInTurn(workspaceID: UUID) -> String? {
         // A watched command reports working for as long as it runs; it is
         // not an agent writing a reply.
         sessionRuntimeStore?.workspaceStatuses(for: workspaceID)
-            .first { $0.agent != .processWatch && [.working, .needsApproval].contains($0.status.kind) }?
+            .first { $0.agent != .processWatch && ($0.isStartingRestore || [.working, .needsApproval].contains($0.status.kind)) }?
             .sessionID
     }
 
@@ -1024,7 +1025,6 @@ final class WorkspaceMergeCoordinator {
                 update(workspaceID, retry.request)
             } else {
                 fail(workspaceID, request, outcome.detail)
-                report(workspaceID, .stopped(reason: outcome.detail))
             }
             // New work or a changed pull request during the run drops the
             // request instead of offering a retry.
@@ -1168,6 +1168,7 @@ final class WorkspaceMergeCoordinator {
         var failed = request
         failed.phase = .failed(reason: reason)
         update(workspaceID, failed)
+        report(workspaceID, .stopped(reason: reason))
     }
 
     // MARK: - Persistence

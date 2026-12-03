@@ -133,6 +133,8 @@ fi
 toastty_smoke_build "$DERIVED_PATH" "$ARCH" >/dev/null
 toastty_smoke_start_display "$ARTIFACTS_DIR/broadwayd-${RUN_ID}.log"
 
+toastty_export_local_ghostty_resources_dir "$ROOT_DIR"
+
 TOASTTY_AUTOMATION=1 \
 TOASTTY_SKIP_QUIT_CONFIRMATION=1 \
 TOASTTY_RUNTIME_HOME="$TOASTTY_RUNTIME_HOME" \

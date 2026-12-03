@@ -38,6 +38,7 @@ public struct AppReducer {
             state.selectedWindowID = windowID
             state.windows[index].selectedWorkspaceID = workspaceID
             state.windows[index].showsTasksView = false
+            state.windows[index].scratchpadPreview = nil
             markWorkspaceScopedNotificationsRead(workspaceID: workspaceID, state: &state)
             markWorkspaceVisited(workspaceID: workspaceID, state: &state)
             return true
@@ -1219,6 +1220,7 @@ public struct AppReducer {
                 mainTab.rightAuxPanel.tabsByID[location.rightAuxTabID] = rightAuxTab
                 workspace.tabsByID[location.mainTabID] = mainTab
                 commitWorkspace(workspace, workspaceID: location.workspaceID, state: &state)
+                updateCoordinatorCopies(of: scratchpad, title: title, changedIn: location.workspaceID, state: &state)
                 return true
             }
 
@@ -1236,6 +1238,7 @@ public struct AppReducer {
                 tab.panels[panelID] = .web(webState)
             }
             commitWorkspace(workspace, workspaceID: location.workspaceID, state: &state)
+            updateCoordinatorCopies(of: scratchpad, title: title, changedIn: location.workspaceID, state: &state)
             return true
 
         case .moveTaskScratchpads(let workspaceID, let sourceTabID, let targetTabID, let scratchpadsByPanelID):
@@ -1298,6 +1301,13 @@ public struct AppReducer {
             guard let windowIndex = state.windows.firstIndex(where: { $0.id == windowID }),
                   state.windows[windowIndex].showsTasksView != shown else { return false }
             state.windows[windowIndex].showsTasksView = shown
+            if shown { state.windows[windowIndex].scratchpadPreview = nil }
+            return true
+
+        case .setScratchpadPreview(let windowID, let preview):
+            guard let windowIndex = state.windows.firstIndex(where: { $0.id == windowID }),
+                  state.windows[windowIndex].scratchpadPreview != preview else { return false }
+            state.windows[windowIndex].scratchpadPreview = preview
             return true
 
         case .setSidebarWidth(let windowID, let width, let defaultWidth):
@@ -1506,6 +1516,47 @@ public struct AppReducer {
         }
 
         return didMutate
+    }
+
+    /// The coordinator's right panel can show a task's Scratchpad next to
+    /// the chat, as a tab of its own for the same document. A new revision
+    /// or title of one shows in the other, and each keeps its own binding.
+    /// Copies in two other workspaces stay apart.
+    private static func updateCoordinatorCopies(
+        of scratchpad: ScratchpadState,
+        title: String?,
+        changedIn workspaceID: UUID,
+        state: inout AppState
+    ) {
+        let changedInCoordinator = state.workspacesByID[workspaceID]?.isCoordinator == true
+        for var workspace in state.workspacesByID.values
+            where workspace.id != workspaceID && (changedInCoordinator || workspace.isCoordinator) {
+            var didMutate = false
+            func update(_ panelState: PanelState) -> PanelState? {
+                guard case .web(var webState) = panelState,
+                      let copy = webState.scratchpad, copy.documentID == scratchpad.documentID else { return nil }
+                let next = ScratchpadState(
+                    documentID: copy.documentID, sessionLink: copy.sessionLink,
+                    revision: scratchpad.revision, purpose: scratchpad.purpose
+                )
+                guard updateScratchpadWebPanelState(&webState, scratchpad: next, title: title) else { return nil }
+                didMutate = true
+                return .web(webState)
+            }
+            for tab in workspace.orderedTabs {
+                for (panelID, panelState) in tab.panels {
+                    if let next = update(panelState) { workspace.tabsByID[tab.id]?.panels[panelID] = next }
+                }
+                for rightAuxTab in tab.rightAuxPanel.orderedTabs {
+                    if let next = update(rightAuxTab.panelState) {
+                        workspace.tabsByID[tab.id]?.rightAuxPanel.tabsByID[rightAuxTab.id]?.panelState = next
+                    }
+                }
+            }
+            if didMutate {
+                commitWorkspace(workspace, workspaceID: workspace.id, state: &state)
+            }
+        }
     }
 
     private static func updateScratchpadWebPanelState(

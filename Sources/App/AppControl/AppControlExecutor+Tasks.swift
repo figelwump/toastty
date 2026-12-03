@@ -568,13 +568,16 @@ extension AppControlExecutor {
             // of what the feed compares: it changes only with agentState.
             // So are lastOutputAt and lastUserInputAt, which move while an
             // agent works or the user types and would list the task on
-            // every poll.
+            // every poll. The stop is compared though no snapshot shows it: a
+            // retry that fails again sends an event, whose receiver polls.
             let records = coordinator.records.records
             let snapshots = Dictionary(uniqueKeysWithValues: records.map {
                 ($0.id, liveTaskSnapshot($0, coordinator: coordinator, stage: stages[$0.id], includeReply: false))
             })
             let entries = Dictionary(uniqueKeysWithValues: records.map { record in
-                (record.id, TaskChangeFeed.Entry(snapshot: .object(snapshots[record.id] ?? [:]), visibility: Self.visibility(of: record)))
+                var compared = snapshots[record.id] ?? [:]
+                compared["stop"] = .int(stages[record.id]?.stop ?? 0)
+                return (record.id, TaskChangeFeed.Entry(snapshot: .object(compared), visibility: Self.visibility(of: record)))
             })
             let changes = coordinator.changeFeed.observe(entries, since: args.taskString("changedSince"))
             let parent = try args.taskString("parent").map { raw -> UUID in
@@ -599,13 +602,12 @@ extension AppControlExecutor {
                 "reset": .bool(args.taskString("changedSince") != nil && changes.reset),
             ]
         case .taskWorkspaceChoices:
-            let taskID = try args.taskString("taskID").map { raw -> UUID in
+            if let raw = args.taskString("taskID") {
                 guard let id = UUID(uuidString: raw), let record = coordinator.records.record(id: id), callerMaySee(record) else {
                     throw AutomationSocketError.invalidPayload("No task has ID \(raw).")
                 }
-                return id
             }
-            var snapshot = workspaceChoicesSnapshot(coordinator.workspaceChoices(taskID: taskID))
+            var snapshot = workspaceChoicesSnapshot(coordinator.workspaceChoices())
             if let name = args.taskString("name") {
                 let isScoped = requestContext().callerSessionID.map(callerIsWorkspaceScoped(sessionID:)) ?? false
                 let matches = coordinator.projectMatches(named: name, workspaceScope: isScoped ? { self.callerMayAutomateWorkspace($0) } : nil)
@@ -972,24 +974,7 @@ extension AppControlExecutor {
                 "closedAt": .string(ISO8601DateFormatter().string(from: item.closedAt)),
             ])
         }
-        var snapshot: [String: AutomationJSONValue] = ["open": .array(open), "recent": .array(recent)]
-        if let suggested = choices.suggested {
-            var object: [String: AutomationJSONValue] = [
-                "title": .string(suggested.title),
-                "rootDirectory": .string(suggested.rootDirectory),
-            ]
-            // The task.set-workspace argument that places the task there.
-            switch suggested.choice {
-            case .open(let id):
-                if callerMayAutomateWorkspace(id) { object["workspace"] = .string(id.uuidString) }
-            case .recent(let id):
-                if isScoped == false { object["recentWorkspace"] = .string(id.uuidString) }
-            case .directory(let path):
-                if isScoped == false { object["rootDirectory"] = .string(path) }
-            }
-            snapshot["suggested"] = .object(object)
-        }
-        return snapshot
+        return ["open": .array(open), "recent": .array(recent)]
     }
 
     private func visibleTask(args: [String: AutomationJSONValue], coordinator: TaskCoordinator) throws -> TaskRecord {
@@ -1052,6 +1037,7 @@ extension AppControlExecutor {
                 ($0, TaskStageSnapshot(
                     stage: item.stage,
                     finishedThroughChildren: item.finishedThroughChildren,
+                    stop: item.stop,
                     pullRequest: item.pullRequest.flatMap { pullRequests?.answer(for: $0) },
                     pullRequestLookupProblem: item.pullRequestLookupProblem
                 ))
@@ -1168,10 +1154,9 @@ extension AppControlExecutor {
             "model": optional(record.resolved?.model),
             "effort": optional(record.resolved?.effort),
             "prompt": optional(record.resolved?.prompt),
-            "triageNote": optional(record.triageNote),
-            "suggestedWorkspace": record.suggestedWorkspace.map {
-                .object(["title": .string($0.title), "rootDirectory": .string($0.rootDirectory)])
-            } ?? .null,
+            // Preserve the keys for existing socket clients.
+            "triageNote": .null,
+            "suggestedWorkspace": .null,
             "files": .array(record.attachments.map { .string($0.path) }),
             "filesRemovedAt": date(record.attachmentsRemovedAt),
             "setup": .object(setup),
@@ -1366,6 +1351,8 @@ struct TaskStageSnapshot: Equatable {
     var stage: TaskStage
     /// The task reached To ship or Done because its child tasks finished.
     var finishedThroughChildren = false
+    /// See `TaskBoardItem.stop`.
+    var stop = 0
     /// GitHub's last answer about the task's pull request, if any.
     var pullRequest: TaskPullRequestState?
     /// Why GitHub has not answered about it, while it has not.

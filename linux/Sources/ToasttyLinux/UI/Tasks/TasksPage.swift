@@ -553,7 +553,7 @@ final class TasksPage {
     func contextMenuModel(for item: TaskBoardItem) -> OpaquePointer {
         menuEntries = []
         let menu = g_menu_new()!
-        for section in TaskBoardPresentation.menuItems(item, isTriageConfigured: ui.coordinator.isTriageConfigured) {
+        for section in TaskBoardPresentation.menuItems(item) {
             let part = g_menu_new()!
             for menuItem in section {
                 let index = menuEntries.count
@@ -632,7 +632,6 @@ final class TasksPage {
         var setupRecord: TaskRecord?
         var setupChoice: TaskWorkspaceChoice?
         var setupChoices: TaskWorkspaceChoices?
-        var isTriageConfigured: Bool
         var text: String?
         var status: [KeyValue]
         var source: TaskExternalRef?
@@ -661,12 +660,11 @@ final class TasksPage {
             title = item.title
             self.error = error
             text = TasksPage.taskDescription(item)
-            isTriageConfigured = ui.coordinator.isTriageConfigured
             if let record = item.record, item.stage.isBeforeStart {
                 isSetup = true
                 setupRecord = record
                 setupChoices = TaskSetupCardPresentation.isPickingWorkspace(record)
-                    ? ui.coordinator.workspaceChoices(taskID: record.id) : nil
+                    ? ui.coordinator.workspaceChoices() : nil
                 self.setupChoice = setupChoice
                 status = []
                 source = nil
@@ -903,7 +901,7 @@ final class TasksPage {
             (isPrimary, help, identifier) = (false, nil, "tasks.view.detail.openPullRequest")
         case .delete:
             (isPrimary, help, identifier) = (false, nil, "tasks.view.detail.delete")
-        case .retry, .retryTriage:
+        case .retry:
             (isPrimary, help, identifier) = (false, nil, "tasks.view.detail.retry")
         case .continueAsNewTask:
             (isPrimary, help, identifier) = (
@@ -1009,7 +1007,7 @@ final class TasksPage {
         let choices = detail.setupChoices ?? TaskWorkspaceChoices(open: [], recent: [])
         var chosen: TaskWorkspaceChoice? = detail.setupChoice.flatMap {
             TaskSetupCardPresentation.isAvailable($0, in: choices) ? $0 : nil
-        } ?? choices.suggested?.choice
+        }
         if isPicking {
             Gtk.append(card, makeWorkspaceField(record: record, choices: choices, chosen: chosen))
         }
@@ -1034,14 +1032,6 @@ final class TasksPage {
             }
             Gtk.append(buttons, start)
         }
-        if isPicking, detail.isTriageConfigured {
-            let triage = Gtk.button("Retry Triage")
-            Gtk.setName(triage, "task.setup.retryTriage")
-            Signal.connect(triage, "clicked") { [weak self] in
-                self?.perform { try self?.ui.coordinator.retry(taskID: record.id) }
-            }
-            Gtk.append(buttons, triage)
-        }
         let delete = Gtk.button("Delete", classes: ["destructive-action"])
         Gtk.setName(delete, "task.setup.delete")
         Signal.connect(delete, "clicked") { [weak self] in
@@ -1052,18 +1042,15 @@ final class TasksPage {
         return card
     }
 
-    /// The workspace picker: Suggested, Open and Recently closed.
+    /// The workspace picker: Open and Recently closed.
     private func makeWorkspaceField(record: TaskRecord, choices: TaskWorkspaceChoices, chosen: TaskWorkspaceChoice?) -> WidgetPtr {
         let field = Gtk.vbox(spacing: 6, classes: ["task-setup-workspace"])
         Gtk.append(field, Gtk.label("WORKSPACE", classes: ["tasks-card-title"]))
         var options: [(choice: TaskWorkspaceChoice, title: String)] = []
-        if let suggested = choices.suggested {
-            options.append((suggested.choice, "\(choices.title(of: suggested.choice) ?? "Suggested") — Suggested"))
-        }
-        for workspace in choices.open where .open(workspace.id) != choices.suggested?.choice {
+        for workspace in choices.open {
             options.append((.open(workspace.id), workspace.title))
         }
-        for workspace in choices.recent where .recent(workspace.id) != choices.suggested?.choice {
+        for workspace in choices.recent {
             options.append((.recent(workspace.id), "\(workspace.title) — Recently closed"))
         }
         let titles = options.map(\.title)
@@ -1083,7 +1070,7 @@ final class TasksPage {
             self.ui.scheduleRender()
         }
         Gtk.append(field, dropdown)
-        if let hint = TaskSetupCardPresentation.hint(for: chosen, choices: choices) {
+        if let hint = TaskSetupCardPresentation.hint(for: chosen) {
             Gtk.append(field, Gtk.label(hint, classes: ["tasks-why"], ellipsize: false))
         }
         if let chosen, let root = TaskSetupCardPresentation.rootDirectory(of: chosen, in: choices) {

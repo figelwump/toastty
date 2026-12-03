@@ -332,6 +332,90 @@ struct RemoteTaskBoardTests {
         #expect(harness.service.currentFinishedTasks().tasks.first { $0.id == merged.id }?.title == "Signup feedback form")
     }
 
+    /// The shortcuts on the coordinator's cards. A device reads a
+    /// Scratchpad only while the task's record lists it: not another
+    /// document, not for another task, and not after its tab closed. The
+    /// list and the reading outlive the task space.
+    @Test func aTasksScratchpadsReachADeviceAndOutliveItsTaskSpace() async throws {
+        let fixture = try TaskCoordinatorTests.Fixture()
+        let harness = try Harness(fixture)
+        defer { harness.removeRuntimeFiles() }
+        let space = try harness.makeUntrackedTaskSpace(title: "Copy fixes")
+        var record = TaskRecord(
+            createdAt: Date(), text: "Copy fixes", title: "Copy fixes", slug: "copy-fixes", source: .cli,
+            workspaceID: fixture.workspaceID, projectRoot: fixture.projectRoot, setup: .started
+        )
+        record.operation.taskSpace = .init(workspaceID: space, panelID: UUID())
+        try fixture.coordinator.records.insert(record)
+        _ = fixture.store.send(.setWorkspaceTaskID(workspaceID: space, taskID: record.id))
+        func shown() throws -> [String] {
+            let item = try #require(harness.board.items().first { $0.id == .task(record.id) })
+            return RemoteTaskBoardProjection.summary(item, context: .init(state: fixture.store.state)).scratchpads.map(\.title)
+        }
+        #expect(try shown() == [])
+
+        let documents = harness.documents
+        func publish(_ title: String) throws -> UUID {
+            let document = try documents.createDocument(title: title, content: "<p>\(title)</p>", sessionLink: nil)
+            #expect(fixture.store.send(.createWebPanel(
+                workspaceID: space,
+                panel: WebPanelState(
+                    definition: .scratchpad, title: title, scratchpad: ScratchpadState(documentID: document.documentID, revision: 1)
+                ),
+                placement: .rightPanel
+            )))
+            return document.documentID
+        }
+        let options = try publish("Options")
+        let report = try publish("Verification report")
+        #expect(try shown() == ["Verification report", "Options"])
+
+        let handler = try #require(harness.handler?.previewHandler)
+        func read(_ documentID: UUID, task: UUID? = nil) async throws -> RemotePreviewResponse {
+            let target = RemotePreviewTarget.taskScratchpad(taskID: task ?? record.id, documentID: documentID)
+            let response = await handler(.init(deviceID: UUID(), request: .preview(.init(target: target))))
+            return try JSONDecoder().decode(RemotePreviewResponse.self, from: response.body)
+        }
+        func html(_ documentID: UUID) async throws -> String? {
+            guard case .scratchpad(let scratchpad)? = try await read(documentID).content else { return nil }
+            return scratchpad.html
+        }
+        #expect(try await html(report) == "<p>Verification report</p>")
+        // A new revision, before any panel shows it.
+        _ = try documents.replaceContent(
+            documentID: report, title: nil, content: "<p>Second run</p>", expectedRevision: 1, sessionLink: nil
+        )
+        #expect(try await html(report) == "<p>Second run</p>")
+
+        // Documents in the same store that the task does not list.
+        let other = try documents.createDocument(title: "Private", content: "<p>x</p>", sessionLink: nil).documentID
+        #expect(try await read(other).error == .missing)
+        #expect(try await read(report, task: UUID()).error == .missing)
+
+        // The user closes a Scratchpad's tab: its shortcut goes.
+        let workspace = try #require(fixture.store.state.workspacesByID[space])
+        let panel = try #require(workspace.scratchpadPanel(documentID: options)).panelID
+        #expect(fixture.store.send(.closePanel(panelID: panel)))
+        #expect(try shown() == ["Verification report"])
+        #expect(try await read(options).error == .missing)
+
+        #expect(fixture.store.send(.closeWorkspace(workspaceID: space)))
+        #expect(try shown() == ["Verification report"])
+        #expect(try await html(report) == "<p>Second run</p>")
+        // Only a release's card still draws its shortcuts once it finished.
+        try fixture.coordinator.records.save(id: record.id) { $0.doneAt = Date() }
+        #expect(harness.service.currentFinishedTasks().tasks.first { $0.id == record.id }?.scratchpads == nil)
+        try fixture.coordinator.records.save(id: record.id) {
+            $0.release = TaskRelease(childTaskIDs: [])
+            $0.release?.completion = .init(reportedAt: Date(), tags: [.init(tag: "v1", taskIDs: [])])
+        }
+        #expect(harness.service.currentFinishedTasks().tasks.first { $0.id == record.id }?.scratchpads?.map(\.title)
+            == ["Verification report"])
+
+        try FileManager.default.removeItem(at: documents.documentURL(for: report))
+        #expect(try await read(report).error == .missing)
+    }
+
     @Test func aMacWithoutTheTaskSystemSendsNoBoard() throws {
         let fixture = try TaskCoordinatorTests.Fixture()
         let harness = try Harness(fixture, board: .disabled)
@@ -349,6 +433,8 @@ private final class Harness {
     /// The gateway's request handler, as the service set it up.
     private(set) var handler: RemoteGatewayRequestHandler?
     private let runtimeHome = "/tmp/toastty-remote-tasks-\(UUID().uuidString)"
+    /// The Scratchpads that the service reads for a device.
+    let documents: ScratchpadDocumentStore
 
     init(_ fixture: TaskCoordinatorTests.Fixture, board: TaskBoardStore? = nil) throws {
         self.fixture = fixture
@@ -364,6 +450,7 @@ private final class Harness {
             homeDirectoryPath: "/tmp/toastty-remote-access-test-home",
             environment: [ToasttyRuntimePaths.environmentKey: runtimeHome]
         )
+        documents = ScratchpadDocumentStore(directoryURL: runtimePaths.scratchpadDocumentsDirectoryURL)
         let server = server
         var handler: RemoteGatewayRequestHandler?
         service = RemoteAccessService(

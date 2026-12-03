@@ -3,7 +3,7 @@
 
 Run through scripts/remote/validate.sh --require-remote --validation-command
 'python3 scripts/automation/remote-coordinator-direct-session-check.py --gui-session'
-for Claude Code, or with '--agent codex' in place of '--gui-session' for Codex.
+for Claude Code, or with '--agent codex --gui-session' for Codex.
 
 The check starts its own disposable Toastty instance from the wrapper's
 build, with a throwaway runtime home and user home, and with the agent's
@@ -22,9 +22,14 @@ through Accessibility, with no mouse event, so a notification that covers
 part of the screen does not stop them. They bring the check's app to the
 front and need the remote Mac's screen unlocked. The sign-in part runs the
 real Claude Code with an empty config folder, so it has no sign-in, and a
-stand-in for `claude auth login`, which needs a person at a browser. Both
-are Claude Code's only, so they and the part after Continue in Terminal are
-skipped for Codex. Every other part moves no focus.
+stand-in for `claude auth login`, which needs a person at a browser.
+Continue in Terminal is Claude Code's only, so it and the part after it are
+skipped for Codex. With Codex, the sign-in part runs the real Codex with an
+empty Codex home, so it has no sign-in, and a stand-in for `codex login`.
+After the sign-in the stand-in relays the real Codex's lines, and answers
+one turn as Codex does when it cannot refresh its sign-in: the session ends,
+and the Mac offers Sign In, not Resume, and the phone has nothing to resume.
+Every other part moves no focus.
 
 Claude: the profile gives Claude the Bash tool and the question tool only,
 and allows only commands that start with `sleep` without a request. The run
@@ -36,8 +41,9 @@ session's keychain.
 Codex: the profile runs commands in Codex's workspace sandbox and asks the
 user for anything more. It trusts the temporary coordinator folder for its
 own processes only, with a configuration value, and writes nothing to
-Codex's configuration file. Codex's sign-in is a file, so the check runs
-over SSH as it is. Toastty delivers its skills into the host's Codex home, as
+Codex's configuration file. Codex's sign-in is a file, so the check can run
+over SSH as it is, but its Sign In part needs --gui-session for the real
+window. Toastty delivers its skills into the host's Codex home, as
 it does for every Codex session that it starts. The conversations stay in
 Codex's sessions folder; the check copies their rollout files to the
 evidence.
@@ -70,6 +76,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -91,6 +98,8 @@ chat_check = load('chat_check', 'remote-coordinator-chat-check.py')
 require, wait_for, Instance = coordinator_check.require, coordinator_check.wait_for, coordinator_check.Instance
 
 SECOND_TOKEN = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip('=')
+# A PNG file's first bytes, as a phone uploads one.
+PHONE_PNG = bytes([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13])
 NO_APPROVAL_TOKEN = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip('=')
 WAKE = '[Toastty] Wake'
 
@@ -665,6 +674,19 @@ def run(check, agent_type, frames, only=()):
         current = conversation()
         control = (current or {}).get('inputControl') or {}
         return current if control.get('turnEpoch') and control.get('canSteer') else None
+
+    def queue():
+        """The coordinator's queue, as a paired phone reads it."""
+        code, body = gateway.call('GET', '/api/coordinator.queue')
+        require(code == 200 and body, f"The phone could not read the coordinator's queue: {code} {body}")
+        return body
+
+    def queue_action(action, conversation_id, **fields):
+        """A paired phone's action on the coordinator's queue. Returns its result."""
+        code, body = gateway.call('POST', '/api/conversation.queue.update', dict(
+            protocolVersion='1.0', conversationID=conversation_id, action=action, **fields))
+        require(code == 200, f'The phone\'s {action} was refused: {code} {body}')
+        return body.get('result')
 
     seen = set()
 
@@ -1259,33 +1281,22 @@ def run(check, agent_type, frames, only=()):
 
     crashed_turn_tool_calls = agent.sleep_calls
 
+    def message(request_id, timeout=180):
+        return find(lambda e: e['kind'] == 'user_message' and e['payload'].get('clientRequestID') == request_id,
+                    f'the message {request_id}', timeout=timeout)
+
+    def copies(marker):
+        """How many messages that the agent received as the user's have `marker`."""
+        return len([t for t in user_texts() if marker in t])
+
     # 14. What a paired phone reads and does after a quit. A message that a phone queued waits through
     #     a kill of the app as a held "not sent" entry, and the phone lets it go. The phone reads the
     #     cut-off turn and dismisses its notice. After Claude Code ends by itself, the phone reads why,
     #     resumes the agent, and the conversation keeps its ID; the phone then sends the cut-off
     #     message again.
     def phone_after_a_quit():
-        def queue():
-            code, body = gateway.call('GET', '/api/coordinator.queue')
-            require(code == 200 and body, f"The phone could not read the coordinator's queue: {code} {body}")
-            return body
-
-        def queue_action(action, conversation_id, **fields):
-            code, body = gateway.call('POST', '/api/conversation.queue.update', dict(
-                protocolVersion='1.0', conversationID=conversation_id, action=action, **fields))
-            require(code == 200, f'The phone\'s {action} was refused: {code} {body}')
-            return body.get('result')
-
-        def message(request_id, timeout=180):
-            return find(lambda e: e['kind'] == 'user_message' and e['payload'].get('clientRequestID') == request_id,
-                        f'the message {request_id}', timeout=timeout)
-
-        def copies(marker):
-            return len([t for t in user_texts() if marker in t])
-
         settle()
         conversation_id = conversation()['conversationID']
-        files = agent.conversations()
         require('cutOffTurn' not in queue() and 'endedAgent' not in queue(),
                 f'The queue has a notice before any quit: {queue()}')
 
@@ -1350,7 +1361,9 @@ def run(check, agent_type, frames, only=()):
             require(copies('PHONE-STEER-OK') == 1,
                     f"The phone's steer is in the transcript {copies('PHONE-STEER-OK')} times")
 
-        # b. The agent ends by itself during a turn. The app keeps running.
+        # b. The agent ends by itself during a turn. The app keeps running. Take the agent's
+        #    conversations here: when this part runs first, the agent wrote none before part a.
+        files = agent.conversations()
         end_id = phone_send(sleeps(2, 'RAN-AFTER-SEND-AGAIN'), 'end')
         end_receipt = receipt(end_id)
         find(lambda e: e['kind'] == 'tool_started' and e['payload'].get('toolName') == agent.shell_tool,
@@ -1397,7 +1410,231 @@ def run(check, agent_type, frames, only=()):
              conversationBeforeResume=conversation_id, conversationAfterResume=after_resume,
              cutOffAfterResume=again['cutOffTurn'], resumed=resumed['process']['command'][-200:])
 
-    # 15. The way back: with the setting off, the same conversation goes on in the terminal. The part
+    def phone_send_file(text, name, epoch, filename, data, token=steer.TOKEN, request_id=None):
+        """A message with one attached file, which a paired phone queues during a turn. Returns its request ID."""
+        request_id = request_id or next_id(name)
+        body = dict(conversationID=conversation()['conversationID'], clientRequestID=request_id,
+                    expectedInputEpoch=epoch, text=text, deliveryMode='queue',
+                    attachments=[dict(id=str(uuid.uuid4()).upper(), filename=filename,
+                                      data=base64.b64encode(data).decode())])
+        code, result = gateway.call('POST', '/api/conversation.message.send-with-attachments', body, token=token)
+        require(code == 200 and result.get('status') == 'queued', f"The phone's message with a file was not queued: {code} {result}")
+        return request_id
+
+    def uploads():
+        """The folders of the files that paired phones uploaded, which Toastty keeps for 7 days."""
+        root = runtime_home / 'remote-access/attachments'
+        return sorted(path for path in root.glob('*') if path.is_dir()) if root.is_dir() else []
+
+    def queued_during_a_turn(marker, name):
+        """A phone's message, queued while a turn of sleeps runs. Returns its request ID and the turn's epoch."""
+        busy_id = phone_send(sleeps(4, f'{marker}-BUSY'), f'{name}-busy')
+        busy_receipt = receipt(busy_id)
+        find(lambda e: e['kind'] == 'tool_started' and e['payload'].get('toolName') == agent.shell_tool,
+             'the first sleep', after=busy_receipt)
+        epoch = wait_for('the turn to run', working, timeout=60)['inputControl']['turnEpoch']
+        return phone_send(word(f'{marker}-OK'), name, mode='queue', epoch=epoch), epoch
+
+    def held_rows(request_ids, description, timeout=90):
+        """The coordinator's queue once it holds each message as one that was not sent, under the phone's ID."""
+        def holds():
+            current = queue()
+            held = {e['id']: e for e in current.get('entries', []) if e.get('isHeld')}
+            return current if all(i in held for i in request_ids) else None
+        current = wait_for(description, holds, timeout=timeout)
+        rows = {e['id']: e for e in current['entries'] if e['id'] in request_ids}
+        require(all(r.get('quitBeforeTaken') is True for r in rows.values()) and current.get('heldSetToken'),
+                f'The phone\'s messages are not held as not sent: {current}')
+        return current, rows
+
+    # 15. The agent ends by itself while a phone's messages wait in the conversation's queue. The
+    #     coordinator holds them as "not sent" entries under the phone's IDs, with the file copied into
+    #     its folder, and nothing runs until the phone lets them go.
+    def phone_queue_when_the_agent_ends():
+        settle()
+        conversation_id = conversation()['conversationID']
+        text_id, epoch = queued_during_a_turn('HELD-TEXT', 'held-text')
+        before = set(uploads())
+        file_id = phone_send_file(word('HELD-FILE-OK'), 'held-file', epoch, 'phone-photo.png', PHONE_PNG)
+        upload = sorted(set(uploads()) - before)
+        require(len(upload) == 1, f'The phone\'s file was not stored as one upload: {uploads()}')
+        child = stream_processes(app_pid())[0]['pid']
+        mark_log()
+        os.kill(child, 9)
+        ended, rows = held_rows((text_id, file_id), "the phone's messages held after the agent's end")
+        require(ended.get('endedAgent') and not ended.get('conversationID'),
+                f'The queue does not say that the agent ended: {ended}')
+        require(rows[file_id].get('fileNames') == ['phone-photo.png'], f'The held message lost its file: {rows}')
+        held_log = log_records("Held the messages that waited for the coordinator's ended conversation")
+        require(held_log and held_log[-1].get('count') == '2' and held_log[-1].get('keeps_uploads') == '0',
+                f'The coordinator did not hold both messages: {held_log}')
+        copies_on_disk = sorted((folder / 'attachments').glob('*/phone-photo.png'))
+        require(len(copies_on_disk) == 1 and copies_on_disk[0].read_bytes() == PHONE_PNG,
+                f"The file is not in the coordinator's folder: {copies_on_disk}")
+        wait_for('the upload to go', lambda: not upload[0].exists(), timeout=30)
+        # Resume from the phone starts the agent. The held messages wait for the phone.
+        mark_log()
+        resumed = queue_action('coordinator_resume_agent', conversation_id)
+        require(resumed == 'updated', f'The phone\'s Resume of the agent gave {resumed}')
+        started_direct(resumes=True)
+        time.sleep(15)
+        require(copies('HELD-TEXT-OK') == 0 and copies('HELD-FILE-OK') == 0,
+                'Toastty sent a held message without the user')
+        after_resume, _ = held_rows((text_id, file_id), 'the held messages after Resume', timeout=30)
+        let_go = queue_action('coordinator_resume', conversation_id, heldSetToken=after_resume['heldSetToken'])
+        require(let_go == 'updated', f'The phone\'s Resume of the held messages gave {let_go}')
+        reply('HELD-TEXT-OK', after=message(text_id))
+        reply('HELD-FILE-OK', after=message(file_id))
+        settle()
+        require(copies('HELD-TEXT-OK') == 1 and copies('HELD-FILE-OK') == 1,
+                f"The held messages are in the transcript {copies('HELD-TEXT-OK')} and {copies('HELD-FILE-OK')} times")
+        file_texts = [t for t in user_texts() if 'HELD-FILE-OK' in t]
+        require(copies_on_disk[0].parent.name in file_texts[0] and 'phone-photo.png' in file_texts[0],
+                f"The message does not name the coordinator's copy: {file_texts}")
+        step('the agent ended with two phone messages waiting: both were held as not sent, the file moved into the '
+             "coordinator's folder, and each ran once after the phone let them go",
+             held=rows, heldLog=held_log[-1], copy=str(copies_on_disk[0]), deliveredText=file_texts[0][-300:])
+
+    # 16. A phone's message has the name of the folder that holds the Mac's attached file as its ID. After
+    #     the agent ended, the phone removes its held row: only the phone's own file goes. The conversation
+    #     refuses the ID of a message that it took, so the ID is in small letters, which name the same folder.
+    def phone_remove_keeps_the_macs_file():
+        settle()
+        helper, source = check.root / 'drag-source', check.root / 'mac-image.png'
+        subprocess.run(['swiftc', '-O', str(HERE / 'drag-source.swift'), '-o', str(helper)], check=True, timeout=300)
+        load('attachments_check', 'remote-coordinator-attachments-check.py').solid_png(source, (40, 80, 220))
+        show_coordinator()
+        subprocess.run([str(helper), 'copy-png', str(source)], check=True, timeout=30)
+        ui.run('focus', 'coordinator.chat.composer')
+        time.sleep(0.5)
+        ui.run('key', 'cmd-v')
+        wait_for('the pasted image as an attachment', lambda: ui.exists('coordinator.chat.attachments'), timeout=20)
+        before = events()[-1:]
+        ui.send(word('MAC-FILE-OK'))
+        reply('MAC-FILE-OK', after=before[0] if before else None)
+        settle()
+        mac_files = sorted((folder / 'attachments').glob('*/Pasted-image.png'))
+        require(len(mac_files) == 1, f"The Mac's file is not in the coordinator's folder: {mac_files}")
+        mac_file, mac_bytes = mac_files[0], mac_files[0].read_bytes()
+
+        conversation_id = conversation()['conversationID']
+        _, epoch = queued_during_a_turn('OTHER-PHONE-ROW', 'other-row')
+        request_id = phone_send_file(word('REMOVED-ROW'), 'removed-row', epoch, 'phone-photo.png', PHONE_PNG,
+                                     request_id=mac_file.parent.name.lower())
+        known = set((folder / 'attachments').glob('*/phone-photo.png'))
+        mark_log()
+        os.kill(stream_processes(app_pid())[0]['pid'], 9)
+        _, rows = held_rows((request_id,), "the phone's message held after the agent's end")
+        phone_copy = sorted(set((folder / 'attachments').glob('*/phone-photo.png')) - known)
+        require(len(phone_copy) == 1 and phone_copy[0].parent != mac_file.parent,
+                f"The phone's file has no folder of its own: {phone_copy}")
+        mark_log()
+        resumed = queue_action('coordinator_resume_agent', conversation_id)
+        require(resumed == 'updated', f'The phone\'s Resume of the agent gave {resumed}')
+        started_direct(resumes=True)
+        removed = queue_action('coordinator_remove', conversation_id, clientRequestID=request_id)
+        require(removed == 'updated', f'The phone\'s Remove gave {removed}')
+        require(not any(e['id'] == request_id for e in queue()['entries']), f'The row stayed: {queue()}')
+        left = sorted(str(path.relative_to(folder)) for path in (folder / 'attachments').glob('*/*'))
+        require(not phone_copy[0].parent.exists(), f"Remove left the phone's file: {left}")
+        require(mac_file.is_file() and mac_file.read_bytes() == mac_bytes, f"Remove deleted the Mac's file: {left}")
+        # The other row goes too, so that the next part starts with an empty queue.
+        for entry in queue()['entries']:
+            queue_action('coordinator_remove', conversation_id, clientRequestID=entry['id'])
+        require(mac_file.is_file(), "Remove of the other row deleted the Mac's file")
+        require(copies('REMOVED-ROW') == 0, 'Toastty sent the removed message')
+        settle()
+        step("a phone removed its held row, whose ID named the folder of the Mac's file: only the phone's own file went",
+             requestID=request_id, macFile=str(mac_file), phoneFile=str(phone_copy[0]), row=rows[request_id],
+             filesAfterRemove=left)
+
+    # 17. A coordinator in a terminal. A phone's queued message waits through a kill of the app, and
+    #     through the end of the agent in the terminal: each time it is held as not sent, and it runs once
+    #     after the phone lets it go. Toastty follows a terminal Codex session only with its hooks, so the
+    #     part is Claude Code's only.
+    def phone_queue_in_a_terminal():
+        if agent.name != 'claude':
+            step(f'skipped: Toastty follows a terminal {agent.display} session only with its hooks')
+            return
+        if not any(e['kind'] == 'assistant_message' for e in events()):
+            ask(word('BEFORE-TERMINAL-QUEUE'), 'BEFORE-TERMINAL-QUEUE', 'before-terminal-queue')
+        queue_file = runtime_home / 'coordinator-queue.json'
+
+        def in_the_terminal(description):
+            wait_for(description, lambda: (s := status()).get('agentState') == 'running' and s.get('sessionID') and s,
+                     timeout=180)
+            wait_for(f"{agent.display}'s composer in the terminal", lambda: agent.terminal_composer(screen()), timeout=180)
+            require(not stream_processes(app_pid()), 'A direct session started with the setting off')
+            settle()
+            return conversation()['conversationID']
+
+        def terminal_agent_pids():
+            """The agent's processes below the app that are not a direct session's."""
+            rows, children = {}, {}
+            for line in subprocess.check_output(['ps', '-axo', 'pid=,ppid=,command='], text=True).splitlines():
+                parts = line.split(None, 2)
+                if len(parts) == 3:
+                    rows[int(parts[0])] = parts[2]
+                    children.setdefault(int(parts[1]), []).append(int(parts[0]))
+            below, found = list(children.get(app_pid(), [])), []
+            while below:
+                pid = below.pop()
+                below.extend(children.get(pid, []))
+                command = rows.get(pid, '')
+                if Path(command.split()[0]).name == Path(agent.cli).name and agent.process_marker not in command:
+                    found.append(pid)
+            return found
+
+        kill_app(child_deadline=30)
+        mark_log()
+        launch(terminal)
+        conversation_id = in_the_terminal(f'{agent.display} to run in the terminal')
+
+        # a. A kill of the app while the phone's message waits.
+        kept_id, _ = queued_during_a_turn('TERMINAL-KEPT', 'terminal-kept')
+        wait_for("the saved copy of the phone's message", lambda: queue_file.is_file() and kept_id in queue_file.read_text(),
+                 timeout=30)
+        kill_app(child_deadline=30)
+        mark_log()
+        launch(terminal)
+        conversation_id = in_the_terminal(f'{agent.display} to be resumed in the terminal')
+        after_kill, kept_rows = held_rows((kept_id,), "the phone's message held after the kill")
+        time.sleep(10)
+        require(copies('TERMINAL-KEPT-OK') == 0, 'Toastty sent the held message without the user')
+        let_go = queue_action('coordinator_resume', conversation_id, heldSetToken=after_kill['heldSetToken'])
+        require(let_go == 'updated', f'The phone\'s Resume of the held message gave {let_go}')
+        reply('TERMINAL-KEPT-OK')
+        settle()
+        require(copies('TERMINAL-KEPT-OK') == 1, f"The kept message is in the transcript {copies('TERMINAL-KEPT-OK')} times")
+
+        # b. The agent in the terminal ends by itself while the phone's message waits.
+        ended_id, _ = queued_during_a_turn('TERMINAL-ENDED', 'terminal-ended')
+        pids = terminal_agent_pids()
+        require(pids, f'No {agent.display} process in the terminal')
+        mark_log()
+        for pid in pids:
+            os.kill(pid, 9)
+        wait_for('the agent to end', lambda: status().get('agentState') == 'notRunning', timeout=60)
+        after_end, ended_rows = held_rows((ended_id,), "the phone's message held after the agent's end")
+        held_log = log_records("Held the messages that waited for the coordinator's ended conversation")
+        require(held_log and held_log[-1].get('count') == '1', f'The coordinator did not hold the message: {held_log}')
+        # Open on the Mac goes on with the conversation in the terminal. The message waits for the phone.
+        open_coordinator()
+        conversation_id = in_the_terminal(f'{agent.display} to go on in the terminal')
+        time.sleep(10)
+        require(copies('TERMINAL-ENDED-OK') == 0, 'Toastty sent the held message without the user')
+        current, _ = held_rows((ended_id,), 'the held message after Open', timeout=30)
+        let_go = queue_action('coordinator_resume', conversation_id, heldSetToken=current['heldSetToken'])
+        require(let_go == 'updated', f'The phone\'s Resume of the held message gave {let_go}')
+        reply('TERMINAL-ENDED-OK')
+        settle()
+        require(copies('TERMINAL-ENDED-OK') == 1,
+                f"The message is in the transcript {copies('TERMINAL-ENDED-OK')} times")
+        step("a terminal coordinator held the phone's queued message after a kill of the app and after its agent's "
+             'end, and each ran once after the phone let it go',
+             afterKill=kept_rows, afterEnd=ended_rows, heldLog=held_log[-1], killed=pids, screen=screen()[-400:])
+
+    # 18. The way back: with the setting off, the same conversation goes on in the terminal. The part
     #     makes its own record of the agent's conversations before it stops the app, so it also runs alone.
     def terminal_again():
         if not any(e['kind'] == 'assistant_message' for e in events()):
@@ -1487,8 +1724,8 @@ def run(check, agent_type, frames, only=()):
     # stand-in for the real one, which needs a person at a browser: it waits for the check and then
     # leaves Claude Code signed in or not.
     def sign_in():
-        if agent.name != 'claude':
-            step(f'skipped: {agent.display} has no Continue in Terminal and no Sign In')
+        if agent.name == 'codex':
+            codex_sign_in()
             return
         files = sorted(p.name for p in agent.project.glob('*.jsonl'))
         coordinator_check.wait_for_layout(runtime_home, '"isCoordinator"', '"resumeRecord"')
@@ -1581,6 +1818,199 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(agent.cli)}
         window_picture('sign-in-04-the-coordinator-runs-after-the-sign-in')
         step('after the sign-in the coordinator started by itself and went on with its conversation',
              resumed=resumed['process']['command'][-200:], plan=resumed['log'].get('plan'))
+
+    # Sign In for Codex. Codex has no sign-in at this launch: the profile's command is a stand-in that
+    # runs the real Codex with an empty Codex home until the check "signs in", and then relays the real
+    # Codex's lines. Its `codex login` waits for the check, as the real one waits for a person at a
+    # browser. While the file `revoked` is there, the stand-in answers a turn as Codex 0.172.0 does when
+    # it cannot refresh its sign-in, with the lines that a revoked sign-in gave: the real one cannot be
+    # revoked without signing the host out.
+    def codex_sign_in():
+        # Codex writes a conversation's file at its first turn. Without one, a start has nothing to go on
+        # with, as when this part runs alone.
+        ask(word('BEFORE-SIGN-IN-OK'), 'BEFORE-SIGN-IN-OK', 'before-sign-in')
+        require(agent.transcripts(), f'Codex wrote no file for the conversation {agent.conversations()}')
+        files = agent.conversations()
+        coordinator_check.wait_for_layout(runtime_home, '"isCoordinator"', '"resumeRecord"')
+        state['instance'].kill()
+        time.sleep(3)
+        account = check.root / 'codex-sign-in'
+        (account / 'bin').mkdir(parents=True)
+        (account / 'home-without-a-sign-in').mkdir()
+        stand_in = account / 'bin/codex'
+        stand_in.write_text(f"""#!{sys.executable}
+# The check's stand-in for a Codex that has no sign-in until the check signs in.
+import datetime, glob, json, os, subprocess, sys, threading, time
+state = {json.dumps(str(account))}
+real = {json.dumps(agent.cli)}
+codex_home = {json.dumps(str(agent.home))}
+arguments = sys.argv[1:]
+if arguments[:1] == ['login']:
+    print('Stand-in for codex login: the check finishes this sign-in.', flush=True)
+    while not os.path.exists(state + '/login-ends'):
+        time.sleep(0.2)
+    os.remove(state + '/login-ends')
+    if os.path.exists(state + '/login-succeeds'):
+        open(state + '/signed-in', 'w').close()
+        print('Successfully logged in', flush=True)
+    else:
+        print('Login cancelled.', flush=True)
+    sys.exit(0)
+environment = dict(os.environ)
+if not os.path.exists(state + '/signed-in'):
+    environment['CODEX_HOME'] = state + '/home-without-a-sign-in'
+    os.execve(real, [real, *arguments], environment)
+child = subprocess.Popen([real, *arguments], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=environment)
+lock = threading.Lock()
+def write(line):
+    with lock:
+        sys.stdout.buffer.write(line)
+        sys.stdout.buffer.flush()
+def relay():
+    for line in child.stdout:
+        write(line)
+reader = threading.Thread(target=relay, daemon=True)
+reader.start()
+for line in sys.stdin.buffer:
+    if b'"method":"turn/start"' in line and os.path.exists(state + '/revoked'):
+        request = json.loads(line)
+        thread, turn = request['params']['threadId'], 'revoked-turn-' + str(request['id'])
+        error = dict(message='Your access token could not be refreshed. Please log out and sign in again.',
+                     codexErrorInfo='unauthorized', additionalDetails=None, misalignment=None)
+        # Codex takes the message before the request that fails, so the message has its receipt.
+        item = dict(type='userMessage', id='revoked-item-' + str(request['id']),
+                    clientId=request['params'].get('clientUserMessageId'), content=request['params'].get('input', []))
+        # Codex also writes the message to the conversation's file before it asks the model, so the
+        # conversation keeps it after the session ends.
+        for path in glob.glob(codex_home + '/sessions/**/rollout-*-' + thread + '.jsonl', recursive=True):
+            # Codex resumes a conversation only when its file's last record has the next ordinal.
+            with open(path) as file:
+                last = json.loads(file.read().strip().splitlines()[-1])
+            record = dict(ordinal=last['ordinal'] + 1, timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z'),
+                          type='event_msg', payload=dict(type='item_completed', thread_id=thread, turn_id=turn,
+                                                         item=dict(type='UserMessage', id=item['id'], client_id=item['clientId'],
+                                                                   content=[dict(type='text', text=part.get('text', ''), text_elements=[])
+                                                                            for part in item['content'] if part.get('type') == 'text'])))
+            with open(path, 'a') as file:
+                file.write(json.dumps(record) + '\\n')
+        for answer in (dict(id=request['id'], result=dict(turn=dict(id=turn, items=[], status='inProgress', error=None))),
+                       dict(method='turn/started', params=dict(threadId=thread, turn=dict(id=turn, items=[], status='inProgress', error=None))),
+                       dict(method='item/started', params=dict(threadId=thread, turnId=turn, item=item)),
+                       dict(method='item/completed', params=dict(threadId=thread, turnId=turn, item=item)),
+                       dict(method='error', params=dict(error=error, willRetry=False, threadId=thread, turnId=turn)),
+                       dict(method='turn/completed', params=dict(threadId=thread, turn=dict(id=turn, items=[], status='failed', error=error)))):
+            write((json.dumps(answer) + '\\n').encode())
+        continue
+    child.stdin.write(line)
+    child.stdin.flush()
+child.stdin.close()
+reader.join(10)
+sys.exit(child.wait())
+""")
+        stand_in.chmod(0o755)
+        (user_home / '.toastty/agents.toml').write_text(
+            f'[codex]\ndisplayName = "Codex"\nargv = {json.dumps([str(stand_in), *agent.argv(folder)[1:]])}\n')
+        mark_log()
+        launch(direct)
+
+        # The launch goes on with the saved conversation as a direct session. Its start fails for no sign-in.
+        failure = wait_for('the start that fails for no sign-in', lambda: status().get('startFailure'), timeout=180)
+        require('without a ChatGPT plan sign-in' in failure, f'Unexpected start failure: {failure}')
+        wait_for('the failed process to end', lambda: not stream_processes(app_pid()), timeout=30)
+        ended = wait_for('the phone to read why the start failed', lambda: queue().get('endedAgent'), timeout=60)
+        require('without a ChatGPT plan sign-in' in ended.get('reason', '') and not ended.get('resumableConversationID'),
+                f'The phone reads a failed start that it could resume: {ended}')
+        show_coordinator()
+        wait_for('Sign In on the notice', lambda: ui.exists('coordinator.chat.notice.sign-in'), timeout=30)
+        notice = ui.texts('coordinator.chat.notice')
+        require('without a ChatGPT plan sign-in' in notice and 'Restart Coordinator' in notice,
+                f'Unexpected notice: {notice}')
+        window_picture('codex-sign-in-01-notice-with-sign-in')
+
+        def press_sign_in():
+            show_coordinator()
+            # The terminal shows after a first Sign In. The notice is in the chat.
+            if not ui.exists('coordinator.chat.notice.sign-in'):
+                ui.run('press', 'coordinator.panel.mode-toggle')
+            wait_for('Sign In on the notice', lambda: ui.exists('coordinator.chat.notice.sign-in'), timeout=30)
+            ui.run('press', 'coordinator.chat.notice.sign-in')
+            wait_for('the sign-in command in the terminal', lambda: 'Stand-in for codex login' in screen(), timeout=60)
+
+        # The user gives the sign-in up: the start fails again, and the notice offers Sign In again.
+        press_sign_in()
+        typed = screen()
+        require(f'{stand_in} login' in typed and not status().get('sessionID'),
+                f'The sign-in command started an agent session, or was not typed:\n{typed[-600:]}')
+        window_picture('codex-sign-in-02-the-command-in-the-terminal')
+        ui.run('press', 'coordinator.panel.mode-toggle')
+        wait_for('the notice of the running sign-in', lambda: 'The sign-in runs' in ui.texts('coordinator.chat.notice'),
+                 timeout=30)
+        mark_log()
+        (account / 'login-ends').write_text('')
+        wait_for('the start after the cancelled sign-in', lambda: log_records(
+            'The sign-in command ended; starting the coordinator\'s agent'), timeout=60)
+        failure = wait_for('the second failed start', lambda: log_records("The coordinator's agent did not start"),
+                           timeout=180)[-1]
+        require('without a ChatGPT plan sign-in' in failure.get('reason', ''), f'Unexpected failure: {failure}')
+        wait_for('Sign In on the notice again', lambda: ui.exists('coordinator.chat.notice.sign-in'), timeout=30)
+        step('Codex without a sign-in: the notice and the phone offered no Resume, and a sign-in that the user '
+             'gave up left the notice with Sign In', failure=failure, phone=ended, typed=typed[-300:])
+
+        # The user signs in: the coordinator starts by itself and goes on with the saved conversation.
+        (account / 'login-succeeds').write_text('')
+        press_sign_in()
+        mark_log()
+        (account / 'login-ends').write_text('')
+        resumed = started_direct(resumes=True)
+        wait_for('the chat to show again', lambda: ui.exists('coordinator.chat.composer'), timeout=30)
+        require(not ui.exists('coordinator.chat.notice.sign-in'), 'The notice with Sign In stayed')
+        ask(word('AFTER-SIGN-IN-OK'), 'AFTER-SIGN-IN-OK', 'after-sign-in')
+        require(agent.conversations() == files, f'The start after the sign-in began another conversation: {agent.conversations()}')
+        window_picture('codex-sign-in-03-the-coordinator-runs-after-the-sign-in')
+        step('after the sign-in Codex started by itself and went on with its conversation',
+             resumed=resumed['adopted'], plan=resumed['log'].get('plan'))
+
+        # Codex loses its sign-in while the session runs. The next turn fails, the session ends, and the
+        # Mac and the phone offer no Resume: the Mac offers Sign In.
+        conversation_id = conversation()['conversationID']
+        (account / 'revoked').write_text('')
+        mark_log()
+        phone_send(word('NEVER-ANSWERED'), 'revoked')
+        failure = wait_for('the end for the lost sign-in', lambda: (f := status().get('startFailure')) and
+                           'lost its ChatGPT plan sign-in' in f and f, timeout=120)
+        wait_for('the process to end', lambda: not stream_processes(app_pid()), timeout=30)
+        ended = wait_for('the phone to read that the agent ended', lambda: queue().get('endedAgent'), timeout=60)
+        require('lost its ChatGPT plan sign-in' in ended.get('reason', '') and not ended.get('resumableConversationID'),
+                f'The phone can resume a session that lost its sign-in: {ended}')
+        refused = queue_action('coordinator_resume_agent', conversation_id)
+        require(refused == 'unchanged' and status().get('agentState') == 'notRunning',
+                f"The phone's Resume of a session that lost its sign-in gave {refused}: {status()}")
+        show_coordinator()
+        wait_for('Sign In on the notice', lambda: ui.exists('coordinator.chat.notice.sign-in'), timeout=30)
+        require(not ui.exists('coordinator.chat.notice.resume'), 'The notice of the lost sign-in offers Resume')
+        notice = ui.texts('coordinator.chat.notice')
+        require('lost its ChatGPT plan sign-in' in notice, f'Unexpected notice: {notice}')
+        window_picture('codex-sign-in-04-notice-after-the-lost-sign-in')
+        step('Codex lost its sign-in during a session: the Mac offered Sign In and no Resume, and the phone '
+             'read the reason with nothing to resume', failure=failure, phone=ended, phoneResume=refused)
+
+        # The user signs in again: the same conversation goes on.
+        (account / 'revoked').unlink()
+        press_sign_in()
+        mark_log()
+        (account / 'login-ends').write_text('')
+        started_direct(resumes=True)
+        wait_for('the chat to show again', lambda: ui.exists('coordinator.chat.composer'), timeout=30)
+        ask(word('AFTER-SECOND-SIGN-IN-OK'), 'AFTER-SECOND-SIGN-IN-OK', 'after-second-sign-in')
+        # Codex took the refused message, as the Mac and the phone show: nothing waits or holds it.
+        after = queue()
+        require(not after.get('entries') and 'cutOffTurn' not in after and 'NEVER-ANSWERED' in json.dumps(events()),
+                f'The refused message waits, or is not in the conversation: {after}')
+        require(agent.conversations() == files, f'The start after the sign-in began another conversation: {agent.conversations()}')
+        require(conversation()['conversationID'] == conversation_id,
+                f'The conversation has a new ID after the sign-in: {conversation_id} became {conversation()}')
+        window_picture('codex-sign-in-05-the-coordinator-runs-after-the-second-sign-in')
+        step('after the second sign-in Codex went on with the same conversation')
 
     def replay_streamed_text():
         if agent.name != 'codex':
@@ -1928,8 +2358,10 @@ CLAUDE_CONFIG_DIR="$state/config-without-a-sign-in" exec {json.dumps(agent.cli)}
         start()
         parts = (phone_message, mac_message, idle_wake, busy_turn, steered_turn, stopped_turn, permission_request,
                  question, text_command, compaction, continue_in_terminal, back_to_a_direct_session,
-                 closed_workspace, crash_at_the_prompt, crash_during_a_turn, phone_after_a_quit, terminal_again,
-                 sign_in, replay_streamed_text, streamed_text)
+                 closed_workspace, crash_at_the_prompt, crash_during_a_turn, phone_after_a_quit,
+                 phone_queue_when_the_agent_ends, phone_remove_keeps_the_macs_file, phone_queue_in_a_terminal,
+                 terminal_again, sign_in,
+                 replay_streamed_text, streamed_text)
         unknown = set(only) - {body.__name__ for body in parts}
         require(not unknown, f'No such part: {sorted(unknown)}')
         for body in parts:

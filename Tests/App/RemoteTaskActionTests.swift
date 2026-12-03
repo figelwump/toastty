@@ -155,6 +155,12 @@ struct RemoteTaskActionTests {
         // on the Mac.
         item.pullRequestState = TaskPullRequestState(state: .open)
         #expect(control(item) == RemoteTaskMergeControl(kind: .merge, title: "Merge PR #7", action: merge, menu: [archive]))
+        // The user asked for the merge, and its agent starts.
+        var startingContext = harness.context
+        startingContext.isMergeStarting = { $0 == task.id }
+        #expect(RemoteTaskBoardProjection.mergeControl(item, context: startingContext) == RemoteTaskMergeControl(
+            kind: .merge, title: "Merge PR #7", action: merge, menu: [archive], isMergeStarting: true
+        ))
 
         // GitHub reports a blocker: tap opens the pull request, the menu
         // still merges.
@@ -521,7 +527,10 @@ struct RemoteTaskActionTests {
         try fixture.coordinator.records.insert(unplaced)
         let unplacedSummary = try #require(harness.current(unplaced.id)?.summary)
         #expect(unplacedSummary.macStep == RemoteTaskBoardProjection.pickWorkspaceMacStep)
-        #expect(unplacedSummary.offers(.delete))
+        #expect(unplacedSummary.actions.map(\.action) == [.delete])
+        // Older phones can still send a cached Retry Triage action as retry.
+        #expect(reason(await harness.perform(.retry, unplaced.id, id: "stale-retry")) == .notOffered)
+        #expect(fixture.record(unplaced.id)?.setup == unplaced.setup)
         #expect(try #require(harness.current(failed.id)?.summary).macStep == nil)
         #expect(try #require(harness.current(task.id)?.summary).macStep == nil)
         #expect(await harness.perform(.delete, failed.id, id: "delete-1") == .performed)

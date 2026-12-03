@@ -69,6 +69,17 @@ struct TaskLifecyclePresentationTests {
         #expect(activity(task, statuses: [status(.ready, at: requestedAt.addingTimeInterval(30))]) == nil)
         #expect(activity(task, agent: .needsInput, statuses: [status(.needsApproval, at: requestedAt.addingTimeInterval(5))]) == nil)
         #expect(activity(task, agent: .none) == nil)
+        // A restored agent that has not reported yet is idle since its start:
+        // only a merge accepted after that still waits for it.
+        func starting(at date: Date) -> WorkspaceSessionStatus {
+            var status = self.status(.idle, at: date)
+            status.isStartingRestore = true
+            status.startedAt = date
+            status.statusUpdatedAt = nil
+            return status
+        }
+        #expect(activity(task, agent: .starting, statuses: [starting(at: requestedAt.addingTimeInterval(30))]) == nil)
+        #expect(activity(task, agent: .starting, statuses: [starting(at: requestedAt.addingTimeInterval(-5))]) == .checking)
         // Nothing to check once there is no acceptance, or GitHub merged it.
         #expect(activity(record(mergeRequested: false), agent: .working) == nil)
         #expect(activity(task, agent: .working, pullRequest: TaskPullRequestState(state: .merged)) == nil)
@@ -272,7 +283,7 @@ struct TaskLifecyclePresentationTests {
     func aStartingTasksMenuRetriesWhatFailedOrDeletesIt() {
         typealias Menu = TaskBoardPresentation.MenuItem
         let base = record(mergeRequested: false)
-        func setupMenu(_ setup: TaskSetupState, startWork: TaskStartWorkState? = nil, triage: Bool = false) -> [[Menu]] {
+        func setupMenu(_ setup: TaskSetupState, startWork: TaskStartWorkState? = nil) -> [[Menu]] {
             var task = base
             task.setup = setup
             if let startWork {
@@ -282,11 +293,10 @@ struct TaskLifecyclePresentationTests {
             let stage = TaskStage.derive(TaskStageFacts(record: task), live: TaskLiveFacts(taskSpaceOpen: true), releaseTagsConfigured: false)
             #expect(stage.isBeforeStart)
             let item = TaskBoardItem(id: .task(task.id), record: task, title: "fix", stage: stage, agent: .none, activityAt: requestedAt)
-            return TaskBoardPresentation.menuItems(item, isTriageConfigured: triage)
+            return TaskBoardPresentation.menuItems(item)
         }
         let id = base.id
         #expect(setupMenu(.setupFailed(reason: "no agent")) == [[.retry(taskID: id, title: "Retry Setup"), .delete(taskID: id)]])
-        #expect(setupMenu(.needsWorkspace(reason: "pick one"), triage: true) == [[.retryTriage(taskID: id), .delete(taskID: id)]])
         #expect(setupMenu(.needsWorkspace(reason: "pick one")) == [[.delete(taskID: id)]])
         #expect(setupMenu(.routing) == [[.delete(taskID: id)]])
         #expect(setupMenu(.started, startWork: .failed(reason: "fork failed")) == [[.retry(taskID: id, title: "Retry Move"), .delete(taskID: id)]])

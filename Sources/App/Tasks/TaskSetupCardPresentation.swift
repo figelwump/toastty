@@ -10,8 +10,7 @@ enum TaskSetupCardPresentation {
         var isProblem: Bool
     }
 
-    /// Why the task waits, and what triage could not do when it ran, as
-    /// quiet notes.
+    /// Why the task waits, as quiet notes.
     static func notes(_ record: TaskRecord) -> [Note] {
         var notes: [Note] = []
         if case .needsWorkspace(let reason) = record.setup {
@@ -19,9 +18,6 @@ enum TaskSetupCardPresentation {
         }
         if let failure = TaskSetupPresentation.failureReason(record) {
             notes.append(Note(text: failure, isProblem: true))
-        }
-        if let triageNote = record.triageNote, notes.contains(where: { $0.text.contains(triageNote) }) == false {
-            notes.append(Note(text: triageNote, isProblem: false))
         }
         return notes
     }
@@ -33,7 +29,6 @@ enum TaskSetupCardPresentation {
     }
 
     static func isAvailable(_ choice: TaskWorkspaceChoice, in choices: TaskWorkspaceChoices) -> Bool {
-        if choices.suggested?.choice == choice { return true }
         switch choice {
         case .open(let id): return choices.open.contains { $0.id == id }
         case .recent(let id): return choices.recent.contains { $0.id == id }
@@ -42,7 +37,6 @@ enum TaskSetupCardPresentation {
     }
 
     static func rootDirectory(of choice: TaskWorkspaceChoice, in choices: TaskWorkspaceChoices) -> String? {
-        if let suggested = choices.suggested, suggested.choice == choice { return suggested.rootDirectory }
         switch choice {
         case .open(let id): return choices.open.first { $0.id == id }?.rootDirectory
         case .recent(let id): return choices.recent.first { $0.id == id }?.rootDirectory
@@ -51,7 +45,7 @@ enum TaskSetupCardPresentation {
     }
 
     /// What choosing a workspace that is not open will do.
-    static func hint(for choice: TaskWorkspaceChoice?, choices: TaskWorkspaceChoices) -> String? {
+    static func hint(for choice: TaskWorkspaceChoice?) -> String? {
         switch choice {
         case .recent?, .directory?:
             "Not open. Toastty opens it with one terminal in this folder."

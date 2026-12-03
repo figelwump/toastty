@@ -9,12 +9,12 @@ import RemoteProtocol
 @MainActor
 enum RemoteTaskBoardProjection {
     /// What the Merge control and the action list read besides the items:
-    /// the workspace tree, the merge Toastty runs for a task space, and
-    /// whether tasks.toml configures triage.
+    /// the workspace tree and the merge Toastty runs for a task space.
     struct Context {
         var state: AppState
         var mergeRequest: (UUID) -> WorkspaceMergeRequest? = { _ in nil }
-        var isTriageConfigured: () -> Bool = { false }
+        /// `TaskCoordinator.isMergeStarting`, by task ID.
+        var isMergeStarting: (UUID) -> Bool = { _ in false }
     }
 
     static func board(items: [TaskBoardItem], state: AppState) -> RemoteTaskBoard {
@@ -130,7 +130,9 @@ enum RemoteTaskBoardProjection {
                 // (`CoordinatorMentionCandidate.candidates(from:)`).
                 doneAt: item.record?.doneAt ?? item.activityAt,
                 release: release(item.record),
-                questionAnswers: item.record?.questionAnswers?.map(\.remote)
+                questionAnswers: item.record?.questionAnswers?.map(\.remote),
+                // Only a release's card still shows them.
+                scratchpads: release(item.record) == nil ? nil : scratchpads(item.record)
             )
         }
     }
@@ -188,7 +190,7 @@ enum RemoteTaskBoardProjection {
             pullRequest: pullRequest(item),
             activityAt: item.activityAt,
             mergeControl: mergeControl(item, context: context),
-            actions: actions(item, isTriageConfigured: context.isTriageConfigured()),
+            actions: actions(item),
             releaseAfterMergeRequestedAt: TaskBoardPresentation.releaseAfterMergeRequestedAt(item),
             parentTaskID: parent?.taskID,
             parentTaskTitle: parent?.title,
@@ -198,8 +200,14 @@ enum RemoteTaskBoardProjection {
             attention: attention(item.stage),
             release: release(item.record),
             question: question(item),
-            questionAnswers: item.record?.questionAnswers?.map(\.remote) ?? []
+            questionAnswers: item.record?.questionAnswers?.map(\.remote) ?? [],
+            scratchpads: scratchpads(item.record)
         )
+    }
+
+    /// The task's Scratchpads, the newest first.
+    static func scratchpads(_ record: TaskRecord?) -> [RemoteTaskScratchpad] {
+        (record?.scratchpads ?? []).reversed().map { RemoteTaskScratchpad(documentID: $0.documentID, title: $0.title) }
     }
 
     /// The task's open question, with an ID, while the task is not
@@ -230,8 +238,8 @@ enum RemoteTaskBoardProjection {
 
     /// The task's menu as the Mac's sidebar and Tasks view offer it, less
     /// where to go and what stays on the Mac: Merge Without Checks.
-    static func actions(_ item: TaskBoardItem, isTriageConfigured: @autoclosure () -> Bool) -> [RemoteTaskActionItem] {
-        TaskBoardPresentation.menuItems(item, isTriageConfigured: isTriageConfigured()).joined().compactMap { menuItem in
+    static func actions(_ item: TaskBoardItem) -> [RemoteTaskActionItem] {
+        TaskBoardPresentation.menuItems(item).joined().compactMap { menuItem in
             switch menuItem {
             case .openTaskSpace, .openPullRequest, .trackAsTask:
                 return nil
@@ -239,8 +247,6 @@ enum RemoteTaskBoardProjection {
                 return remoteAction(action).map { RemoteTaskActionItem(action: $0, title: action.title) }
             case .retry(_, let title):
                 return RemoteTaskActionItem(action: .retry, title: title)
-            case .retryTriage:
-                return RemoteTaskActionItem(action: .retry, title: menuItem.title)
             case .delete:
                 return RemoteTaskActionItem(action: .delete, title: menuItem.title)
             #if os(Linux)
@@ -283,12 +289,17 @@ enum RemoteTaskBoardProjection {
             pullRequestState: item.pullRequestState
         ) {
             let merge = RemoteTaskActionItem(action: .merge, title: "Merge \(presentation.pullRequest)")
+            let isMergeStarting = context.isMergeStarting(record.id) ? true : nil
             switch presentation {
             case .ready(_, _, nil):
-                return RemoteTaskMergeControl(kind: .merge, title: presentation.title, action: merge, menu: [archiveTaskItem])
+                return RemoteTaskMergeControl(
+                    kind: .merge, title: presentation.title, action: merge, menu: [archiveTaskItem],
+                    isMergeStarting: isMergeStarting
+                )
             case .ready(_, _, let blocker?):
                 return RemoteTaskMergeControl(
-                    kind: .openPullRequest, title: presentation.title, detail: blocker.label, menu: [merge, archiveTaskItem]
+                    kind: .openPullRequest, title: presentation.title, detail: blocker.label, menu: [merge, archiveTaskItem],
+                    isMergeStarting: isMergeStarting
                 )
             case .merging, .cleaningUp, .closing:
                 let canCancel = TaskBoardPresentation.detailActions(item).contains(.cancelMerge)

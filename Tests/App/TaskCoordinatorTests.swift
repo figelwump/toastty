@@ -29,8 +29,6 @@ struct TaskCoordinatorTests {
         let workspaceID: UUID
         var config = TasksConfig()
         var configError: (any Error)?
-        /// Answers triage when a test turns it on with `[triage] command`.
-        let triage = FakeTriageRunner()
         let recentWorkspaces = RecentWorkspacesStore.inMemory()
         /// The coordinator's clock, when a test moves it; else the real time.
         var clock: Date?
@@ -140,7 +138,6 @@ struct TaskCoordinatorTests {
                 worktreeCreator: worktreeCreator,
                 now: { [unowned self] in clock ?? Date() },
                 terminalReadinessTimeout: readinessTimeout,
-                triageRunner: triage,
                 recentWorkspaces: recentWorkspaces
             )
         }
@@ -443,12 +440,9 @@ struct TaskCoordinatorTests {
         await expectFailure(TaskCreateRequest(text: "x", clientRequestID: "has space", workspaceID: fixture.workspaceID, agent: "codex"), mentioning: "request ID")
 
         await expectFailure(TaskCreateRequest(text: String(repeating: "x", count: 70 * 1024), workspaceID: fixture.workspaceID, agent: "codex"), mentioning: "too long")
-        // While triage routes the task, the check still counts the project's
-        // start_prompt, which setup adds after the skill line.
-        fixture.config.triage = TasksConfig.Triage(command: "fake-triage")
+        // The limit also counts the start prompt.
         fixture.config.defaults.startPrompt = String(repeating: "p", count: 40 * 1024)
         await expectFailure(TaskCreateRequest(text: String(repeating: "x", count: 40 * 1024), workspaceID: fixture.workspaceID), mentioning: "too long")
-        fixture.config.triage = nil
         fixture.config.defaults.startPrompt = nil
         await expectFailure(TaskCreateRequest(text: "a\u{0}b", workspaceID: fixture.workspaceID, agent: "codex"), mentioning: "NUL")
 
@@ -583,6 +577,8 @@ struct TaskCoordinatorTests {
             return
         }
         #expect(reason.contains("quit before setup finished"))
+        // A new stop: the quit can have come right after a retry.
+        #expect(fixture.savedRecord(taskID)?.stopCount == 1)
 
         try relaunched.retry(taskID: taskID)
         await fixture.waitForSetup(taskID)

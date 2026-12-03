@@ -589,7 +589,7 @@ enum AppControlActionID: String, CaseIterable, Sendable {
             return .init(
                 id: rawValue,
                 kind: .action,
-                summary: "Create a task. Toastty saves it, makes a task space under the workspace, and starts the agent there with the prompt, the text as written and the attached files. With startWork=true, the agent starts in a new git worktree instead of the project directory. With fork=true, from a Claude Code or Codex session, the agent starts as a fork of the caller's conversation once the caller's turn ends; the caller keeps running. Returns taskID at once, while setup continues; poll task.get for its state. workspace defaults to the calling agent's workspace. [defaults] in ~/.toastty/tasks.toml fills an agent, model or effort the request leaves out. A task with no workspace waits in Needs you until one is picked with task.set-workspace. Optional: when [triage] in tasks.toml has a command, it first chooses the workspace, agent, model, effort and first prompt the request leaves out. A repeated clientRequestID from the same caller returns the first task.",
+                summary: "Create a task. Toastty saves it, makes a task space under the workspace, and starts the agent there with the prompt, the text as written and the attached files. With startWork=true, the agent starts in a new git worktree instead of the project directory. With fork=true, from a Claude Code or Codex session, the agent starts as a fork of the caller's conversation once the caller's turn ends; the caller keeps running. Returns taskID at once, while setup continues; poll task.get for its state. workspace defaults to the calling agent's workspace. [defaults] in ~/.toastty/tasks.toml fills an agent, model or effort the request leaves out. A task with no workspace waits in Needs you until one is picked with task.set-workspace. A repeated clientRequestID from the same caller returns the first task.",
                 selectors: [],
                 parameters: [
                     .taskText(required: false),
@@ -629,7 +629,7 @@ enum AppControlActionID: String, CaseIterable, Sendable {
             return .init(
                 id: rawValue,
                 kind: .action,
-                summary: "Run setup again for a task whose setup failed, or a move into a worktree that failed. It continues from the last step that finished. A task that still needs a workspace or an agent fills them again: from triage when [triage] has a command, otherwise from [defaults], and without a workspace it waits for one.",
+                summary: "Run setup again for a task whose setup failed, or a move into a worktree that failed. It continues from the last step that finished. A task without a workspace still waits for one.",
                 selectors: [],
                 parameters: [.taskID(required: true)]
             )
@@ -667,7 +667,7 @@ enum AppControlActionID: String, CaseIterable, Sendable {
             return .init(
                 id: rawValue,
                 kind: .action,
-                summary: "Place a task that has not started in a workspace: an open one (workspace), a recently closed one (recentWorkspace, from task.workspace-choices), which Toastty opens again, or a project directory (rootDirectory), which Toastty opens as a new workspace unless the project is open. [defaults], or triage when it is on, then fills anything else the task still needs, and setup starts.",
+                summary: "Place a task that has not started in a workspace: an open one (workspace), a recently closed one (recentWorkspace, from task.workspace-choices), which Toastty opens again, or a project directory (rootDirectory), which Toastty opens as a new workspace unless the project is open. [defaults] fills any missing agent settings, and setup starts.",
                 selectors: [],
                 parameters: [
                     .taskID(required: true),
@@ -1134,7 +1134,7 @@ enum AppControlQueryID: String, CaseIterable, Sendable {
             return .init(
                 id: rawValue,
                 kind: .query,
-                summary: "Return one task: its text, title, chosen workspace, agent, model, effort and first prompt, setup state (routing while Toastty fills what the task left out, needsWorkspace with a reason, settingUp, setupFailed with a reason, or started), triageNote when triage did not answer in full, task space, agentState (notRunning, busy, waiting, idle or error, with the session, when it entered that state, interruptedAtQuit when a quit or a crash cut off its turn, and lastOutputAt), stage with changedAt, lastUserInputAt, cleanup (kind, stepsDone, problem, finishedAt, and taskSpaceClosesAt while a merged task space waits for its cleanup), temporaryDirectory (the folder for the task's temporary files, which Toastty removes when the task ends: Done or Archived with its task space closed), temporaryFiles (removed, kept with path, reason and detail, and lastPassAt, once Toastty looked at an ended task's temporary folders), pullRequest (GitHub's last answer: state, isDraft, mergeStateStatus, checks and checksPendingSince), queuedMessages (the messages from task.send with queue that wait for the agent's next open prompt, and those that left the queue in the last 24 hours: messageID, from, queuedAt, state queued, sent, sentUnconfirmed or dropped, at, sessionID and reason), and lastReply: the agent's latest message from its transcript, cut at 16 KB. Without taskID, a task's agent gets its own task.",
+                summary: "Return one task: its text, title, chosen workspace, agent, model, effort and first prompt, setup state (needsWorkspace with a reason, settingUp, setupFailed with a reason, or started), task space, agentState (notRunning, busy, waiting, idle or error, with the session, when it entered that state, interruptedAtQuit when a quit or a crash cut off its turn, and lastOutputAt), stage with changedAt, lastUserInputAt, cleanup (kind, stepsDone, problem, finishedAt, and taskSpaceClosesAt while a merged task space waits for its cleanup), temporaryDirectory (the folder for the task's temporary files, which Toastty removes when the task ends: Done or Archived with its task space closed), temporaryFiles (removed, kept with path, reason and detail, and lastPassAt, once Toastty looked at an ended task's temporary folders), pullRequest (GitHub's last answer: state, isDraft, mergeStateStatus, checks and checksPendingSince), queuedMessages (the messages from task.send with queue that wait for the agent's next open prompt, and those that left the queue in the last 24 hours: messageID, from, queuedAt, state queued, sent, sentUnconfirmed or dropped, at, sessionID and reason), and lastReply: the agent's latest message from its transcript, cut at 16 KB. Without taskID, a task's agent gets its own task.",
                 selectors: [],
                 parameters: [.taskID(required: false)]
             )
@@ -1154,7 +1154,7 @@ enum AppControlQueryID: String, CaseIterable, Sendable {
             return .init(
                 id: rawValue,
                 kind: .query,
-                summary: "The workspaces a task can be placed in with task.set-workspace: the open top-level workspaces, each with its synopsis when it has one (Linux: what the workspace is for and its recent work, to match a task against), then recently closed ones whose project is not open. With taskID, also the project triage suggested for that task when triage is on, under suggested, with the choice that places it there. With name, also the project directories whose folder name or workspace title matches it, ignoring case, -, _, . and spaces, under matches, each with its source: open, recent, config (a tasks.toml root) or history (a task's project), which the user has worked in, or sibling, a git repository in the same parent directory as one of those that Toastty never opened. A workspace-scoped session sees only open workspaces in its scope.",
+                summary: "The workspaces a task can be placed in with task.set-workspace: the open top-level workspaces, each with its synopsis when it has one (Linux: what the workspace is for and its recent work, to match a task against), then recently closed ones whose project is not open. With name, also the project directories whose folder name or workspace title matches it, ignoring case, -, _, . and spaces, under matches, each with its source: open, recent, config (a tasks.toml root) or history (a task's project), which the user has worked in, or sibling, a git repository in the same parent directory as one of those that Toastty never opened. A workspace-scoped session sees only open workspaces in its scope.",
                 selectors: [],
                 parameters: [
                     .taskID(required: false),

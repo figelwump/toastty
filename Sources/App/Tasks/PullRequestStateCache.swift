@@ -86,6 +86,13 @@ final class PullRequestStateCache: ObservableObject {
     /// ones, but a token that cannot read checks fails the whole request, so
     /// a failed request asks again with `viewFields`.
     nonisolated static let readinessViewFields = viewFields + ",mergeStateStatus,reviewDecision,statusCheckRollup"
+    /// A check run still queued this long after GitHub created it has no
+    /// runner that will start it, such as a fork's copy of an upstream
+    /// workflow for a runner that only the upstream has. It does not count
+    /// as running, so the Merge button is offered. The merge script stops
+    /// waiting for it after the same time (`QUEUED_CHECK_LIMIT` in
+    /// `workspace-pull-request.py`).
+    nonisolated static let queuedCheckLimit: TimeInterval = 60 * 60
 
     #if os(Linux)
     /// Stored, as Combine synthesizes it on macOS. The class has no
@@ -269,7 +276,7 @@ final class PullRequestStateCache: ObservableObject {
             }
             guard let self else { return }
             defer { self.inFlight[link.url] = nil }
-            if var state = Self.state(from: result) {
+            if var state = Self.state(from: result, at: startedAt) {
                 if state.state == .merged,
                    let object = try? JSONSerialization.jsonObject(with: Data(result.stdout.utf8)) as? [String: Any],
                    let base = object["baseRefName"] as? String, base.isEmpty == false {
@@ -336,8 +343,9 @@ final class PullRequestStateCache: ObservableObject {
         }
     }
 
-    /// Reads `gh pr view --json` with `viewFields` or `readinessViewFields`.
-    nonisolated static func state(from result: WorkspaceMergeCommandResult) -> TaskPullRequestState? {
+    /// Reads `gh pr view --json` with `viewFields` or `readinessViewFields`,
+    /// which GitHub answered at about `now`.
+    nonisolated static func state(from result: WorkspaceMergeCommandResult, at now: Date = Date()) -> TaskPullRequestState? {
         guard result.exitCode == 0,
               let object = try? JSONSerialization.jsonObject(with: Data(result.stdout.utf8)) as? [String: Any],
               let rawState = object["state"] as? String,
@@ -350,26 +358,27 @@ final class PullRequestStateCache: ObservableObject {
             isDraft: object["isDraft"] as? Bool ?? false,
             headSHA: object["headRefOid"] as? String,
             mergeCommit: mergeCommit,
-            mergeability: mergeability(from: object)
+            mergeability: mergeability(from: object, at: now)
         )
     }
 
     /// `nil` when the answer has no `mergeStateStatus`. A value this build
     /// does not know reads as unknown, so it never blocks the Merge button.
-    private nonisolated static func mergeability(from object: [String: Any]) -> PullRequestMergeability? {
+    private nonisolated static func mergeability(from object: [String: Any], at now: Date) -> PullRequestMergeability? {
         guard let rawMergeState = object["mergeStateStatus"] as? String else { return nil }
         let rawReview = (object["reviewDecision"] as? String)?.lowercased() ?? ""
         return PullRequestMergeability(
             mergeState: PullRequestMergeability.MergeState(rawValue: rawMergeState.lowercased()) ?? .unknown,
-            checks: checks(from: object["statusCheckRollup"] as? [[String: Any]] ?? []),
+            checks: checks(from: object["statusCheckRollup"] as? [[String: Any]] ?? [], at: now),
             reviewDecision: PullRequestMergeability.ReviewDecision(rawValue: rawReview)
         )
     }
 
     /// Any check that finished without passing fails the rollup; otherwise
-    /// any unfinished one keeps it running. Entries are check runs
-    /// (`status`, `conclusion`) or commit statuses (`state`).
-    private nonisolated static func checks(from rollup: [[String: Any]]) -> PullRequestMergeability.Checks? {
+    /// any unfinished one keeps it running, unless it has stayed queued past
+    /// `queuedCheckLimit`. Entries are check runs (`status`, `conclusion`)
+    /// or commit statuses (`state`).
+    private nonisolated static func checks(from rollup: [[String: Any]], at now: Date) -> PullRequestMergeability.Checks? {
         guard rollup.isEmpty == false else { return nil }
         let passed: Set<String> = ["SUCCESS", "NEUTRAL", "SKIPPED"]
         var isRunning = false
@@ -381,11 +390,27 @@ final class PullRequestStateCache: ObservableObject {
                     return .failing
                 }
             } else if (check["status"] as? String) != "COMPLETED" {
-                isRunning = true
+                if neverStarted(check, at: now) == false {
+                    isRunning = true
+                }
             } else if passed.contains(check["conclusion"] as? String ?? "") == false {
                 return .failing
             }
         }
         return isRunning ? .running : .passing
+    }
+
+    /// Whether a check run has stayed queued past `queuedCheckLimit`. GitHub
+    /// sets `startedAt` when it creates the check run, and creates an
+    /// Actions job's check run only once the jobs it needs have finished,
+    /// so this is the time it has waited for a runner. `gh` writes a
+    /// missing time as Go's zero time, 0001-01-01.
+    private nonisolated static func neverStarted(_ check: [String: Any], at now: Date) -> Bool {
+        guard (check["status"] as? String) == "QUEUED",
+              let text = check["startedAt"] as? String, text.hasPrefix("0001-01-01") == false,
+              let created = ISO8601DateFormatter().date(from: text) else {
+            return false
+        }
+        return now.timeIntervalSince(created) > queuedCheckLimit
     }
 }

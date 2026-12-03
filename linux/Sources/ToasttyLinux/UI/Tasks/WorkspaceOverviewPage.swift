@@ -74,11 +74,11 @@ final class WorkspaceOverviewPage {
         let continuesTaskID: UUID?
         let menu: [[TaskBoardPresentation.MenuItem]]
 
-        @MainActor init(_ item: TaskBoardItem, now: Date, isTriageConfigured: Bool) {
+        @MainActor init(_ item: TaskBoardItem, now: Date) {
             summary = TasksPage.row(.init(item: item), selectedID: nil, now: now)
             description = TasksPage.taskDescription(item)
             continuesTaskID = TaskBoardPresentation.canContinueAsNewTask(item) ? item.taskID : nil
-            menu = TaskBoardPresentation.menuItems(item, isTriageConfigured: isTriageConfigured)
+            menu = TaskBoardPresentation.menuItems(item)
         }
     }
 
@@ -261,9 +261,8 @@ final class WorkspaceOverviewPage {
         }
         if selectedScratchpadID == nil { selectedScratchpadID = model.scratchpads.first?.entry.documentID }
         let now = Date()
-        let isTriageConfigured = ui.coordinator.isTriageConfigured
         func row(_ item: TaskBoardItem) -> TaskRow {
-            TaskRow(item, now: now, isTriageConfigured: isTriageConfigured)
+            TaskRow(item, now: now)
         }
         let next = Drawn(
             workspaceID: workspaceID,

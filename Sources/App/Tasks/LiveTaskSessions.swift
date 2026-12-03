@@ -80,6 +80,7 @@ final class LiveTaskSessions: TaskSessionProviding {
                 || record.pendingBackgroundTaskCount > 0
                 || (sessionRuntimeStore.panelStatus(for: record.panelID)?.projection ?? .none) != .none,
             nativeConversationID: binding?.nativeSessionID,
+            observedResumeConversationID: sessionRuntimeStore.observedResumeConversationBySessionID[sessionID],
             title: record.displayTitleOverride ?? record.providerSessionName,
             status: record.status,
             statusUpdatedAt: record.statusUpdatedAt,

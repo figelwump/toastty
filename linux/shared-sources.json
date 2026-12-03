@@ -120,6 +120,8 @@
         "Coordinator/CoordinatorTerminalKeyLog.swift",
         "Coordinator/CoordinatorChatView.swift",
         "Coordinator/CoordinatorComposerView.swift",
+        "Coordinator/CoordinatorScratchpads.swift",
+        "Coordinator/ScratchpadPreviewView.swift",
         "Coordinator/CoordinatorDictation+Mac.swift",
         "Coordinator/CoordinatorDictationKeySettings.swift",
         "Coordinator/CoordinatorMessageCardHost.swift",

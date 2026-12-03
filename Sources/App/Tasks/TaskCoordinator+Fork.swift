@@ -28,8 +28,8 @@ extension TaskCoordinator {
 
     /// The fields of a task whose agent forks the caller: the caller's
     /// agent, and the model and effort the caller's own task uses, as a
-    /// move into a worktree keeps them, unless the request sets them. Triage
-    /// and `[defaults]` do not apply: the fork continues a conversation.
+    /// move into a worktree keeps them, unless the request sets them.
+    /// The fork continues a conversation and does not use `[defaults]`.
     func forkFields(
         pinned: TaskFields,
         agent: String,

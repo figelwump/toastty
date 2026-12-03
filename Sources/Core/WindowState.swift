@@ -28,6 +28,20 @@ public enum SidebarSegment: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// A task's Scratchpad that the user reads in a preview over a window's
+/// workspace, from a card in the coordinator's dock.
+public struct ScratchpadPreview: Equatable, Sendable {
+    public var taskID: UUID
+    public var documentID: UUID
+    public var title: String
+
+    public init(taskID: UUID, documentID: UUID, title: String) {
+        self.taskID = taskID
+        self.documentID = documentID
+        self.title = title
+    }
+}
+
 public struct WindowState: Codable, Equatable, Identifiable, Sendable {
     public static let defaultSidebarWidth: Double = 280
     public static let minSidebarWidth: Double = 160
@@ -64,6 +78,15 @@ public struct WindowState: Codable, Equatable, Identifiable, Sendable {
     /// Whether the Tasks view covers the workspace content. Not saved: a
     /// relaunch opens the workspace the window had selected.
     public var showsTasksView: Bool
+    /// The Scratchpad preview that covers the workspace content. Selecting
+    /// a workspace closes it. Not saved.
+    public var scratchpadPreview: ScratchpadPreview?
+
+    /// The selected workspace is under the Tasks view or a Scratchpad
+    /// preview: its panels are not read, and they do not take the keyboard.
+    public var workspaceIsCovered: Bool {
+        showsTasksView || scratchpadPreview != nil
+    }
 
     public init(
         id: UUID,
@@ -190,6 +213,7 @@ public struct WindowState: Codable, Equatable, Identifiable, Sendable {
             ((try? container.decodeIfPresent([UUID].self, forKey: .collapsedSidebarWorkspaceIDs)) ?? nil) ?? []
         )
         showsTasksView = false
+        scratchpadPreview = nil
         coordinatorDockVisible = try container.decodeIfPresent(Bool.self, forKey: .coordinatorDockVisible) ?? false
         coordinatorDockWidthPointsOverride = Self.normalizedCoordinatorDockWidthOverride(
             try container.decodeIfPresent(Double.self, forKey: .coordinatorDockWidthPointsOverride)

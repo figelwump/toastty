@@ -1,8 +1,7 @@
 import Darwin
 import Foundation
 
-/// One run of an external command for a task: git, the workspace's
-/// `create_hook`, or the `[triage] command`.
+/// One run of git, a workspace's `create_hook`, or a workspace synopsis command.
 struct TaskCommand: Sendable, Equatable {
     var executablePath: String
     /// Arguments after the executable name.

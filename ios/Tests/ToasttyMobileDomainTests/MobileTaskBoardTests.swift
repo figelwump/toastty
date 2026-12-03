@@ -40,12 +40,16 @@ final class MobileTaskBoardTests: XCTestCase {
         XCTAssertEqual(review.pullRequest, RemoteTaskPullRequest(
             number: 263, url: URL(string: "https://github.com/example/toastty/pull/263")!, state: .open
         ))
+        XCTAssertEqual(review.scratchpads, [RemoteTaskScratchpad(documentID: uuid(320), title: "Verification report")])
+        XCTAssertEqual(question.scratchpads, [])
         XCTAssertEqual(board.task(id: uuid(203))?.hasRecord, false)
         // The Mac's Merge control and action list for each task.
         XCTAssertEqual(review.mergeControl?.kind, .merge)
         XCTAssertEqual(review.mergeControl?.title, "Merge PR #263")
         XCTAssertEqual(review.mergeControl?.action?.action, .merge)
         XCTAssertEqual(review.mergeControl?.menu.map(\.action), [.archive])
+        // The user asked for the merge, and the Mac starts its agent.
+        XCTAssertEqual(review.mergeControl?.isMergeStarting, true)
         XCTAssertEqual(review.actions.map(\.action), [.merge, .archive])
         XCTAssertEqual(question.mergeControl?.kind, .archive)
         XCTAssertEqual(question.actions.map(\.action), [.markDone, .archive])

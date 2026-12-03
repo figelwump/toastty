@@ -64,7 +64,7 @@ final class WorkspaceTaskControl {
 
         var result = Presentation(taskID: taskID, link: item.pullRequest)
         result.menu = TaskBoardPresentation.menuItems(
-            item, currentWorkspaceID: workspace.id, isTriageConfigured: ui.coordinator.isTriageConfigured
+            item, currentWorkspaceID: workspace.id
         ).joined().filter { entry in
             if case .openPullRequest = entry { return false } // It gets its own button.
             return true
