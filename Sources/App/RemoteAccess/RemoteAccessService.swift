@@ -707,21 +707,19 @@ final class RemoteAccessService: ObservableObject {
     }
     /// What `noteCoordinatorDeviceQueue` last gave the coordinator.
     private var reportedCoordinatorDeviceMessages: [CoordinatorController.DeviceQueuedMessage] = []
-    /// Names one queued entry. A device chooses its request ID, so entries of
-    /// two conversations can have the same one.
-    private struct QueuedEntryKey: Hashable {
-        var conversationID: RemoteConversationID
-        var clientRequestID: String
+    /// Staged attachment directories owned by queued entries, so a removed or
+    /// expired entry can release its files.
+    private var stagedAttachmentsByQueuedRequest: [QueuedRequestKey: RemoteMessageAttachmentStore.Staged] = [:]
+    /// A queued message. Its request ID is unique only in its conversation.
+    private struct QueuedRequestKey: Hashable {
+        let conversationID: RemoteConversationID
+        let clientRequestID: String
 
         init(_ request: RemoteMessageSendRequest) {
             conversationID = request.conversationID
             clientRequestID = request.clientRequestID
         }
     }
-
-    /// Staged attachment directories owned by queued entries, so a removed or
-    /// expired entry can release its files.
-    private var stagedAttachmentsByQueuedEntry: [QueuedEntryKey: RemoteMessageAttachmentStore.Staged] = [:]
     /// Limit Steer to providers that can read text during the running turn.
     /// Claude Code labels it queued, but reads it after active tool calls
     /// finish. Toastty's queue instead waits for the next open prompt.
@@ -2498,7 +2496,7 @@ final class RemoteAccessService: ObservableObject {
     /// are recorded, the text names them, as Toastty would type it.
     private func coordinatorDeviceMessage(_ entry: RemoteSendQueue.Entry) -> CoordinatorController.DeviceQueuedMessage? {
         guard case .device = entry.origin else { return nil }
-        guard let staged = stagedAttachmentsByQueuedEntry[QueuedEntryKey(entry.request)] else {
+        guard let staged = stagedAttachmentsByQueuedRequest[.init(entry.request)] else {
             return .init(id: entry.clientRequestID, text: entry.deliveredText ?? entry.request.text)
         }
         return .init(
@@ -2532,7 +2530,7 @@ final class RemoteAccessService: ObservableObject {
                 // The held message, or its saved copy, names them. The
                 // attachment store's sweep removes them with its other old
                 // uploads.
-                stagedAttachmentsByQueuedEntry.removeValue(forKey: QueuedEntryKey(entry.request))
+                releaseQueuedUploads(of: entry)
             } else {
                 discardQueuedEntries([entry])
             }
@@ -4396,7 +4394,7 @@ final class RemoteAccessService: ObservableObject {
     private func performRemoteAttachmentSend(_ request: RemoteMessageSendRequest, device: RemoteDeviceRecord) async -> RemoteMessageSendResult {
         if coordinator.hasProcessed(request.clientRequestID, for: request.conversationID) { return .duplicate }
         let staged: RemoteMessageAttachmentStore.Staged
-        do { staged = try await attachmentStore.stage(request.attachments) }
+        do { staged = try await attachmentStore.stage(request.attachments, forQueuedMessage: request.deliveryMode == .queue) }
         catch RemoteMessageAttachmentStore.StorageError.invalidAttachments { return .rejected(reason: .invalidAttachments) }
         catch { return .rejected(reason: .attachmentStorageUnavailable) }
         let result: RemoteMessageSendResult
@@ -4557,7 +4555,7 @@ final class RemoteAccessService: ObservableObject {
                 lastRemoteUserInputAtByPanelID[panelID] = entry.enqueuedAt
             }
             if let staged {
-                stagedAttachmentsByQueuedEntry[QueuedEntryKey(request)] = staged
+                stagedAttachmentsByQueuedRequest[.init(request)] = staged
                 // The coordinator's copy names the uploads with the user's
                 // names from now on.
                 noteCoordinatorDeviceQueue()
@@ -4911,13 +4909,13 @@ final class RemoteAccessService: ObservableObject {
         }
         logQueueDelivery(entry, for: conversationID, outcome: String(describing: result))
         if dropsEntry {
-            if let removed = sendQueue.remove(clientRequestID: entry.clientRequestID, for: conversationID) {
-                // A delivered entry's staged files are now the agent's to read;
-                // only the bookkeeping entry is released here.
-                stagedAttachmentsByQueuedEntry.removeValue(forKey: QueuedEntryKey(removed.request))
-            }
+            let removed = sendQueue.remove(clientRequestID: entry.clientRequestID, for: conversationID)
             if case .rejected = result {
+                if let removed { discardQueuedEntries([removed]) }
                 noteQueuedSendDropped(entry, for: conversationID)
+            } else if let removed {
+                // A delivered entry's staged files are now the agent's to read.
+                releaseQueuedUploads(of: removed)
             }
             broadcastSessionList()
         }
@@ -4983,9 +4981,16 @@ final class RemoteAccessService: ObservableObject {
 
     private func discardQueuedEntries(_ entries: [RemoteSendQueue.Entry]) {
         for entry in entries {
-            guard let staged = stagedAttachmentsByQueuedEntry.removeValue(forKey: QueuedEntryKey(entry.request)) else { continue }
+            guard let staged = stagedAttachmentsByQueuedRequest.removeValue(forKey: .init(entry.request)) else { continue }
             Task { [attachmentStore] in await attachmentStore.discard(staged) }
         }
+    }
+
+    /// The entry left the queue, and its staged files stay for now: the
+    /// attachment store removes them with its other old uploads.
+    private func releaseQueuedUploads(of entry: RemoteSendQueue.Entry) {
+        guard let staged = stagedAttachmentsByQueuedRequest.removeValue(forKey: .init(entry.request)) else { return }
+        Task { [attachmentStore] in await attachmentStore.release(staged) }
     }
 
     private func logQueueDelivery(

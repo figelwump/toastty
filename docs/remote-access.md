@@ -493,7 +493,8 @@ the Mac before sending again; Toastty does not automatically resend. Files from
 accepted or uncertain deliveries remain available for delayed agent reads.
 The Mac removes copies older than seven days when starting attachment storage
 or staging another send, and refuses new uploads when its 256 MiB storage
-budget is full. Removing an unsent attachment only removes its local draft.
+budget is full. While a queued message waits, its files stay at any age; the
+seven days start again when it is sent. Removing an unsent attachment only removes its local draft.
 
 ### Structured questions
 
