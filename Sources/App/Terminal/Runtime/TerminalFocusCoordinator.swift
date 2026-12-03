@@ -14,24 +14,13 @@ final class TerminalFocusCoordinator {
     private let shouldAvoidStealingKeyboardFocus: () -> Bool
     private var focusRestoreTask: Task<Void, Never>?
 
-    convenience init() {
-        self.init(
-            maxAttempts: 12,
-            retryDelayNanoseconds: 16_000_000,
-            isApplicationActive: { NSApp.isActive },
-            shouldAvoidStealingKeyboardFocus: {
-                TerminalFocusCoordinator.shouldAvoidStealingKeyboardFocus(
-                    firstResponder: NSApp.keyWindow?.firstResponder
-                )
-            }
-        )
-    }
-
     init(
-        maxAttempts: Int,
-        retryDelayNanoseconds: UInt64,
-        isApplicationActive: @escaping () -> Bool,
-        shouldAvoidStealingKeyboardFocus: @escaping () -> Bool
+        maxAttempts: Int = 12,
+        retryDelayNanoseconds: UInt64 = 16_000_000,
+        isApplicationActive: @escaping () -> Bool = { NSApp.isActive },
+        shouldAvoidStealingKeyboardFocus: @escaping () -> Bool = {
+            TerminalFocusCoordinator.shouldAvoidStealingKeyboardFocus(in: NSApp.keyWindow)
+        }
     ) {
         self.maxAttempts = maxAttempts
         self.retryDelayNanoseconds = retryDelayNanoseconds

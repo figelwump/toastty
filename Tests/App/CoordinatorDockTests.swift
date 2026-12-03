@@ -303,25 +303,34 @@ struct CoordinatorDockTests {
     /// field had the keyboard, and a terminal that shows does not take the
     /// keyboard from that field by itself. The real workspace view shows
     /// the chat over the terminal, as in the app.
-    @Test func showTerminalGivesTheTerminalTheKeyboard() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func showTerminalGivesTheTerminalTheKeyboard() async throws {
         guard #available(macOS 15.0, *) else { return }
-        let fixture = try CoordinatorChatFixture()
+        // Supply the key-window state in the fixture. The test exercises
+        // keyboard routing inside that window without activating XCTest.
+        let window = FocusTestWindow(
+            contentRect: NSRect(x: -10_000, y: -10_000, width: 900, height: 600),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        let registry = TerminalRuntimeRegistry(
+            focusCoordinator: TerminalFocusCoordinator(
+                isApplicationActive: { true },
+                shouldAvoidStealingKeyboardFocus: { [weak window] in
+                    TerminalFocusCoordinator.shouldAvoidStealingKeyboardFocus(in: window)
+                }
+            ),
+            activateApp: {}
+        )
+        let fixture = try CoordinatorChatFixture(terminalRuntimeRegistry: registry)
         defer { fixture.tearDown() }
         let store = fixture.store
         let controller = fixture.controller
         let location = try #require(store.state.coordinator)
         let windowID = location.windowID
         let taskWorkspaceID = try #require(store.state.topLevelWorkspaceIDs(in: windowID).first)
-        let host = try HostedCoordinatorWindow(fixture, windowID: windowID)
+        let host = try HostedCoordinatorWindow(fixture, windowID: windowID, window: window)
         defer { host.close() }
-        // Show Terminal hands off the keyboard in the active window. XCTest
-        // can host this experience without activating the app on its own.
-        NSApp.activate(ignoringOtherApps: true)
-        host.window.makeKeyAndOrderFront(nil)
-        try await fixture.waitUntil("the focus test window to become active") {
-            NSApp.isActive && host.window.isKeyWindow
-        }
-        let terminal = fixture.conversations.terminalRuntimeRegistry.controller(
+        let terminal = registry.controller(
             for: fixture.panelID, workspaceID: location.workspaceID, windowID: windowID
         )
         func chatFieldHasTheKeyboard() -> Bool {
@@ -374,7 +383,7 @@ struct CoordinatorDockTests {
         // the chat model that its viewer disappeared.
         fixture.chat.show(panelID: fixture.panelID, host: .dock)
         controller.openFullView(showingTerminal: true)
-        fixture.conversations.terminalRuntimeRegistry.scheduleWorkspaceFocusRestore(workspaceID: location.workspaceID)
+        registry.scheduleWorkspaceFocusRestore(workspaceID: location.workspaceID)
         try await fixture.waitUntil("the terminal to take the keyboard from the dock's field") { terminal.hasKeyboardFocus }
         #expect(store.selectedWorkspaceID(in: windowID) == location.workspaceID)
         #expect(store.state.workspacesByID[location.workspaceID]?.focusedPanelID == fixture.panelID)
@@ -452,7 +461,8 @@ struct CoordinatorDockTests {
         /// they do not keep.
         private let tasks: TaskCoordinator
 
-        init(_ fixture: CoordinatorChatFixture, windowID: UUID) throws {
+        init(_ fixture: CoordinatorChatFixture, windowID: UUID, window: NSWindow) throws {
+            self.window = window
             let store = fixture.store
             let conversations = fixture.conversations
             let registry = conversations.terminalRuntimeRegistry
@@ -510,24 +520,23 @@ struct CoordinatorDockTests {
                 leftColumnVisible: true
             )
             .frame(width: 900, height: 600)
-            // Off the screen: only which view has the keyboard matters.
-            window = NSWindow(
-                contentRect: NSRect(x: -10_000, y: -10_000, width: 900, height: 600),
-                styleMask: [.titled], backing: .buffered, defer: false
-            )
             window.isReleasedWhenClosed = false
             let content = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
             let hosting = NSHostingView(rootView: view)
             hosting.frame = content.bounds
             content.addSubview(hosting)
             window.contentView = content
-            window.makeKeyAndOrderFront(nil)
+            window.orderBack(nil)
         }
 
         func close() {
             window.close()
             try? FileManager.default.removeItem(at: home)
         }
+    }
+
+    private final class FocusTestWindow: NSWindow {
+        override var isKeyWindow: Bool { true }
     }
 
     private func addWorkspace(to store: AppStore, windowID: UUID, title: String) throws -> UUID {
