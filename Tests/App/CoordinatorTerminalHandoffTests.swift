@@ -731,7 +731,7 @@ struct CoordinatorTerminalHandoffTests {
 
         switch failure {
         case .timeout: try fixture.setFlag("silent")
-        case .failedCheck: try fixture.signOutOfClaude()
+        case .failedCheck: try fixture.signOutOfTheAgent()
         case .processEnds: try fixture.setFlag("exits")
         }
         let startsBefore = try fixture.starts().count
@@ -748,7 +748,7 @@ struct CoordinatorTerminalHandoffTests {
         // The next start goes on with it.
         switch failure {
         case .timeout: try fixture.removeFlag("silent")
-        case .failedCheck: try fixture.signInToClaude()
+        case .failedCheck: try fixture.signInToTheAgent()
         case .processEnds: try fixture.removeFlag("exits")
         }
         let hooks = fixture.reportStartsFromTheHooks()
@@ -832,7 +832,7 @@ struct CoordinatorTerminalHandoffTests {
             capturedAt: Date()
         )
         try #require(fixture.base.store.send(.updateTerminalPanelResumeRecord(panelID: panelID, resumeRecord: saved)))
-        try fixture.signOutOfClaude()
+        try fixture.signOutOfTheAgent()
         await #expect(throws: CoordinatorError.self) { try await fixture.controller.open() }
         #expect(try fixture.base.status().startFailureNeedsSignIn)
         #expect(fixture.panelResumeRecord() == saved)
@@ -840,7 +840,7 @@ struct CoordinatorTerminalHandoffTests {
         try fixture.controller.signIn()
         fixture.router.promptStateByPanelID[panelID] = .busy
         try await Task.sleep(for: CoordinatorController.signInPollInterval * 2)
-        try fixture.signInToClaude()
+        try fixture.signInToTheAgent()
         // The command ends.
         try #require(fixture.base.store.send(.updateTerminalPanelResumeRecord(panelID: panelID, resumeRecord: nil)))
         let hooks = fixture.reportStartsFromTheHooks()
