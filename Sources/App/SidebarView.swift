@@ -6334,19 +6334,14 @@ private struct SidebarRowScrollTarget: ViewModifier {
 }
 
 /// A parent that the Needs you segment repeats only to group its child
-/// tasks: dimmed, with a dashed outline, so it does not read as a second
-/// task that needs the user. The iPhone draws it dimmed too.
+/// tasks: dimmed, so it does not read as a second task that needs the user.
+/// The iPhone draws it dimmed too.
 private struct SidebarGroupingParentStyle: ViewModifier {
     let isGroupingParent: Bool
 
     func body(content: Content) -> some View {
         if isGroupingParent {
             content
-                .overlay {
-                    RoundedRectangle(cornerRadius: 5)
-                        .strokeBorder(ToastyTheme.sidebarSessionHoverBorder, style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
-                        .allowsHitTesting(false)
-                }
                 .opacity(0.55)
                 .accessibilityHint("Shown for its child tasks below")
         } else {
