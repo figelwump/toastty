@@ -29,13 +29,22 @@ public actor RemoteMessageAttachmentStore {
     public static let maximumStoredBytes = 256 * 1024 * 1024
     private let root: URL
     private let maximumBytes: Int
+    /// The folders of the uploads that queued messages name. The sweep
+    /// keeps them at any age. In memory, as the send queue is.
+    private var queuedUploads: Set<String> = []
 
     public init(root: URL, maximumBytes: Int = maximumStoredBytes) {
         self.root = root
         self.maximumBytes = maximumBytes
     }
 
-    public func stage(_ attachments: [RemoteMessageAttachment], at date: Date = Date()) throws -> Staged {
+    /// With `forQueuedMessage`, the upload stays until `release` or
+    /// `discard`, however long its message waits.
+    public func stage(
+        _ attachments: [RemoteMessageAttachment],
+        forQueuedMessage: Bool = false,
+        at date: Date = Date()
+    ) throws -> Staged {
         guard !attachments.isEmpty, RemoteAttachmentPolicy.validationError(for: attachments) == nil else {
             throw StorageError.invalidAttachments
         }
@@ -58,10 +67,21 @@ public actor RemoteMessageAttachmentStore {
             files.append(file)
         }
         success = true
+        if forQueuedMessage { queuedUploads.insert(directory.lastPathComponent) }
         return Staged(directory: directory, files: files)
     }
 
+    /// The queued message that named the upload left the queue, and the
+    /// files must stay for who reads them now, such as the agent that got
+    /// the message. `retention` starts again at `date`.
+    public func release(_ staged: Staged, at date: Date = Date()) {
+        guard queuedUploads.remove(staged.directory.lastPathComponent) != nil,
+              isOwnedDirectory(staged.directory) else { return }
+        try? FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: staged.directory.path)
+    }
+
     public func discard(_ staged: Staged) {
+        queuedUploads.remove(staged.directory.lastPathComponent)
         #if os(Linux)
         // corelibs URL equality is sensitive to a trailing slash on `root`.
         let isRootChild = staged.directory.deletingLastPathComponent().standardizedFileURL.path
@@ -99,7 +119,8 @@ public actor RemoteMessageAttachmentStore {
             guard UUID(uuidString: directory.lastPathComponent) != nil, isOwnedDirectory(directory) else { continue }
             var info = stat()
             guard lstat(directory.path, &info) == 0 else { throw StorageError.unavailable }
-            if date.timeIntervalSince1970 - Double(info.st_mtimespec.tv_sec) > Self.retention {
+            if queuedUploads.contains(directory.lastPathComponent) == false,
+               date.timeIntervalSince1970 - Double(info.st_mtimespec.tv_sec) > Self.retention {
                 // Foundation removes symlinks themselves; it does not traverse
                 // their targets. Only generated direct-child directories qualify.
                 try FileManager.default.removeItem(at: directory)
