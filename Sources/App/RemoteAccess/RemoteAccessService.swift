@@ -709,7 +709,17 @@ final class RemoteAccessService: ObservableObject {
     private var reportedCoordinatorDeviceMessages: [CoordinatorController.DeviceQueuedMessage] = []
     /// Staged attachment directories owned by queued entries, so a removed or
     /// expired entry can release its files.
-    private var stagedAttachmentsByQueuedRequestID: [String: RemoteMessageAttachmentStore.Staged] = [:]
+    private var stagedAttachmentsByQueuedRequest: [QueuedRequestKey: RemoteMessageAttachmentStore.Staged] = [:]
+    /// A queued message. Its request ID is unique only in its conversation.
+    private struct QueuedRequestKey: Hashable {
+        let conversationID: RemoteConversationID
+        let clientRequestID: String
+
+        init(_ request: RemoteMessageSendRequest) {
+            conversationID = request.conversationID
+            clientRequestID = request.clientRequestID
+        }
+    }
     /// Limit Steer to providers that can read text during the running turn.
     /// Claude Code labels it queued, but reads it after active tool calls
     /// finish. Toastty's queue instead waits for the next open prompt.
@@ -2478,7 +2488,7 @@ final class RemoteAccessService: ObservableObject {
     /// are recorded, the text names them, as Toastty would type it.
     private func coordinatorDeviceMessage(_ entry: RemoteSendQueue.Entry) -> CoordinatorController.DeviceQueuedMessage? {
         guard case .device = entry.origin else { return nil }
-        guard let staged = stagedAttachmentsByQueuedRequestID[entry.clientRequestID] else {
+        guard let staged = stagedAttachmentsByQueuedRequest[.init(entry.request)] else {
             return .init(id: entry.clientRequestID, text: entry.deliveredText ?? entry.request.text)
         }
         return .init(
@@ -4537,7 +4547,7 @@ final class RemoteAccessService: ObservableObject {
                 lastRemoteUserInputAtByPanelID[panelID] = entry.enqueuedAt
             }
             if let staged {
-                stagedAttachmentsByQueuedRequestID[request.clientRequestID] = staged
+                stagedAttachmentsByQueuedRequest[.init(request)] = staged
                 // The coordinator's copy names the uploads with the user's
                 // names from now on.
                 noteCoordinatorDeviceQueue()
@@ -4963,7 +4973,7 @@ final class RemoteAccessService: ObservableObject {
 
     private func discardQueuedEntries(_ entries: [RemoteSendQueue.Entry]) {
         for entry in entries {
-            guard let staged = stagedAttachmentsByQueuedRequestID.removeValue(forKey: entry.clientRequestID) else { continue }
+            guard let staged = stagedAttachmentsByQueuedRequest.removeValue(forKey: .init(entry.request)) else { continue }
             Task { [attachmentStore] in await attachmentStore.discard(staged) }
         }
     }
@@ -4971,7 +4981,7 @@ final class RemoteAccessService: ObservableObject {
     /// The entry left the queue, and its staged files stay for now: the
     /// attachment store removes them with its other old uploads.
     private func releaseQueuedUploads(of entry: RemoteSendQueue.Entry) {
-        guard let staged = stagedAttachmentsByQueuedRequestID.removeValue(forKey: entry.clientRequestID) else { return }
+        guard let staged = stagedAttachmentsByQueuedRequest.removeValue(forKey: .init(entry.request)) else { return }
         Task { [attachmentStore] in await attachmentStore.release(staged) }
     }
 

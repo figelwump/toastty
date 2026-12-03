@@ -5358,6 +5358,74 @@ extension RemoteAccessServiceSafetyTests {
         #expect(try uploads() == [waiting, last, newest])
     }
 
+    /// The user turned off replies from the phone for a session while a
+    /// message waited there. Toastty refuses the message at the next prompt
+    /// and deletes its upload at once. The upload of a message that waits in
+    /// another session stays, also when both have the same request ID.
+    @MainActor
+    @Test func aRefusedMessageDeletesOnlyItsOwnUpload() async throws {
+        let fixture = try LocalConversationFixture(addsSecondAgentPanel: true, pairsNativeDevice: true)
+        defer { fixture.removeRuntimeFiles() }
+        let delivered = fixture.captureDeliveredText()
+        fixture.enableGateway()
+        let otherPanelID = try #require(fixture.secondPanelID)
+        let otherTranscript = URL(filePath: fixture.runtimeHome + "-other-transcript.jsonl")
+        try Data().write(to: otherTranscript)
+        defer { try? FileManager.default.removeItem(at: otherTranscript) }
+        #expect(fixture.store.send(.updateTerminalPanelResumeRecord(panelID: otherPanelID, resumeRecord: ManagedAgentResumeRecord(
+            agent: .codex, nativeSessionID: "native-\(UUID().uuidString)", sessionFilePath: otherTranscript.path,
+            cwd: "/repo", capturedAt: fixture.confirmedAt
+        ))))
+        let refusing = try #require(fixture.conversationID(ofPanel: fixture.panelID))
+        let other = try #require(fixture.conversationID(ofPanel: otherPanelID))
+        func control(_ id: RemoteConversationID) -> RemoteConversationInputControl? {
+            fixture.service.facadeSessionList(at: .now).conversations.first { $0.conversationID == id }?.inputControl
+        }
+
+        // Both agents work.
+        #expect(fixture.confirmCurrentLaunchBinding())
+        let turn = Self.codexLine(
+            #"{"type":"user_message","message":"Go","images":[],"local_images":[],"audio":[],"local_audio":[],"text_elements":[]}"#,
+            at: "2026-08-07T10:00:05.000Z"
+        )
+        try fixture.appendToTranscript(turn)
+        try turn.write(to: otherTranscript)
+        await SessionRuntimeStoreTestSupport.waitUntil {
+            control(refusing)?.turnEpoch != nil && control(other)?.turnEpoch != nil
+        }
+
+        let root = fixture.service.attachmentStoreDirectoryURL
+        func uploads() throws -> Set<String> { Set(try FileManager.default.contentsOfDirectory(atPath: root.path)) }
+        func queue(in conversationID: RemoteConversationID, text: String) async throws {
+            let result = try await fixture.gatewaySendWithAttachments(RemoteMessageSendRequest(
+                conversationID: conversationID, clientRequestID: "phone-1",
+                expectedInputEpoch: try #require(control(conversationID)?.turnEpoch), text: text,
+                attachments: [.init(filename: "note.txt", data: Data(text.utf8))], deliveryMode: .queue
+            ), credential: fixture.nativeCredential)
+            #expect(result == .queued(position: 1))
+        }
+        try await queue(in: refusing, text: "Refused")
+        let refused = try uploads()
+        try await queue(in: other, text: "Waiting")
+        let waiting = try uploads().subtracting(refused)
+        #expect(refused.count == 1)
+        #expect(waiting.count == 1)
+
+        fixture.service.setSessionWriteEnabled(false, for: refusing)
+        try fixture.appendToTranscript(Self.codexLine(
+            #"{"type":"task_complete","turn_id":"turn-1","last_agent_message":"Done.","started_at":1786000805,"completed_at":1786000821,"duration_ms":16000}"#,
+            at: "2026-08-07T10:00:21.000Z"
+        ))
+        await SessionRuntimeStoreTestSupport.waitUntil { control(refusing)?.queuedMessages.isEmpty == true }
+        #expect(control(refusing)?.queuedMessages.isEmpty == true)
+        #expect(delivered.texts.isEmpty)
+        await SessionRuntimeStoreTestSupport.waitUntil { (try? uploads().isDisjoint(with: refused)) == true }
+        #expect(try uploads() == waiting)
+        #expect(control(other)?.queuedMessages.map(\.clientRequestID) == ["phone-1"])
+        let file = try #require(try FileManager.default.subpathsOfDirectory(atPath: root.path).first { $0.hasSuffix(".txt") })
+        #expect(try Data(contentsOf: root.appendingPathComponent(file)) == Data("Waiting".utf8))
+    }
+
     @MainActor
     @Test func queuedMessagesAreRemovableAndExpireWithTheirBinding() async throws {
         let fixture = try RemoteBootstrapFixture(pairNativeDevice: true)
