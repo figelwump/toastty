@@ -21,6 +21,26 @@ private struct ToasttyRuntimeInstanceManifest: Codable {
 }
 
 enum ToasttyRuntimeInstanceRecorder {
+    /// The launch that an `instance.json` records, as far as every build
+    /// since the file began writes it.
+    struct RecordedLaunch: Equatable, Sendable {
+        let processID: Int32
+        let launchedAt: Date
+    }
+
+    static func recordedLaunch(at instanceFileURL: URL, fileManager: FileManager = .default) -> RecordedLaunch? {
+        struct Fields: Decodable {
+            let pid: Int32
+            let launchedAt: String
+        }
+        guard let data = fileManager.contents(atPath: instanceFileURL.path),
+              let fields = try? JSONDecoder().decode(Fields.self, from: data),
+              let launchedAt = ISO8601DateFormatter().date(from: fields.launchedAt) else {
+            return nil
+        }
+        return RecordedLaunch(processID: fields.pid, launchedAt: launchedAt)
+    }
+
     static func recordLaunch(
         processInfo: ProcessInfo = .processInfo,
         automationConfig: AutomationConfig? = nil,
