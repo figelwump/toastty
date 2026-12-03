@@ -32,10 +32,79 @@ struct CodexAppServerSessionTests {
             return
         }
         #expect(reason.contains("without a ChatGPT plan sign-in"))
+        // `codex login` replaces the key with the plan sign-in.
+        #expect(session.failedForMissingSignIn)
         let refused = session.messageLine(text: "hello", clientRequestID: "m1")
         #expect(refused == nil)
         let ignored = session.receive(line: Self.threadAnswer(4), at: Self.start)
         #expect(ignored.isEmpty)
+    }
+
+    /// After `codex logout`, and after a turn that Codex refused for its
+    /// sign-in, Codex 0.172.0 reads no account.
+    @Test func aStartWithoutASignInOffersTheSignIn() {
+        var session = CodexAppServerSession(settings: Self.settings, identity: "test")
+        _ = session.startLines()
+        _ = session.receive(line: Self.result(1, "{}"), at: Self.start)
+        let outputs = session.receive(
+            line: Self.result(2, #"{"account":null,"userId":null,"requiresOpenaiAuth":true,"workspaceRouting":null}"#),
+            at: Self.start
+        )
+        guard case .failed(let reason)? = outputs.first else {
+            Issue.record("Expected the start to fail, got \(outputs)")
+            return
+        }
+        #expect(reason.contains("It has no sign-in."))
+        #expect(reason.contains("`codex login`"))
+        #expect(session.failedForMissingSignIn)
+    }
+
+    /// Codex 0.172.0 refuses the account request once when it cannot
+    /// refresh the sign-in that it saved, as after a revoked sign-in, and
+    /// then reads no account. The second answer decides: an error that
+    /// stays is no reason to offer the sign-in.
+    @Test func anAccountRequestThatCodexRefusesIsAskedOnceMore() throws {
+        let refusal = #"{"error":{"code":-32603,"message":"Your access token could not be refreshed. Please log out and sign in again."},"id":2}"#
+        var revoked = CodexAppServerSession(settings: Self.settings, identity: "test")
+        _ = revoked.startLines()
+        _ = revoked.receive(line: Self.result(1, "{}"), at: Self.start)
+        let again = try Self.requiredObject(Self.written(revoked.receive(line: refusal, at: Self.start)).first)
+        #expect(again["method"] as? String == "account/read")
+        #expect(revoked.phase == .starting)
+        let outputs = revoked.receive(
+            line: Self.result(3, #"{"account":null,"userId":null,"requiresOpenaiAuth":true,"workspaceRouting":null}"#),
+            at: Self.start
+        )
+        guard case .failed(let reason)? = outputs.first else {
+            Issue.record("Expected the start to fail, got \(outputs)")
+            return
+        }
+        #expect(reason.contains("It has no sign-in."))
+        #expect(revoked.failedForMissingSignIn)
+
+        // A failure that is not the sign-in's, such as the network's.
+        var offline = CodexAppServerSession(settings: Self.settings, identity: "test")
+        _ = offline.startLines()
+        _ = offline.receive(line: Self.result(1, "{}"), at: Self.start)
+        _ = offline.receive(line: refusal, at: Self.start)
+        let failed = offline.receive(
+            line: #"{"error":{"code":-32603,"message":"workspace discovery failed"},"id":3}"#,
+            at: Self.start
+        )
+        guard case .failed(let offlineReason)? = failed.first else {
+            Issue.record("Expected the start to fail, got \(failed)")
+            return
+        }
+        #expect(offlineReason.contains("workspace discovery failed"))
+        #expect(offline.failedForMissingSignIn == false)
+
+        // A second answer with the plan goes on with the start.
+        var recovered = CodexAppServerSession(settings: Self.settings, identity: "test")
+        _ = recovered.startLines()
+        _ = recovered.receive(line: Self.result(1, "{}"), at: Self.start)
+        _ = recovered.receive(line: refusal, at: Self.start)
+        let next = try Self.requiredObject(Self.written(recovered.receive(line: Self.accountAnswer(3), at: Self.start)).first)
+        #expect(next["method"] as? String == "thread/start")
     }
 
     @Test func aStartWithoutTheRequiredSkillFails() throws {
@@ -83,6 +152,8 @@ struct CodexAppServerSessionTests {
             return
         }
         #expect(reason.contains(#"model provider "azure""#))
+        // A sign-in does not change the conversation's provider.
+        #expect(session.failedForMissingSignIn == false)
         let refused = session.messageLine(text: "hello", clientRequestID: "m1")
         #expect(refused == nil)
     }
@@ -418,6 +489,9 @@ struct CodexAppServerSessionTests {
         #expect(outputs.last == .turnEnded(.init(
             clientRequestIDs: [], failed: true, interrupted: false, errorMessage: "You've hit your usage limit."
         )))
+        // Another error ends only the turn.
+        #expect(session.phase == .ready)
+        #expect(session.failedForMissingSignIn == false)
 
         // Codex passes the provider's error on as the provider sent it.
         let fromProvider = #"{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The 'gpt-0' model is not supported."}}"#
@@ -475,8 +549,47 @@ struct CodexAppServerSessionTests {
             return
         }
         #expect(reason.contains("not a ChatGPT plan"))
+        #expect(session.failedForMissingSignIn)
         let refused = session.messageLine(text: "hello", clientRequestID: "m1")
         #expect(refused == nil)
+    }
+
+    /// Codex lost its sign-in while it ran, as after a sign-out elsewhere:
+    /// it could not refresh it. The lines are those of Codex 0.172.0 with a
+    /// revoked sign-in. The turn's sender hears of the failure, and then
+    /// the session stops: no later turn can work.
+    @Test func aTurnRefusedForTheSignInStopsTheSession() {
+        var session = Self.readySession()
+        _ = session.messageLine(text: "hello", clientRequestID: "m1")
+        _ = session.receive(line: Self.turnStarted("turn-1"), at: Self.start)
+        _ = session.receive(
+            line: #"{"method":"item/completed","params":{"threadId":"\#(Self.threadID)","turnId":"turn-1","item":{"type":"userMessage","id":"u1","clientId":"m1","content":[{"type":"text","text":"hello","text_elements":[]}]}}}"#,
+            at: Self.start
+        )
+        let message = "Your access token could not be refreshed. Please log out and sign in again."
+        let notified = session.receive(
+            line: #"{"method":"error","params":{"error":{"message":"\#(message)","codexErrorInfo":"unauthorized","additionalDetails":null,"misalignment":null},"willRetry":false,"threadId":"\#(Self.threadID)","turnId":"turn-1"}}"#,
+            at: Self.start
+        )
+        #expect(notified.isEmpty)
+        #expect(session.phase == .ready)
+        let outputs = session.receive(
+            line: #"{"method":"turn/completed","params":{"threadId":"\#(Self.threadID)","turn":{"id":"turn-1","items":[],"status":"failed","error":{"message":"\#(message)","codexErrorInfo":"unauthorized","additionalDetails":null,"misalignment":null}}}}"#,
+            at: Self.start
+        )
+        let turnEnd = outputs.compactMap { output -> DirectSessionTurnEnd? in
+            if case .turnEnded(let end) = output { return end }
+            return nil
+        }
+        #expect(turnEnd == [.init(clientRequestIDs: ["m1"], failed: true, interrupted: false, errorMessage: message)])
+        guard case .failed(let reason)? = outputs.last else {
+            Issue.record("Expected the session to stop after the turn, got \(outputs)")
+            return
+        }
+        #expect(reason.contains("lost its ChatGPT plan sign-in"))
+        #expect(reason.contains("`codex login`"))
+        #expect(session.failedForMissingSignIn)
+        #expect(session.messageLine(text: "again", clientRequestID: "m2") == nil)
     }
 
     // MARK: - Requests

@@ -33,6 +33,36 @@ toastty_canonical_path() {
   printf '%s\n' "$input_path"
 }
 
+# Toastty finds Ghostty's shell-integration resources only in an installed
+# Ghostty.app or a system share directory. A machine that only built GhosttyKit
+# from a checkout has neither, so terminals fall back to a 30 second cwd poll
+# and cwd assertions time out. Point the app at the checkout recorded by
+# install-local-xcframework.sh when the caller has not chosen a directory.
+toastty_export_local_ghostty_resources_dir() {
+  local root_dir="$1"
+  local metadata_path source_repo resources_dir
+
+  if [[ -n "${GHOSTTY_RESOURCES_DIR:-}" ]]; then
+    return 0
+  fi
+
+  for metadata_path in \
+    "$root_dir/Dependencies/GhosttyKit.Debug.metadata.env" \
+    "$root_dir/Dependencies/GhosttyKit.Release.metadata.env"; do
+    [[ -f "$metadata_path" ]] || continue
+    source_repo="$(
+      # shellcheck disable=SC1090
+      source "$metadata_path" >/dev/null 2>&1 && printf '%s' "${GHOSTTY_SOURCE_REPO:-}"
+    )" || continue
+    [[ -n "$source_repo" ]] || continue
+    resources_dir="$source_repo/zig-out/share/ghostty"
+    if [[ -f "$resources_dir/shell-integration/zsh/ghostty-integration" ]]; then
+      export GHOSTTY_RESOURCES_DIR="$resources_dir"
+      return 0
+    fi
+  done
+}
+
 toastty_assert_run_owned_instance() {
   local instance_json="$1"
   local run_id="$2"

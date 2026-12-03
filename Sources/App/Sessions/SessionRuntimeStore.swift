@@ -163,6 +163,7 @@ final class SessionRuntimeStore: ObservableObject {
     private var nativeBindingConfirmationBySessionID: [
         String: ManagedNativeSessionBindingConfirmation
     ] = [:]
+    private(set) var observedResumeConversationBySessionID: [String: String] = [:]
     private var nativeBindingIDBySessionID: [String: UUID] = [:]
     private var nativeBindingSessionIDsWithLocalInput: Set<String> = []
     private var sessionsAwaitingResumePromptStabilization: Set<String> = []
@@ -426,6 +427,7 @@ final class SessionRuntimeStore: ObservableObject {
         codexSessionReconciliationBySessionID = [:]
         codexStatusTrackingSourceBySessionID = [:]
         nativeBindingConfirmationBySessionID = [:]
+        observedResumeConversationBySessionID = [:]
         nativeBindingIDBySessionID = [:]
         nativeBindingSessionIDsWithLocalInput = []
         sessionsAwaitingResumePromptStabilization = []
@@ -535,6 +537,7 @@ final class SessionRuntimeStore: ObservableObject {
         let boundToADifferentConversation = nativeBindingConfirmationBySessionID[managedSessionID]
             .map { $0.nativeSessionID != candidate.nativeSessionID
                 || $0.sessionFilePath != candidate.sessionFilePath } ?? false
+        objectWillChange.send()
         nativeBindingConfirmationBySessionID[managedSessionID] = candidate
         if boundToADifferentConversation {
             cancelProviderSessionNameRefresh(sessionID: managedSessionID)
@@ -552,6 +555,14 @@ final class SessionRuntimeStore: ObservableObject {
         for managedSessionID: String
     ) -> ManagedNativeSessionBindingConfirmation? {
         nativeBindingConfirmationBySessionID[managedSessionID]
+    }
+
+    /// The native conversation the observer is looking for. It is a
+    /// progress signal and does not confirm a binding for this session.
+    func setObservedResumeConversation(sessionID: String, conversationID: String?) {
+        guard observedResumeConversationBySessionID[sessionID] != conversationID else { return }
+        objectWillChange.send()
+        observedResumeConversationBySessionID[sessionID] = conversationID
     }
 
     /// Set before Toastty types the launch command for an ended Claude Coordinator.
