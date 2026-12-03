@@ -321,7 +321,11 @@ struct CoordinatorTerminalHandoffTests {
             #expect(original.acceptsInput)
             #expect(status.startFailure == nil)
             if agent == .codex {
-                #expect(status.session?.status?.kind == .ready)
+                let session = try #require(status.session)
+                // A focused, read panel stores Ready as Idle. In both
+                // states the session must have recorded this turn's end.
+                #expect(session.status?.kind == .ready || session.status?.kind == .idle)
+                #expect(session.lastTurnEndedAt != nil)
             }
         }
     }
