@@ -1026,7 +1026,7 @@ public struct ToasttyTranscriptView: View {
     /// message and the work, and the answer of a turn that folds whole.
     private func opensTurn(_ row: ToasttyTranscriptRow) -> Bool {
         guard case .hostMessage(let message) = row.content else { return false }
-        return message.foldsTurn || (options.foldsRunningWork && message.isLine)
+        return message.foldsTurn || (options.foldsRunningWork && message.isToasttyLine)
     }
 
     @ViewBuilder
@@ -1052,7 +1052,9 @@ public struct ToasttyTranscriptView: View {
                         toggle(row.id, in: &expandedSubagentIDs)
                     }
                 },
-                lineWorkingIndicator: workingLine == .turn(row.id) ? workingIndicator : nil,
+                // Only a line that opens its turn stands in for the turn's
+                // work strip; a sender's line leaves the indicator to it.
+                lineWorkingIndicator: opensTurn(row) && workingLine == .turn(row.id) ? workingIndicator : nil,
                 interactionAnswerStates: interactionAnswerStates,
                 editInteractionAnswer: editInteractionAnswer,
                 submitInteractionAnswer: submitInteractionAnswer,
@@ -2440,38 +2442,21 @@ private struct ToasttySendTailItemView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(hostMessageAccessibilityText(message)), \(queuedAccessibilityState(queued))")
+        .accessibilityLabel("\(message.lineText(isOpen: hostMessageIsExpanded)), \(queuedAccessibilityState(queued))")
         .accessibilityIdentifier("toastty-mobile-send-queued-\(item.clientRequestID)")
     }
 
-    @ViewBuilder
     private func hostMessageView(
         _ message: ToasttyHostMessagePresentation,
         workingIndicator: ToasttyTranscriptWorkingIndicator?
     ) -> some View {
-        switch message.style {
-        case .disclosure:
-            ToasttyHostMessageLine(
-                message: message,
-                isExpanded: hostMessageIsExpanded,
-                workingIndicator: workingIndicator,
-                toggle: { hostMessageIsExpanded.toggle() },
-                accessibilitySuffix: "send-\(item.clientRequestID)"
-            )
-        case .sender(let sender, let timeText):
-            ToasttySenderMessageCard(
-                sender: sender, timeText: timeText, text: message.text,
-                isExpanded: hostMessageIsExpanded, toggleExpansion: { hostMessageIsExpanded.toggle() },
-                accessibilitySuffix: "send-\(item.clientRequestID)"
-            )
-        }
-    }
-
-    private func hostMessageAccessibilityText(_ message: ToasttyHostMessagePresentation) -> String {
-        switch message.style {
-        case .disclosure: message.summary
-        case .sender(let sender, _): "From \(sender): \(message.text)"
-        }
+        ToasttyHostMessageLine(
+            message: message,
+            isExpanded: hostMessageIsExpanded,
+            workingIndicator: workingIndicator,
+            toggle: { hostMessageIsExpanded.toggle() },
+            accessibilitySuffix: "send-\(item.clientRequestID)"
+        )
     }
 
     private func queuedAccessibilityState(_ queued: ToasttyQueuedSendPresentation) -> String {
@@ -2675,6 +2660,11 @@ private struct ToasttyMessageQuoteStrip: View {
 /// opens to the text the host typed. While the turn that the message
 /// started runs with its work folded, the line shows that the agent works,
 /// with the turn's running time: "Toastty · 1 update · working 16s".
+///
+/// A sender's message (`Style.sender`) shows who sent it, the first line of
+/// its text and the time, and opens to its text as Markdown; open, the line
+/// leaves the first line out. Its offers and cards stay text: only the
+/// agent's own message draws them.
 private struct ToasttyHostMessageLine: View {
     let message: ToasttyHostMessagePresentation
     let isExpanded: Bool
@@ -2689,28 +2679,52 @@ private struct ToasttyHostMessageLine: View {
                     ToasttyWorkingTime(indicator: workingIndicator) { elapsed in
                         line(text: workingText(elapsed: elapsed))
                     }
+                } else if case .sender(let name, let excerpt, let timeText) = message.style {
+                    ToasttySenderLineLabel(
+                        sender: name, excerpt: isExpanded ? "" : excerpt, timeText: timeText,
+                        isExpanded: isExpanded, opens: opens
+                    )
                 } else {
                     line(text: message.summary)
                 }
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(workingIndicator == nil ? message.summary : workingText(elapsed: nil))
-            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+            .disabled(opens == false)
+            .accessibilityLabel(workingIndicator == nil ? message.lineText(isOpen: isExpanded) : workingText(elapsed: nil))
+            .accessibilityValue(opens ? (isExpanded ? "Expanded" : "Collapsed") : "")
             .accessibilityIdentifier("toastty-mobile-transcript-host-message-\(accessibilitySuffix)")
 
-            if isExpanded {
-                ToasttySelectableText(AttributedString(message.text), monospaced: true,
-                                      textColor: ConversationDesignTokens.secondaryText, lineSpacing: 3)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(ConversationDesignTokens.raisedSurface)
-                    .clipShape(RoundedRectangle(
-                        cornerRadius: ConversationDesignTokens.controlCornerRadius,
-                        style: .continuous
-                    ))
+            if isExpanded && opens {
+                if message.isToasttyLine {
+                    ToasttySelectableText(AttributedString(message.text), monospaced: true,
+                                          textColor: ConversationDesignTokens.secondaryText, lineSpacing: 3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(ConversationDesignTokens.raisedSurface)
+                        .clipShape(RoundedRectangle(
+                            cornerRadius: ConversationDesignTokens.controlCornerRadius,
+                            style: .continuous
+                        ))
+                } else {
+                    ToasttyMarkdownText(text: message.text)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(ConversationDesignTokens.raisedSurface)
+                        .clipShape(RoundedRectangle(cornerRadius: ConversationDesignTokens.controlCornerRadius))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: ConversationDesignTokens.controlCornerRadius)
+                                .stroke(ConversationDesignTokens.border, lineWidth: 1)
+                        }
+                        .accessibilityIdentifier("toastty-mobile-transcript-host-message-text-\(accessibilitySuffix)")
+                }
             }
         }
+    }
+
+    /// A sender's message with no text has nothing to open.
+    private var opens: Bool {
+        message.isToasttyLine || message.text.contains(where: { $0.isWhitespace == false })
     }
 
     private func line(text: String) -> some View {
@@ -2719,6 +2733,115 @@ private struct ToasttyHostMessageLine: View {
 
     private func workingText(elapsed: String?) -> String {
         ["\(message.title ?? message.summary) · working", elapsed].compactMap { $0 }.joined(separator: " ")
+    }
+}
+
+/// The line of a sender's message: "From task Fix the dot · Checks passed.
+/// · 12:46 PM ›". When the line is short of room, the sender's text is cut
+/// first, then the sender's name. The time and the chevron always show.
+private struct ToasttySenderLineLabel: View {
+    let sender: String
+    let excerpt: String
+    let timeText: String
+    let isExpanded: Bool
+    let opens: Bool
+
+    var body: some View {
+        ToasttySenderLineLayout {
+            Image(systemName: "arrow.turn.down.right")
+                .conversationFont(.caption2)
+                .accessibilityHidden(true)
+            Text("From \(sender)")
+                .fontWeight(.medium)
+                .foregroundStyle(ConversationDesignTokens.secondaryText)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutValue(key: ToasttySenderLineLayout.Part.self, value: .sender)
+            if excerpt.isEmpty == false {
+                Text("· \(excerpt)")
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutValue(key: ToasttySenderLineLayout.Part.self, value: .excerpt)
+            }
+            Text("· \(timeText)")
+                .monospacedDigit()
+                .lineLimit(1)
+            if opens {
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .conversationFont(.caption2, weight: .semibold)
+            }
+        }
+        // The layout puts a text that leaves the line outside its bounds.
+        .clipped()
+        .conversationFont(.caption)
+        .foregroundStyle(ConversationDesignTokens.mutedText)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+    }
+}
+
+/// Lays out a sender's line in one row. The sender's name and text share
+/// the room that the icon, the time and the chevron leave: the text is cut
+/// first, and leaves the line when less than `minimumExcerptWidth` would
+/// show of it, so that no stray mark stays; then the name is cut.
+private struct ToasttySenderLineLayout: Layout {
+    enum Part: LayoutValueKey {
+        static let defaultValue = Kind.fixed
+        enum Kind { case fixed, sender, excerpt }
+    }
+
+    var spacing: CGFloat = 5
+    var minimumExcerptWidth: CGFloat = 48
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let widths = widths(available: proposal.width, subviews: subviews)
+        let shown = widths.filter { $0 > 0 }
+        let height = zip(subviews, widths).filter { $0.1 > 0 }.map { subview, width in
+            subview.sizeThatFits(ProposedViewSize(width: width, height: nil)).height
+        }.max() ?? 0
+        return CGSize(width: shown.reduce(0, +) + spacing * CGFloat(max(shown.count - 1, 0)), height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        for (subview, width) in zip(subviews, widths(available: bounds.width, subviews: subviews)) {
+            guard width > 0 else {
+                // Out of the line: its clip hides it.
+                subview.place(at: CGPoint(x: bounds.maxX + 10_000, y: bounds.minY), proposal: .zero)
+                continue
+            }
+            let size = subview.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            subview.place(
+                at: CGPoint(x: x, y: bounds.midY - size.height / 2),
+                proposal: ProposedViewSize(width: width, height: size.height)
+            )
+            x += width + spacing
+        }
+    }
+
+    /// Each part's width; zero for a text that leaves the line.
+    private func widths(available: CGFloat?, subviews: Subviews) -> [CGFloat] {
+        var widths = subviews.map { $0.sizeThatFits(.unspecified).width }
+        guard let available else { return widths }
+        let parts = subviews.map { $0[Part.self] }
+        let fixed = zip(parts, widths).filter { $0.0 == .fixed }.map(\.1)
+        var room = available - fixed.reduce(0, +) - spacing * CGFloat(fixed.count)
+        guard let sender = parts.firstIndex(of: .sender) else { return widths }
+        if let excerpt = parts.firstIndex(of: .excerpt) {
+            if widths[sender] + spacing + widths[excerpt] <= room { return widths }
+            let excerptRoom = room - widths[sender] - spacing
+            if excerptRoom >= minimumExcerptWidth {
+                // A cut text is as wide as what it shows, with its ellipsis.
+                widths[excerpt] = min(subviews[excerpt].sizeThatFits(ProposedViewSize(width: excerptRoom, height: nil)).width,
+                                      excerptRoom)
+                return widths
+            }
+            widths[excerpt] = 0
+        }
+        room = max(room, 0)
+        widths[sender] = min(widths[sender], room)
+        return widths
     }
 }
 
@@ -2894,22 +3017,13 @@ private struct ToasttyTranscriptRowView: View {
                 metadata: phase == .commentary && (chunk?.isLast ?? true) ? "commentary" : nil
             )
         case .hostMessage(let message):
-            switch message.style {
-            case .disclosure:
-                ToasttyHostMessageLine(
-                    message: message,
-                    isExpanded: subagentIsExpanded,
-                    workingIndicator: lineWorkingIndicator,
-                    toggle: toggleSubagentExpansion,
-                    accessibilitySuffix: row.id.accessibilitySuffix
-                )
-            case .sender(let sender, let timeText):
-                ToasttySenderMessageCard(
-                    sender: sender, timeText: timeText, text: message.text,
-                    isExpanded: subagentIsExpanded, toggleExpansion: toggleSubagentExpansion,
-                    accessibilitySuffix: row.id.accessibilitySuffix
-                )
-            }
+            ToasttyHostMessageLine(
+                message: message,
+                isExpanded: subagentIsExpanded,
+                workingIndicator: lineWorkingIndicator,
+                toggle: toggleSubagentExpansion,
+                accessibilitySuffix: row.id.accessibilitySuffix
+            )
         case .interaction:
             EmptyView()
         case .interactionResolved(_, let resolution):

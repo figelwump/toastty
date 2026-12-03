@@ -936,6 +936,32 @@ the app log, Claude's transcripts and the task agents' events under
 artifacts, and PNG frames under `frames/` when the build can capture its
 window.
 
+### Coordinator chat: a sender's message as one line
+
+```bash
+sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-sender-line-check.py --gui-session'
+```
+
+This check mutates one disposable Toastty instance on the dedicated
+validation Mac, with a throwaway runtime home and user home, as the review
+card check above does, and uses the same real Claude coordinator and fake
+task agent. It needs the remote Mac's screen unlocked, and takes about 8
+minutes.
+
+A task's agent sends a Markdown message with a block of cards with a real
+`toastty coordinator send`, and a terminal command sends a message whose
+first line imitates a digest's line. Through the real UI with
+`ax-drive.swift`, the check proves that the task's message is one line,
+"From task <title> · <first line> · <time>", that a click opens the whole
+message as Markdown with the block as text and a second click closes it;
+that the terminal command's message is its own sender's line; that the dock
+beside the task's space draws the same line; and that a relaunch draws the
+same closed line. It writes `result.json`, the app log and Claude's
+transcripts under `remote-coordinator-sender-line-check` in the run's
+artifacts, and PNG frames under `frames/` when the build can capture its
+window.
+
 ### Coordinator question card
 
 ```bash

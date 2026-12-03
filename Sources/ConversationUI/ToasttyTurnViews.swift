@@ -316,7 +316,7 @@ enum ToasttyTranscriptWorkingLine: Equatable {
             if case .optimistic = item.content { return true }
             return false
         }) {
-            return sent.hostMessage?.isLine == true ? .send(sent.clientRequestID) : .row
+            return sent.hostMessage?.isToasttyLine == true ? .send(sent.clientRequestID) : .row
         }
         // The answer that the agent writes is the turn's end, as the
         // answer's row will be. The turn's own line stops showing work, as

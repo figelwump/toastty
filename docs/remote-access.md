@@ -494,7 +494,9 @@ accepted or uncertain deliveries remain available for delayed agent reads.
 The Mac removes copies older than seven days when starting attachment storage
 or staging another send, and refuses new uploads when its 256 MiB storage
 budget is full. While a queued message waits, its files stay at any age; the
-seven days start again when it is sent. Removing an unsent attachment only removes its local draft.
+seven days start again when it is sent. The same holds for a message to the
+coordinator that a quit cut off, while the chat offers it or it waits as
+**Paused**. Removing an unsent attachment only removes its local draft.
 
 ### Structured questions
 
@@ -1011,7 +1013,7 @@ Opening the app from a link, notification, or shared draft opens that destinatio
   text under the quote, on the phone and on the Mac, also while it waits.
   **Edit** on a waiting reply brings it back as a reply. A message that
   starts with Toastty's line for another sender cannot become a reply.
-  Digests, sender cards and other sessions' chats have neither button.
+  Digests, senders' lines and other sessions' chats have neither button.
 - **Offer cards.** The coordinator's offers show as cards, as in the Mac's
   chat (see [Offer cards](tasks.md#offer-cards)), with the same shared code.
   A tap on an offer's line opens what the offer is. **Yes** and **Skip**

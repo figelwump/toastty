@@ -49,8 +49,8 @@ Default socket path resolution:
 
 Runtime-isolated resolution note:
 
-- If the preferred runtime-home-derived socket path is already owned by a live Toastty listener, the app keeps that listener in place and resolves the new launch to a per-process sibling path such as `events-v1-<pid>.sock`.
-- In that case, treat the resolved `socketPath` written to `instance.json`, the automation ready file, or an injected `TOASTTY_SOCKET_PATH` as authoritative.
+- Only one Toastty process at a time uses a runtime home (see `docs/runtime-sandboxing.md`). A second launch on the same home exits with status 1 before it binds a socket or writes `instance.json`, so a client must not wait for that launch's ready file.
+- Treat the `socketPath` written to `instance.json`, the automation ready file, or an injected `TOASTTY_SOCKET_PATH` as authoritative.
 
 Automation config defaults:
 
