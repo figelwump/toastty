@@ -11,8 +11,7 @@ This page starts with [your first task](#your-first-task), the
 reference: the quick entry panel, creating tasks from the CLI, from
 an agent, or from Toastty Mobile, moving a task into its own git worktree, the
 coordinator, task stages with the
-sidebar and the Tasks view, `~/.toastty/tasks.toml`, and optional
-triage.
+sidebar and the Tasks view, and `~/.toastty/tasks.toml`.
 
 A task needs a workspace and an agent. You choose them when you create the
 task; `[defaults]` in `tasks.toml` fills an agent, model or effort you leave
@@ -518,13 +517,13 @@ matching provider transcript in the task's working directory.
 
 A task waits as `⚠ pick a workspace` when it names no workspace or its
 workspace closed. It shows in Needs you; open it in the Tasks view. The
-Workspace menu lists the open
-workspaces, then recently closed ones. Choose one, and the main button names
-it, as in **Start in toastty** or **Open toastty & Start**. Toastty opens a
-closed workspace, or a project from `tasks.toml` that was never open, with one
-terminal in its root directory, without switching to it. A reopened workspace
-keeps its title; a new one is named after its directory. `[defaults]` then
-fills anything else the task still needs, and setup starts.
+Workspace menu lists open workspaces and recently closed ones. Choose one
+and the main button shows **Start in toastty** or **Open toastty & Start**.
+Toastty reopens a closed workspace with one terminal in its root directory
+and keeps its title and your current workspace selection. To open a project
+by path, use `toastty task set-workspace <task-id> --root <path>`. After
+you choose a workspace, `[defaults]` fills any missing agent settings and
+setup starts.
 
 Toastty remembers the last 20 closed top-level workspaces that have a
 directory, one per root directory.
@@ -664,8 +663,8 @@ The calling session keeps running: Toastty does not close it or type into it.
 - The fork uses the caller's agent. `--agent` can name only that agent.
   `--model` and `--effort` set the fork's model and effort. Without them, the
   fork uses the model and effort of the caller's task when the caller is a
-  task's agent, else the settings of the agent profile. `[defaults]` and
-  triage do not apply to a fork.
+  task's agent, else the settings of the agent profile. A fork keeps
+  those settings independently of `[defaults]`.
 - Setup makes the worktree, with `--start-work`, and the task space at once.
   Then it waits until the caller is not in a turn, so that the whole
   conversation is on disk, and until Toastty has identified that conversation.
@@ -936,7 +935,9 @@ with your policy.
   it about once a minute, so after a relaunch it can be up to a minute early.
 - **Checks.** `checks` is `pending`, `failing` or `passing`, and `null` when
   the commit has no checks. One failed check reports `failing` while others
-  still run. `mergeStateStatus` is GitHub's value, such as `CLEAN`, `BLOCKED`
+  still run. A check run that has stayed queued for more than an hour without
+  starting, such as a job whose runner never comes, does not count as
+  pending. `mergeStateStatus` is GitHub's value, such as `CLEAN`, `BLOCKED`
   or `BEHIND`, and `UNKNOWN` while GitHub works it out after a push. Toastty asks GitHub at the times that [Stages](#stages) lists,
   so `checksPendingSince` is when Toastty first saw the checks pending for the
   head commit: they can have started up to two minutes earlier, or longer
@@ -1058,9 +1059,7 @@ never show it. It
 is not a project either: a task cannot be placed in its workspace, nothing
 nests under it, and quick entry and the workspace picker do not offer it. A
 task that the coordinator creates has no parent task. Without `--workspace` or
-`--root`, that task has no workspace yet, as a task from quick entry:
-[triage](#optional-triage) places it when it is on, and otherwise it waits in
-Needs you for one.
+`--root`, it waits in Needs you for a workspace.
 
 `toastty coordinator send` gives the coordinator a message:
 
@@ -1243,6 +1242,12 @@ expires after 24 hours. A task that replaces the question or starts a new
 turn before delivery cancels the pending answer.
 If Return could not be confirmed, check the task's terminal.
 
+After a restart, the card keeps the saved question visible while Toastty
+checks the restored conversation. When Toastty confirms the original
+conversation, use **Approve** or **Decline** on the saved question. If the
+card says it needs a new request, open the task from the card and ask its
+agent to send a new approval request.
+
 A release task can ask about read-only fleet verification using
 `toastty task needs-reply --fleet-version <version> --fleet-targets <id,id>`.
 List exactly the targets whose installed-version receipts and Recovery
@@ -1329,6 +1334,18 @@ you when it is not sure, and creates the task.
   not type a message that the file lists as waiting, because a relaunch
   could then type it a second time: the message waits, the chat says that
   Toastty could not save it, and Toastty tries again every 5 seconds.
+- **A phone's queued message.** A message that a paired iPhone queued in the
+  coordinator's chat waits in the conversation's own queue, and Toastty
+  saves a copy of it in `coordinator-queue.json`. When Toastty quits, or the
+  coordinator's agent ends or goes on in another conversation before it took
+  the message, the message waits as **Paused** under the phone's own ID,
+  with the warning "Not sent: Toastty or Claude Code quit before the
+  coordinator took this message". The warning names the coordinator's
+  agent. The Mac's chat shows the message at once; the iPhone shows it once
+  the coordinator's conversation runs again. Toastty does not send the
+  message by itself. Its files are copied into
+  `~/.toastty/coordinator/attachments/<folder>/` under the names you gave
+  them, so they stay while it waits, and Remove deletes them.
 - **Create the task directly** with `Option+Cmd+Return` or **Create**.
   This is the panel without a coordinator: the task goes to the workspace
   and the agent of the pills, and a pill that shows Auto uses the value it
@@ -1803,10 +1820,12 @@ that the coordinator never took has the "Not sent" warning, with Resume and
 Remove. When Claude Code ended by itself, the Coordinator tab gives the
 reason and Resume, which goes on with the conversation as Resume in the
 Mac's chat does; the iPhone cannot restart the coordinator. A message that
-an iPhone queued while a turn ran also waits through a quit of Toastty:
-after the relaunch it is a held "Not sent" message on both devices, and
-Toastty does not send it by itself. The iPhone shows such a message once,
-as that row, also when the Mac brought it back under a new ID.
+an iPhone queued while a turn ran also waits through a quit of Toastty or
+an end of Claude Code: it is a held "Not sent" message on both devices, and
+Toastty does not send it by itself (see
+[A phone's queued message](#quick-entry-with-the-coordinator)). The iPhone
+shows such a message once, as that row, also when the Mac brought it back
+under a new ID.
 
 Limits of the prototype:
 
@@ -1846,8 +1865,8 @@ defaults write com.GiantThings.toastty toastty.coordinator.codexDirectSession -b
 `TOASTTY_COORDINATOR_CODEX_DIRECT_SESSION=1` in the app's environment does
 the same for one run, and `0` forces the terminal. To go back, turn the
 setting off and relaunch Toastty: the same conversation then resumes in the
-terminal (`codex resume`). [Continue in Terminal](#continue-in-terminal) and
-[Sign In](#sign-in) are for Claude Code only.
+terminal (`codex resume`). [Continue in Terminal](#continue-in-terminal) is
+for Claude Code only. [Sign In](#sign-in) works for Codex too; see below.
 
 What Codex does as Claude does:
 
@@ -1893,6 +1912,17 @@ with the reason when one does not hold:
 
 Codex names its conversation and its rollout file in its own answer, so
 the start needs no hook.
+
+When check 1 fails because Codex has no ChatGPT plan sign-in, uses an API
+key, or cannot read the sign-in that it saved, the notice has
+[Sign In](#sign-in), as for Claude Code. Sign In types `codex login` in the
+coordinator's terminal, with the command of your `codex` profile; finish the
+sign-in in the browser. When Codex cannot refresh its sign-in while the
+session runs, for example after `codex logout` or a sign-out elsewhere, it
+refuses the turn. Toastty then stops the process, and the notice has Sign
+In in place of Resume. The start after the sign-in goes on with the same
+conversation. A paired iPhone shows the reason with no Resume, as for
+Claude Code: the sign-in runs on the Mac.
 
 The launch is the one that a terminal launch types, moved to what the
 app-server takes: configuration values (`-c`), `--enable` and `--disable`
@@ -2929,7 +2959,7 @@ the command: restart it with `toastty coordinator restart`.
 
 ## Starting tasks
 
-A task whose setup or triage is still running, or that is moving into a
+A task whose setup is still running, or that is moving into a
 worktree, is Starting. It lists with Running, as `Setting up` or `Moving to
 worktree` with the current step; a task space row shows the same text. A task
 whose setup or move failed, or that waits for a workspace, lists with Needs
@@ -2953,7 +2983,7 @@ stores the stage, so it never goes stale. The first rule that matches wins:
 | Done | it was marked done or shipped, it merged into a feature branch, or its repository has no release tracking |
 | To ship | it merged into the repository's default branch, and release tracking is configured |
 | Needs you | it has no workspace, setup or the move into a worktree failed, its task space closed before it finished, or an agent asked for input or stopped with an error |
-| Starting | setup, triage, a move into a worktree, or a saved agent resume after relaunch is in progress. Messages wait for the resumed agent's prompt. Lists show Starting with Running |
+| Starting | setup, a move into a worktree, or a saved agent resume after relaunch is in progress. Messages wait for the resumed agent's prompt. Lists show Starting with Running |
 | Running | an agent that works or waits on its sub-agents; and a merge under way: "Merging…" while its agent checks or Toastty merges, "Waiting for checks" while GitHub's checks run |
 | Needs you | an agent started with the task's first prompt has not reported that it began it, 60 seconds after its launch: "Claude may be waiting in its terminal". It most likely waits for an answer there, such as a login or a folder-trust question. It clears when the agent reports, usually after your answer |
 | Needs you | its agent ended a turn with a question and marked it with `task needs-reply`: "Asks: <question>". Reading the turn does not clear it. It clears when the task's agent starts its next turn, usually your answer, or when the agent runs `task ready-for-review` |
@@ -3029,11 +3059,14 @@ it ends its turn:
 toastty task waiting --on "email replies; step 4 work on Dec 1" --wake 2026-12-01T17:00:00Z
 ```
 
-- The task rests in Idle, not in Needs you. Its rows show a clock in place of
-  the quiet box, with what it waits for and when it wakes: "Claude · waiting
-  for email replies; step 4 work on Dec 1 · wakes Dec 1". The iPhone shows
-  the same. A finished turn that you have not read still lists the task in
-  Needs you until you read it, as for any task.
+- The task rests in Idle, not in Needs you, also when its pull request is
+  ready for review or its agent watches another task. Its rows show a clock
+  in place of the quiet box, with what it waits for and when it wakes:
+  "Claude · waiting for email replies; step 4 work on Dec 1 · wakes Dec 1".
+  Sidebar rows also show a "waiting" label, as a session that waits for its
+  sub-agents does. The iPhone shows the clock. A finished turn that you have
+  not read still lists the task in Needs you until you read it, as for any
+  task.
 - A task with child tasks does not finish through them while the mark is set.
 - The mark stays across turns, such as a child's report or your message. It
   clears when the agent runs `task waiting --clear` or sets a new mark, when
@@ -3053,6 +3086,18 @@ toastty task waiting --on "email replies; step 4 work on Dec 1" --wake 2026-12-0
   you, and after your answer the task returns to its wait.
 - To wait for another Toastty task, use `task watch` instead; see
   [Coordinate tasks](#coordinate-tasks).
+- A merge that must wait for another pull request uses both. When you press
+  Merge and the pull request's description names another pull request that
+  must merge first, the agent marks the task as waiting ("pull request 552 to
+  merge first; merge of 3f2a1c9 into main accepted") and watches that pull
+  request's task. When it merges, the agent updates the branch onto the new
+  base, clears the mark and asks Toastty to merge, which waits for the
+  checks. A merge that Toastty starts, such as Merge Without Checks, also
+  clears the mark. A conflict that needs a decision, a new commit or base
+  from someone else, a return to draft, `task cancel-merge`, or a
+  prerequisite that closed without a merge ends the wait, and the task
+  returns to Review. When the other pull request has no task, or closes
+  while its task stays open, nothing wakes the agent: press Merge again.
 
 `task get` and `task list` report the mark as `waiting`, with `on`, `since`,
 `wakeAt` and `wokenAt`.
@@ -3283,7 +3328,11 @@ merge from the button's arrow menu or with `Option+Shift+M`.
    reason and the agent reports it.
 3. Toastty merges at exactly that commit with GitHub's merge API. If checks
    still run, the task shows "Waiting for checks" and Toastty merges when they
-   pass. It never turns on auto-merge, so commits pushed later are not merged.
+   pass. A check that has stayed queued for more than an hour without starting,
+   such as a fork's copy of an upstream workflow for a runner that only the
+   upstream has, does not hold the merge. GitHub still holds the merge for a
+   check that the target branch requires.
+   It never turns on auto-merge, so commits pushed later are not merged.
    The pull request may target a feature branch while that branch's own pull
    request stays open. Explicit merge prerequisites still apply. A child that
    carries unmerged parent work into another branch must wait for that work
@@ -3558,9 +3607,8 @@ adds, such as the task text or the pull request.
 start_prompt = "Ask me before you open a pull request."  # optional extra text
 merge_skill = "toastty-task-merge"
 
-[workspace."~/GiantThings/repos/emptyos"]
+[workspace."~/Projects/emptyos"]
 release_skill = "emptyos-release"
-release_prompt = "Wait for my approval before any production change."  # optional extra text
 ```
 
 - The shipped `toastty-task-start` takes a task from your request to your
@@ -3580,7 +3628,7 @@ release_prompt = "Wait for my approval before any production change."  # optiona
   direct `coordinator send` command, where its answer appears, and a line
   that tells the agent to run `task needs-reply` before it ends a turn with
   a question. The shipped skill already says this.
-- `start_skill` also starts a first message that triage or `--prompt` wrote,
+- `start_skill` also starts a first message that `--prompt` supplied,
   and the first message of a fresh session that continues a moved task in its
   worktree. A forked session already has the conversation, so it gets no
   second skill line.
@@ -3614,8 +3662,6 @@ effort = "high"
 
 `[defaults]` fills the agent, model and effort that a request leaves out. The default model and effort apply only with the default agent; a task
 whose agent is another one gets that agent's own defaults.
-
-`[triage]` is described in [Optional: triage](#optional-triage).
 
 ```toml
 [coordinator]
@@ -3656,13 +3702,11 @@ A `[workspace."<root directory>"]` table holds settings for one project,
 matched on its root directory:
 
 ```toml
-[workspace."~/GiantThings/repos/toastty"]
-guidelines = "iOS tasks: read ios/AGENTS.md first."
+[workspace."~/Projects/toastty"]
 create_hook = "sv exec -- scripts/dev/bootstrap-worktree.sh"
 branch_prefix = "feat"
 ```
 
-- `guidelines` go to triage, when it is on, with that workspace.
 - `create_hook` is a shell command that Toastty runs with `/bin/sh -c` in a
   new worktree, with your login shell's `PATH`. It gets `TOASTTY_TASK_ID`,
   `TOASTTY_TASK_SLUG`, `TOASTTY_TASK_BRANCH`, `TOASTTY_TASK_WORKTREE`,
@@ -3677,10 +3721,10 @@ branch_prefix = "feat"
   and requires the release agent to report which tasks each tag ships.
   Use it when a tag ships one component of a repository. Feature-branch
   merges go to Done in both modes.
-- `release_prompt` is text a release task's agent gets after the release
-  skill line, such as `"Wait for my approval before any production change."`.
-  A project with `release_skill`, `release_prompt` or both shows a Release
-  button; with neither, it shows none.
+- Use `release_skill` for the normal release workflow. Use `release_prompt`
+  for extra project instructions, such as updating an internal release
+  calendar. The agent receives it after the skill line. A project shows
+  Release when you set either key or both.
 - `merge` is `"agent"`, the default, or `"direct"`; see
   [Merge a task](#merge-a-task).
 - `merge_prompt` is text Merge sends to the task's agent after the merge skill
@@ -3696,58 +3740,12 @@ a workspace's own value wins. A `release_skill` in `[defaults]` lets every
 project release.
 
 An error in the file names its line, and `task create` fails with that message
-until the file is fixed.
+until the file is fixed. Toastty ignores the retired `[triage]` table and
+workspace `guidelines` key in existing files.
 
-## Optional: triage
-
-Triage is off unless `[triage] command` is set in `tasks.toml`. When it is
-set, Toastty runs that command, usually a model CLI, once for a task that
-leaves out the workspace, the agent, the first prompt, or a model or effort
-its agent takes. It chooses what is missing, and may add a first prompt, a
-title and a slug. A title or slug alone never starts it. Quick entry always
-names the workspace and agent, so there triage only adds a first prompt, a
-title and a slug, and any model or effort the preset leaves out.
-
-```toml
-[triage]
-command = "claude -p --model claude-sonnet-5-5 --effort medium --tools ''"
-guidelines = """
-A clear bug with a repro: codex, gpt-6.2-sol, high. Tell it to start work.
-A design question: claude, claude-opus-5-5, xhigh. Tell it to shape first.
-"""
-timeout_seconds = 120
-```
-
-Toastty runs the command with `/bin/sh -c` in an empty temporary folder, with
-your login shell's `PATH` and without the variables that tie a process to a
-Toastty session, and stops it after `timeout_seconds`. It writes instructions
-and a JSON description of the choices to stdin: the task text and file names,
-the open top-level workspaces (with the `guidelines` from their
-`[workspace."…"]` sections), the projects that are not open
-(`closed_workspaces`), the installed agent profiles that can take a first
-prompt, `[triage] guidelines` (or the contents of `guidelines_file`, a path
-that is absolute, under `~`, or relative to `~/.toastty`), and the values
-already chosen, as fixed.
-
-The command answers with one JSON object on stdout, also read from a fenced
-code block, after other text, or from `claude -p --output-format json`:
-
-```json
-{"workspace": "<workspace ID>", "agent": "codex", "model": "gpt-6.2-sol",
- "effort": "high", "first_prompt": "Start with the composer views.",
- "title": "Composer keeps a blank line", "slug": "composer-blank-line",
- "reason": "A composer bug in toastty."}
-```
-
-`workspace` may also be a root directory that exactly one open workspace has,
-or the root of one of `closed_workspaces`. A project that is not open is only
-a suggestion: the task waits in Needs you with it chosen first. The workspace
-must be open and the agent an installed profile; a value that fails a check,
-or a triage that fails or times out, leaves that field to `[defaults]`, or to
-the first installed agent when `[defaults]` names none, and
-`task get` reports what happened in `triageNote`. The agent receives triage's
-first prompt, then your text exactly as written, then the attached files. For
-a task that waits for a workspace, the Tasks view also offers **Retry Triage**.
+When you first edit this file through Toastty, it creates a starter with
+commented examples of every setting. Uncomment the table heading and the
+settings you want to use. Toastty never replaces an existing file.
 
 ## Where tasks are stored
 

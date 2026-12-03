@@ -720,7 +720,8 @@ private extension RemoteProtocolGoldenTests {
                     mergeControl: RemoteTaskMergeControl(
                         kind: .merge, title: "Merge PR #263",
                         action: RemoteTaskActionItem(action: .merge, title: "Merge PR #263"),
-                        menu: [RemoteTaskActionItem(action: .archive, title: "Archive Task…")]
+                        menu: [RemoteTaskActionItem(action: .archive, title: "Archive Task…")],
+                        isMergeStarting: true
                     ),
                     actions: [
                         RemoteTaskActionItem(action: .merge, title: "Merge"),

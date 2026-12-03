@@ -1495,7 +1495,7 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
     /// The coordinator's review cards draw from the tasks on the Mac's
     /// board, as in the Mac's chat. A card shows its task's Merge only while
     /// the task's Merge control offers it; Merge asks first, as the task bar
-    /// does, and the card then shows the merge under way. A task with no
+    /// does, and its button then says that it merges and is disabled. A task with no
     /// pull request gets Complete Task, which also asks first and closes the
     /// card. A merged pull request closes its card to one line, and a task
     /// that the Mac does not have gets a plain card with no buttons. Reply
@@ -1573,12 +1573,20 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         let confirm = app.alerts.buttons["Merge PR #36"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         attachScreenshot(named: "coordinator-review-card-merge-confirm", of: app)
+        // Cancel keeps the button as it was.
+        app.alerts.buttons["Cancel"].tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(merge.label, "Merge PR #36")
+        XCTAssertTrue(merge.isEnabled)
+        merge.tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         confirm.tap()
-        let status = app.staticTexts["toastty-card-review-36-status"]
-        XCTAssertTrue(status.waitForExistence(timeout: 5))
-        XCTAssertEqual(status.label, "Merging PR #36…")
-        XCTAssertFalse(merge.exists, "The merge under way offers no second Merge")
-        XCTAssertTrue(scrollIntoUncoveredTranscript(status, in: app))
+        // The button stays in its place, says that it merges, and takes no
+        // second tap. The header does not say it.
+        XCTAssertTrue(waitForLabel("Merging PR #36…", of: merge))
+        XCTAssertFalse(merge.isEnabled)
+        XCTAssertFalse(app.staticTexts["toastty-card-review-36-status"].exists)
+        XCTAssertTrue(scrollIntoUncoveredTranscript(app.buttons["toastty-card-review-36-task"], in: app))
         attachScreenshot(named: "coordinator-review-card-merging", of: app)
 
         // Complete Task asks first, as the task bar does, then closes the

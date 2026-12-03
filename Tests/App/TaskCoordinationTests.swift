@@ -151,8 +151,15 @@ struct TaskCoordinationTests {
         let nextID = try #require(next.replyRequest?.approvalID)
         #expect(throws: TaskError.self) { try submit(nextID) }
         let nextGrant = try #require(webhooks.fleetAnswerGrant(for: approvedWebhook, task: next, scope: different))
+        fixture.sessions.stop(session)
+        #expect(throws: TaskError.self) {
+            try coordinator.grantFleetAnswers(taskID: task.id, questionID: nextID, grant: nextGrant)
+        }
+        fixture.sessions.sessions[session]?.isActive = true
         try coordinator.grantFleetAnswers(taskID: task.id, questionID: nextID, grant: nextGrant)
+        fixture.sessions.stop(session)
         #expect(try submit(nextID).delivery == .queued)
+        fixture.sessions.sessions[session]?.isActive = true
         try coordinator.revokeFleetAnswers(taskID: task.id, grant: try #require(fixture.record(task.id)?.fleetAnswerGrant))
         #expect(fixture.record(task.id)?.lastApprovalAnswer?.delivery == .cancelled)
         let renewed = try #require(fixture.record(task.id)?.replyRequest?.approvalID)
@@ -179,15 +186,74 @@ struct TaskCoordinationTests {
 
         fixture.sessions.stop(session)
         agent.sessionID = "new-session"
-        agent.nativeConversationID = restored ? "original-conversation" : "another-conversation"
+        agent.nativeConversationID = nil
         fixture.sessions.sessions[agent.sessionID] = agent
         fixture.sessions.report(agent.sessionID, .ready)
+        reloaded.evaluateWatches()
+        #expect(fixture.record(task.id)?.lastApprovalAnswer?.delivery == .queued)
+        #expect(try messages(fixture, to: task).isEmpty)
+
+        fixture.sessions.sessions[agent.sessionID]?.nativeConversationID = restored ? "original-conversation" : "another-conversation"
         reloaded.evaluateWatches()
 
         let answer = try #require(fixture.record(task.id)?.lastApprovalAnswer)
         #expect(answer.delivery == (restored ? .sent : .cancelled))
         #expect(try messages(fixture, to: task).count == (restored ? 1 : 0))
         if restored { #expect(answer.sessionID == agent.sessionID) }
+    }
+
+    @Test(arguments: [TaskApprovalAnswer.Decision.approve, .decline])
+    func savedApprovalNeedsTheOriginalConversationAfterRelaunch(decision: TaskApprovalAnswer.Decision) async throws {
+        let fixture = try Fixture()
+        let task = try await fixture.startedTask()
+        let session = try sessionID(task)
+        fixture.sessions.sessions[session]?.nativeConversationID = "original-conversation"
+        let asked = try fixture.coordinator.needsReply(taskID: task.id, question: "Read the test receipt?", approval: true)
+        let request = try #require(asked.replyRequest)
+        let questionID = try #require(request.approvalID)
+        let reloaded = fixture.makeCoordinator(records: TaskRecordStore(fileURL: fixture.recordsFile))
+        fixture.replaceCoordinator(reloaded)
+        let saved = try #require(fixture.record(task.id))
+
+        var restored = try #require(fixture.sessions.sessions[session])
+        fixture.sessions.stop(session)
+        #expect(reloaded.approvalConversationStatus(of: saved, for: request) == .needsNewRequest)
+        #expect(throws: TaskError.self) {
+            try reloaded.answerApproval(taskID: task.id, questionID: questionID, decision: decision)
+        }
+        restored.sessionID = "restored-session"
+        restored.nativeConversationID = nil
+        restored.observedResumeConversationID = "original-conversation"
+        fixture.sessions.sessions[restored.sessionID] = restored
+        fixture.sessions.report(restored.sessionID, .ready)
+        #expect(reloaded.approvalConversationStatus(of: saved, for: request) == .checking)
+        #expect(throws: TaskError("Checking the restored conversation…")) {
+            try reloaded.answerApproval(taskID: task.id, questionID: questionID, decision: decision)
+        }
+
+        fixture.sessions.sessions[restored.sessionID]?.observedResumeConversationID = nil
+        #expect(reloaded.approvalConversationStatus(of: saved, for: request) == .needsNewRequest)
+        #expect(throws: TaskError("Toastty couldn’t verify the original conversation. Open the task and ask its agent to send a new approval request.")) {
+            try reloaded.answerApproval(taskID: task.id, questionID: questionID, decision: decision)
+        }
+        fixture.sessions.sessions[restored.sessionID]?.nativeConversationID = "different-conversation"
+        #expect(reloaded.approvalConversationStatus(of: saved, for: request) == .needsNewRequest)
+        #expect(throws: TaskError.self) {
+            try reloaded.answerApproval(taskID: task.id, questionID: questionID, decision: decision)
+        }
+        #expect(fixture.record(task.id)?.replyRequest?.approvalID == questionID)
+        #expect(fixture.record(task.id)?.lastApprovalAnswer == nil)
+        #expect(try messages(fixture, to: task).isEmpty)
+
+        fixture.sessions.sessions[restored.sessionID]?.nativeConversationID = "original-conversation"
+        #expect(reloaded.approvalConversationStatus(of: saved, for: request) == .available)
+        let answer = try reloaded.answerApproval(taskID: task.id, questionID: questionID, decision: decision)
+        #expect(answer.delivery == .sent)
+        #expect(answer.sessionID == restored.sessionID)
+        #expect(throws: TaskError.self) {
+            try reloaded.answerApproval(taskID: task.id, questionID: questionID, decision: decision)
+        }
+        #expect(try messages(fixture, to: task).count == 1)
     }
 
     /// A send that the agent's open prompt takes at once: the session that

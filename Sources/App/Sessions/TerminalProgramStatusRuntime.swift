@@ -143,6 +143,7 @@ extension SessionRuntimeStore {
 
     func handleProgramStatusEvent(_ event: TerminalProgramStatusEvent, panelID: UUID, at now: Date) {
         if let owner = sessionRegistry.activeSession(for: panelID) {
+            noteProgramStatusDuringRestore(event, record: owner, at: now)
             handleCodexTerminalPermissionReport(event, record: owner, at: now)
         }
         let previousRecords = programStatusRuntime.recordsByPanel

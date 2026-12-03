@@ -9,6 +9,7 @@ struct CoordinatorTaskApprovalCards: View {
     let items: [TaskBoardItem]
     let coordinator: TaskCoordinator
     @ObservedObject var webhooks: TaskWebhookService
+    @ObservedObject var sessionRuntimeStore: SessionRuntimeStore
     /// Reply: the user's words about the task's question go to the
     /// coordinator, which passes them on. `nil` shows no Reply.
     var reply: ((TaskRecord, TaskReplyRequest) -> Void)?
@@ -27,18 +28,23 @@ struct CoordinatorTaskApprovalCards: View {
             } ?? false
         }
         if let index = records.firstIndex(where: { $0.id == selectedTaskID }) ?? records.indices.first {
+            let record = records[index]
+            let conversationStatus = record.pendingApprovalRequest.map {
+                coordinator.approvalConversationStatus(of: record, for: $0)
+            } ?? .available
             Card(
-                record: records[index],
+                record: record,
                 position: records.count > 1 ? (index + 1, records.count) : nil,
                 step: { offset in
                     selectedTaskID = records[(index + offset + records.count) % records.count].id
                 },
                 coordinator: coordinator,
                 webhooks: webhooks,
+                conversationStatus: conversationStatus,
                 reply: reply,
                 textScale: textScale
             )
-            .id(records[index].id)
+            .id(record.id)
         }
     }
 
@@ -54,6 +60,7 @@ struct CoordinatorTaskApprovalCards: View {
         let step: (Int) -> Void
         let coordinator: TaskCoordinator
         let webhooks: TaskWebhookService
+        let conversationStatus: TaskCoordinator.ApprovalConversationStatus
         let reply: ((TaskRecord, TaskReplyRequest) -> Void)?
         let textScale: Double
         @State private var candidate: GrantCandidate?
@@ -97,7 +104,15 @@ struct CoordinatorTaskApprovalCards: View {
                 if let open {
                     header
                     question(open.request)
-                    actions(open.request, questionID: open.questionID)
+                    if let message = conversationStatus.message {
+                        Text(message)
+                            .font(.system(size: 12 * textScale))
+                            .foregroundStyle(ConversationDesignTokens.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("coordinator.task-approval.conversation-status")
+                    } else {
+                        actions(open.request, questionID: open.questionID)
+                    }
                 } else {
                     HStack(alignment: .top, spacing: 8) {
                         if let answer = shownAnswer {
@@ -119,7 +134,7 @@ struct CoordinatorTaskApprovalCards: View {
                         }
                     }
                 }
-                if let error {
+                if let error, error != conversationStatus.message {
                     Label(error, systemImage: "exclamationmark.circle")
                         .font(.system(size: 12 * textScale))
                         .foregroundStyle(ConversationDesignTokens.amberText)
@@ -147,6 +162,14 @@ struct CoordinatorTaskApprovalCards: View {
             .clipShape(RoundedRectangle(cornerRadius: ConversationDesignTokens.cardCornerRadius, style: .continuous))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("coordinator.task-approval")
+            .onChange(of: open?.questionID) {
+                candidate = nil
+                error = nil
+            }
+            .onChange(of: conversationStatus) {
+                candidate = nil
+                error = nil
+            }
             .confirmationDialog(
                 "Allow \(candidate?.grant.webhookName ?? "this bot") to answer?",
                 isPresented: Binding(get: { candidate != nil }, set: { if $0 == false { candidate = nil } }),
@@ -204,7 +227,7 @@ struct CoordinatorTaskApprovalCards: View {
         }
 
         private var waiting: some View {
-            Text("waiting")
+            Text(conversationStatus == .needsNewRequest ? "Needs a new request" : "waiting")
                 .font(.system(size: 10 * textScale, weight: .semibold, design: .monospaced))
                 .foregroundStyle(ConversationDesignTokens.amberText)
                 .padding(.horizontal, 7)
@@ -338,7 +361,8 @@ struct CoordinatorTaskApprovalCards: View {
         private func answerSummary(_ answer: TaskApprovalAnswer) -> some View {
             let approved = answer.decision == .approve
             let status: String? = switch answer.delivery {
-            case .queued: "Waiting for the task’s prompt."
+            case .queued:
+                conversationStatus == .checking ? conversationStatus.message : "Waiting for the task’s prompt."
             case .sentUnconfirmed: "Toastty could not confirm that the task received it. Check the task’s terminal."
             case .sent, .cancelled: nil
             }

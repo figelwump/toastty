@@ -6,8 +6,7 @@ import SwiftUI
 
 /// A task whose setup or move into a worktree has not finished, with the
 /// actions that move it on, below the Tasks view's own title. When the task
-/// has no workspace, it holds the workspace field; when triage is on and
-/// suggested a project, that suggestion is chosen first. Drawn to the
+/// has no workspace, it holds the workspace picker. Drawn to the
 /// "Workspace Picker Design" Scratchpad, in the quick entry panel's colors.
 struct TaskSetupCard: View {
     let taskID: UUID
@@ -16,45 +15,15 @@ struct TaskSetupCard: View {
 
     @State private var errorMessage: String?
     @State private var choices: TaskWorkspaceChoices?
-    @State private var selection: Selection = .suggested
-    /// Read when the card opens: Retry Triage is offered only while
-    /// `[triage] command` is set.
-    @State private var isTriageEnabled = false
+    @State private var selection: TaskWorkspaceChoice?
 
-    /// What the user chose. The suggestion is kept as such, not as the choice
-    /// it was when the card opened, since the project may open or close while
-    /// the card is shown.
-    private enum Selection: Equatable {
-        case suggested
-        case choice(TaskWorkspaceChoice)
-    }
-
-    /// The choice Start uses now; `nil` when the chosen workspace is gone.
+    /// The choice Start uses now, if it is still available.
     private var chosen: TaskWorkspaceChoice? {
-        guard let choices else { return nil }
-        switch selection {
-        case .suggested:
-            return choices.suggested?.choice
-        case .choice(let choice):
-            return Self.isAvailable(choice, in: choices) ? choice : nil
-        }
-    }
-
-    private var chosenBinding: Binding<TaskWorkspaceChoice?> {
-        Binding(
-            get: { chosen },
-            set: { choice in
-                if let choice, choice == choices?.suggested?.choice {
-                    selection = .suggested
-                } else if let choice {
-                    selection = .choice(choice)
-                }
-            }
-        )
+        guard let selection, let choices, Self.isAvailable(selection, in: choices) else { return nil }
+        return selection
     }
 
     static func isAvailable(_ choice: TaskWorkspaceChoice, in choices: TaskWorkspaceChoices) -> Bool {
-        if choices.suggested?.choice == choice { return true }
         switch choice {
         case .open(let id): return choices.open.contains { $0.id == id }
         case .recent(let id): return choices.recent.contains { $0.id == id }
@@ -69,9 +38,6 @@ struct TaskSetupCard: View {
     static let faintText = Color(hex: 0x5A5A5A)
     static let fieldBackground = Color(hex: 0x202020)
     static let fieldBorder = Color(hex: 0x343434)
-    static let suggestedText = Color(hex: 0xE8B46A)
-    static let suggestedBackground = Color(hex: 0x241C11)
-    static let suggestedBorder = Color(hex: 0x4A3A22)
     static let noteRule = Color(hex: 0x3A3226)
 
     var body: some View {
@@ -88,8 +54,7 @@ struct TaskSetupCard: View {
         }
         .onAppear(perform: loadChoices)
         .onChange(of: records.record(id: taskID)?.setup) { _, _ in
-            // Retry Triage may bring a new suggestion.
-            selection = .suggested
+            selection = nil
             loadChoices()
         }
         // Workspaces that open or close while the card is shown change the
@@ -105,7 +70,7 @@ struct TaskSetupCard: View {
         VStack(alignment: .leading, spacing: 12) {
             taskBody(record)
             if isPickingWorkspace(record) {
-                workspaceField(record)
+                workspaceField()
                     .padding(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
                     .frame(maxWidth: 520, alignment: .leading)
                     .background(Color(hex: 0x141414), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -116,7 +81,6 @@ struct TaskSetupCard: View {
             }
             HStack(spacing: 8) {
                 primaryAction(record)
-                secondaryActions(record)
                 deleteButton(record)
             }
         }
@@ -165,8 +129,7 @@ struct TaskSetupCard: View {
         var isProblem: Bool
     }
 
-    /// Why the task waits, and what triage could not do when it ran, as
-    /// quiet notes.
+    /// Why the task waits, as quiet notes.
     private func notes(_ record: TaskRecord) -> [Note] {
         var notes: [Note] = []
         if case .needsWorkspace(let reason) = record.setup {
@@ -174,9 +137,6 @@ struct TaskSetupCard: View {
         }
         if let failure = TaskSetupPresentation.failureReason(record) {
             notes.append(Note(text: failure, isProblem: true))
-        }
-        if let triageNote = record.triageNote, notes.contains(where: { $0.text.contains(triageNote) }) == false {
-            notes.append(Note(text: triageNote, isProblem: false))
         }
         return notes
     }
@@ -196,34 +156,23 @@ struct TaskSetupCard: View {
         return false
     }
 
-    private func workspaceField(_ record: TaskRecord) -> some View {
+    private func workspaceField() -> some View {
         let choices = choices ?? TaskWorkspaceChoices(open: [], recent: [])
-        let isSuggested = chosen != nil && chosen == choices.suggested?.choice
         return VStack(alignment: .leading, spacing: 6) {
             Text("WORKSPACE")
                 .font(.system(size: 10.5, weight: .medium))
                 .tracking(0.7)
                 .foregroundStyle(Self.faintText)
             Menu {
-                Picker("Workspace", selection: chosenBinding) {
-                    if let suggested = choices.suggested {
-                        Section("Suggested") {
-                            menuItem(
-                                suggested.title,
-                                detail: Self.abbreviated(suggested.rootDirectory) + (suggested.isOpen ? "" : " · not open"),
-                                choice: suggested.choice
-                            )
-                        }
-                    }
+                Picker("Workspace", selection: $selection) {
                     Section("Open") {
-                        ForEach(choices.open.filter { .open($0.id) != choices.suggested?.choice }) { workspace in
+                        ForEach(choices.open) { workspace in
                             menuItem(workspace.title, detail: workspace.rootDirectory.map(Self.abbreviated), choice: .open(workspace.id))
                         }
                     }
-                    let recent = choices.recent.filter { .recent($0.id) != choices.suggested?.choice }
-                    if recent.isEmpty == false {
+                    if choices.recent.isEmpty == false {
                         Section("Recently closed") {
-                            ForEach(recent) { item in
+                            ForEach(choices.recent) { item in
                                 menuItem(
                                     item.title,
                                     detail: "\(Self.abbreviated(item.rootDirectory)) · \(item.closedAt.formatted(.relative(presentation: .named)))",
@@ -236,7 +185,7 @@ struct TaskSetupCard: View {
                 .pickerStyle(.inline)
                 .labelsHidden()
             } label: {
-                fieldLabel(choices: choices, isSuggested: isSuggested)
+                fieldLabel(choices: choices)
             }
             // The button style with a plain button keeps the custom label;
             // the borderless style replaces it with the title.
@@ -247,7 +196,7 @@ struct TaskSetupCard: View {
             .accessibilityValue(chosen.flatMap(choices.title(of:)) ?? "None chosen")
             .accessibilityIdentifier("task.setup.workspacePicker")
 
-            if let hint = Self.hint(for: chosen, choices: choices) {
+            if let hint = Self.hint(for: chosen) {
                 Text(hint)
                     .font(.system(size: 11))
                     .foregroundStyle(Self.mutedText)
@@ -267,7 +216,7 @@ struct TaskSetupCard: View {
         .tag(Optional(choice))
     }
 
-    private func fieldLabel(choices: TaskWorkspaceChoices, isSuggested: Bool) -> some View {
+    private func fieldLabel(choices: TaskWorkspaceChoices) -> some View {
         let title = chosen.flatMap(choices.title(of:))
         let path = chosen.flatMap { Self.rootDirectory(of: $0, in: choices) }.map(Self.abbreviated)
         return HStack(spacing: 8) {
@@ -286,14 +235,6 @@ struct TaskSetupCard: View {
                 }
             }
             Spacer(minLength: 4)
-            if isSuggested {
-                Text("Suggested")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(Self.suggestedText)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
-                    .overlay(Capsule().strokeBorder(Self.suggestedBorder, lineWidth: 1))
-            }
             Image(systemName: "chevron.up.chevron.down")
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(Self.mutedText)
@@ -301,18 +242,17 @@ struct TaskSetupCard: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(
-            isSuggested ? Self.suggestedBackground : Self.fieldBackground,
+            Self.fieldBackground,
             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(isSuggested ? Self.suggestedBorder : Self.fieldBorder, lineWidth: 1)
+                .strokeBorder(Self.fieldBorder, lineWidth: 1)
         )
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     static func rootDirectory(of choice: TaskWorkspaceChoice, in choices: TaskWorkspaceChoices) -> String? {
-        if let suggested = choices.suggested, suggested.choice == choice { return suggested.rootDirectory }
         switch choice {
         case .open(let id): return choices.open.first { $0.id == id }?.rootDirectory
         case .recent(let id): return choices.recent.first { $0.id == id }?.rootDirectory
@@ -321,7 +261,7 @@ struct TaskSetupCard: View {
     }
 
     /// What choosing a workspace that is not open will do.
-    static func hint(for choice: TaskWorkspaceChoice?, choices: TaskWorkspaceChoices) -> String? {
+    static func hint(for choice: TaskWorkspaceChoice?) -> String? {
         switch choice {
         case .recent?, .directory?:
             "Not open. Toastty opens it with one terminal in this folder."
@@ -369,17 +309,6 @@ struct TaskSetupCard: View {
         }
     }
 
-    @ViewBuilder
-    private func secondaryActions(_ record: TaskRecord) -> some View {
-        if isPickingWorkspace(record), isTriageEnabled {
-            Button("Retry Triage") {
-                perform { try coordinator.retry(taskID: record.id) }
-            }
-            .buttonStyle(TaskSetupButtonStyle(kind: .secondary))
-            .accessibilityIdentifier("task.setup.retryTriage")
-        }
-    }
-
     private func deleteButton(_ record: TaskRecord) -> some View {
         Button("Delete", role: .destructive) {
             perform { try coordinator.delete(taskID: record.id) }
@@ -390,8 +319,7 @@ struct TaskSetupCard: View {
 
     private func loadChoices() {
         guard let record = records.record(id: taskID), isPickingWorkspace(record) else { return }
-        choices = coordinator.workspaceChoices(taskID: taskID)
-        isTriageEnabled = coordinator.isTriageConfigured
+        choices = coordinator.workspaceChoices()
     }
 
     private func perform(_ action: () throws -> Void) {

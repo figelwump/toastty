@@ -93,7 +93,13 @@ extension TaskPullRequestState {
         case .behind:
             return .behindBase
         case .unstable:
-            return mergeability.checks == .running ? .checksRunning : .checksFailing
+            switch mergeability.checks {
+            case .running?: return .checksRunning
+            // GitHub counts a check that never started as not passing; the
+            // summary does not, and the merge does not wait for it.
+            case .passing?: return nil
+            case .failing?, nil: return .checksFailing
+            }
         case .blocked:
             // A failing check needs work first; a review holds the pull
             // request longer than checks that are still running.

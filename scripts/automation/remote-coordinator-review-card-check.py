@@ -25,8 +25,8 @@ Accessibility tree that:
 - Reply makes the next message a reply to that message;
 - the card's task chip opens the task's space, with the chat in the dock;
 - Merge PR in the dock runs the task's merge, as its Merge button does: the
-  task's agent gets the merge request, and the card shows the merge under way
-  without a second Merge;
+  task's agent gets the merge request, and the card's button stays, disabled,
+  and says that it merges;
 - after the pull request merges, the card closes to one line;
 - a second task, ready for review with no pull request, comes as a review
   card too, with "No pull request", Complete Task and Reply; Complete Task
@@ -299,8 +299,11 @@ def run_check(run):
     run.check('Merge PR asks the task\'s agent to merge, as the Merge button does', len(sent) == 1, sent)
     run.check('the task records the merge request', record.get('mergeRequestedAt') is not None,
               {key: record.get(key) for key in ('mergeRequestedAt', 'merge', 'mergedAt')})
-    wait_for('the card to show the merge under way', lambda: 'Merging PR #22' in run.texts(prefix), timeout=30)
-    run.check('the merge under way offers no second Merge', not ui.exists(f'{prefix}-merge'), run.texts(prefix)[:600])
+    wait_for('the card\'s button to say that it merges', lambda: 'Merging PR #22' in run.texts(f'{prefix}-merge'), timeout=30)
+    run.check('the header does not say that it merges', not ui.exists(f'{prefix}-status'), run.texts(prefix)[:600])
+    run.click(f'{prefix}-merge')
+    time.sleep(2)
+    run.check('a click on the disabled button sends nothing', len(merge_message()) == 1, merge_message())
     run.capture('merging')
     run.step('Merge PR ran the task\'s merge', message=sent, card=run.texts(prefix)[:600])
 

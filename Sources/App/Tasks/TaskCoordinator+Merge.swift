@@ -176,6 +176,12 @@ extension TaskCoordinator {
         ])
     }
 
+    /// The user asked for the merge, and no agent checks it yet: Toastty
+    /// starts the task's agent, or waits for its prompt.
+    func isMergeStarting(taskID: UUID) -> Bool {
+        mergeDeliveryTasks[taskID] != nil && records.record(id: taskID)?.mergeRequestedAt != nil
+    }
+
     /// Stops a merge the user accepted: the agent's check, or Toastty's
     /// wait for GitHub's checks. The wait ends here, and the done mark goes
     /// too; the pull request script also refuses a waiting merge without
@@ -776,10 +782,14 @@ extension TaskCoordinator {
             }
         }
         mergeDeliveryTasks.removeValue(forKey: record.id)?.cancel()
+        // A merge that Toastty starts ends a wait, such as one for another
+        // pull request to merge first: what the task shows next is this
+        // merge, or why it stopped.
         try saveMergeState(taskID: record.id) {
             $0.mergeRequestedAt = $0.mergeRequestedAt ?? self.now()
             $0.mergeCancelledAt = nil
             $0.mergeFailure = nil
+            $0.waiting = nil
         }
         guard let answer = merges.merge(
             workspaceID: target.taskSpaceID,

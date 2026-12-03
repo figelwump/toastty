@@ -24,6 +24,14 @@ struct CoordinatorControllerTests {
         private let deliveryOverride = DeliveryOverride()
         /// The lines the controller scrolled document panels to, in order.
         let reveals = RevealRecorder()
+        /// The setting for a direct session, for every agent. A test can
+        /// turn it off, as the user does in Settings.
+        let directSessionSetting = DirectSessionSetting()
+
+        @MainActor
+        final class DirectSessionSetting {
+            var isOn = false
+        }
 
         /// Lets the closure the controller holds read a fixture setting.
         @MainActor
@@ -64,6 +72,7 @@ struct CoordinatorControllerTests {
             readinessTimeout: Duration = .seconds(3),
             directSession: Bool = false,
             directSessionEnabled: @escaping (AgentKind) -> Bool = { _ in false },
+            directSessionStartTimeout: Duration = .seconds(10),
             trustFolder: @escaping @MainActor (_ profileID: String, _ directory: String) async -> Void = { _, _ in }
         ) throws {
             let tasks = try TaskCoordinatorTests.Fixture()
@@ -76,6 +85,8 @@ struct CoordinatorControllerTests {
             let deliveryOverride = deliveryOverride
             let restore = restore
             let reveals = reveals
+            let directSessionSetting = directSessionSetting
+            directSessionSetting.isOn = directSession
             controller = CoordinatorController(
                 store: tasks.store,
                 sessionRuntimeStore: tasks.sessionRuntimeStore,
@@ -103,8 +114,8 @@ struct CoordinatorControllerTests {
                 },
                 terminalReadinessTimeout: readinessTimeout,
                 defaults: defaults,
-                directSessionEnabled: { directSession || directSessionEnabled($0) },
-                directSessionStartTimeout: .seconds(10)
+                directSessionEnabled: { directSessionSetting.isOn || directSessionEnabled($0) },
+                directSessionStartTimeout: directSessionStartTimeout
             )
             tasks.coordinator.coordinatorController = controller
             terminals.setAutomationSendTextHandlerForTesting { [unowned self] text, submit, panelID, _ in

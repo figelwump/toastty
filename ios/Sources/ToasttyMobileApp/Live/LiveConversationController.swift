@@ -67,6 +67,9 @@ final class LiveConversationController {
     /// chat shows the messages that Toastty typed as the Mac's coordinator
     /// chat does.
     private(set) var isCoordinatorChat = false
+    /// The agent of the coordinator's conversation, by the name that a held
+    /// message the coordinator never took gives it.
+    private(set) var coordinatorAgentName = CoordinatorCutOffText.defaultAgentName
     private(set) var composerAuthority = ConversationComposerAuthority()
     private(set) var sendReconciliation = SendReconciliationState()
     private(set) var lastSendGateFailure: ConversationSendGateFailure?
@@ -501,12 +504,22 @@ final class LiveConversationController {
         return result
     }
 
-    func consumeIsCoordinatorChat(_ isCoordinatorChat: Bool) {
-        guard self.isCoordinatorChat != isCoordinatorChat else { return }
-        self.isCoordinatorChat = isCoordinatorChat
-        change = .rebuild
-        refreshTranscriptPresentation(contentChanged: true)
-        updateLiveMessage()
+    /// `agent` is the conversation's agent, as the session list names it.
+    func consumeIsCoordinatorChat(_ isCoordinatorChat: Bool, agent: AgentKind? = nil) {
+        let agentName = agent?.productName ?? CoordinatorCutOffText.defaultAgentName
+        if self.isCoordinatorChat != isCoordinatorChat {
+            self.isCoordinatorChat = isCoordinatorChat
+            coordinatorAgentName = agentName
+            change = .rebuild
+            refreshTranscriptPresentation(contentChanged: true)
+            updateLiveMessage()
+        } else if coordinatorAgentName != agentName {
+            // Only the held rows' warning says the name.
+            coordinatorAgentName = agentName
+            guard isCoordinatorChat else { return }
+            change = .metadataOnly
+            refreshTranscriptPresentation()
+        }
     }
 
     /// Whether the Mac shares the coordinator chat's read point, and the
@@ -953,7 +966,8 @@ final class LiveConversationController {
                 .init(
                     queue: $0,
                     mayChange: mayChangeCoordinatorQueue && inputControl?.canQueue == true,
-                    removeFailures: coordinatorRemoveFailures
+                    removeFailures: coordinatorRemoveFailures,
+                    agentName: coordinatorAgentName
                 )
             }
         )
