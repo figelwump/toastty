@@ -192,6 +192,47 @@ final class TerminalHostViewFocusVisibilityTests: TerminalHostViewTestCase {
         XCTAssertTrue(hostView.window === window)
     }
 
+    func testHiddenPaneKeepsItsHostAttachedAndRefreshesWhenShown() {
+        let window = TestWindow()
+        let ancestor = NSView(frame: window.frame)
+        let hostView = TerminalHostView(frame: ancestor.bounds)
+        let occlusionUpdates = SendableIntBox(0)
+        let refreshCount = SendableIntBox(0)
+        hostView.ghosttySurfaceHooks = .init(
+            setFocus: { _, _ in },
+            setOcclusion: { _, _ in occlusionUpdates.increment() },
+            refresh: { _ in refreshCount.increment() }
+        )
+        hostView.wantsLayer = true
+        window.forcedOcclusionState = [.visible]
+        window.contentView = ancestor
+        hostView.setPresented(false)
+        ancestor.addSubview(hostView)
+        hostView.setGhosttySurface(fakeSurfaceHandle(0x5353))
+
+        XCTAssertFalse(hostView.isEffectivelyVisible)
+        XCTAssertTrue(hostView.layer?.isHidden == true)
+        XCTAssertFalse(hostView.layer?.needsDisplayOnBoundsChange == true)
+        XCTAssertTrue(hostView.window === window)
+        XCTAssertEqual(occlusionUpdates.value, 1)
+        XCTAssertEqual(refreshCount.value, 0)
+
+        // SwiftUI can update the panel before it commits the enclosing opacity.
+        ancestor.alphaValue = 0.001
+        hostView.setPresented(true)
+        XCTAssertTrue(hostView.synchronizePresentationVisibility(reason: "test_presented_before_alpha"))
+        XCTAssertFalse(hostView.layer?.isHidden == true)
+        XCTAssertTrue(hostView.layer?.needsDisplayOnBoundsChange == true)
+        XCTAssertEqual(occlusionUpdates.value, 2)
+        XCTAssertEqual(refreshCount.value, 1)
+
+        hostView.setPresented(false)
+        XCTAssertTrue(hostView.window === window)
+        XCTAssertFalse(hostView.isEffectivelyVisible)
+        XCTAssertEqual(occlusionUpdates.value, 3)
+        XCTAssertEqual(refreshCount.value, 1)
+    }
+
     func testSynchronizePresentationVisibilityTracksWindowOcclusionTransition() {
         let window = TestWindow()
         let contentView = NSView(frame: window.frame)

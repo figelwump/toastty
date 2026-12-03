@@ -146,7 +146,18 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
         XCTAssertNil(launchConfiguration.environmentVariables["TOASTTY_TERMINAL_PROFILE_ID"])
         let activeSession = try XCTUnwrap(sessionRuntimeStore.sessionRegistry.activeSession(for: panelID))
         XCTAssertEqual(activeSession.agent, .codex)
-        XCTAssertEqual(activeSession.status, SessionStatus(kind: .idle, summary: "Waiting", detail: "Ready for prompt"))
+        XCTAssertTrue(activeSession.isStartingRestore)
+        XCTAssertNil(activeSession.status)
+        XCTAssertEqual(sessionRuntimeStore.panelStatus(for: panelID)?.status.detail, "Starting")
+        XCTAssertTrue(registry.handleRuntimeMetadataAction(
+            .commandFinished(exitCode: 1), workspaceID: workspaceID, panelID: panelID,
+            state: store.state, store: store
+        ))
+        XCTAssertEqual(sessionRuntimeStore.sessionRegistry.activeSession(for: panelID)?.sessionID, activeSession.sessionID)
+        guard case .terminal(let terminal)? = store.state.workspacesByID[workspaceID]?.panelState(for: panelID) else {
+            return XCTFail("Expected a restored terminal")
+        }
+        XCTAssertEqual(terminal.resumeRecord, record)
 
         registry.markInitialSurfaceLaunchCompleted(for: panelID)
         await Task.yield()
@@ -160,6 +171,21 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
         let pendingConfiguration = registry.surfaceLaunchConfiguration(for: panelID)
         XCTAssertEqual(pendingConfiguration.environmentVariables["TOASTTY_MANAGED_AGENT_RESUME_PROVIDER"], "codex")
         XCTAssertEqual(pendingConfiguration.environmentVariables["TOASTTY_MANAGED_AGENT_NATIVE_SESSION_ID"], record.nativeSessionID)
+
+        XCTAssertTrue(sessionRuntimeStore.sessionRegistry.activeSession(for: panelID)?.isStartingRestore == true)
+        sessionRuntimeStore.noteStartReportFromHook(sessionID: activeSession.sessionID, nativeSessionID: UUID().uuidString)
+        XCTAssertTrue(sessionRuntimeStore.sessionRegistry.activeSession(for: panelID)?.isStartingRestore == true)
+        sessionRuntimeStore.noteStartReportFromHook(sessionID: activeSession.sessionID, nativeSessionID: record.nativeSessionID)
+        XCTAssertEqual(sessionRuntimeStore.sessionRegistry.activeSession(for: panelID)?.status?.kind, .idle)
+        XCTAssertTrue(registry.handleRuntimeMetadataAction(
+            .commandFinished(exitCode: 0), workspaceID: workspaceID, panelID: panelID,
+            state: store.state, store: store
+        ))
+        XCTAssertNil(sessionRuntimeStore.sessionRegistry.activeSession(for: panelID))
+        guard case .terminal(let stopped)? = store.state.workspacesByID[workspaceID]?.panelState(for: panelID) else {
+            return XCTFail("Expected a terminal after the provider exited")
+        }
+        XCTAssertNil(stopped.resumeRecord)
     }
 
     func testSurfaceLaunchConfigurationRestoresWorkspaceScopeForRestoredPanel() async throws {
@@ -276,7 +302,8 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
         XCTAssertEqual(launchConfiguration.workingDirectoryOverride, fixture.cwdURL.path)
         let activeSession = try XCTUnwrap(sessionRuntimeStore.sessionRegistry.activeSession(for: panelID))
         XCTAssertEqual(activeSession.agent, .claude)
-        XCTAssertEqual(activeSession.status, SessionStatus(kind: .idle, summary: "Waiting", detail: "Ready for prompt"))
+        XCTAssertTrue(activeSession.isStartingRestore)
+        XCTAssertNil(activeSession.status)
 
         registry.markInitialSurfaceLaunchCompleted(for: panelID)
         await Task.yield()
@@ -354,7 +381,8 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
         XCTAssertNil(launchConfiguration.environmentVariables["TOASTTY_TERMINAL_PROFILE_ID"])
         let activeSession = try XCTUnwrap(sessionRuntimeStore.sessionRegistry.activeSession(for: panelID))
         XCTAssertEqual(activeSession.agent, .pi)
-        XCTAssertEqual(activeSession.status, SessionStatus(kind: .idle, summary: "Waiting", detail: "Ready for prompt"))
+        XCTAssertTrue(activeSession.isStartingRestore)
+        XCTAssertNil(activeSession.status)
     }
 
     func testSurfaceLaunchConfigurationUsesValidOpenCodeFamilyResumeRecordsForRestoredPanel() async throws {

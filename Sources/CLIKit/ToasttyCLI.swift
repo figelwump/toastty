@@ -1175,6 +1175,7 @@ public enum ToasttyCLI {
       toastty [--json] [--socket-path <path>] task get [<task-id>]
       toastty [--json] [--socket-path <path>] task retry|delete <task-id>
       toastty [--json] [--socket-path <path>] task recover-fable <task-id> --session <session-id>
+      toastty [--json] [--socket-path <path>] task restart-agent <task-id> [--conversation <provider-conversation-id>]
       toastty [--json] [--socket-path <path>] task set-workspace <task-id> (--workspace <id> | --recent <id> | --root <dir>)
       toastty [--json] [--socket-path <path>] task set-release [<task-id>] (--after-merge | --clear)
       toastty [--json] [--socket-path <path>] task list [--changed-since <cursor>] [--include-reply] [--parent <task-id>]
@@ -2470,6 +2471,20 @@ public enum ToasttyCLI {
                 "taskID": .string(taskID),
                 "expectedSessionID": .string(sessionID),
             ]))
+
+        case "restart-agent":
+            let parsed = try parseCommandArguments(remaining, valueOptions: ["--conversation"])
+            guard parsed.positionals.count == 1, let taskID = parsed.positionals.first, UUID(uuidString: taskID) != nil else {
+                throw ToasttyCLIError.usage("task restart-agent requires one task ID\n\n\(usage)")
+            }
+            var args: [String: AutomationJSONValue] = ["taskID": .string(taskID)]
+            if let conversationID = parsed.singleValue("--conversation") {
+                guard UUID(uuidString: conversationID) != nil else {
+                    throw ToasttyCLIError.usage("--conversation must be a provider conversation UUID\n\n\(usage)")
+                }
+                args["conversationID"] = .string(conversationID)
+            }
+            return CLIInvocation(options: options, command: .appControlRun(kind: .action, id: "task.restart-agent", args: args))
 
         case "get", "retry", "delete":
             let parsed = try parseCommandArguments(remaining, valueOptions: [])

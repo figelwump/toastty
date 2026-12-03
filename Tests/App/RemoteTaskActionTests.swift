@@ -519,7 +519,10 @@ struct RemoteTaskActionTests {
         try fixture.coordinator.records.insert(unplaced)
         let unplacedSummary = try #require(harness.current(unplaced.id)?.summary)
         #expect(unplacedSummary.macStep == RemoteTaskBoardProjection.pickWorkspaceMacStep)
-        #expect(unplacedSummary.offers(.delete))
+        #expect(unplacedSummary.actions.map(\.action) == [.delete])
+        // Older phones can still send a cached Retry Triage action as retry.
+        #expect(reason(await harness.perform(.retry, unplaced.id, id: "stale-retry")) == .notOffered)
+        #expect(fixture.record(unplaced.id)?.setup == unplaced.setup)
         #expect(try #require(harness.current(failed.id)?.summary).macStep == nil)
         #expect(try #require(harness.current(task.id)?.summary).macStep == nil)
         #expect(await harness.perform(.delete, failed.id, id: "delete-1") == .performed)

@@ -16,7 +16,19 @@ import XCTest
 /// message; a card that stays open after its pull request merged or its
 /// task finished; a card for a task that the host does not know, for a
 /// watched task space, or of an unknown kind, drawn with buttons; the
-/// checks said twice; the tasks of cards in a user's message counted.
+/// checks said twice; the tasks of cards in a user's message counted; a
+/// card's labeled lines folded after the first line.
+///
+/// For stopped cards, released cards, notes and the count of cards that
+/// wait: a stopped card that stays open after its task moved on, or that
+/// opens for an unread turn or a question; a stopped card's button that
+/// the task does not offer, or one on a device that may not act; a stopped
+/// cleanup after a merge drawn as a merged card; a released card for a task
+/// that is not a release; a note that repeats its task's title or keeps a
+/// link that opens from the line; one-line cards that do not share a box,
+/// or a card inside a run of lines; a count that counts lines, closed
+/// cards, the same task twice, or a user's message; a count that names a
+/// block other than the oldest card's, also in a long message.
 @MainActor
 final class ToasttyMessageCardsTests: XCTestCase {
     private static let taskID = UUID(uuidString: "DB714709-3A70-4557-9319-0A10D54A7FC6")!
@@ -302,7 +314,315 @@ final class ToasttyMessageCardsTests: XCTestCase {
         XCTAssertEqual(Self.presentation(nil), .plain(task: nil))
         // A task space that Toastty only watches has no record.
         XCTAssertEqual(Self.presentation(Self.task(hasRecord: false)), .plain(task: nil))
-        let question = CoordinatorMessageCard(id: "q", taskID: Self.taskID, kindName: "question", text: "A or B?")
-        XCTAssertEqual(Self.presentation(Self.task(), card: question), .plain(task: Self.task()))
+        let poll = CoordinatorMessageCard(id: "q", taskID: Self.taskID, kindName: "poll", text: "A or B?")
+        XCTAssertEqual(Self.presentation(Self.task(), card: poll), .plain(task: Self.task()))
+    }
+
+    // MARK: - A stopped card
+
+    private static let retry = RemoteTaskActionItem(action: .retry, title: "Retry Setup")
+    private static let cleanUp = RemoteTaskActionItem(action: .cleanUp, title: "Clean Up")
+    private static let archiveItem = RemoteTaskActionItem(action: .archive, title: "Archive…")
+
+    private static func stoppedTask(
+        group: RemoteTaskGroup = .needsYou,
+        attention: RemoteTaskAttention?,
+        pullRequest: RemoteTaskPullRequest? = nil,
+        taskSpace: UUID? = UUID(),
+        mergeControl: RemoteTaskMergeControl? = nil,
+        actions: [RemoteTaskActionItem] = []
+    ) -> RemoteTaskSummary {
+        RemoteTaskSummary(
+            id: taskID, title: "Fix the dot", group: group, statusLine: "⚠ setup failed",
+            stageTitle: "Needs you", stageReason: "create_hook exited 1", taskSpaceWorkspaceID: taskSpace,
+            pullRequest: pullRequest, activityAt: Date(timeIntervalSince1970: 0), mergeControl: mergeControl,
+            actions: actions, attention: attention
+        )
+    }
+
+    private static let stoppedCard = CoordinatorMessageCard(id: "stopped-dot", taskID: taskID, kindName: "stopped", text: "Setup failed twice.")
+
+    func testAStoppedCardOffersTheTasksOwnActionForItsStop() throws {
+        struct NotStopped: Error {}
+        func stopped(_ task: RemoteTaskSummary, canAct: Bool = true) throws -> ToasttyStoppedCard {
+            guard case .stopped(let stopped) = Self.presentation(task, card: Self.stoppedCard, canAct: canAct) else {
+                XCTFail("not stopped: \(Self.presentation(task, card: Self.stoppedCard))")
+                throw NotStopped()
+            }
+            return stopped
+        }
+        let setupFailed = try stopped(Self.stoppedTask(attention: .setupFailed, taskSpace: nil, actions: [Self.retry]))
+        XCTAssertEqual(setupFailed.action, Self.retry)
+        XCTAssertFalse(setupFailed.showsTerminal)
+        XCTAssertNil(setupFailed.hint, "A stop that a button fixes needs no hint")
+        XCTAssertEqual(setupFailed.reason, "Setup failed")
+
+        // A cleanup that stopped after the merge is a stop, not a merged
+        // card; its Clean Up is in the task's menu and its Merge control.
+        let merged = RemoteTaskPullRequest(number: 506, url: Self.pullRequestURL, state: .merged)
+        let cleanup = try stopped(Self.stoppedTask(
+            attention: .cleanupStopped, pullRequest: merged,
+            mergeControl: RemoteTaskMergeControl(kind: .cleanupStopped, title: "Cleanup Stopped · PR #506", menu: [Self.cleanUp]),
+            actions: [Self.cleanUp]
+        ))
+        XCTAssertEqual(cleanup.action, Self.cleanUp)
+        XCTAssertEqual(try stopped(Self.stoppedTask(attention: .taskSpaceClosed, actions: [Self.archiveItem])).action, Self.archiveItem)
+
+        // A stop that waits in the terminal opens the task's space, on the
+        // Mac: the phone has no terminal.
+        for attention in [RemoteTaskAttention.startWaitsInTerminal, .agentNeedsInput, .agentError] {
+            let waiting = try stopped(Self.stoppedTask(attention: attention, actions: [Self.archiveItem]))
+            XCTAssertNil(waiting.action, "\(attention)")
+            #if os(macOS)
+            XCTAssertTrue(waiting.showsTerminal, "\(attention)")
+            XCTAssertNil(waiting.hint, "\(attention)")
+            #else
+            // The phone says where to answer instead.
+            XCTAssertFalse(waiting.showsTerminal, "\(attention)")
+            XCTAssertEqual(waiting.hint, attention == .agentError
+                ? "The error is in the task's terminal on your Mac."
+                : "Answer in the task's terminal on your Mac.", "\(attention)")
+            #endif
+            // Without its task space there is no terminal to show.
+            XCTAssertFalse(try stopped(Self.stoppedTask(attention: attention, taskSpace: nil)).showsTerminal)
+        }
+
+        // No button that the task does not offer now, and none on a device
+        // that may not act on tasks.
+        XCTAssertNil(try stopped(Self.stoppedTask(attention: .setupFailed, actions: [])).action)
+        XCTAssertNil(try stopped(Self.stoppedTask(attention: .setupFailed, actions: [Self.archiveItem])).action)
+        XCTAssertNil(try stopped(Self.stoppedTask(attention: .setupFailed, actions: [Self.retry]), canAct: false).action)
+
+        // The hosts check a click with the same rule.
+        XCTAssertEqual(ToasttyMessageCards.cardAction(.retry, for: Self.stoppedTask(attention: .setupFailed, actions: [Self.retry])), Self.retry)
+        XCTAssertNil(ToasttyMessageCards.cardAction(.retry, for: Self.stoppedTask(attention: .agentFinished, actions: [Self.retry])))
+        XCTAssertNil(ToasttyMessageCards.cardAction(.merge, for: Self.stoppedTask(attention: .setupFailed, actions: [Self.retry])))
+        XCTAssertEqual(ToasttyMessageCards.cardAction(.merge, for: Self.task()), Self.merge)
+    }
+
+    func testAStoppedCardClosesWhenItsTaskNoLongerStops() {
+        let cases: [(RemoteTaskSummary, ToasttyClosedCard.Reason)] = [
+            // Running again, or idle, or the agent waits with an unread
+            // turn or a question: the stop is over.
+            (Self.stoppedTask(group: .running, attention: nil), .resolved),
+            (Self.stoppedTask(group: .idle, attention: nil), .resolved),
+            (Self.stoppedTask(attention: .agentFinished), .resolved),
+            (Self.stoppedTask(attention: .awaitingReply), .resolved),
+            (Self.stoppedTask(attention: .review), .resolved),
+            // An older Mac does not say why: the card does not claim a stop.
+            (Self.stoppedTask(attention: nil), .resolved),
+            (Self.stoppedTask(group: .done, attention: nil), .done),
+            (Self.stoppedTask(group: .archived, attention: nil), .archived),
+            (Self.stoppedTask(group: .toShip, attention: nil, pullRequest: RemoteTaskPullRequest(number: 506, url: Self.pullRequestURL, state: .merged)), .merged),
+        ]
+        for (task, reason) in cases {
+            let presentation = Self.presentation(task, card: Self.stoppedCard)
+            guard case .closed(let closed) = presentation else {
+                XCTFail("open for \(task.group) \(String(describing: task.attention)): \(presentation)")
+                continue
+            }
+            XCTAssertEqual(closed.reason, reason)
+            XCTAssertFalse(presentation.isWaiting)
+            XCTAssertTrue(presentation.isRow)
+        }
+        XCTAssertEqual(ToasttyClosedCard(task: Self.stoppedTask(attention: nil), reason: .resolved).text, "Resolved")
+    }
+
+    // MARK: - A released card
+
+    func testAReleasedCardShowsTheTagsOfAReleaseTask() {
+        let card = CoordinatorMessageCard(id: "released-0101", taskID: Self.taskID, kindName: "released", text: "Shipped two tasks.")
+        var release = Self.stoppedTask(group: .done, attention: nil)
+        release.release = RemoteTaskRelease(tags: ["v0.10.1", "ios-v0.1.0"])
+        let presentation = Self.presentation(release, card: card)
+        XCTAssertEqual(presentation, .released(ToasttyReleasedCard(task: release, tags: ["v0.10.1", "ios-v0.1.0"])))
+        XCTAssertFalse(presentation.isWaiting)
+        XCTAssertFalse(presentation.isRow)
+        // A task that is not a release shows the coordinator's text only.
+        let other = Self.stoppedTask(group: .done, attention: nil)
+        XCTAssertEqual(Self.presentation(other, card: card), .plain(task: other))
+    }
+
+    // MARK: - A note
+
+    func testANoteTakesItsIconFromTheTasksStage() {
+        let card = CoordinatorMessageCard(id: "note-dot", taskID: Self.taskID, kindName: "note", text: "Merged.")
+        func icon(_ task: RemoteTaskSummary) -> ToasttyNoteRow.Icon? {
+            guard case .note(let note) = Self.presentation(task, card: card) else { return nil }
+            return note.icon
+        }
+        let merged = RemoteTaskPullRequest(number: 506, url: Self.pullRequestURL, state: .merged)
+        XCTAssertEqual(icon(Self.stoppedTask(group: .toShip, attention: nil)), .merged)
+        XCTAssertEqual(icon(Self.stoppedTask(group: .done, attention: nil, pullRequest: merged)), .merged)
+        XCTAssertEqual(icon(Self.stoppedTask(group: .done, attention: nil)), .done)
+        XCTAssertEqual(icon(Self.stoppedTask(group: .archived, attention: nil)), .archived)
+        var starting = Self.stoppedTask(group: .running, attention: nil)
+        starting.mark = .starting
+        XCTAssertEqual(icon(starting), .new)
+        XCTAssertEqual(icon(Self.stoppedTask(group: .running, attention: nil)), .other)
+        XCTAssertEqual(icon(Self.stoppedTask(attention: .setupFailed)), .other)
+        // A note never waits, and it is one line.
+        let presentation = Self.presentation(Self.task(), card: card)
+        XCTAssertFalse(presentation.isWaiting)
+        XCTAssertTrue(presentation.isRow)
+    }
+
+    func testANotesLineNamesItsTaskOnceAndOpensNoLink() throws {
+        let task = Self.stoppedTask(group: .toShip, attention: nil)
+        let text = "PR 537 merged. [Old title](toastty://task/\(Self.taskID.uuidString)) comes to you after its tests.\n\nThe second paragraph."
+        let line = ToasttyNoteRow.line(of: text, task: task)
+        XCTAssertTrue(line.namesTask)
+        // The task's title now, not the one the coordinator wrote, and only
+        // the first paragraph, on one line.
+        XCTAssertEqual(String(line.text.characters), "PR 537 merged. Fix the dot comes to you after its tests.")
+        XCTAssertFalse(line.text.runs.contains { $0.link != nil })
+        let title = try XCTUnwrap(line.text.range(of: "Fix the dot"))
+        XCTAssertEqual(line.text[title].inlinePresentationIntent, .stronglyEmphasized)
+
+        // A link to another task is bold too, and a line that does not link
+        // its own task starts with its title, so that it names it.
+        let other = ToasttyNoteRow.line(
+            of: "Your yes went\nto [Free disk space](toastty://task/\(UUID().uuidString)).", task: task
+        )
+        XCTAssertFalse(other.namesTask)
+        XCTAssertEqual(String(other.text.characters), "Fix the dot · Your yes went to Free disk space.")
+        let start = try XCTUnwrap(other.text.range(of: "Fix the dot"))
+        XCTAssertEqual(other.text[start].inlinePresentationIntent, .stronglyEmphasized)
+        XCTAssertEqual(String(ToasttyNoteRow.line(of: "", task: task).text.characters), "Fix the dot")
+    }
+
+    // MARK: - Lines share a box
+
+    func testOneLineCardsNextToEachOtherShareABox() {
+        func shown(_ id: String, _ presentation: ToasttyMessageCardPresentation) -> ToasttyShownCard {
+            ToasttyShownCard(card: CoordinatorMessageCard(id: id, taskID: Self.taskID, kindName: "note"), presentation: presentation)
+        }
+        let note = ToasttyMessageCardPresentation.note(ToasttyNoteRow(task: Self.task()))
+        let closed = ToasttyMessageCardPresentation.closed(ToasttyClosedCard(task: Self.task(), reason: .done))
+        let review = ToasttyMessageCardPresentation.review(ToasttyReviewCard(task: Self.task(), canActOnTasks: true))
+        let parts = ToasttyMessageCardPart.parts([
+            shown("a", note), shown("b", closed), shown("c", review), shown("d", note), shown("e", .plain(task: nil)),
+        ])
+        XCTAssertEqual(parts.map(\.id), [.rows("a"), .card("c"), .rows("d"), .card("e")])
+        guard case .rows(let rows) = parts.first else { return XCTFail("no box first") }
+        XCTAssertEqual(rows.map(\.id), ["a", "b"])
+        // No card's ID passes for a box's, so only the last part holds the
+        // message's buttons.
+        let lookalike = ToasttyMessageCardPart.parts([shown("deploy", note), shown("rows-deploy", review)])
+        XCTAssertEqual(Set(lookalike.map(\.id)).count, 2)
+    }
+
+    // MARK: - The cards that wait
+
+    private static func row(_ sequence: UInt64, _ content: ToasttyTranscriptRow.Content) -> ToasttyTranscriptRow {
+        ToasttyTranscriptRow(
+            id: ToasttyTranscriptRowID(
+                projectionRunID: UUID(uuidString: "0B9C8D4E-1F00-4A5B-9C6D-7E8F90A1B2C3")!,
+                projectionGeneration: 1,
+                conversationID: UUID(uuidString: "5D2E7C1A-3B4F-4E6D-8A9B-0C1D2E3F4A5B")!,
+                sequence: sequence
+            ),
+            timestamp: Date(timeIntervalSince1970: 1_800_000_000 + Double(sequence)),
+            provider: .claude,
+            content: content,
+            eventID: "event-\(sequence)"
+        )
+    }
+
+    private static func cardsMessage(_ cards: [(String, UUID, String)], before: String = "Two things.") -> String {
+        let json = cards.map { #"{"id": "\#($0.0)", "task": "\#($0.1.uuidString)", "kind": "\#($0.2)", "text": "Words."}"# }
+        return "\(before)\n\n```toastty-cards\n[\(json.joined(separator: ","))]\n```"
+    }
+
+    func testTheCountCountsTheCardsThatWaitOnceForEachTaskAndKind() throws {
+        let reviewID = Self.taskID
+        let stoppedID = UUID()
+        let mergedID = UUID()
+        let noteID = UUID()
+        let stopped = RemoteTaskSummary(
+            id: stoppedID, title: "Share the mods site", group: .needsYou, statusLine: "Claude may be waiting in its terminal",
+            stageTitle: "Needs you", stageReason: "the agent has not started", taskSpaceWorkspaceID: UUID(),
+            activityAt: Date(timeIntervalSince1970: 0), attention: .startWaitsInTerminal
+        )
+        var merged = Self.task(group: .toShip)
+        merged.id = mergedID
+        var noted = Self.task(group: .running)
+        noted.id = noteID
+        let tasks = [reviewID: Self.task(), stoppedID: stopped, mergedID: merged, noteID: noted]
+        let cards = ToasttyMessageCards(tasks: tasks, canActOnTasks: false, actions: ToasttyMessageCardActions(run: { _, _ in }))
+
+        let rows = [
+            // A user's message with a block is not the coordinator's.
+            Self.row(1, .userMessage(text: Self.cardsMessage([("u", stoppedID, "stopped")]), origin: .local)),
+            Self.row(2, .assistantMessage(text: Self.cardsMessage([("note-1", noteID, "note"), ("review-1", reviewID, "review")]), phase: .final)),
+            Self.row(3, .assistantMessage(text: "No cards here.", phase: .final)),
+            Self.row(4, .assistantMessage(text: Self.cardsMessage([
+                ("stopped-1", stoppedID, "stopped"), ("review-merged", mergedID, "review"), ("released-1", noteID, "released"),
+            ]), phase: .final)),
+            // The same review again: it counts once.
+            Self.row(5, .assistantMessage(text: Self.cardsMessage([("review-2", reviewID, "review")]), phase: .final)),
+        ]
+        let transcript = ToasttyPreparedTranscript(rows: rows)
+        XCTAssertEqual(transcript.cardBlocks.map(\.blockID.rowID), [rows[1].id, rows[3].id, rows[4].id])
+
+        let waiting = try XCTUnwrap(cards.waitingCards(in: transcript.cardBlocks))
+        XCTAssertEqual(waiting.count, 2)
+        XCTAssertEqual(waiting.title, "2 cards wait for you")
+        // The oldest is the first card that waits: the review in the first
+        // message. The note before it waits for nothing.
+        XCTAssertEqual(waiting.oldestCardID, "review-1")
+        XCTAssertEqual(waiting.oldestBlockID, ToasttyTranscriptBlockID(rowID: rows[1].id))
+        XCTAssertEqual(waiting.oldestScrollID, ToasttyMessageCardScrollID(rowID: rows[1].id, cardID: "review-1"))
+
+        // When the stop is over, the review alone waits; when it merges too,
+        // none does.
+        var moved = cards
+        moved.tasks[stoppedID]?.group = .running
+        moved.tasks[stoppedID]?.attention = nil
+        XCTAssertEqual(moved.waitingCards(in: transcript.cardBlocks)?.title, "1 card waits for you")
+        XCTAssertEqual(moved.waitingCards(in: transcript.cardBlocks)?.oldestCardID, "review-1")
+        // With the first review gone from the loaded rows, its repeat is the
+        // oldest.
+        let later = ToasttyPreparedTranscript(rows: Array(rows.dropFirst(2)))
+        XCTAssertEqual(moved.waitingCards(in: later.cardBlocks)?.oldestCardID, "review-2")
+        moved.tasks[reviewID] = Self.task(group: .done)
+        XCTAssertNil(moved.waitingCards(in: transcript.cardBlocks))
+    }
+
+    /// In a long message, the count names the piece that holds the cards.
+    func testTheCountNamesThePieceOfALongMessageThatHoldsTheCards() throws {
+        let long = String(repeating: "A long paragraph about the work that the task did and what it checked. ", count: 60)
+        let text = long + "\n\n" + Self.cardsMessage([("review-1", Self.taskID, "review")], before: "And the card:")
+        let rows = [Self.row(1, .assistantMessage(text: text, phase: .final))]
+        let transcript = ToasttyPreparedTranscript(rows: rows)
+        let block = try XCTUnwrap(transcript.cardBlocks.first)
+        XCTAssertGreaterThan(block.blockID.chunkIndex, 0)
+        XCTAssertTrue(transcript.blocks.contains { $0.id == block.blockID })
+        let cards = ToasttyMessageCards(tasks: [Self.taskID: Self.task()], canActOnTasks: true, actions: ToasttyMessageCardActions(run: { _, _ in }))
+        XCTAssertEqual(cards.waitingCards(in: transcript.cardBlocks)?.oldestBlockID, block.blockID)
+    }
+
+    // MARK: - The card's text
+
+    /// A folded card shows its first block, and all of the labeled lines
+    /// that the coordinator's instructions ask for: a list at the start
+    /// counts as one block.
+    func testAFoldedTextShowsItsFirstBlockOrTheListItStartsWith() {
+        func shown(_ text: String) -> (shown: Int, all: Int) {
+            let blocks = ToasttyMarkdownText.blocks(text)
+            return (ToasttyMessageCardText.firstBlockCount(blocks), blocks.count)
+        }
+        let labeled = "- **Changes:** rows take one line.\n- **Proof:** screenshots.\n- **Not covered:** the iPad.\n- **For you:** merge it."
+        XCTAssertEqual(shown(labeled).shown, 4)
+        XCTAssertEqual(shown(labeled).all, 4, "Nothing waits behind Show all")
+        // An item with a nested list, and a numbered list, are one list too.
+        XCTAssertEqual(shown("- **Changes:** two parts:\n  - the Mac\n  - the iPhone\n- **Proof:** checks pass.").shown, 4)
+        XCTAssertEqual(shown("1. Changes.\n2. Proof.").shown, 2)
+        // Text after the list still folds.
+        XCTAssertEqual(shown(labeled + "\n\nA paragraph after the list.").shown, 4)
+        XCTAssertEqual(shown(labeled + "\n\nA paragraph after the list.").all, 5)
+        // A text that starts with a paragraph shows that paragraph only.
+        XCTAssertEqual(shown("It changes the dot.\n\n- Not covered: the iPhone.").shown, 1)
+        XCTAssertEqual(shown("").shown, 0)
     }
 }

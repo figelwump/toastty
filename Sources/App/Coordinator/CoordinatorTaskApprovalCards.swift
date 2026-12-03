@@ -9,6 +9,10 @@ struct CoordinatorTaskApprovalCards: View {
     let items: [TaskBoardItem]
     let coordinator: TaskCoordinator
     @ObservedObject var webhooks: TaskWebhookService
+    @ObservedObject var sessionRuntimeStore: SessionRuntimeStore
+    /// Reply: the user's words about the task's question go to the
+    /// coordinator, which passes them on. `nil` shows no Reply.
+    var reply: ((TaskRecord, TaskReplyRequest) -> Void)?
     @Environment(\.conversationTextScale) private var textScale
     @State private var selectedTaskID: UUID?
 
@@ -24,24 +28,31 @@ struct CoordinatorTaskApprovalCards: View {
             } ?? false
         }
         if let index = records.firstIndex(where: { $0.id == selectedTaskID }) ?? records.indices.first {
+            let record = records[index]
+            let conversationStatus = record.pendingApprovalRequest.map {
+                coordinator.approvalConversationStatus(of: record, for: $0)
+            } ?? .available
             Card(
-                record: records[index],
+                record: record,
                 position: records.count > 1 ? (index + 1, records.count) : nil,
                 step: { offset in
                     selectedTaskID = records[(index + offset + records.count) % records.count].id
                 },
                 coordinator: coordinator,
                 webhooks: webhooks,
+                conversationStatus: conversationStatus,
+                reply: reply,
                 textScale: textScale
             )
-            .id(records[index].id)
+            .id(record.id)
         }
     }
 
-    /// The card has the shape of the agent permission card in the
-    /// transcript, so the two kinds of approval look alike: a labelled
-    /// header, the task that asks as its chip, the question as Markdown,
-    /// and one prominent action.
+    /// A neutral card with a thin amber edge and a shield: the label
+    /// PERMISSION, the task that asks as its chip, the question as
+    /// Markdown, and one prominent action. It has no colored band, so it
+    /// does not read as one of the coordinator's message cards, such as a
+    /// question card.
     private struct Card: View {
         let record: TaskRecord
         /// The card's place among the tasks that wait, when more than one does.
@@ -49,6 +60,8 @@ struct CoordinatorTaskApprovalCards: View {
         let step: (Int) -> Void
         let coordinator: TaskCoordinator
         let webhooks: TaskWebhookService
+        let conversationStatus: TaskCoordinator.ApprovalConversationStatus
+        let reply: ((TaskRecord, TaskReplyRequest) -> Void)?
         let textScale: Double
         @State private var candidate: GrantCandidate?
         @State private var error: String?
@@ -87,12 +100,19 @@ struct CoordinatorTaskApprovalCards: View {
 
         var body: some View {
             let open = openQuestion
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 9) {
                 if let open {
                     header
-                    ConversationMarkdownText("from \(taskLink)", textColor: ConversationDesignTokens.secondaryText)
                     question(open.request)
-                    actions(open.request, questionID: open.questionID)
+                    if let message = conversationStatus.message {
+                        Text(message)
+                            .font(.system(size: 12 * textScale))
+                            .foregroundStyle(ConversationDesignTokens.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("coordinator.task-approval.conversation-status")
+                    } else {
+                        actions(open.request, questionID: open.questionID)
+                    }
                 } else {
                     HStack(alignment: .top, spacing: 8) {
                         if let answer = shownAnswer {
@@ -114,7 +134,7 @@ struct CoordinatorTaskApprovalCards: View {
                         }
                     }
                 }
-                if let error {
+                if let error, error != conversationStatus.message {
                     Label(error, systemImage: "exclamationmark.circle")
                         .font(.system(size: 12 * textScale))
                         .foregroundStyle(ConversationDesignTokens.amberText)
@@ -122,16 +142,34 @@ struct CoordinatorTaskApprovalCards: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 14)
-            .padding(.vertical, open == nil ? 10 : 13)
-            .background(open == nil ? ConversationDesignTokens.raisedSurface : ConversationDesignTokens.interactionSurface)
+            .padding(.leading, open == nil ? 14 : 16)
+            .padding(.trailing, 14)
+            .padding(.top, open == nil ? 10 : 11)
+            .padding(.bottom, open == nil ? 10 : 12)
+            .background(ConversationDesignTokens.raisedSurface)
+            .overlay(alignment: .leading) {
+                if open != nil {
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(ConversationDesignTokens.amber)
+                        .frame(width: 3)
+                        .padding(.vertical, 10)
+                }
+            }
             .overlay {
                 RoundedRectangle(cornerRadius: ConversationDesignTokens.cardCornerRadius, style: .continuous)
-                    .stroke(open == nil ? ConversationDesignTokens.border : ConversationDesignTokens.amber.opacity(0.35))
+                    .stroke(ConversationDesignTokens.border)
             }
             .clipShape(RoundedRectangle(cornerRadius: ConversationDesignTokens.cardCornerRadius, style: .continuous))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("coordinator.task-approval")
+            .onChange(of: open?.questionID) {
+                candidate = nil
+                error = nil
+            }
+            .onChange(of: conversationStatus) {
+                candidate = nil
+                error = nil
+            }
             .confirmationDialog(
                 "Allow \(candidate?.grant.webhookName ?? "this bot") to answer?",
                 isPresented: Binding(get: { candidate != nil }, set: { if $0 == false { candidate = nil } }),
@@ -147,20 +185,55 @@ struct CoordinatorTaskApprovalCards: View {
             }
         }
 
+        /// The shield, PERMISSION and the task that asks on one line, or the
+        /// task under them when the card is narrow.
         private var header: some View {
-            HStack(spacing: 8) {
-                Label("Approval request", systemImage: "checkmark.shield")
-                    .font(.system(size: 11 * textScale, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(ConversationDesignTokens.amber)
-                pager
-                Spacer(minLength: 6)
-                Text("waiting")
-                    .font(.system(size: 10 * textScale, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(ConversationDesignTokens.amberText)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(ConversationDesignTokens.amber.opacity(0.12), in: Capsule())
+            let from = ConversationMarkdownText("from \(taskLink)", textColor: ConversationDesignTokens.secondaryText)
+            return ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    kind
+                    from.fixedSize()
+                    pager
+                    Spacer(minLength: 6)
+                    waiting
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        kind
+                        pager
+                        Spacer(minLength: 6)
+                        waiting
+                    }
+                    from
+                }
             }
+        }
+
+        private var kind: some View {
+            HStack(spacing: 7) {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 8 * textScale, weight: .heavy))
+                    .foregroundStyle(ConversationDesignTokens.amber)
+                    .frame(width: 18 * textScale, height: 18 * textScale)
+                    .overlay(Circle().stroke(ConversationDesignTokens.amber, lineWidth: 1.5))
+                    .accessibilityHidden(true)
+                Text("PERMISSION")
+                    .font(.system(size: 10.5 * textScale, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(ConversationDesignTokens.amberText)
+                    .fixedSize()
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Permission request")
+        }
+
+        private var waiting: some View {
+            Text(conversationStatus == .needsNewRequest ? "Needs a new request" : "waiting")
+                .font(.system(size: 10 * textScale, weight: .semibold, design: .monospaced))
+                .foregroundStyle(ConversationDesignTokens.amberText)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(ConversationDesignTokens.amber.opacity(0.12), in: Capsule())
+                .fixedSize()
         }
 
         /// Steps between the tasks that wait, when more than one does.
@@ -209,8 +282,8 @@ struct CoordinatorTaskApprovalCards: View {
                     .overlay(alignment: .bottom) {
                         if showsWholeQuestion == false {
                             LinearGradient(
-                                colors: [ConversationDesignTokens.interactionSurface.opacity(0),
-                                         ConversationDesignTokens.interactionSurface],
+                                colors: [ConversationDesignTokens.raisedSurface.opacity(0),
+                                         ConversationDesignTokens.raisedSurface],
                                 startPoint: .top, endPoint: .bottom
                             )
                             .frame(height: 28 * textScale)
@@ -228,7 +301,7 @@ struct CoordinatorTaskApprovalCards: View {
         }
 
         private func actions(_ request: TaskReplyRequest, questionID: UUID) -> some View {
-            let note = Text("Your answer goes to this task’s agent.")
+            let note = Text("Approve and Decline go to the task’s agent.")
                 .font(.system(size: 12 * textScale))
                 .foregroundStyle(ConversationDesignTokens.mutedText)
             return ViewThatFits(in: .horizontal) {
@@ -259,6 +332,16 @@ struct CoordinatorTaskApprovalCards: View {
             }
             .buttonStyle(CardButtonStyle(isPrimary: false, textScale: textScale))
             .accessibilityIdentifier("coordinator.task-approval.decline")
+            if let reply {
+                Button {
+                    reply(record, request)
+                } label: {
+                    Label("Reply", systemImage: "arrowshape.turn.up.left")
+                }
+                .buttonStyle(CardButtonStyle(isPrimary: false, textScale: textScale))
+                .help("Reply to the coordinator about this question")
+                .accessibilityIdentifier("coordinator.task-approval.reply")
+            }
             if let scope = request.fleetChecks {
                 let eligible = webhooks.webhooks.compactMap { webhooks.fleetAnswerGrant(for: $0, task: record, scope: scope) }
                 if eligible.isEmpty == false {
@@ -278,7 +361,8 @@ struct CoordinatorTaskApprovalCards: View {
         private func answerSummary(_ answer: TaskApprovalAnswer) -> some View {
             let approved = answer.decision == .approve
             let status: String? = switch answer.delivery {
-            case .queued: "Waiting for the task’s prompt."
+            case .queued:
+                conversationStatus == .checking ? conversationStatus.message : "Waiting for the task’s prompt."
             case .sentUnconfirmed: "Toastty could not confirm that the task received it. Check the task’s terminal."
             case .sent, .cancelled: nil
             }

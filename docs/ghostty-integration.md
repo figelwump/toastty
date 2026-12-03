@@ -41,6 +41,12 @@ Ghostty plus these downstream changes:
   (`linkHoverEnabled`) with a Zig unit test of the same name, and Toastty's
   `GhosttyLinkHoverMouseReportingTests` checks it against the installed
   artifact.
+- five routine terminal startup messages log at debug level instead of info:
+  the resources directory, shell integration injection, the started
+  subcommand, display link creation, and the display link display ID. Toastty
+  starts many terminals when it restores a session, and at info level these
+  messages repeated for each terminal. Warnings and errors, such as a failed
+  shell integration or display bind, still print.
 
 The branch advances when Toastty intentionally updates its Ghostty dependency;
 it does not continuously follow upstream `main`. Updates merge upstream into the
@@ -51,9 +57,12 @@ record the exact Ghostty commit because the branch name is not a stable pin.
 
 This checkout requires the OSC 7501 bridge, the clipboard API, and the
 at-prompt answer from the shell's OSC 133 state, from Ghostty fork commit
-[`13dc86d4c663e0a8b1b3569417f5ceeb6934f5a7`](https://github.com/figelwump/ghostty/commit/13dc86d4c663e0a8b1b3569417f5ceeb6934f5a7),
-which merges upstream `cf3a8a6594eec899fe6335465668c60f2281ce9c` and preserves
-the downstream changes above. Use Zig **0.17.0** for this revision.
+[`32b6fc87ea8e598dcf2c46f2816ea8625edc1651`](https://github.com/figelwump/ghostty/commit/32b6fc87ea8e598dcf2c46f2816ea8625edc1651),
+which is based on upstream `cf3a8a6594eec899fe6335465668c60f2281ce9c` and
+preserves the downstream changes above. It has the same C header and embedder
+API as the previous pin, `13dc86d4c663`. In the embedded runtime, it changes
+only the level of the routine startup log messages; the other changes since
+that pin are to the fork's CI workflows. Use Zig **0.17.0** for this revision.
 
 Rebuild and reinstall older local artifacts before compiling this checkout.
 The C header now declares pointer nullability, and Toastty's Swift bridge uses
@@ -86,7 +95,7 @@ Clone the maintained branch as a sibling of the Toastty checkout:
 git clone --branch toastty-downstream \
   https://github.com/figelwump/ghostty.git \
   ../ghostty
-git -C ../ghostty checkout 13dc86d4c663e0a8b1b3569417f5ceeb6934f5a7
+git -C ../ghostty checkout 32b6fc87ea8e598dcf2c46f2816ea8625edc1651
 ```
 
 Then, from that Ghostty checkout:

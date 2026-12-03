@@ -9,8 +9,8 @@ throwaway runtime home and a throwaway user home. The user home is a git
 repository, so the first terminal starts in it and it becomes the workspace's
 project root. Its `agents.toml` maps `claude` to a fake agent script that
 records its first message, and its `tasks.toml` makes that profile the
-default and names a `start_skill`. The check never selects a workspace or
-moves focus.
+default and names a `start_skill`. It also contains a retired triage command
+that would create a marker if invoked.
 
 It checks that `toastty task create --wait`:
 - makes a task space nested under the workspace, linked to the task, and starts
@@ -18,8 +18,8 @@ It checks that `toastty task create --wait`:
   then the text as written and Toastty's copy of the file;
 - returns the first task for a repeated request ID;
 - fails at once for an unknown agent, saving nothing;
-and that after the app is killed and relaunched, the record, the task space
-and its task link are still there, with no second record rebuilt.
+After an app relaunch it checks that the record and task space survive, then
+places a task that waits for a workspace. The marker must remain absent.
 """
 
 import json
@@ -137,7 +137,12 @@ def main():
     agent.chmod(0o755)
     (user_home / '.toastty/agents.toml').write_text(
         f'[claude]\ndisplayName = "Claude Code"\nargv = {json.dumps([str(agent)])}\n')
-    (user_home / '.toastty/tasks.toml').write_text(f'[defaults]\nagent = "claude"\nstart_skill = "{START_SKILL}"\n')
+    marker = root / 'legacy-command-ran'
+    (user_home / '.toastty/tasks.toml').write_text(
+        f'[triage]\ncommand = {json.dumps(f"touch {marker}")}\n'
+        'guidelines = """\n[defaults]\nagent = "ignored"\n"""\n'
+        f'[defaults]\nagent = "claude"\nstart_skill = "{START_SKILL}"\n'
+        f'[workspace.{json.dumps(str(user_home))}]\nguidelines = "Old project instructions."\n')
     screenshot = root / 'repro shot.png'
     screenshot.write_bytes(b'png')
 
@@ -245,6 +250,37 @@ def main():
         layout = json.loads(layout_file.read_text())
         require(task_id.lower() in json.dumps(layout).lower(), 'Restored layout lost the task link')
         step('relaunched', taskSpaceRestored=True)
+
+        # 5. With no project, the CLI creates a task that waits for a picker choice.
+        code, out, err = run_cli('task', 'create', 'Place this task later', '--agent', 'claude',
+                                 '--model', 'claude-opus-5-5', '--effort', 'medium', '--prompt', 'Follow the checklist.')
+        require(code == 0, f'Creating a task without a workspace failed: {out} {err}')
+        pending = json.loads(out)['result']
+        pending_id = pending['taskID']
+        require(pending['setup']['state'] == 'needsWorkspace', f'Task did not wait for a workspace: {pending}')
+        code, out, err = run_cli('task', 'workspace-choices', pending_id)
+        require(code == 0, f'Looking up workspace choices failed: {out} {err}')
+        choices = json.loads(out)['result']
+        require(any(choice['workspaceID'] == workspace_id for choice in choices['open']),
+                f'Project absent from workspace choices: {choices}')
+        require('suggested' not in choices, f'A legacy suggestion appeared: {choices}')
+
+        code, out, err = run_cli('task', 'set-workspace', pending_id, '--workspace', workspace_id)
+        require(code == 0, f'Choosing a workspace failed: {out} {err}')
+
+        def started():
+            code, out, err = run_cli('task', 'get', pending_id)
+            require(code == 0, f'Querying the placed task failed: {out} {err}')
+            placed = json.loads(out)['result']
+            require(placed['setup']['state'] != 'setupFailed', f'Task setup failed: {placed}')
+            return placed if placed['setup']['state'] == 'started' else None
+
+        placed = wait_for('the manually placed task to start', started)
+        require(placed['workspaceID'] == workspace_id, f'Task started in a different workspace: {placed}')
+        require(placed['model'] == 'claude-opus-5-5' and placed['effort'] == 'medium'
+                and placed['prompt'] == 'Follow the checklist.', f'Explicit inputs were lost: {placed}')
+        require(not marker.exists(), 'The retired triage command ran')
+        step('manual workspace selection preserved explicit inputs', taskID=pending_id, legacyCommandRan=False)
 
         evidence['status'] = 'passed'
     finally:

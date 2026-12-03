@@ -56,7 +56,9 @@ stops, so nothing else keeps that work.
      the answer it suggests. A release, a deployment or another production
      step still needs the user's approval, as always.
    - Report the new task as New tasks says under Report the handoff. If this
-     reply also gives the daily list, put its handoff only in Moving.
+     reply also gives the daily list, put its handoff only in Moving. When
+     the task needs the user, follow Cards in Talk to the user and leave it
+     out of Moving in that reply.
 4. **Then replace the `followup` line with a `merged` line** that names the
    task that continues the work. A `merged` line stays for 30 days, also
    after the task is Done, so a later digest about the same task, such as
@@ -148,7 +150,7 @@ quiet.
      which names the default. Keep its line, with `listed=1`, and do not list
      it again: the `asked first-run` line also keeps you from asking again.
    - **Moving:** each `merged` line whose continuing task is open, as one
-     short line with no number.
+     short line with no number. It shows the user that nothing was lost.
 3. **Mark what gets no attention:** an item that was on 2 lists or more, or
    a task in which the user typed nothing since it began to wait.
 4. **Count.** Add ` listed=1` to each `asked` and `told` line on the list,
@@ -250,8 +252,9 @@ quiet.
    as The offers says. When this list dropped an offer,
    tell the user in the Dropped line. When it marked a task Done, name those
    tasks in one line. Show the Moving line for each follow-up you just
-   created. When you did none of these, mark the turn quiet if nothing else
-   needs the user, and answer only "Nothing needs you."
+   created that needs no user action. When you did none of these, mark the
+   turn quiet if nothing else needs the user, and answer only
+   "Nothing needs you."
 
 When a review follows the list in the same turn, it numbers its proposals
 after the list's last number. When the user answers with a number, find the

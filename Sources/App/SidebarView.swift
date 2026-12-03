@@ -569,36 +569,48 @@ private struct SidebarStatusPillSemanticText: ViewModifier {
 private final class SidebarTaskBoardSnapshot {
     private(set) var windowItems: [TaskBoardItem] = []
     private(set) var allItems: [TaskBoardItem] = []
+    private var itemIndices: [TaskBoardItem.Subject: Int] = [:]
     /// The window and the windows that `windowItems` was filtered for.
     private var windowID: UUID?
     private var windows: [WindowState] = []
     /// Each parent task's child progress, worked out at the first request
     /// after the items changed.
     private var childProgressByParentTaskID: [UUID: TaskBoard.ChildProgress]?
-    /// Each task and each task's child tasks, in `allItems` order, worked
-    /// out at the first request after the items changed.
-    private var family: (itemsByTaskID: [UUID: TaskBoardItem], childrenByParentTaskID: [UUID: [TaskBoardItem]])?
+    /// Each task's children, in `allItems` order.
+    private var childrenByParentTaskID: [UUID: [TaskBoardItem]]?
 
     /// Takes the board's items for a pass. While the items and the windows
     /// stay equal, the window's items and the child progress labels of the
     /// last pass still hold, and they are kept.
     func update(allItems: [TaskBoardItem], windowID: UUID, state: AppState) {
-        guard allItems != self.allItems || windowID != self.windowID || state.windows != windows else { return }
-        self.allItems = allItems
+        let itemsChanged = allItems != self.allItems
+        guard itemsChanged || windowID != self.windowID || state.windows != windows else { return }
+        if itemsChanged {
+            self.allItems = allItems
+            itemIndices = Dictionary(
+                allItems.enumerated().map { ($0.element.id, $0.offset) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            childProgressByParentTaskID = nil
+            childrenByParentTaskID = nil
+        }
         self.windowID = windowID
         windows = state.windows
         windowItems = TaskBoard.items(allItems, in: windowID, state: state)
-        childProgressByParentTaskID = nil
-        family = nil
     }
 
     func clear() {
         allItems = []
+        itemIndices = [:]
         windowItems = []
         windowID = nil
         windows = []
         childProgressByParentTaskID = nil
-        family = nil
+        childrenByParentTaskID = nil
+    }
+
+    func item(_ subject: TaskBoardItem.Subject) -> TaskBoardItem? {
+        itemIndices[subject].map { allItems[$0] }
     }
 
     /// As `TaskBoard.childProgress(of:items:)` for `allItems`. Every task
@@ -613,20 +625,50 @@ private final class SidebarTaskBoardSnapshot {
     /// A task and the tasks it started, for its task space card. Every task
     /// space row asks, so one pass over the items answers them all.
     func family(of taskID: UUID) -> (item: TaskBoardItem, children: [TaskBoardItem])? {
-        if family == nil {
-            var itemsByTaskID: [UUID: TaskBoardItem] = [:]
+        guard let item = item(.task(taskID)) else { return nil }
+        if childrenByParentTaskID == nil {
             var childrenByParentTaskID: [UUID: [TaskBoardItem]] = [:]
             for item in allItems {
-                guard let id = item.taskID else { continue }
-                itemsByTaskID[id] = itemsByTaskID[id] ?? item
-                if let parentTaskID = item.parentTaskID {
+                if item.taskID != nil, let parentTaskID = item.parentTaskID {
                     childrenByParentTaskID[parentTaskID, default: []].append(item)
                 }
             }
-            family = (itemsByTaskID, childrenByParentTaskID)
+            self.childrenByParentTaskID = childrenByParentTaskID
         }
-        guard let item = family?.itemsByTaskID[taskID] else { return nil }
-        return (item, family?.childrenByParentTaskID[taskID] ?? [])
+        return (item, childrenByParentTaskID?[taskID] ?? [])
+    }
+}
+
+/// Each row depends on its own workspace, sessions and task presentation.
+/// Keep the last projection when another workspace or the sidebar chrome changes.
+@MainActor
+private final class SidebarSubspaceRows {
+    struct Inputs: Equatable {
+        let workspace: WorkspaceState
+        let statuses: [WorkspaceSessionStatus]
+        let boardItem: TaskBoardItem?
+        let spawner: WorkspaceSessionStatus?
+        let selectedPanelID: UUID?
+        let linkedParentID: UUID?
+        let childProgressLabel: String?
+        let taskMenu: [[TaskBoardPresentation.MenuItem]]?
+        let projectTag: String?
+        let isLinkedChild: Bool
+    }
+
+    private var entries: [UUID: (Inputs, SidebarSubspacePresentation.Row)] = [:]
+
+    func row(for inputs: Inputs, build: () -> SidebarSubspacePresentation.Row) -> SidebarSubspacePresentation.Row {
+        let id = inputs.workspace.id
+        if let entry = entries[id], entry.0 == inputs { return entry.1 }
+        let row = build()
+        entries[id] = (inputs, row)
+        return row
+    }
+
+    func removeClosedWorkspaces(_ workspaceIDs: [UUID]) {
+        let open = Set(workspaceIDs)
+        entries = entries.filter { open.contains($0.key) }
     }
 }
 
@@ -734,6 +776,7 @@ struct SidebarView: View {
     @State private var subspaceFilterSessionIDByParentID: [UUID: String] = [:]
     @State private var bucketMemory = SidebarBucketMemory()
     @State private var taskBoardSnapshot = SidebarTaskBoardSnapshot()
+    @State private var subspaceRowCache = SidebarSubspaceRows()
     @State private var subspaceGroupScrollRequest: SubspaceGroupScrollRequest?
     @State private var hoveredSpawnerSessionID: String?
     @State private var optionKeyPressed = false
@@ -1095,6 +1138,9 @@ struct SidebarView: View {
             pruneSubspaceGroupState()
             pruneTransientWorkspaceDragState()
         }
+        .onChange(of: store.window(id: windowID)?.workspaceIDs) { _, ids in
+            subspaceRowCache.removeClosedWorkspaces(ids ?? [])
+        }
         .onChange(of: Set(currentSidebarSessionRowIDs())) { _, rows in
             pruneSessionDrag(currentRows: rows)
             pruneSidebarSessionRowDiagnostics(activePanelIDs: Set(rows.map(\.panelID)))
@@ -1250,32 +1296,16 @@ struct SidebarView: View {
         }
     }
 
-    /// The Parent button and the child tasks on a task space card: the
-    /// task's task space in the window that holds it, else the task in the
-    /// Tasks view. The sidebar keeps its segment, as other ways of opening a
-    /// task space do, so in Needs you the task can open without a row of its
-    /// own.
+    /// The Parent button and the child tasks on a task space card.
     private func openTask(taskID: UUID) {
-        guard let task = taskBoardSnapshot.family(of: taskID)?.item else { return }
         cancelWorkspaceRename()
-        guard let taskSpaceID = task.taskSpaceWorkspaceID,
-              let holderWindowID = store.state.windows.first(where: { $0.workspaceIDs.contains(taskSpaceID) })?.id,
-              let taskSpace = store.state.workspacesByID[taskSpaceID] else {
-            openTasksView(selecting: task.id)
-            return
-        }
-        if holderWindowID == windowID {
-            // As a click on the task's row would.
-            store.selectWorkspace(
-                windowID: windowID,
-                workspaceID: taskSpaceID,
-                preferringUnreadSessionPanelIn: sessionRuntimeStore
-            )
-        } else if let panelID = sessionRuntimeStore.preferredUnreadStatusPanelID(in: taskSpace) ?? taskSpace.focusedPanelID {
-            // Selecting a workspace does not raise its window; focusing a
-            // panel there does.
-            store.focusExplicitlyNavigatedPanel(windowID: holderWindowID, workspaceID: taskSpaceID, panelID: panelID)
-        }
+        taskBoard.openTask(
+            taskID: taskID,
+            from: windowID,
+            store: store,
+            sessionRuntimeStore: sessionRuntimeStore,
+            source: .ui("sidebar_tasks_row")
+        )
     }
 
     private func openTasksView(selecting subject: TaskBoardItem.Subject?, revealing group: TaskStage.Group? = nil) {
@@ -1383,10 +1413,6 @@ struct SidebarView: View {
         let pin = SidebarBuckets.pin(previous: bucketMemory.pin, selected: selectedRowKey, displayed: bucketMemory.displayed)
         let windowWorkspaceIDs = Set(store.window(id: windowID)?.workspaceIDs ?? [])
         let topLevelWorkspaceIDs = store.state.topLevelWorkspaceIDs(in: windowID)
-        let itemsByTaskID = Dictionary(
-            taskBoardSnapshot.allItems.compactMap { item in item.taskID.map { ($0, item) } },
-            uniquingKeysWith: { first, _ in first }
-        )
         // A task's row in this window: its task space row, or its own.
         func rowKey(_ item: TaskBoardItem) -> SidebarRowKey {
             if let taskSpace = item.taskSpaceWorkspaceID, windowWorkspaceIDs.contains(taskSpace) {
@@ -1395,7 +1421,8 @@ struct SidebarView: View {
             return .task(item.id)
         }
         func parentItem(ofTaskID taskID: UUID?) -> TaskBoardItem? {
-            taskID.flatMap { itemsByTaskID[$0]?.parentTaskID }.flatMap { itemsByTaskID[$0] }
+            taskID.flatMap { taskBoardSnapshot.item(.task($0))?.parentTaskID }
+                .flatMap { taskBoardSnapshot.item(.task($0)) }
         }
         // Each card's sessions and task space rows, read once for the pass.
         var cardInputs: [(workspace: WorkspaceState, sessionStatuses: [WorkspaceSessionStatus], subspaceRows: [SidebarSubspacePresentation.Row])] = []
@@ -1433,7 +1460,7 @@ struct SidebarView: View {
         var needsYouCount = 0
         var readyToReviewCount = 0
         func taskItem(_ row: SidebarSubspacePresentation.Row) -> TaskBoardItem? {
-            store.state.workspacesByID[row.id]?.taskID.flatMap { itemsByTaskID[$0] }
+            store.state.workspacesByID[row.id]?.taskID.flatMap { taskBoardSnapshot.item(.task($0)) }
         }
         // When a task space row's task merged, for the footer's newest
         // first order, as the To ship list orders its rows.
@@ -4907,10 +4934,34 @@ struct SidebarView: View {
         projectTag: String? = nil,
         isLinkedChild: Bool = false
     ) -> SidebarSubspacePresentation.Row {
-        let subspaceID = workspace.id
-        let statuses = sidebarSessionStatuses(for: subspaceID)
-        let boardItem = taskBoard.item(taskSpace: workspace, statuses: statuses)
-        let sessions = statuses.map { status in
+        let statuses = sidebarSessionStatuses(for: workspace.id)
+        let boardItem = workspace.taskID.flatMap { taskBoardSnapshot.item(.task($0)) }
+            ?? taskBoardSnapshot.item(.taskSpace(workspace.id))
+            ?? taskBoard.item(taskSpace: workspace, statuses: statuses)
+        let inputs = SidebarSubspaceRows.Inputs(
+            workspace: workspace,
+            statuses: statuses,
+            boardItem: boardItem,
+            spawner: spawner,
+            selectedPanelID: selectedWorkspaceID == workspace.id ? workspace.focusedPanelID : nil,
+            linkedParentID: taskCoordinator?.records.linkedParentTaskSpaceID(of: workspace, in: store.state),
+            childProgressLabel: boardItem?.taskID.flatMap(childProgressLabel(ofTaskID:)),
+            taskMenu: taskMenu(for: boardItem, workspace: workspace),
+            projectTag: projectTag,
+            isLinkedChild: isLinkedChild
+        )
+        // These summaries can change with the clock alone.
+        if boardItem?.cleanupHeldUntil != nil || boardItem?.record?.waiting?.wakeAt != nil {
+            return makeSubspaceRow(inputs)
+        }
+        return subspaceRowCache.row(for: inputs) { makeSubspaceRow(inputs) }
+    }
+
+    private func makeSubspaceRow(_ inputs: SidebarSubspaceRows.Inputs) -> SidebarSubspacePresentation.Row {
+        let workspace = inputs.workspace
+        let boardItem = inputs.boardItem
+        let spawner = inputs.spawner
+        let sessions = inputs.statuses.map { status in
             SidebarSubspacePresentation.SessionLine(
                 title: status.displayTitle,
                 panelID: status.panelID,
@@ -4918,7 +4969,12 @@ struct SidebarView: View {
                 agentLabel: status.sessionName == nil ? nil : SidebarSessionPresentation.sessionAgentLabel(for: status.agent),
                 statusKind: status.status.kind,
                 isWaiting: SidebarSessionPresentation.sessionStatusProjectionChipLabel(for: status.projection) != nil,
-                showsUnreadSessionAccent: showsUnreadSessionAccent(for: status.panelID, in: workspace),
+                showsUnreadSessionAccent: SidebarSessionPresentation.showsUnreadSessionAccent(
+                    for: status.panelID,
+                    in: workspace,
+                    selectedWorkspaceID: workspace.id,
+                    selectedPanelID: inputs.selectedPanelID
+                ),
                 summary: SidebarSessionPresentation.sessionWaitingSummary(for: status)?.rowText(.compact)
                     ?? normalizedSessionDetail(status.status.detail)
                     ?? normalizedSessionDetail(status.status.summary),
@@ -4937,16 +4993,16 @@ struct SidebarView: View {
             waitsOutside: boardItem?.record?.waiting != nil
         )
         return SidebarSubspacePresentation.Row(
-            id: subspaceID,
+            id: workspace.id,
             title: boardItem?.title ?? workspace.title,
             status: rowStatus,
             stage: boardItem?.stage,
             isTask: workspace.taskID != nil,
             isCleanupHeld: boardItem?.cleanupHeldUntil != nil,
-            projectTag: projectTag,
-            linkedParentID: taskCoordinator?.records.linkedParentTaskSpaceID(of: workspace, in: store.state),
-            isLinkedChild: isLinkedChild,
-            childProgressLabel: boardItem?.taskID.flatMap(childProgressLabel(ofTaskID:)),
+            projectTag: inputs.projectTag,
+            linkedParentID: inputs.linkedParentID,
+            isLinkedChild: inputs.isLinkedChild,
+            childProgressLabel: inputs.childProgressLabel,
             doneAt: workspace.doneAt,
             acceptsDoneMark: boardItem?.acceptsDoneMark ?? true,
             releasesAfterMerge: boardItem.flatMap(TaskBoardPresentation.releaseAfterMergeRequestedAt) != nil,
@@ -4971,8 +5027,8 @@ struct SidebarView: View {
             spawnerPanelID: spawner?.panelID,
             spawnerWorkspaceID: spawner?.workspaceID,
             sessions: sessions,
-            path: SidebarSubspacePresentation.path(sessionCWDs: statuses.map(\.cwd), workspace: workspace),
-            taskMenu: taskMenu(for: boardItem, workspace: workspace)
+            path: SidebarSubspacePresentation.path(sessionCWDs: inputs.statuses.map(\.cwd), workspace: workspace),
+            taskMenu: inputs.taskMenu
         )
     }
 

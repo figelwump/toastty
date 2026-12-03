@@ -31,12 +31,8 @@ public struct TaskRecord: Codable, Equatable, Identifiable, Sendable {
     public var externalRef: TaskExternalRef?
     /// The fields the caller set. Nothing Toastty decides overrides them.
     public var pinned: TaskFields
-    /// The fields setup used: `pinned`, completed by triage and from
-    /// `[defaults]`.
+    /// The launch fields, filled from the request and defaults.
     public var resolved: TaskFields?
-    /// What happened to triage when it did not answer in full: why it
-    /// failed, or which of its choices Toastty could not use.
-    public var triageNote: String?
     /// The top-level workspace the task belongs to; its task space nests
     /// under it.
     public var workspaceID: UUID?
@@ -45,9 +41,6 @@ public struct TaskRecord: Codable, Equatable, Identifiable, Sendable {
     /// is set, so later moves of the work keep the same config.
     public var projectRoot: String?
     public var setup: TaskSetupState
-    /// While the task waits for a workspace: the project that is not open
-    /// which triage suggested. The picker chooses it first.
-    public var suggestedWorkspace: TaskWorkspaceSuggestion?
     /// The task whose agent created this one, when an agent split its work.
     /// Shown as "started from"; it does not nest task spaces.
     public var parentTaskID: UUID?
@@ -83,6 +76,11 @@ public struct TaskRecord: Codable, Equatable, Identifiable, Sendable {
     public var replyRequest: TaskReplyRequest?
     public var fleetAnswerGrant: TaskFleetAnswerGrant?
     public var lastApprovalAnswer: TaskApprovalAnswer?
+    /// How the latest questions without `--approval` ended, newest last:
+    /// the user's answers from a coordinator's question card, or the user's
+    /// own typing in the task. A card shows its question closed from it.
+    /// Optional so records saved before it existed still load.
+    public var questionAnswers: [TaskQuestionAnswer]?
     /// Set by an agent whose task waits on something outside Toastty, such
     /// as an email reply or a date (`task.waiting`). The task rests in Idle
     /// with the reason, and a task with child tasks does not finish through
@@ -298,25 +296,39 @@ public struct TaskReplyRequest: Codable, Equatable, Sendable {
             self.provider = provider
         }
 
+        /// The same conversation: when both conversation IDs are known,
+        /// they decide, since `/clear` keeps the managed session and starts
+        /// another conversation in it, and a resume keeps the conversation
+        /// under a new session. Otherwise the session decides.
         public func matches(sessionID: String, conversationID: String?, provider: String) -> Bool {
             guard self.provider == provider else { return false }
+            if let mine = self.conversationID, let theirs = conversationID {
+                return mine == theirs
+            }
             return self.sessionID == sessionID
-                || (self.conversationID != nil && self.conversationID == conversationID)
         }
     }
 
+    /// Names this question, so a coordinator's question card answers it
+    /// and no later one. `nil` for a question saved before Toastty gave
+    /// questions an ID: no card answers it.
+    public var id: UUID?
     public var askedAt: Date
     /// The question in a few words, which the task's row shows.
     public var question: String?
     /// Only explicit approval questions take a checked Approve or Decline.
     public var approvalID: UUID?
     public var fleetChecks: TaskFleetChecks?
+    /// The conversation that asked. An approval needs it; a question
+    /// without `--approval` has it when its agent ran, and a card's answer
+    /// goes only to that conversation.
     public var approvalOrigin: Origin?
 
     public init(
-        askedAt: Date, question: String? = nil, approvalID: UUID? = nil,
+        id: UUID? = nil, askedAt: Date, question: String? = nil, approvalID: UUID? = nil,
         fleetChecks: TaskFleetChecks? = nil, approvalOrigin: Origin? = nil
     ) {
+        self.id = id
         self.askedAt = askedAt
         self.question = question
         self.approvalID = approvalID
@@ -537,17 +549,6 @@ public enum TaskStartWorkState: Codable, Equatable, Sendable {
 
 /// The choices that place and start a task. Each one is optional: the
 /// caller may set some, and setup fills the rest.
-/// A project that is not open, by its title and root directory.
-public struct TaskWorkspaceSuggestion: Codable, Equatable, Sendable {
-    public var title: String
-    public var rootDirectory: String
-
-    public init(title: String, rootDirectory: String) {
-        self.title = title
-        self.rootDirectory = rootDirectory
-    }
-}
-
 public struct TaskFields: Codable, Equatable, Sendable {
     public var workspaceID: UUID?
     /// An agent profile ID from agents.toml.
@@ -556,7 +557,7 @@ public struct TaskFields: Codable, Equatable, Sendable {
     public var effort: String?
     /// The first prompt, sent before the task text.
     public var prompt: String?
-    /// A title and slug the caller chose. Triage does not replace them.
+    /// A title and slug the caller chose.
     public var title: String?
     public var slug: String?
     /// The skill the first message names before everything else:
@@ -678,7 +679,7 @@ public enum TaskSource: Codable, Equatable, Sendable {
 
 /// How far setup got. A task is Starting until it has started.
 public enum TaskSetupState: Codable, Equatable, Sendable {
-    /// Triage is choosing what the caller left out.
+    /// Legacy records saved before the workspace and launch fields were resolved.
     case routing
     /// No open workspace was chosen; the user picks one.
     case needsWorkspace(reason: String)
@@ -902,6 +903,20 @@ public struct TaskOperation: Codable, Equatable, Sendable {
     /// Saved before its terminal is made, like `taskSpace`.
     public var worktreeSession: WorktreeSession?
     public var sourceOutcome: SourceOutcome?
+    /// The last conversation confirmed in the task's agent panel. The
+    /// layout drops its auto-resume record on exit, but an explicit restart
+    /// can still reopen the conversation.
+    public var savedConversation: SavedConversation?
+
+    public struct SavedConversation: Codable, Equatable, Sendable {
+        public var panelID: UUID
+        public var resume: ManagedAgentResumeRecord
+
+        public init(panelID: UUID, resume: ManagedAgentResumeRecord) {
+            self.panelID = panelID
+            self.resume = resume
+        }
+    }
 
     public init(
         taskSpace: TaskSpace? = nil,
