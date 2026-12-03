@@ -14,6 +14,8 @@ import RemoteProtocol
 /// Alt+Return start a new line; Escape in an empty field drops the reply.
 @MainActor
 final class CoordinatorComposer: CoordinatorComposerField {
+    private static let dictationHint = "Start dictation (hold \(CoordinatorPushToTalk.label) to talk)"
+
     let root: WidgetPtr
     let textView: WidgetPtr
     private let buffer: OpaquePointer
@@ -123,7 +125,7 @@ final class CoordinatorComposer: CoordinatorComposerField {
         Gtk.append(row, deliveryChip)
 
         dictationButton = Gtk.iconButton(
-            "audio-input-microphone-symbolic", tooltip: "Start dictation", classes: ["flat", "circular"]
+            "audio-input-microphone-symbolic", tooltip: Self.dictationHint, classes: ["flat", "circular"]
         )
         Gtk.setName(dictationButton, "coordinator.chat.dictation")
         gtk_widget_set_valign(dictationButton, GTK_ALIGN_END)
@@ -234,7 +236,7 @@ final class CoordinatorComposer: CoordinatorComposerField {
         if renderedDictationPhase != phase {
             renderedDictationPhase = phase
             gtk_button_set_icon_name(cast(dictationButton), recording ? "media-playback-stop-symbolic" : "audio-input-microphone-symbolic")
-            gtk_widget_set_tooltip_text(dictationButton, recording ? "Stop recording and transcribe" : "Start dictation")
+            gtk_widget_set_tooltip_text(dictationButton, recording ? "Stop recording and transcribe" : Self.dictationHint)
             Gtk.setClass(dictationButton, "flat", !recording)
             Gtk.setClass(dictationButton, "destructive-action", recording)
         }
@@ -312,8 +314,8 @@ final class CoordinatorComposer: CoordinatorComposerField {
         }
     }
 
-    private func showDictationSettings() {
-        guard let model, !model.dictation.isBusy else { return }
+    func showDictationSettings() {
+        guard let model, !model.dictation.isBusy, !dictationSettings.isVisible else { return }
         dictationSettings.show(for: model.dictation)
     }
 

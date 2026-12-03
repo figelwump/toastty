@@ -1428,6 +1428,10 @@ relaunch resumes does not show it.
   [OpenAI API key](https://platform.openai.com/api-keys) and allow
   microphone access. Toastty sends the clip to OpenAI after recording ends
   and appends the transcript to your draft. Edit it or send it yourself.
+  On Linux, hold **Ctrl+Shift+S** in any focused Toastty window to record
+  for the Coordinator. A short tone confirms the microphone is listening.
+  Release the shortcut to transcribe into the draft. If you switch windows
+  mid-hold, Toastty stops recording and starts transcription right away.
   The recording ends after two minutes at most. Use the × on the recording
   or transcription status to cancel. To replace or remove the key, choose
   **Dictation Settings…** from the mic's context menu on macOS or the

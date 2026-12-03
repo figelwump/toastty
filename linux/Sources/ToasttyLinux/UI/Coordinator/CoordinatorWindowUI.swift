@@ -3,6 +3,7 @@ import CGtk
 import CGtkShim
 import CoreState
 import Foundation
+import OpenCombine
 @testable import ToasttyAppLogic
 
 /// The coordinator in one window (docs/tasks.md "The coordinator's chat",
@@ -28,6 +29,9 @@ final class CoordinatorWindowUI {
     private let resize: SplitViewResizeHandle
     let dockChat: CoordinatorChatView
     let panelChat: CoordinatorChatView
+    private var pushToTalk: CoordinatorPushToTalk?
+    private var dictationStatus: AnyCancellable?
+    private var dismissRecordingToast: (() -> Void)?
     private let panelAccessories: WidgetPtr
     /// The header buttons move between frames when the coordinator restarts.
     private var panelAccessoriesRef: GObjectRef!
@@ -122,9 +126,22 @@ final class CoordinatorWindowUI {
             guard let self else { return }
             _ = self.ui.store.send(.setCoordinatorDockWidth(windowID: self.windowID, width: width))
         }
+
+        let window = controller.window
+        let pushToTalk = CoordinatorPushToTalk { [weak self] in
+            guard gtk_window_is_active(cast(window)).bool else { return .ignored }
+            return self?.beginPushToTalk() ?? .ignored
+        }
+        pushToTalk.install(on: window)
+        self.pushToTalk = pushToTalk
     }
 
     func teardown() {
+        pushToTalk?.endHold()
+        pushToTalk = nil
+        dictationStatus = nil
+        dismissRecordingToast?()
+        dismissRecordingToast = nil
         dockChat.teardown()
         panelChat.teardown()
         if let frame = decoratedFrame {
@@ -135,6 +152,62 @@ final class CoordinatorWindowUI {
 
     private var coordinator: CoordinatorController? { ui.tasks.coordinatorController }
     var automationController: CoordinatorController? { coordinator }
+
+    private func beginPushToTalk() -> CoordinatorPushToTalk.Press {
+        guard let model = coordinator?.chat else { return .ignored }
+        guard !model.isSendingFiles, visibleChat?.composer.isDictationSetupVisible != true else {
+            return .handled(release: nil)
+        }
+        switch model.dictation.beginPushToTalk(onTranscript: { [weak self, weak model] text in
+            model?.appendDictation(text)
+            if self?.visibleChat == nil { self?.controller?.toast("Dictation added to the Coordinator draft") }
+        }) {
+        case .unavailable:
+            if visibleChat == nil, let error = model.dictation.error {
+                controller?.toast(error.localizedDescription)
+            }
+            return .handled(release: nil)
+        case .needsKey:
+            // Don't open a popover on key-down, where it can swallow key-up.
+            return .onKeyUp { [weak self] in
+                guard let self else { return }
+                if let composer = self.visibleChat?.composer {
+                    composer.showDictationSettings()
+                } else {
+                    self.controller?.toast("Open Coordinator and select its microphone to set up dictation")
+                }
+            }
+        case let .started(release):
+            observeDictationStatus(model.dictation)
+            return .handled(release: release)
+        }
+    }
+
+    private func observeDictationStatus(_ dictation: CoordinatorDictation) {
+        dictationStatus = dictation.$phase.removeDuplicates().sink { [weak self, weak dictation] phase in
+            guard let self else { return }
+            self.dismissRecordingToast?()
+            self.dismissRecordingToast = nil
+            switch phase {
+            case .recording:
+                LinuxDictationRecording.playStartCue()
+                if self.visibleChat == nil {
+                    self.dismissRecordingToast = self.controller?.showDictationRecordingToast()
+                }
+            case .transcribing:
+                if self.visibleChat == nil { self.controller?.toast("Transcribing for Coordinator…") }
+            case .idle:
+                self.dictationStatus = nil
+                // The error, if any, is published immediately after idle.
+                MainLoop.idle { [weak self, weak dictation] in
+                    guard let self, self.visibleChat == nil, let error = dictation?.error else { return }
+                    self.controller?.toast(error.localizedDescription)
+                }
+            case .requestingPermission:
+                break
+            }
+        }
+    }
 
     // MARK: - Render
 

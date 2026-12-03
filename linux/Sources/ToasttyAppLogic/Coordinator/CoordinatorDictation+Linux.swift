@@ -3,6 +3,12 @@ import Foundation
 import Glibc
 
 extension CoordinatorDictation {
+    enum PushToTalkStart {
+        case unavailable
+        case needsKey
+        case started(release: @MainActor () -> Void)
+    }
+
     convenience init() {
         let directory = ToasttyRuntimePaths.resolve().configDirectoryURL
         self.init(
@@ -12,6 +18,29 @@ extension CoordinatorDictation {
             transcribe: { try await OpenAIDictationClient.transcribe($0, key: $1, format: .wav) }
         )
     }
+
+    /// A release belongs to the recording started by this press, not to a
+    /// later recording started by the microphone button or another composer.
+    func beginPushToTalk(onTranscript: @escaping @MainActor (String) -> Void) -> PushToTalkStart {
+        guard !isBusy else { return .unavailable }
+        if toggle(onTranscript: onTranscript) == .needsKey { return .needsKey }
+        guard phase == .requestingPermission else { return .unavailable }
+
+        var ownsRecording = true
+        let observation = $phase.sink { phase in
+            if phase == .idle || phase == .transcribing { ownsRecording = false }
+        }
+        return .started { [weak self] in
+            observation.cancel()
+            guard ownsRecording, let self else { return }
+            ownsRecording = false
+            switch self.phase {
+            case .requestingPermission: self.cancel()
+            case .recording: self.toggle(onTranscript: onTranscript)
+            case .idle, .transcribing: break
+            }
+        }
+    }
 }
 
 /// GStreamer uses the default microphone selected by the Linux desktop and
@@ -20,12 +49,13 @@ extension CoordinatorDictation {
 @MainActor
 final class LinuxDictationRecording: CoordinatorAudioRecording {
     static let sampleRate: UInt32 = 16_000
+    private static let gstreamer = "/usr/bin/gst-launch-1.0"
     private let process = Process()
     private let pipe = Pipe()
     private let pcm = LinuxDictationPCM()
 
     init(testTone: Bool = false) throws {
-        let executable = "/usr/bin/gst-launch-1.0"
+        let executable = Self.gstreamer
         guard FileManager.default.isExecutableFile(atPath: executable) else {
             throw CoordinatorDictationError.captureUnavailable
         }
@@ -78,6 +108,21 @@ final class LinuxDictationRecording: CoordinatorAudioRecording {
     }
 
     var capturedBytes: Int { pcm.count }
+
+    /// One quiet, 80 ms tone on the default output. Starting the recorder
+    /// doesn't depend on playback being available.
+    static func playStartCue() {
+        let player = Process()
+        player.executableURL = URL(filePath: gstreamer)
+        player.arguments = [
+            "-q", "audiotestsrc", "freq=750", "volume=0.12", "samplesperbuffer=3840", "num-buffers=1",
+            "!", "audio/x-raw,rate=48000", "!", "audioconvert", "!", "audioresample", "!", "autoaudiosink",
+        ]
+        player.standardInput = FileHandle.nullDevice
+        player.standardOutput = FileHandle.nullDevice
+        player.standardError = FileHandle.nullDevice
+        try? player.run()
+    }
 
     /// A mono 16-bit PCM WAV is accepted by OpenAI without a codec step.
     private static func wave(_ pcm: Data) -> Data {

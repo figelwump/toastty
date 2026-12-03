@@ -50,6 +50,118 @@ struct LinuxDictationTests {
         #expect(FileManager.default.fileExists(atPath: target.path))
     }
 
+    @Test func pushToTalkUploadsOnceOnReleaseAndReturnsDraftText() async throws {
+        let capture = CaptureStub()
+        let dictation = CoordinatorDictation(
+            keys: KeyStub("test-key"),
+            requestPermission: { true },
+            startRecording: { capture },
+            transcribe: { clip, _ in
+                #expect(clip == CaptureStub.clip)
+                return "Add to draft."
+            }
+        )
+        var transcript: String?
+        let release = try releaseAction(dictation.beginPushToTalk { transcript = $0 })
+        try await waitFor { dictation.phase == .recording }
+        #expect(capture.finishes == 0)
+        #expect(transcript == nil)
+        release()
+        #expect(dictation.phase == .transcribing)
+        release()
+        try await waitFor { dictation.phase == .idle }
+        #expect(capture.finishes == 1)
+        #expect(transcript == "Add to draft.")
+    }
+
+    @Test func earlyReleasePreventsCaptureStarting() async throws {
+        var grantPermission: CheckedContinuation<Bool, Never>?
+        let dictation = CoordinatorDictation(
+            keys: KeyStub("test-key"),
+            requestPermission: { await withCheckedContinuation { grantPermission = $0 } },
+            startRecording: {
+                Issue.record("Permission resolved after release, but capture still started")
+                return CaptureStub()
+            },
+            transcribe: { _, _ in throw CoordinatorDictationError.serviceUnavailable }
+        )
+        let release = try releaseAction(dictation.beginPushToTalk { _ in Issue.record("Uploaded after early release") })
+        try await waitFor { grantPermission != nil }
+        release()
+        #expect(dictation.phase == .idle)
+        grantPermission?.resume(returning: true)
+        await Task.yield()
+        #expect(dictation.phase == .idle)
+    }
+
+    @Test func cancelledHoldCannotStopALaterClickRecording() async throws {
+        let capture = CaptureStub()
+        let dictation = CoordinatorDictation(
+            keys: KeyStub("test-key"), requestPermission: { true }, startRecording: { capture },
+            transcribe: { _, _ in throw CoordinatorDictationError.serviceUnavailable }
+        )
+        let release = try releaseAction(dictation.beginPushToTalk { _ in Issue.record("Cancelled hold uploaded") })
+        try await waitFor { dictation.phase == .recording }
+        dictation.cancel()
+        dictation.toggle { _ in Issue.record("Old key release stopped a click recording") }
+        try await waitFor { dictation.phase == .recording }
+        if case .unavailable = dictation.beginPushToTalk(onTranscript: { _ in }) {
+            release()
+            #expect(dictation.phase == .recording)
+            #expect(capture.finishes == 0)
+        } else {
+            Issue.record("A hold took ownership of a click recording")
+        }
+        dictation.cancel()
+    }
+
+    @Test func pushToTalkWithoutKeyRequestsSetupWithoutRecording() {
+        let dictation = CoordinatorDictation(
+            keys: KeyStub(nil),
+            requestPermission: { Issue.record("Asked for the microphone before key setup"); return true },
+            startRecording: { Issue.record("Started recording before key setup"); return CaptureStub() },
+            transcribe: { _, _ in throw CoordinatorDictationError.serviceUnavailable }
+        )
+        guard case .needsKey = dictation.beginPushToTalk(onTranscript: { _ in }) else {
+            Issue.record("Missing key should request setup")
+            return
+        }
+        #expect(dictation.phase == .idle)
+    }
+
+    private func releaseAction(_ start: CoordinatorDictation.PushToTalkStart) throws -> @MainActor () -> Void {
+        guard case let .started(release) = start else { throw TestError.notStarted }
+        return release
+    }
+
+    private func waitFor(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !condition(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(condition())
+    }
+
+    private enum TestError: Error { case notStarted }
+
+    private struct KeyStub: DictationKeyStoring {
+        let key: String?
+        init(_ key: String?) { self.key = key }
+        func read() throws -> String? { key }
+        func save(_ key: String) throws {}
+        func remove() throws {}
+    }
+
+    private final class CaptureStub: CoordinatorAudioRecording {
+        nonisolated static let clip = Data([1, 2, 3])
+        private(set) var finishes = 0
+        func finish() throws -> Data {
+            finishes += 1
+            return Self.clip
+        }
+        func discard() {}
+    }
+
     /// One session serves every request: Linux Foundation crashed when a
     /// per-request session was freed while libcurl still held its connection.
     @Test func oneSessionServesRepeatedRequestsAndKeepsEachReplySeparate() async throws {
