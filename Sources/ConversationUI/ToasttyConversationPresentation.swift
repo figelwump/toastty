@@ -218,7 +218,7 @@ public struct ToasttyTranscriptTurn: Equatable, Sendable {
     /// The anchor is a host message that folds the whole turn.
     public let foldsWholeTurn: Bool
     /// The anchor is a host message that shows as one line, such as a
-    /// digest (`ToasttyHostMessagePresentation.isLine`). Where the running
+    /// digest (`ToasttyHostMessagePresentation.isToasttyLine`). Where the running
     /// work folds, that line stands in for the work strip.
     public let anchorIsLine: Bool
 
@@ -297,7 +297,7 @@ public struct ToasttyTranscriptTurn: Equatable, Sendable {
                     flushTurn()
                     currentID = row.id
                     foldsWholeTurn = message.foldsTurn
-                    anchorIsLine = message.isLine
+                    anchorIsLine = message.isToasttyLine
                 case .assistantMessage(_, let phase):
                     // Only explicit commentary folds as work. Codex transcripts
                     // deliver responses with an unknown phase, so anything not
@@ -357,7 +357,7 @@ public struct ToasttyTranscriptTurn: Equatable, Sendable {
 /// A quiet turn folds whole under its digest's line
 /// (`ToasttyTranscriptTurn.foldsWholeTurn`). Such turns join when nothing
 /// shows between their lines: a message of the user, an answer that is not
-/// quiet, a sender's card or a question card ends the row, so the chat
+/// quiet, a sender's line or a question card ends the row, so the chat
 /// stays in time order and a closed row hides only what a closed line
 /// hides. A quiet turn that shows a question card keeps its own line. The
 /// turn that runs keeps its own line too, which shows that the agent works

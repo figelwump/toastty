@@ -1013,7 +1013,7 @@ Opening the app from a link, notification, or shared draft opens that destinatio
   text under the quote, on the phone and on the Mac, also while it waits.
   **Edit** on a waiting reply brings it back as a reply. A message that
   starts with Toastty's line for another sender cannot become a reply.
-  Digests, sender cards and other sessions' chats have neither button.
+  Digests, senders' lines and other sessions' chats have neither button.
 - **Offer cards.** The coordinator's offers show as cards, as in the Mac's
   chat (see [Offer cards](tasks.md#offer-cards)), with the same shared code.
   A tap on an offer's line opens what the offer is. **Yes** and **Skip**

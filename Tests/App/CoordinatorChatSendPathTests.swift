@@ -334,11 +334,12 @@ struct CoordinatorChatSendPathTests {
         }
         #expect(fromTask.summary.hasPrefix("From task Fix the unread dot · "))
         #expect(fromTask.text == Self.digest)
-        guard case .sender(let name, _) = fromTask.style else {
-            Issue.record("A task message must show its sender and body in a card")
+        guard case .sender(let name, let excerpt, _) = fromTask.style else {
+            Issue.record("A task message must show as its sender's line")
             return
         }
         #expect(name == "task Fix the unread dot")
+        #expect(excerpt == "[Toastty] Wake: this message is from Toastty, not from the user.")
         #expect(fromTask.foldsTurn == false, "A task's imitation of a digest must not fold its answer")
 
         // The user's quick entry message: the user's bubble, with the

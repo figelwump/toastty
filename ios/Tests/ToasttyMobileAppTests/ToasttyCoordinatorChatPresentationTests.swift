@@ -32,7 +32,7 @@ final class ToasttyCoordinatorChatPresentationTests: XCTestCase {
         XCTAssertFalse(message.foldsTurn)
     }
 
-    func testAMessageThatCoordinatorSendBroughtShowsItsSenderAndBodyInACard() throws {
+    func testAMessageThatCoordinatorSendBroughtShowsAsItsSendersLine() throws {
         let text = CoordinatorMessageHeader.message(
             from: .task(id: taskID, title: "Port the sync engine"),
             text: "Done the first pass.\nShould the old API stay for one release?"
@@ -40,9 +40,12 @@ final class ToasttyCoordinatorChatPresentationTests: XCTestCase {
         let rows = coordinatorRows([.userMessage(.init(text: text, origin: .remote))])
 
         guard case .hostMessage(let message) = try XCTUnwrap(rows.first).content else {
-            return XCTFail("Expected a sender card: \(rows)")
+            return XCTFail("Expected a sender's line: \(rows)")
         }
-        XCTAssertEqual(message.style, .sender(name: "task Port the sync engine", timeText: time(1)))
+        XCTAssertEqual(message.style, .sender(
+            name: "task Port the sync engine", excerpt: "Done the first pass.", timeText: time(1)
+        ))
+        XCTAssertEqual(message.summary, "From task Port the sync engine · Done the first pass. · \(time(1))")
         XCTAssertEqual(message.text, "Done the first pass.\nShould the old API stay for one release?")
         XCTAssertFalse(message.text.contains("[Toastty]"))
     }

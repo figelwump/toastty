@@ -5,7 +5,7 @@ import ToasttyMobileDomain
 
 enum ToasttyConversationPresentationAdapter {
     /// `coordinatorMessages` is set for the coordinator's chat only: its
-    /// digests, sender cards, quick entry messages and replies then show as
+    /// digests, senders' lines, quick entry messages and replies then show as
     /// the Mac's coordinator chat shows them.
     static func makeState(
         events: [CompatibleConversationEvent],

@@ -1655,11 +1655,14 @@ relaunch resumes does not show it.
   question card ends it. A wake that runs keeps its own line, which shows
   that the coordinator works, and joins the row above when it ends quiet.
 - **Messages from agents.** A message that `coordinator send` brought shows
-  in a neutral card with its sender, time and message text. A long message
-  shows its opening text and **Show full message**; **Show less** returns to
-  the opening. The coordinator's answer stays in the transcript outside
-  the card. It never shows as your message. Wake digests keep their folded
-  line.
+  as one muted line: who sent it, the first line of its text as plain
+  text, and the time, such as "From task Fix the unread dot · Checks
+  passed. · 12:46 PM". When the line is short of room, the text is cut
+  first, then the sender's name. A click opens the full message under the
+  line, as Markdown, and the line then shows only the sender and the time;
+  a second click closes it. Offers and cards in it stay text. The
+  coordinator's answer stays in the transcript under the line. The message
+  never shows as your message.
 - **Task chips.** A link `[title](toastty://task/<id>)` in the coordinator's
   text, or a task you mentioned in your message, shows as a chip with the
   task's stage color, its current title and its
