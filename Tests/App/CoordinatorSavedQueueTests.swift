@@ -33,6 +33,7 @@ struct CoordinatorSavedQueueTests {
         #expect(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600)
 
         // Toastty quits and launches again while the turn still runs.
+        try await fixture.quit()
         fixture.relaunch()
         #expect(fixture.controller.queuedEntries.map(\.id) == ["user-1", "user-2"])
         #expect(fixture.controller.queuedEntries.allSatisfy { $0.byUser })

@@ -2144,8 +2144,10 @@ extension CoordinatorController.SendResult {
 @MainActor
 final class CoordinatorChatFixture {
     let conversations: LocalConversationFixture
-    private(set) var controller: CoordinatorController
-    private(set) var chat: CoordinatorChatModel
+    var controller: CoordinatorController { launched!.controller }
+    var chat: CoordinatorChatModel { launched!.chat }
+    /// The running Toastty's part. `nil` between `quit` and `relaunch`.
+    private var launched: (controller: CoordinatorController, chat: CoordinatorChatModel)?
     let delivered: DeliveredText
     /// What the controller typed without the conversation. It must stay
     /// empty: this agent's conversation is read.
@@ -2213,7 +2215,7 @@ final class CoordinatorChatFixture {
             ? URL(filePath: conversations.runtimeHome).appendingPathComponent("saved/coordinator-workspace.json")
             : nil
         self.chatDefaults = chatDefaults
-        (controller, chat) = Self.makeController(
+        launched = Self.makeController(
             conversations, gate: gate, queueFileURL: queueFileURL, workspaceFileURL: workspaceFileURL,
             clock: clock, defaults: chatDefaults
         )
@@ -2272,13 +2274,25 @@ final class CoordinatorChatFixture {
         return (controller, chat)
     }
 
+    /// Toastty quits, and its controller is gone when this returns. The
+    /// controller lives until the `git` commands that it runs at launch end.
+    /// After a `relaunch` without this, it can still type its waiting
+    /// messages, which the new controller types too.
+    func quit() async throws {
+        chat.hide()
+        typedObserver = nil
+        weak var quitController = controller
+        launched = nil
+        try await waitUntil("the end of the controller that quit", timeout: .seconds(60)) { quitController == nil }
+    }
+
     /// Toastty quit and launched again: a new controller over the same
     /// windows, the same agent conversation and the same saved queue. What
     /// the first controller held in memory is gone.
     func relaunch() {
-        chat.hide()
+        launched?.chat.hide()
         typedObserver = nil
-        (controller, chat) = Self.makeController(
+        launched = Self.makeController(
             conversations, gate: gate, queueFileURL: queueFileURL, workspaceFileURL: workspaceFileURL,
             clock: clock, defaults: chatDefaults
         )
@@ -2302,7 +2316,7 @@ final class CoordinatorChatFixture {
     }
 
     func tearDown() {
-        chat.hide()
+        launched?.chat.hide()
         conversations.removeRuntimeFiles()
     }
 
@@ -2389,8 +2403,12 @@ final class CoordinatorChatFixture {
 
     // MARK: Waiting
 
-    func waitFor<Value>(_ description: String, _ probe: @MainActor () -> Value?) async throws -> Value {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    func waitFor<Value>(
+        _ description: String,
+        timeout: Duration = .seconds(5),
+        _ probe: @MainActor () -> Value?
+    ) async throws -> Value {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
         while ContinuousClock.now < deadline {
             if let value = probe() { return value }
             try await Task.sleep(for: .milliseconds(20))
@@ -2400,7 +2418,11 @@ final class CoordinatorChatFixture {
         throw LocalConversationFixtureError.timedOut
     }
 
-    func waitUntil(_ description: String, _ condition: @MainActor () -> Bool) async throws {
-        _ = try await waitFor(description) { condition() ? true : nil }
+    func waitUntil(
+        _ description: String,
+        timeout: Duration = .seconds(5),
+        _ condition: @MainActor () -> Bool
+    ) async throws {
+        _ = try await waitFor(description, timeout: timeout) { condition() ? true : nil }
     }
 }
