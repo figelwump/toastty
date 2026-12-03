@@ -42,8 +42,9 @@ public final class RemoteConversationProjectionStore {
     private let eventRetentionLimit: Int
     private let fingerprintRetentionLimit: Int
     private let linkedFileReferenceRetentionLimit: Int
-    /// The newest messages with cards that each conversation keeps.
-    static let cardMessageRetentionLimit = 500
+    /// The newest messages with cards that each conversation keeps: two weeks
+    /// of a busy coordinator.
+    static let cardMessageRetentionLimit = 1_000
 
     public init(
         runID: RemoteProjectionRunID = RemoteProjectionRunID(),

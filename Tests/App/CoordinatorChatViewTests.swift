@@ -1052,7 +1052,10 @@ final class CoordinatorChatViewTests: XCTestCase {
 
         let answer = try coordinator.answerApproval(taskID: merge.id, questionID: mergeQuestion, decision: .approve)
         XCTAssertEqual(answer.delivery, .queued)
-        XCTAssertEqual(try requests().map(\.taskID), [signing.id], "An answered question waits for nothing")
+        let queued = try requests()
+        XCTAssertEqual(queued.map(\.taskID), [merge.id, signing.id], "An answer stays in view until the task's prompt takes it")
+        XCTAssertEqual(queued.first?.detail, "Approved, not sent yet")
+        XCTAssertEqual(queued.map(\.isAnswered), [true, false])
         XCTAssertEqual(CoordinatorTaskApprovals.ending(of: asked[0], record: fixture.record(merge.id)), "Approved")
         XCTAssertEqual(CoordinatorTaskApprovals.ending(of: asked[1], record: fixture.record(merge.id)), "No longer waits")
         let answered = try render(items([(merge, mergeTitle)]), name: "task-approval-answered")

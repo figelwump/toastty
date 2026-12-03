@@ -9,19 +9,27 @@ import SwiftUI
 /// cards that wait (`ToasttyWaitingCardRowsView`).
 @MainActor
 enum CoordinatorTaskApprovals {
-    /// What waits for the user: an approval question, an answer that may not
-    /// have reached the task, or a bot's access to answer.
+    /// What waits for the user: an approval question, its answer until the
+    /// task's prompt takes it, an answer that may not have reached the task, or
+    /// a bot's access to answer.
     static func requests(items: [TaskBoardItem], coordinator: TaskCoordinator, now: Date = Date()) -> [ToasttyWaitingRequest] {
         items.compactMap { item in
             guard let record = item.record else { return nil }
-            func request(_ id: UUID, _ detail: String, _ askedAt: Date) -> ToasttyWaitingRequest {
-                ToasttyWaitingRequest(id: id, taskID: record.id, title: record.title, detail: detail, askedAt: askedAt)
+            func request(_ id: UUID, _ detail: String, _ askedAt: Date, isAnswered: Bool = false) -> ToasttyWaitingRequest {
+                ToasttyWaitingRequest(
+                    id: id, taskID: record.id, title: record.title, detail: detail, askedAt: askedAt, isAnswered: isAnswered
+                )
             }
             let isFinished = coordinator.finishedReason(record) != nil
             let answer = record.lastApprovalAnswer
-            if isFinished == false, let pending = record.pendingApprovalRequest, let questionID = pending.approvalID,
-               answer?.questionID != questionID || answer?.delivery == .cancelled {
-                return request(questionID, "Permission", pending.askedAt)
+            if isFinished == false, let pending = record.pendingApprovalRequest, let questionID = pending.approvalID {
+                guard let answer, answer.questionID == questionID, answer.delivery != .cancelled else {
+                    return request(questionID, "Permission", pending.askedAt)
+                }
+                if answer.delivery == .queued {
+                    let decision = answer.decision == .approve ? "Approved" : "Declined"
+                    return request(questionID, "\(decision), not sent yet", pending.askedAt, isAnswered: true)
+                }
             }
             if let answer, answer.delivery == .sentUnconfirmed,
                now.timeIntervalSince(answer.answeredAt) < TaskApprovalAnswer.questionLifetime {

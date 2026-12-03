@@ -40,7 +40,7 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
     @State private var draggedHeight: CGFloat?
     @State private var dragStart: CGFloat?
     @State private var rowsHeight: CGFloat = 0
-    @State private var scroll = ToasttyWaitingRowsScroll()
+    @State private var bottoms = ToasttyWaitingRowBottoms()
     #if os(macOS)
     @State private var isHoveringDivider = false
     #endif
@@ -104,7 +104,7 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
             },
             savedHeight: draggedHeight ?? savedHeight,
             openHeight: state.openHeight,
-            hiddenBelow: state.openID == nil ? scroll.fromBottom : state.hiddenBelow
+            hiddenBelow: state.hiddenBelow
         )
     }
 
@@ -129,6 +129,7 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
         VStack(spacing: 0) {
             divider(layout)
             rows(layout)
+                .coordinateSpace(name: ToasttyWaitingRowBottoms.space)
                 .frame(maxWidth: maximumContentWidth + 2 * ToasttyWaitingCardMetrics.sidePadding)
                 .frame(maxWidth: .infinity)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
@@ -144,7 +145,7 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
         #endif
         .environment(\.toasttyMessageReply, reply.map(ToasttyMessageReplyAction.init))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Self.title(count: state.rows.count { $0.ending == nil }))
+        .accessibilityLabel(Self.title(count: state.rows.count { $0.isAnswered == false }))
         .accessibilityIdentifier("toastty-waiting-cards")
     }
 
@@ -256,11 +257,6 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
             // New rows join at the top; the others stay where they are.
             .defaultScrollAnchor(.bottom)
             .defaultScrollAnchor(UnitPoint(x: 0.5, y: layout.closedScrollShare), for: .initialOffset)
-            .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                max(0, geometry.contentSize.height - geometry.containerSize.height - geometry.contentOffset.y)
-            } action: { _, fromBottom in
-                scroll.fromBottom = fromBottom
-            }
             .frame(height: layout.closedHeight)
         }
     }
@@ -303,8 +299,27 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
         ToasttyWaitingCardRowButton(
             row: row, isOpen: state.openID == row.id, showsQuestion: showsQuestions, height: height
         ) {
-            state.toggle(row.id, hiddenBelow: state.openID == nil ? scroll.fromBottom : state.hiddenBelow)
+            toggle(row)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(ToasttyWaitingRowBottoms.space)).maxY } action: {
+            bottoms.values[row.id] = $0
+        }
+    }
+
+    /// Opens the row's card above it, or closes it. The row stays where it is
+    /// on screen, also in scrolled rows and above another open card: the rows
+    /// below it that do not fit there stay out of view.
+    private func toggle(_ row: ToasttyWaitingCardRow) {
+        guard let index = state.rows.firstIndex(where: { $0.id == row.id }) else { return }
+        let place = state.rows.count - 1 - index
+        let fromBottom = bottoms.values[row.id].map { rowsHeight - $0 } ?? 0
+        var opened = layout
+        opened.openRow = place
+        opened.hiddenBelow = max(0, opened.fullHeight(fromRow: place) - opened.rowHeight - fromBottom)
+        state.toggle(
+            row.id, hiddenBelow: opened.hiddenBelow,
+            arrowMoves: abs(opened.heightFromOpenRow - opened.rowHeight - fromBottom) > 2
+        )
     }
 
     private var rowSeparator: some View {
@@ -316,7 +331,7 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
     private func summary(_ layout: ToasttyWaitingCardRowsLayout) -> some View {
         Button(action: useAutomaticHeight) {
             HStack(spacing: 4) {
-                Text("\(state.rows.count { $0.ending == nil }) wait for you")
+                Text("\(state.rows.count { $0.isAnswered == false }) wait for you")
                     .conversationFont(CardMetrics.detailStyle, weight: .semibold)
                     .foregroundStyle(ConversationDesignTokens.primaryText)
                     .padding(.trailing, 6)
@@ -330,7 +345,7 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Self.title(count: state.rows.count { $0.ending == nil }))
+        .accessibilityLabel(Self.title(count: state.rows.count { $0.isAnswered == false }))
         .accessibilityHint("Shows them")
         .accessibilityIdentifier("toastty-waiting-cards-summary")
     }
@@ -358,10 +373,13 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
                     ScrollView(.vertical) {
                         requestCard(request)
                     }
-                    // The buttons are at the end.
-                    .defaultScrollAnchor(.bottom)
                 }
             }
+        }
+        .allowsHitTesting(state.cardTakesClicks)
+        .task(id: row.id) {
+            try? await Task.sleep(for: .seconds(ToasttyWaitingCardRowsState.doubleClickTime))
+            if Task.isCancelled == false { state.takeCardClicks() }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("toastty-waiting-card-open")
@@ -443,7 +461,7 @@ private struct ToasttyWaitingCardBadge: View {
 
     var body: some View {
         Group {
-            if row.ending != nil {
+            if row.isAnswered {
                 Image(systemName: "checkmark")
                     .conversationFont(size: size * 0.6, weight: .bold)
                     .foregroundStyle(ToasttyMessageCardTone.done.color)
@@ -598,11 +616,11 @@ struct ToasttyShowCardInChatButton: View {
     }
 }
 
-/// How far the bottom of the rows is below what their scroll view shows. No
-/// view draws from it.
+/// Where each row ends on screen, for a click on it. No view draws from it.
 @MainActor
-final class ToasttyWaitingRowsScroll {
-    var fromBottom: CGFloat = 0
+final class ToasttyWaitingRowBottoms {
+    nonisolated static let space = "toastty-waiting-rows"
+    var values: [ToasttyWaitingCardRow.ID: CGFloat] = [:]
 }
 
 /// A view as high as it wants to be, up to a maximum: a scroll view that

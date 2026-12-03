@@ -339,7 +339,14 @@ final class ToasttyWaitingCardRowsTests: XCTestCase {
             XCTAssertEqual(layout.openCardLimit + layout.heightFromOpenRow, layout.limit, accuracy: 0.01)
             XCTAssertEqual(layout.limit, 618 * 0.8, accuracy: 0.01)
         }
-        XCTAssertEqual(layout(rows: 8, open: 7, chat: 300).openCardLimit, ToasttyWaitingCardRowsLayout.minimumCardHeight)
+        // In a low chat, and under rows that the user made high, the card and
+        // the rows below it still fit: the lowest rows give way.
+        for layout in [layout(rows: 8, open: 7, chat: 300), layout(rows: 20, open: 14), layout(rows: 20, open: 19)] {
+            XCTAssertGreaterThanOrEqual(layout.openCardLimit, ToasttyWaitingCardRowsLayout.smallestCardHeight - 0.01)
+            XCTAssertLessThanOrEqual(
+                layout.openCardLimit + layout.heightFromOpenRow + ToasttyWaitingCardRowsLayout.dividerHeight, layout.chatHeight + 0.01
+            )
+        }
         XCTAssertEqual(layout(rows: 3, open: 0, openHeight: 300).limit, 300)
     }
 

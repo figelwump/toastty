@@ -95,13 +95,16 @@ public struct ToasttyWaitingRequest: Equatable, Sendable, Identifiable {
     /// The request's state in a few words.
     public var detail: String
     public var askedAt: Date
+    /// The user answered, and the answer has not reached the task yet.
+    public var isAnswered: Bool
 
-    public init(id: UUID, taskID: UUID, title: String, detail: String, askedAt: Date) {
+    public init(id: UUID, taskID: UUID, title: String, detail: String, askedAt: Date, isAnswered: Bool = false) {
         self.id = id
         self.taskID = taskID
         self.title = title
         self.detail = detail
         self.askedAt = askedAt
+        self.isAnswered = isAnswered
     }
 }
 
@@ -163,6 +166,12 @@ struct ToasttyWaitingCardRow: Equatable, Identifiable {
     var card: Card? {
         if case .card(let card) = content { return card }
         return nil
+    }
+
+    /// The row asks nothing more of the user.
+    var isAnswered: Bool {
+        if case .request(let request) = content, request.isAnswered { return true }
+        return ending != nil
     }
 
     var title: String {
@@ -290,10 +299,16 @@ public final class ToasttyWaitingCardRowsState {
     private(set) var openID: ToasttyWaitingCardRow.ID?
     /// How high the user made the rows while this card is open.
     var openHeight: CGFloat?
-    /// What was scrolled out of view below the rows when the card opened. It
-    /// stays out of view while the card is open, also when all rows would fit:
-    /// so the card's arrow stays under the pointer that opened it.
+    /// How much of the rows is out of view below, since a card opened last: so
+    /// much that the arrow stayed under the pointer. It stays out of view
+    /// while the card is open, also when all rows would fit, and the closed
+    /// rows start there again.
     private(set) var hiddenBelow: CGFloat = 0
+    /// The open card takes clicks. It takes none for a moment when its arrow
+    /// could not stay under the pointer, as when the user goes from an open
+    /// card to a row above it: the second click of a double-click must not
+    /// reach one of its buttons.
+    private(set) var cardTakesClicks = true
     private(set) var isPointerInside = false
     /// When the answered rows go, or `nil` while none does.
     private(set) var dropsAnsweredAt: Date?
@@ -304,6 +319,8 @@ public final class ToasttyWaitingCardRowsState {
     /// How long an answered row stays at least, so that the user reads what
     /// became of the card.
     static let answeredTime: TimeInterval = 1.3
+    /// How long an opened card takes no clicks after its arrow moved away.
+    static let doubleClickTime: TimeInterval = 0.6
     /// How long the rows stay after the pointer left them.
     static let pointerLeaveTime: TimeInterval = 0.15
 
@@ -337,11 +354,20 @@ public final class ToasttyWaitingCardRowsState {
         settle(now: now)
     }
 
-    func toggle(_ id: ToasttyWaitingCardRow.ID, hiddenBelow: CGFloat = 0, now: Date = Date()) {
+    /// `hiddenBelow` is what must be out of view below for the opened card's
+    /// arrow to stay where it is, and `arrowMoves` that it cannot stay there.
+    func toggle(
+        _ id: ToasttyWaitingCardRow.ID, hiddenBelow: CGFloat = 0, arrowMoves: Bool = false, now: Date = Date()
+    ) {
         openID = openID == id ? nil : id
-        self.hiddenBelow = openID == nil ? 0 : hiddenBelow
+        if openID != nil { self.hiddenBelow = hiddenBelow }
+        cardTakesClicks = openID == nil || arrowMoves == false
         openHeight = nil
         settle(now: now)
+    }
+
+    func takeCardClicks() {
+        if cardTakesClicks == false { cardTakesClicks = true }
     }
 
     func close(now: Date = Date()) {
@@ -410,8 +436,12 @@ struct ToasttyWaitingCardRowsLayout: Equatable {
     static let automaticShare: CGFloat = 0.3
     static let openShare: CGFloat = 0.8
     static let maximumDraggedShare: CGFloat = 0.75
-    /// An open card has at least this much room, with its buttons.
+    /// An open card has at least this much room, with its buttons, while the
+    /// chat has it.
     static let minimumCardHeight: CGFloat = 170
+    /// A card has this much also in the lowest chat: then rows below it give
+    /// way.
+    static let smallestCardHeight: CGFloat = 120
 
     private var rowStep: CGFloat { rowHeight + Self.separator }
 
@@ -443,11 +473,25 @@ struct ToasttyWaitingCardRowsLayout: Equatable {
         return max(0, Int(((closedNeed - closedHeight) / rowStep).rounded()))
     }
 
+    /// The height of a row and the rows below it, all in view. `row` is its
+    /// place from the bottom.
+    func fullHeight(fromRow row: Int) -> CGFloat {
+        CGFloat(row) * rowStep + rowHeight
+    }
+
+    /// What is out of view below while a card is open: what was when it
+    /// opened, or more when the chat became too low for the card.
+    private var hiddenBelowOpenRow: CGFloat {
+        guard let openRow else { return 0 }
+        let room = chatHeight - Self.dividerHeight - Self.smallestCardHeight
+        return max(hiddenBelow, fullHeight(fromRow: openRow) - max(rowHeight, room))
+    }
+
     /// The visible heights of the open card's own line, which closes it, and of
     /// the rows below it, from the top. The line is where its row was.
     var linesFromOpenRow: [CGFloat] {
         guard let openRow else { return [] }
-        var hidden = hiddenBelow
+        var hidden = hiddenBelowOpenRow
         var heights: [CGFloat] = []
         for _ in 0 ... openRow {
             heights.append(max(0, rowHeight - hidden))
@@ -459,12 +503,12 @@ struct ToasttyWaitingCardRowsLayout: Equatable {
     /// The height from the open card's own line down to the bottom.
     var heightFromOpenRow: CGFloat {
         guard let openRow else { return 0 }
-        return max(0, CGFloat(openRow) * rowStep + rowHeight - hiddenBelow)
+        return max(0, fullHeight(fromRow: openRow) - hiddenBelowOpenRow)
     }
 
     /// The most that the open card may take above its own line.
     var openCardLimit: CGFloat {
-        max(Self.minimumCardHeight, limit - heightFromOpenRow)
+        max(limit - heightFromOpenRow, min(Self.minimumCardHeight, chatHeight - Self.dividerHeight - heightFromOpenRow))
     }
 
     /// Where the closed rows start in their scroll view, as a share of what
