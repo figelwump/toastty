@@ -381,8 +381,8 @@ Notable action-specific behavior:
   - `fork: true` runs only from a managed Claude Code or Codex session. The
     task's agent starts as a fork of that session's conversation after its
     current turn ends; the caller keeps running. It uses the caller's agent,
-    and `model` and `effort` default to the caller's task's. `[defaults]` and
-    triage do not apply. `task.get` reports it under `fork`.
+    and `model` and `effort` default to the caller's task's. A fork uses those settings independently
+    of `[defaults]`. `task.get` reports it under `fork`.
   - returns the task object (see `task.get`) as soon as the record is saved;
     setup continues after the response. A repeated `clientRequestID` from the
     same caller (the same managed session, or no session) returns the first
@@ -393,9 +393,6 @@ Notable action-specific behavior:
   - `[defaults]` in `~/.toastty/tasks.toml` fills an agent, model or effort
     the request leaves out. A task with no workspace is in `needsWorkspace`
     until `task.set-workspace` places it.
-  - optional: when `[triage]` has a command and the request leaves out the
-    workspace, agent, prompt, or a model or effort the agent takes, setup
-    starts in the `routing` state while triage chooses them first.
   - invalid requests return `INVALID_PAYLOAD` and save nothing.
 - `task.start-work`
   - requires a calling managed session, whose task moves into a new git
@@ -411,15 +408,15 @@ Notable action-specific behavior:
 - `task.retry`, `task.delete`
   - require `args.taskID`. A workspace-scoped session reaches only the tasks it
     created or whose workspace or task space is in its scope. `task.retry`
-    fills the workspace and agent again for a task without them, with triage
-    when it is on; without a workspace, the task waits for one again.
+    retries a failed setup or worktree move. A task without a workspace still
+    waits for one.
 - `task.set-workspace`
   - requires `args.taskID` and one of `workspace` (an open workspace ID),
     `recentWorkspace` (an ID from `task.workspace-choices`, which Toastty opens
     again) or `rootDirectory` (a project directory, absolute or under `~`,
     which Toastty opens as a new workspace unless the project is open). The
-    task must not have started or have a task space. `[defaults]`, or triage
-    when it is on, fills anything else still missing, then setup starts.
+    task must not have started or have a task space. `[defaults]` fills missing
+    agent settings, then setup starts.
   - a workspace-scoped session may choose only workspaces in its scope, and
     cannot reopen a closed workspace or open a directory.
 - `task.send`
@@ -930,11 +927,12 @@ and its last delivery. It never returns a secret or the full URL path. With
 (the task as `[title](toastty://task/<taskID>)`, for an agent to name it in
 text), `slug`,
 `text`, `createdAt`, `source`, `clientRequestID`, `workspaceID`, `projectRoot`,
-`agent`, `model`, `effort`, `prompt`, `triageNote`, `files`, `filesRemovedAt`
+`agent`, `model`, `effort`, `prompt`, `files`, `filesRemovedAt`
 (when Toastty removed its copies of the files, a week after the task finished),
 and `setup` with
-`state` (`routing`, `needsWorkspace` with `reason`, `settingUp`, `setupFailed`
-with `reason`, or `started`), `taskSpaceWorkspaceID` and `sessionID`. It also
+`state` (`needsWorkspace` with `reason`, `settingUp`, `setupFailed`
+with `reason`, or `started`), `taskSpaceWorkspaceID` and `sessionID`. For older
+clients, `triageNote` and `suggestedWorkspace` are returned as `null`. It also
 has `parentTaskID`, a top-level `sessionID` for the session that works on
 the task now, `pullRequestURL`, `mergedAt` and `mergeCommit`, `readyForReviewAt`,
 `replyRequest` (`askedAt` and `question`, or `null`), `mergeRequestedAt`, `mergeCancelledAt`,
@@ -996,10 +994,8 @@ watch whose message may have been typed without being submitted counts as
 delivered and is not sent again. It takes optional `watchID`, `taskID`, and `notifyTaskID` filters. `task.workspace-choices` returns `open`
 (`workspaceID`, `title`, `rootDirectory` when known) and `recent`
 (`recentWorkspace`, `title`, `rootDirectory`, `closedAt`) for
-`task.set-workspace`. With `taskID`, it also returns `suggested` when triage
-suggested a project that is not open: its `title` and `rootDirectory`, and the
-`task.set-workspace` argument that places the task there (`workspace`,
-`recentWorkspace` or `rootDirectory`). With `name`, it also returns
+`task.set-workspace`. Older callers may still pass `taskID`. With `name`, it
+also returns
 `matches`: the project directories whose folder name or workspace title is
 `name`, ignoring case, `-`, `_`, `.` and spaces. Each has `title`,
 `rootDirectory` and `source`, and `workspaceID` or `recentWorkspace` when it

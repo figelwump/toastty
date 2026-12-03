@@ -1036,6 +1036,15 @@ Opening the app from a link, notification, or shared draft opens that destinatio
   last card's corner.
   The Mac shares the state of the pull request's checks with the task;
   an older Mac does not, and the card then shows no checks.
+- **Stopped and released cards, notes, and the count of cards that wait.**
+  As in the Mac's chat (see
+  [Stopped cards, released cards and notes](tasks.md#stopped-and-released-cards)).
+  Retry and Clean Up run as in the task's menu; Archive opens the archive
+  sheet. A stop that waits in the agent's terminal has no button on the
+  phone; the card says "Answer in the task's terminal on your Mac." (or,
+  for an agent error, that the error is in that terminal). The Mac shares why a task needs you (`attention`) and a release
+  task's tags (`release`) with each task; with an older Mac, a stopped card
+  shows as one line and a released card as a plain box.
 - **Question cards.** A task's choice question shows as a card, as in the
   Mac's chat (see [Question cards](tasks.md#question-cards)). Tap a row to
   choose, then **Send answers**: the phone asks the Mac to run the task
@@ -1088,7 +1097,11 @@ Opening the app from a link, notification, or shared draft opens that destinatio
   by default, as the Mac chat's Send does, and **Queue** is the other choice
   (see [Queue, steer, and stop](#queue-steer-and-stop-while-the-agent-works)).
   A message the phone queues waits in the phone's own queue, which the Mac
-  types before the coordinator's waiting messages. **Stop** holds the
+  types before the coordinator's waiting messages. If Toastty on the Mac
+  quits, or the coordinator's agent ends, before the coordinator took it,
+  the Mac holds the message with the "Not sent" warning, under the phone's
+  own ID. The phone shows that held row once the coordinator's conversation
+  runs again: **Resume** sends it, and **Remove** deletes it. **Stop** holds the
   coordinator's waiting messages too.
 - **Not on the phone yet.** Edit and Steer now on the coordinator's own
   waiting messages, and Send next on one paused row, stay on the Mac's chat.

@@ -164,99 +164,41 @@ private struct ToasttyOpenQuestionCardView: View {
     let selections: ToasttyOfferSelections
     let key: ToasttyOfferSelections.CardKey
     let copiesMessage: Bool
-    @Environment(\.toasttyMessageReply) private var messageReply
 
     private let tone = ToasttyMessageCardTone.question
     private var canAnswer: Bool { question.state == .open(canAnswer: true) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            band
-            VStack(alignment: .leading, spacing: 10) {
-                if let taskQuestion = question.taskQuestion {
-                    taskQuestionLine(taskQuestion)
-                }
-                if card.text.isEmpty == false {
-                    ToasttyMessageCardText(
-                        cardID: card.id, text: card.text, showsAll: selections.cardsShowingAll.contains(key),
-                        toggle: {
-                            if selections.cardsShowingAll.remove(key) == nil { selections.cardsShowingAll.insert(key) }
-                        },
-                        tone: tone
-                    )
-                }
-                ForEach(Array(question.content.questions.enumerated()), id: \.offset) { index, item in
-                    questionView(item, index: index)
-                }
-                buttons
-                if let refusal = selections.questionRefusals[refusalKey] {
-                    refusalNote(refusal)
-                }
+        ToasttyMessageCardFrame(card: card, task: question.task, tone: tone, symbol: "questionmark", label: "Question") {
+            count
+        } content: {
+            if let taskQuestion = question.taskQuestion {
+                taskQuestionLine(taskQuestion)
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 11)
-            .padding(.bottom, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .background(ConversationDesignTokens.raisedSurface)
-        .clipShape(RoundedRectangle(cornerRadius: ConversationDesignTokens.cardCornerRadius, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: ConversationDesignTokens.cardCornerRadius, style: .continuous)
-                .stroke(tone.outline, lineWidth: 1)
+            if card.text.isEmpty == false {
+                ToasttyMessageCardText(
+                    cardID: card.id, text: card.text, showsAll: selections.cardsShowingAll.contains(key),
+                    toggle: {
+                        if selections.cardsShowingAll.remove(key) == nil { selections.cardsShowingAll.insert(key) }
+                    },
+                    tone: tone
+                )
+            }
+            ForEach(Array(question.content.questions.enumerated()), id: \.offset) { index, item in
+                questionView(item, index: index)
+            }
+            ToasttyMessageCardButtons(card: card, row: row, copiesMessage: copiesMessage, hasPrimary: canAnswer) {
+                sendButton
+            }
+            if let refusal = selections.questionRefusals[refusalKey] {
+                refusalNote(refusal)
+            }
         }
     }
 
     // MARK: Band
 
-    private var band: some View {
-        // As the review card's band: on one line, then the count under the
-        // task, then the task under the kind.
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
-                kindLabel
-                ToasttyMessageCardTaskChip(task: question.task, cardID: card.id)
-                count
-                Spacer(minLength: 0)
-            }
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 8) {
-                    kindLabel
-                    ToasttyMessageCardTaskChip(task: question.task, cardID: card.id)
-                }
-                count
-            }
-            VStack(alignment: .leading, spacing: 5) {
-                kindLabel
-                ToasttyMessageCardTaskChip(task: question.task, cardID: card.id)
-                count
-            }
-        }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 7)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(tone.bandSurface)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(tone.bandDivider).frame(height: 1)
-        }
-    }
-
-    private var kindLabel: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "questionmark")
-                .conversationFont(size: 9, weight: .bold)
-                .foregroundStyle(ConversationDesignTokens.inkOnAmber)
-                .frame(width: CardMetrics.badgeSize, height: CardMetrics.badgeSize)
-                .background(tone.color, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                .accessibilityHidden(true)
-            Text("QUESTION")
-                .conversationFont(CardMetrics.labelStyle, weight: .semibold, monospaced: true)
-                .foregroundStyle(tone.labelColor)
-                .fixedSize()
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Question")
-    }
-
+    /// "2 questions" in the band, for a card of more than one question.
     @ViewBuilder
     private var count: some View {
         let count = question.content.questions.count
@@ -455,34 +397,16 @@ private struct ToasttyOpenQuestionCardView: View {
     }
 
     @ViewBuilder
-    private var buttons: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            HStack(spacing: 8) {
-                if canAnswer {
-                    let answers = pendingAnswers
-                    let title = question.content.questions.count == 1 ? "Send answer" : "Send answers"
-                    ToasttyMessageCardButton(title: title, style: .primary) {
-                        guard let answers else { return }
-                        send(answers)
-                    }
-                    .disabled(answers == nil || isSending)
-                    .opacity(answers == nil || isSending ? 0.45 : 1)
-                    .accessibilityIdentifier("toastty-card-\(card.id)-send")
-                }
-                if let messageReply {
-                    ToasttyMessageCardButton(title: "Reply", systemImage: "arrowshape.turn.up.left", style: .secondary) {
-                        messageReply.reply(ToasttyMessageReplyRequest(rowID: row.rowID, text: row.text, timestamp: row.timestamp))
-                    }
-                    .help("Reply to this message")
-                    .accessibilityIdentifier("toastty-card-\(card.id)-reply")
-                }
-            }
-            Spacer(minLength: 0)
-            if copiesMessage {
-                ToasttyMessageCopyButton(text: row.text, rowID: row.rowID, alignment: .trailing)
-                    .frame(height: CardMetrics.buttonHeight)
-            }
+    private var sendButton: some View {
+        let answers = pendingAnswers
+        let title = question.content.questions.count == 1 ? "Send answer" : "Send answers"
+        ToasttyMessageCardButton(title: title, style: .primary) {
+            guard let answers else { return }
+            send(answers)
         }
+        .disabled(answers == nil || isSending)
+        .opacity(answers == nil || isSending ? 0.45 : 1)
+        .accessibilityIdentifier("toastty-card-\(card.id)-send")
     }
 }
 

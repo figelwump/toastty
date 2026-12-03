@@ -478,22 +478,24 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         )
     }
 
-    /// Types the sign-in command of the profile's Claude Code into the
-    /// panel's shell: the profile's command, with any wrapper before it,
-    /// and `auth login`. It is no agent launch, so it gets no managed
-    /// session: Toastty's launcher for agent commands passes it on.
-    func typeClaudeSignInCommand(profileID: String, panelID: UUID) throws {
+    /// Types the sign-in command of the profile's agent into the panel's
+    /// shell: the profile's command, with any wrapper before it, and the
+    /// agent's sign-in arguments. Only Claude Code and Codex have one. It
+    /// is no agent launch, so it gets no managed session: Toastty's
+    /// launcher for agent commands passes it on.
+    func typeAgentSignInCommand(profileID: String, panelID: UUID) throws {
         guard let terminalCommandRouter else {
             throw AgentLaunchError.serviceUnavailable
         }
         guard let launchProfile = resolvedLaunchProfile(profileID: profileID),
-              AgentKind(rawValue: launchProfile.id) == .claude, launchProfile.argv.isEmpty == false else {
+              let agent = AgentKind(rawValue: launchProfile.id),
+              let signInArguments = Self.signInArguments(for: agent), launchProfile.argv.isEmpty == false else {
             throw AgentLaunchError.profileNotFound(profileID: profileID, availableProfileIDs: availableProfileIDs())
         }
         try ensurePanelAppearsInteractive(panelID: panelID, terminalCommandRouter: terminalCommandRouter)
-        let commandIndex = ManagedAgentCommandResolver.launchInsertionIndex(for: .claude, argv: launchProfile.argv)
+        let commandIndex = ManagedAgentCommandResolver.launchInsertionIndex(for: agent, argv: launchProfile.argv)
         let commandLine = ShellCommandRenderer.render(
-            argv: Array(launchProfile.argv.prefix(commandIndex + 1)) + Self.claudeSignInArguments,
+            argv: Array(launchProfile.argv.prefix(commandIndex + 1)) + signInArguments,
             environment: [ToasttyLaunchContextEnvironment.managedAgentShimBypassKey: "1"]
         )
         switch terminalCommandRouter.sendManagedAgentCommandResult(commandLine, panelID: panelID, focusPolicy: .focusTarget) {
@@ -509,6 +511,17 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
     /// What Claude Code 2.1.332 offers for a sign-in outside a session:
     /// `claude auth login`, which uses the Claude plan by default.
     static let claudeSignInArguments = ["auth", "login"]
+    /// What Codex 0.172.0 offers: `codex login`, which signs in with the
+    /// ChatGPT plan in the browser by default.
+    static let codexSignInArguments = ["login"]
+
+    static func signInArguments(for agent: AgentKind) -> [String]? {
+        switch agent {
+        case .claude: claudeSignInArguments
+        case .codex: codexSignInArguments
+        default: nil
+        }
+    }
 
     /// Prepare the new CLI before retiring the old process. Recheck the
     /// caller's turn and input facts after the last suspension. No input

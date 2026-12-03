@@ -31,12 +31,8 @@ public struct TaskRecord: Codable, Equatable, Identifiable, Sendable {
     public var externalRef: TaskExternalRef?
     /// The fields the caller set. Nothing Toastty decides overrides them.
     public var pinned: TaskFields
-    /// The fields setup used: `pinned`, completed by triage and from
-    /// `[defaults]`.
+    /// The launch fields, filled from the request and defaults.
     public var resolved: TaskFields?
-    /// What happened to triage when it did not answer in full: why it
-    /// failed, or which of its choices Toastty could not use.
-    public var triageNote: String?
     /// The top-level workspace the task belongs to; its task space nests
     /// under it.
     public var workspaceID: UUID?
@@ -45,9 +41,6 @@ public struct TaskRecord: Codable, Equatable, Identifiable, Sendable {
     /// is set, so later moves of the work keep the same config.
     public var projectRoot: String?
     public var setup: TaskSetupState
-    /// While the task waits for a workspace: the project that is not open
-    /// which triage suggested. The picker chooses it first.
-    public var suggestedWorkspace: TaskWorkspaceSuggestion?
     /// The task whose agent created this one, when an agent split its work.
     /// Shown as "started from"; it does not nest task spaces.
     public var parentTaskID: UUID?
@@ -556,17 +549,6 @@ public enum TaskStartWorkState: Codable, Equatable, Sendable {
 
 /// The choices that place and start a task. Each one is optional: the
 /// caller may set some, and setup fills the rest.
-/// A project that is not open, by its title and root directory.
-public struct TaskWorkspaceSuggestion: Codable, Equatable, Sendable {
-    public var title: String
-    public var rootDirectory: String
-
-    public init(title: String, rootDirectory: String) {
-        self.title = title
-        self.rootDirectory = rootDirectory
-    }
-}
-
 public struct TaskFields: Codable, Equatable, Sendable {
     public var workspaceID: UUID?
     /// An agent profile ID from agents.toml.
@@ -575,7 +557,7 @@ public struct TaskFields: Codable, Equatable, Sendable {
     public var effort: String?
     /// The first prompt, sent before the task text.
     public var prompt: String?
-    /// A title and slug the caller chose. Triage does not replace them.
+    /// A title and slug the caller chose.
     public var title: String?
     public var slug: String?
     /// The skill the first message names before everything else:
@@ -697,7 +679,7 @@ public enum TaskSource: Codable, Equatable, Sendable {
 
 /// How far setup got. A task is Starting until it has started.
 public enum TaskSetupState: Codable, Equatable, Sendable {
-    /// Triage is choosing what the caller left out.
+    /// Legacy records saved before the workspace and launch fields were resolved.
     case routing
     /// No open workspace was chosen; the user picks one.
     case needsWorkspace(reason: String)

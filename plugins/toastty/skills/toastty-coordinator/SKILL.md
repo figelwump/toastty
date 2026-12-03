@@ -653,10 +653,10 @@ COORDINATOR_MESSAGE_END
 - Add `--start-work` when the request says clearly what to change, or when a
   rule says to start work at once. Leave it out for a question or an
   investigation, and when the work needs shaping first.
-- Then tell the user, in one or two lines: the task as a link, its project,
-  its agent with the model and effort you passed (or "the default"), and one
-  sentence that says what the task will do. Do not answer the request
-  yourself.
+- Then tell the user in a `note` card (see Cards in Talk to the user): the
+  task as a link, its project, its agent with the model and effort you
+  passed (or "the default"), and one sentence that says what the task will
+  do. Do not answer the request yourself.
 
 **Learn from the answer.** After the user answers a project or agent
 question, or corrects your choice, add a rule to `policy.md` when the answer
@@ -905,6 +905,24 @@ The Talking section of `policy.md` changes these defaults.
   holds no titles. In a Scratchpad, where links do not open, write the title.
 - Be short. Put first what needs the user, with the answer you suggest. Then
   one line for each thing you did. Say nothing about tasks that need nothing.
+- **Cards.** Put what you tell the user about tasks in one `toastty-cards`
+  block at the end of the message (see Review, step 6), one card for each
+  task. Toastty draws each card from the task's record:
+  - `stopped`: when Unblock tells you to tell the user about a task whose
+    stage is `needsYou` with the reason `setupFailed`, `moveFailed`,
+    `pickWorkspace`, `taskSpaceClosed`, `agentNeedsInput`,
+    `startWaitsInTerminal`, `agentError` or `cleanupStopped`. `text` says
+    what stopped and what the user does. The card adds the task's own
+    button, such as Retry, Clean Up or Show Terminal.
+  - `released`: a release task that finished. `text` says what it shipped.
+  - `note`: one thing you did or saw that asks nothing, such as a merge, a
+    new task, or an answer you passed on. `text` is one sentence with the
+    task's link. Toastty draws it as one line.
+  - `question`: a task's choice question that the user answers with a
+    click. See Question cards for its fields.
+
+  Before the block, write one sentence with the task's link for each
+  `review`, `stopped` or `question` card. An answer to the user's question stays text.
 - When a wake found nothing for the user and you did nothing that you must
   report, mark the turn quiet (see Each turn, step 5) and answer only
   "Nothing needs you."

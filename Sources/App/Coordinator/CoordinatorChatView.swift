@@ -90,7 +90,9 @@ struct CoordinatorChatView: View {
                 }
             }
             if let coordinator = sessionRuntimeStore.taskCoordinator, let webhooks = coordinator.webhooks {
-                CoordinatorTaskApprovalCards(items: items, coordinator: coordinator, webhooks: webhooks) { record, request in
+                CoordinatorTaskApprovalCards(
+                    items: items, coordinator: coordinator, webhooks: webhooks, sessionRuntimeStore: sessionRuntimeStore
+                ) { record, request in
                     let question = request.fleetChecks.map { "\($0.question) \($0.detail)" } ?? request.question ?? ""
                     model.reply(toApprovalOf: record.id, title: record.title, question: question)
                 }
@@ -113,7 +115,14 @@ struct CoordinatorChatView: View {
             items: items,
             board: board,
             store: store,
-            sessionRuntimeStore: sessionRuntimeStore
+            sessionRuntimeStore: sessionRuntimeStore,
+            openTaskSpace: { [controller, windowID] workspaceID in
+                // The chat stays beside the task, in the dock.
+                controller.openTaskSpaceFromChat(workspaceID: workspaceID, fallbackWindowID: windowID)
+            },
+            showTerminalPanel: { [controller] panelID in
+                controller.showTaskTerminalFromChat(panelID: panelID)
+            }
         ))
         .environment(\.conversationTextScale, model.textScale)
         .environment(\.openURL, linkOpener.action)
