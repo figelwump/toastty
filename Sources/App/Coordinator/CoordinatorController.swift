@@ -328,6 +328,10 @@ final class CoordinatorController: ObservableObject {
     /// or after the process ended by itself, they wait here for the next
     /// start of the conversation (`recoverDirectTurn`).
     private var directMessagesInTurn: [CoordinatorWorkspaceRecord.UnfinishedMessage] = []
+    /// The messages of a `recoverDirectTurn` whose changes to the queue the
+    /// queue file does not hold, because it could not be written. The record
+    /// keeps them until the file can be written (`messagesInTurnToSave`).
+    private var recoveredMessagesNotSaved: [CoordinatorWorkspaceRecord.UnfinishedMessage] = []
     /// The entry that this controller gives the direct session in this
     /// moment, so that the session's report of the message says whether a
     /// person sent it. A message that the session reports without it came
@@ -795,15 +799,25 @@ final class CoordinatorController: ObservableObject {
             Task { @MainActor [weak self] in self?.drain() }
         }
         restoreQueue()
+        // A quit came between the two writes of `sendCutOffMessageAgain`:
+        // the message waits in the queue already.
+        if let cutOffMessage, (queuedEntries + pausedEntries).contains(where: { $0.id == Self.sentAgainID(of: cutOffMessage) }) {
+            dismissCutOffMessage()
+        }
         // A waiting message keeps the folders it owns: after an edit in
         // the chat, its files are under the ID of the message it was. It
         // also keeps each folder its text names, so the files are there
         // when it is typed; a name in a text only keeps a folder, and never
-        // removes one.
+        // removes one. So does a message that a quit cut off: the next start
+        // of the conversation puts it into the queue, or offers to send it
+        // again.
+        let unfinished = directMessagesInTurn + (cutOffMessage.map { [$0] } ?? [])
+        let kept = (queuedEntries + pausedEntries).map { (folders: $0.attachmentFolders, text: $0.text) }
+            + unfinished.map { (folders: $0.attachmentFolders ?? [], text: $0.text) }
         self.attachments.removeExpired(
-            waitingMessageIDs: (queuedEntries + pausedEntries).reduce(into: Set<String>()) { ids, entry in
-                ids.formUnion(entry.attachmentFolders)
-                ids.formUnion(self.attachments.messageIDs(namedIn: entry.text))
+            keeping: kept.reduce(into: Set<String>()) { ids, message in
+                ids.formUnion(message.folders)
+                ids.formUnion(self.attachments.messageIDs(namedIn: message.text))
             },
             now: now()
         )
@@ -2364,7 +2378,7 @@ final class CoordinatorController: ObservableObject {
                 nativeSessionID: confirmation.nativeSessionID,
                 transcriptPath: confirmation.sessionFilePath,
                 scopedWorkspaceIDs: sessionRuntimeStore.sessionRegistry.activeSession(sessionID: sessionID)?.scopedWorkspaceIDs,
-                messagesInTurn: directMessagesInTurn.isEmpty ? nil : directMessagesInTurn,
+                messagesInTurn: messagesInTurnToSave,
                 cutOffMessage: cutOffMessage
             )
         )
@@ -2501,11 +2515,23 @@ final class CoordinatorController: ObservableObject {
         saveDirectSessionTurnState()
     }
 
-    /// Writes `directMessagesInTurn` and `cutOffMessage` into the saved
+    /// What the record of the direct session lists as `messagesInTurn`. A
+    /// message of `recoveredMessagesNotSaved` is in it while its recovered
+    /// entry waits and is not being sent, or while the queue file lists the
+    /// entry that the recovery replaced or removed.
+    private var messagesInTurnToSave: [CoordinatorWorkspaceRecord.UnfinishedMessage]? {
+        let waiting = Set((queuedEntries + pausedEntries).map(\.id)).subtracting(directMessagesInTurn.map(\.id))
+        let messages = recoveredMessagesNotSaved.filter {
+            waiting.contains(Self.recoveredID(of: $0)) || savedEntryIDs.contains($0.id)
+        } + directMessagesInTurn
+        return messages.isEmpty ? nil : messages
+    }
+
+    /// Writes `messagesInTurnToSave` and `cutOffMessage` into the saved
     /// record of the direct session, when there is one.
     private func saveDirectSessionTurnState() {
         guard let workspaceFileURL, var record = savedWorkspaceRecord, record.directSession != nil else { return }
-        record.directSession?.messagesInTurn = directMessagesInTurn.isEmpty ? nil : directMessagesInTurn
+        record.directSession?.messagesInTurn = messagesInTurnToSave
         record.directSession?.cutOffMessage = cutOffMessage
         guard record != savedWorkspaceRecord else { return }
         do {
@@ -2560,7 +2586,7 @@ final class CoordinatorController: ObservableObject {
         // folders of its files.
         var front: [QueuedEntry] = []
         for message in outcome.notTaken + outcome.unknown {
-            let recoveredID = "recovered-\(message.messageID)"
+            let recoveredID = Self.recoveredID(of: message)
             // Recovered before a second quit, or never typed at all.
             guard (queuedEntries + paused).contains(where: { $0.id == recoveredID }) == false,
                   queuedEntries.contains(where: { $0.id == message.id }) == false else { continue }
@@ -2588,16 +2614,26 @@ final class CoordinatorController: ObservableObject {
             queuedCount = queuedEntries.count + pausedEntries.count
             // Until the queue file holds the copies, the record keeps the
             // messages: the next start finds them again.
-            if saveQueue() == false { directMessagesInTurn = messages }
+            if saveQueue() == false { recoveredMessagesNotSaved += messages }
         }
         saveDirectSessionTurnState()
-        directMessagesInTurn = []
         ToasttyLog.info("Read the direct session's unfinished turn against its transcript", category: .tasks, metadata: [
             "taken": String(outcome.taken.count),
             "not_taken": String(outcome.notTaken.count),
             "unknown": String(outcome.unknown.count),
             "resumes": resumes ? "true" : "false",
         ])
+    }
+
+    /// The ID of the queue's entry for a message that a recovery put there.
+    private static func recoveredID(of message: CoordinatorWorkspaceRecord.UnfinishedMessage) -> String {
+        "recovered-\(message.messageID)"
+    }
+
+    /// The ID of the queue's entry for a cut-off message that the user sends
+    /// again.
+    private static func sentAgainID(of message: CoordinatorWorkspaceRecord.UnfinishedMessage) -> String {
+        "again-\(message.messageID)"
     }
 
     /// Whether the paused `entry` is the same message as `message`, which
@@ -2617,16 +2653,19 @@ final class CoordinatorController: ObservableObject {
     }
 
     /// Sends the message whose turn a quit cut off again, as a new message:
-    /// at the open prompt, or queued behind what waits.
+    /// at the open prompt, or queued behind what waits. The new message owns
+    /// no folder of attached files: the conversation has the first one, which
+    /// names the files, so Remove on the new one must not delete them.
     func sendCutOffMessageAgain() throws {
         guard let message = cutOffMessage else {
             throw CoordinatorError("There is no message to send again.")
         }
-        // The save of the send writes the notice away with it, so a quit
-        // after the send cannot offer it a second time.
+        // The save of a message that is sent at once writes the notice away
+        // with it. One that waits is saved before the notice is: its ID says
+        // after a quit that it was sent again.
         cutOffMessage = nil
         do {
-            try send(message.text, byUser: message.byUser)
+            try send(message.text, byUser: message.byUser, id: Self.sentAgainID(of: message))
         } catch {
             cutOffMessage = message
             throw error
@@ -3319,7 +3358,7 @@ final class CoordinatorController: ObservableObject {
         } else {
             return nil
         }
-        guard saveQueue(queueSnapshot(queued: queued, paused: paused)) || savedQueueLists(id) == false else {
+        guard saveQueue(queueSnapshot(queued: queued, paused: paused)) || savedQueueLists(removed) == false else {
             ToasttyLog.warning("Kept a waiting message for the coordinator: the queue could not be saved without it", category: .tasks)
             throw CoordinatorError(
                 "Toastty could not save the waiting messages, so the message still waits. Try Remove again."
@@ -3875,7 +3914,12 @@ final class CoordinatorController: ObservableObject {
     /// that Toastty can quit. Returns whether the file now holds the queue.
     @discardableResult
     private func saveQueue() -> Bool {
-        saveQueue(queueSnapshot())
+        let isSaved = saveQueue(queueSnapshot())
+        if recoveredMessagesNotSaved.isEmpty == false {
+            if isSaved { recoveredMessagesNotSaved = [] }
+            saveDirectSessionTurnState()
+        }
+        return isSaved
     }
 
     /// Writes `snapshot` when the file holds another queue. Returns whether
@@ -4056,10 +4100,16 @@ final class CoordinatorController: ObservableObject {
         }
     }
 
-    /// Whether the saved file lists the entry `id`, so a relaunch would
-    /// bring it back.
-    private func savedQueueLists(_ id: String) -> Bool {
-        ((savedQueue?.queued ?? []) + (savedQueue?.paused ?? [])).contains { $0.id == id }
+    /// The IDs of the entries that the saved file lists.
+    private var savedEntryIDs: Set<String> {
+        Set(((savedQueue?.queued ?? []) + (savedQueue?.paused ?? [])).map(\.id))
+    }
+
+    /// Whether the saved file lists `entry`, so a relaunch would bring it
+    /// back: also under the ID that it had before a recovery.
+    private func savedQueueLists(_ entry: QueuedEntry) -> Bool {
+        let saved = savedEntryIDs
+        return saved.contains(entry.id) || entry.originalID.map(saved.contains) == true
     }
 
     /// Saves that a saved entry is being typed, before its text goes to
@@ -4074,7 +4124,7 @@ final class CoordinatorController: ObservableObject {
         typingEntryID = entry.id
         if saveQueue() { return true }
         typingEntryID = nil
-        return savedQueueLists(entry.id) == false
+        return savedQueueLists(entry) == false
     }
 
     /// The terminal did not take the text: the entry waits as before.

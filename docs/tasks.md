@@ -1301,7 +1301,8 @@ you when it is not sure, and creates the task.
   with the paths. The coordinator passes them to the task it creates
   (`task create --file`), which copies them again. Toastty removes a
   message's copies when you remove the waiting message, and otherwise 7 days
-  after it made them, once no waiting message owns or names them. Remove
+  after it made them, once no waiting message owns or names them, and no
+  message whose turn a quit cut off. Remove
   deletes only the folders that the message owns: the one that Toastty made
   for its files, and the folder of each file that it kept from an Edit. A
   list of files that you paste or that `coordinator send` brings never
