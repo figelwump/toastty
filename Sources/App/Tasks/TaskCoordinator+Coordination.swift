@@ -505,9 +505,10 @@ extension TaskCoordinator {
         var result: [UUID: Set<TaskWatchCondition>] = [:]
         for item in board.items() {
             guard let record = item.record else { continue }
-            // Until GitHub answers for the first time, as right after a
-            // relaunch, Review is a guess: the pull request can be a draft.
-            if item.stage == .needsYou(.review), item.pullRequestState == nil, item.pullRequestLookupProblem == nil { continue }
+            // After a relaunch, Review is a guess until GitHub answers: the
+            // pull request can be a draft.
+            if [.none, .starting].contains(item.agent), item.stage == .needsYou(.review),
+               item.pullRequestState == nil, item.pullRequestLookupProblem == nil { continue }
             // A task that finished through its child tasks merged with them.
             result[record.id] = TaskWatchEvaluation.stageConditions(stage: item.stage, merged: item.hasMerged)
         }

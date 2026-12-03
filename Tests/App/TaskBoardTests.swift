@@ -1161,8 +1161,9 @@ struct TaskBoardTests {
             await board.pullRequests?.refresh(link).value
         }
 
-        // Until GitHub answers, as right after a relaunch, the pull request
-        // can be a draft: no watch fires on it yet.
+        // Right after a relaunch no agent has reported, and GitHub has not
+        // answered. The pull request can be a draft: no watch fires on it yet.
+        fixture.sessionRuntimeStore.stopSession(sessionID: session, at: Date())
         #expect(try item().stage == .needsYou(.review))
         #expect(fixture.coordinator.stageConditionsByTaskID()[task.id] == nil)
 
