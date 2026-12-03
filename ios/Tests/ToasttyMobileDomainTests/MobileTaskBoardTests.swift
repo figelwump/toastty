@@ -40,6 +40,8 @@ final class MobileTaskBoardTests: XCTestCase {
         XCTAssertEqual(review.pullRequest, RemoteTaskPullRequest(
             number: 263, url: URL(string: "https://github.com/example/toastty/pull/263")!, state: .open
         ))
+        XCTAssertEqual(review.scratchpads, [RemoteTaskScratchpad(documentID: uuid(320), title: "Verification report")])
+        XCTAssertEqual(question.scratchpads, [])
         XCTAssertEqual(board.task(id: uuid(203))?.hasRecord, false)
         // The Mac's Merge control and action list for each task.
         XCTAssertEqual(review.mergeControl?.kind, .merge)

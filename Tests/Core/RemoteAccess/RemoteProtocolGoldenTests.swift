@@ -725,7 +725,8 @@ private extension RemoteProtocolGoldenTests {
                     actions: [
                         RemoteTaskActionItem(action: .merge, title: "Merge"),
                         RemoteTaskActionItem(action: .archive, title: "Archive…"),
-                    ]
+                    ],
+                    scratchpads: [RemoteTaskScratchpad(documentID: numberedUUID(320), title: "Verification report")]
                 ),
                 RemoteTaskSummary(
                     id: watchedSpaceID, hasRecord: false, title: "Website hero refresh", group: .idle,
