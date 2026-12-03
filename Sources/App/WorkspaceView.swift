@@ -1482,6 +1482,8 @@ struct WorkspaceView: View {
             isTabSelected: isTabSelected,
             projection: projection
         )
+        let presentsTerminals = isWorkspaceSelected && isTabSelected && !tab.rightAuxPanelMaximized
+            && !(taskBoard.isEnabled && store.window(id: windowID)?.showsTasksView == true)
 
         return ZStack(alignment: .topLeading) {
             ForEach(projection.slots + hiddenTerminalSlots) { placement in
@@ -1492,6 +1494,7 @@ struct WorkspaceView: View {
                     tab: tab,
                     isWorkspaceSelected: isWorkspaceSelected,
                     isTabSelected: isTabSelected && isSlotVisible,
+                    isTerminalPresented: presentsTerminals && isSlotVisible,
                     store: store,
                     terminalProfileStore: terminalProfileStore,
                     terminalRuntimeRegistry: terminalRuntimeRegistry,
@@ -4038,6 +4041,7 @@ private struct SlotPlacementView: View {
     let tab: WorkspaceTabState
     let isWorkspaceSelected: Bool
     let isTabSelected: Bool
+    let isTerminalPresented: Bool
     @ObservedObject var store: AppStore
     @ObservedObject var terminalProfileStore: TerminalProfileStore
     @ObservedObject var terminalRuntimeRegistry: TerminalRuntimeRegistry
@@ -4064,6 +4068,7 @@ private struct SlotPlacementView: View {
                     panelState: panelState,
                     isWorkspaceSelected: isWorkspaceSelected,
                     isTabSelected: isTabSelected,
+                    isTerminalPresented: isTerminalPresented,
                     focusedPanelID: focusedPanelID,
                     hasUnreadNotification: tab.unreadPanelIDs.contains(placement.panelID),
                     panelSessionStatus: panelSessionStatusesByPanelID[placement.panelID],
@@ -4108,6 +4113,7 @@ struct PanelCardView: View {
     let panelState: PanelState
     let isWorkspaceSelected: Bool
     let isTabSelected: Bool
+    let isTerminalPresented: Bool
     let focusedPanelID: UUID?
     let hasUnreadNotification: Bool
     let panelSessionStatus: WorkspaceSessionStatus?
@@ -4151,11 +4157,13 @@ struct PanelCardView: View {
                     // The coordinator's chat covers its terminal, which
                     // stays mounted and keeps running under it.
                     let coveredByChat = coordinatorController?.coversTerminal(panelID: panelID) == true
+                    let isPresented = isTerminalPresented && !coveredByChat
                     TerminalPanelHostView(
                         workspaceID: workspaceID,
                         panelID: panelID,
                         hostState: TerminalPanelHostState(terminalState: terminalState),
-                        focused: isFocused && coveredByChat == false,
+                        focused: isFocused && isPresented,
+                        isPresented: isPresented,
                         windowFontPoints: windowFontPoints,
                         runtimeContext: terminalRuntimeContext
                     )

@@ -138,6 +138,7 @@ final class TerminalSurfaceController: PanelHostLifecycleControlling {
     private struct CompletedHostUpdateSignature: Equatable {
         let hostState: TerminalPanelHostState
         let focused: Bool
+        let isPresented: Bool?
         let fontPoints: Double
         let viewportSize: CGSize
         let backingScaleFactor: CGFloat
@@ -458,9 +459,11 @@ final class TerminalSurfaceController: PanelHostLifecycleControlling {
         }
 
         #if TOASTTY_HAS_GHOSTTY_KIT
+        let isPresented = (sourceContainer as? TerminalPanelContainerView)?.presentsTerminal
         let updateSignature = CompletedHostUpdateSignature(
             hostState: hostState,
             focused: focused,
+            isPresented: isPresented,
             fontPoints: fontPoints,
             viewportSize: viewportSize,
             backingScaleFactor: backingScaleFactor,
@@ -501,6 +504,7 @@ final class TerminalSurfaceController: PanelHostLifecycleControlling {
             return
         }
 
+        terminalHostView.setPresented(isPresented)
         ensureGhosttySurface(hostState: hostState, fontPoints: fontPoints)
         guard let ghosttySurface else {
             // Keep the host visible while retrying Ghostty surface creation.
@@ -514,7 +518,6 @@ final class TerminalSurfaceController: PanelHostLifecycleControlling {
             return
         }
 
-        terminalHostView.setGhosttySurface(ghosttySurface)
         if fallbackView.superview != nil {
             fallbackView.removeFromSuperview()
         }
@@ -1418,6 +1421,7 @@ final class TerminalSurfaceController: PanelHostLifecycleControlling {
         lastSurfaceCreationSignature = nil
         lastPresentationSignature = nil
         ghosttySurface = surface
+        terminalHostView.setGhosttySurface(surface)
         logSurfaceDiagnostics(
             level: .info,
             message: "Ghostty surface creation succeeded",

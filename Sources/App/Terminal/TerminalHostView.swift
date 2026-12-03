@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import Foundation
+import QuartzCore
 #if TOASTTY_HAS_GHOSTTY_KIT
 import CoreState
 import GhosttyKit
@@ -65,6 +66,7 @@ final class TerminalHostView: NSView {
     private weak var observedWindow: NSWindow?
     private var windowOcclusionObserver: NSObjectProtocol?
     private var lastKnownSurfaceVisibility: Bool?
+    private var isPresented: Bool?
     private var trackedPressedModifierKeyCodes: [UInt16] = []
     private var markedText = NSMutableAttributedString(string: "")
     private var keyTextAccumulator: [String]?
@@ -417,16 +419,24 @@ final class TerminalHostView: NSView {
     }
 
     private func resolvedSurfaceVisibility(includeTransparentAncestors: Bool) -> Bool {
-        guard let window else {
+        guard isPresented != false, let window else {
             return false
         }
         guard isHidden == false, hasHiddenAncestor == false else {
             return false
         }
-        if includeTransparentAncestors, alphaChainIsEffectivelyTransparent {
+        // The mounted SwiftUI tree can still have its previous opacity during a
+        // switch. Once it declares visibility, use that instead of its alpha.
+        if isPresented == nil, includeTransparentAncestors, alphaChainIsEffectivelyTransparent {
             return false
         }
         return window.occlusionState.contains(.visible)
+    }
+
+    func setPresented(_ presented: Bool?) {
+        guard isPresented != presented else { return }
+        isPresented = presented
+        syncSurfaceVisibility(reason: "presentation_changed")
     }
 
     @discardableResult
@@ -541,6 +551,17 @@ final class TerminalHostView: NSView {
         }
 
         lastKnownSurfaceVisibility = visible
+        if let layer {
+            // Ghostty's AppKit layer can request a synchronous draw on a
+            // bounds change even while the renderer is occluded. Stop those
+            // requests and drop the displayed frame without unmounting the PTY.
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.isHidden = !visible
+            layer.needsDisplayOnBoundsChange = visible
+            if !visible { layer.contents = nil }
+            CATransaction.commit()
+        }
         ghosttySurfaceHooks.setOcclusion(ghosttySurface, visible)
         if visible {
             let shouldRestoreFocus = applicationIsActiveProvider() &&
