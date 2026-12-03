@@ -663,6 +663,7 @@ public struct SessionRegistry: Codable, Equatable, Sendable {
             agentStatusUpdatedAt: record.agentStatusUpdatedAt,
             turnStartedAt: projected.status.kind == .working ? record.turnStartedAt : nil,
             lastTurnDuration: record.lastTurnDuration,
+            lastTurnEndedAt: record.lastTurnEndedAt,
             isActive: record.isActive,
             scopedWorkspaceIDs: record.scopedWorkspaceIDs,
             effectiveScopedWorkspaceIDs: record.scopedWorkspaceIDs.map { $0.union([record.workspaceID]) }

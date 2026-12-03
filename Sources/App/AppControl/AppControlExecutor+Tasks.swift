@@ -563,13 +563,16 @@ extension AppControlExecutor {
             // of what the feed compares: it changes only with agentState.
             // So are lastOutputAt and lastUserInputAt, which move while an
             // agent works or the user types and would list the task on
-            // every poll.
+            // every poll. The stop is compared though no snapshot shows it: a
+            // retry that fails again sends an event, whose receiver polls.
             let records = coordinator.records.records
             let snapshots = Dictionary(uniqueKeysWithValues: records.map {
                 ($0.id, liveTaskSnapshot($0, coordinator: coordinator, stage: stages[$0.id], includeReply: false))
             })
             let entries = Dictionary(uniqueKeysWithValues: records.map { record in
-                (record.id, TaskChangeFeed.Entry(snapshot: .object(snapshots[record.id] ?? [:]), visibility: Self.visibility(of: record)))
+                var compared = snapshots[record.id] ?? [:]
+                compared["stop"] = .int(stages[record.id]?.stop ?? 0)
+                return (record.id, TaskChangeFeed.Entry(snapshot: .object(compared), visibility: Self.visibility(of: record)))
             })
             let changes = coordinator.changeFeed.observe(entries, since: args.taskString("changedSince"))
             let parent = try args.taskString("parent").map { raw -> UUID in
@@ -1025,6 +1028,7 @@ extension AppControlExecutor {
                 ($0, TaskStageSnapshot(
                     stage: item.stage,
                     finishedThroughChildren: item.finishedThroughChildren,
+                    stop: item.stop,
                     pullRequest: item.pullRequest.flatMap { pullRequests?.answer(for: $0) },
                     pullRequestLookupProblem: item.pullRequestLookupProblem
                 ))
@@ -1325,6 +1329,8 @@ struct TaskStageSnapshot: Equatable {
     var stage: TaskStage
     /// The task reached To ship or Done because its child tasks finished.
     var finishedThroughChildren = false
+    /// See `TaskBoardItem.stop`.
+    var stop = 0
     /// GitHub's last answer about the task's pull request, if any.
     var pullRequest: TaskPullRequestState?
     /// Why GitHub has not answered about it, while it has not.

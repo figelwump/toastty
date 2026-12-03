@@ -170,6 +170,8 @@ public struct WorkspaceSessionStatus: Equatable, Sendable {
     /// resuming) has no turn of its own and leaves this `nil`.
     public var turnStartedAt: Date?
     public var lastTurnDuration: TimeInterval?
+    /// When the previous turn ended; see `SessionRecord.lastTurnEndedAt`.
+    public var lastTurnEndedAt: Date?
     public var isActive: Bool
     public var scopedWorkspaceIDs: Set<UUID>?
     public var effectiveScopedWorkspaceIDs: Set<UUID>?
@@ -197,6 +199,7 @@ public struct WorkspaceSessionStatus: Equatable, Sendable {
         agentStatusUpdatedAt: Date? = nil,
         turnStartedAt: Date? = nil,
         lastTurnDuration: TimeInterval? = nil,
+        lastTurnEndedAt: Date? = nil,
         isActive: Bool,
         scopedWorkspaceIDs: Set<UUID>? = nil,
         effectiveScopedWorkspaceIDs: Set<UUID>? = nil
@@ -219,6 +222,7 @@ public struct WorkspaceSessionStatus: Equatable, Sendable {
         self.agentStatusUpdatedAt = agentStatusUpdatedAt
         self.turnStartedAt = turnStartedAt
         self.lastTurnDuration = lastTurnDuration
+        self.lastTurnEndedAt = lastTurnEndedAt
         self.isActive = isActive
         self.scopedWorkspaceIDs = scopedWorkspaceIDs
         self.effectiveScopedWorkspaceIDs = effectiveScopedWorkspaceIDs

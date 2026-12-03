@@ -428,6 +428,13 @@ struct TaskLifecycleTests {
         #expect(TaskStage.derive(TaskStageFacts(record: stopped), live: TaskLiveFacts(taskSpaceOpen: false), releaseTagsConfigured: false)
             == .needsYou(.cleanupStopped(reason: try #require(stopped.cleanup?.problem))))
 
+        // Still locked: the retry stops again, which is a new stop.
+        #expect(stopped.cleanupStopCount == 1)
+        try fixture.coordinator.retryCleanup(taskID: task.id)
+        await fixture.waitUntil("the archive stops again") { fixture.record(task.id)?.cleanupStopCount == 2 }
+        #expect(fixture.record(task.id)?.cleanup?.problem != nil)
+        await fixture.waitUntil("the stopped run ends") { fixture.coordinator.cleanupTasks[task.id] == nil }
+
         try git(["worktree", "unlock", worktree.path], in: fixture.repository.project)
         try fixture.coordinator.retryCleanup(taskID: task.id)
         await fixture.waitUntil("the archive finishes") { fixture.record(task.id)?.cleanup?.finishedAt != nil }

@@ -402,6 +402,12 @@ struct TaskStartWorkTests {
         #expect(reason.hasPrefix("Toastty did not see the forked conversation start"))
         #expect(fixture.sessions.closedPanels.isEmpty)
         #expect(failed.operation.worktreeSession?.sessionID == "launched-2")
+        #expect(failed.stopCount == 1)
+
+        // Still no conversation: the retry stops again, which is a new stop.
+        try fixture.coordinator.retry(taskID: task.id)
+        await fixture.waitForMove(task.id)
+        #expect(fixture.record(task.id)?.stopCount == 2)
 
         // The fork was only slow: Retry launches nothing new and finishes
         // once its conversation appears.

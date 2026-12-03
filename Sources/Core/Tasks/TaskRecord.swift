@@ -141,6 +141,14 @@ public struct TaskRecord: Codable, Equatable, Identifiable, Sendable {
     /// turn a quit may have cut off, pending checks, and the user's last
     /// input. Optional so records saved before it existed still load.
     public var stateTimes: TaskStateTimes?
+    /// How many times setup or the move into a worktree stopped. A retry
+    /// that fails again leaves the task in the stage it had; only this
+    /// number says that it is a new stop. Every place that records such a
+    /// stop counts it, with `stopSetup`, `stopMove` or `countStop`.
+    /// Optional so records saved before it existed still load.
+    public var stopCount: Int?
+    /// The same for the task's cleanup, counted with `countCleanupStop`.
+    public var cleanupStopCount: Int?
     /// The task space, once setup made it.
     public var taskSpaceWorkspaceID: UUID? {
         operation.taskSpace?.workspaceID
@@ -153,6 +161,27 @@ public struct TaskRecord: Codable, Equatable, Identifiable, Sendable {
     /// in the worktree after a move, else the one setup started.
     public var currentSessionID: String? {
         operation.worktreeSession?.sessionID ?? operation.agentLaunch?.sessionID
+    }
+
+    public mutating func countStop() {
+        stopCount = (stopCount ?? 0) + 1
+    }
+
+    public mutating func countCleanupStop() {
+        cleanupStopCount = (cleanupStopCount ?? 0) + 1
+    }
+
+    /// Setup stopped, and with it a start in a worktree.
+    public mutating func stopSetup(reason: String) {
+        setup = .setupFailed(reason: reason)
+        startWork?.state = .failed(reason: reason)
+        countStop()
+    }
+
+    /// The move of a started task into a worktree stopped.
+    public mutating func stopMove(reason: String) {
+        startWork?.state = .failed(reason: reason)
+        countStop()
     }
 
     public init(

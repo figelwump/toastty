@@ -522,7 +522,7 @@ struct CoordinatorTerminalHandoffTests {
         #expect(try fixture.base.status().agentIsDirectSession)
         #expect(try fixture.starts().last?.contains("--resume \(fixture.nativeSessionID)") == true)
         #expect(fixture.controller.pausedEntries.map(\.text) == ["Also check CI"])
-        #expect(fixture.controller.pausedEntries.first?.attachmentFolders.contains("later") == true)
+        #expect(fixture.controller.pausedEntries.first?.originalID == "later")
         #expect(fixture.router.sendAttemptCount == 0)
     }
 

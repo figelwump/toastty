@@ -1410,9 +1410,9 @@ def run(check, agent_type, frames, only=()):
              conversationBeforeResume=conversation_id, conversationAfterResume=after_resume,
              cutOffAfterResume=again['cutOffTurn'], resumed=resumed['process']['command'][-200:])
 
-    def phone_send_file(text, name, epoch, filename, data, token=steer.TOKEN):
+    def phone_send_file(text, name, epoch, filename, data, token=steer.TOKEN, request_id=None):
         """A message with one attached file, which a paired phone queues during a turn. Returns its request ID."""
-        request_id = next_id(name)
+        request_id = request_id or next_id(name)
         body = dict(conversationID=conversation()['conversationID'], clientRequestID=request_id,
                     expectedInputEpoch=epoch, text=text, deliveryMode='queue',
                     attachments=[dict(id=str(uuid.uuid4()).upper(), filename=filename,
@@ -1495,7 +1495,60 @@ def run(check, agent_type, frames, only=()):
              "coordinator's folder, and each ran once after the phone let them go",
              held=rows, heldLog=held_log[-1], copy=str(copies_on_disk[0]), deliveredText=file_texts[0][-300:])
 
-    # 16. A coordinator in a terminal. A phone's queued message waits through a kill of the app, and
+    # 16. A phone's message has the name of the folder that holds the Mac's attached file as its ID. After
+    #     the agent ended, the phone removes its held row: only the phone's own file goes. The conversation
+    #     refuses the ID of a message that it took, so the ID is in small letters, which name the same folder.
+    def phone_remove_keeps_the_macs_file():
+        settle()
+        helper, source = check.root / 'drag-source', check.root / 'mac-image.png'
+        subprocess.run(['swiftc', '-O', str(HERE / 'drag-source.swift'), '-o', str(helper)], check=True, timeout=300)
+        load('attachments_check', 'remote-coordinator-attachments-check.py').solid_png(source, (40, 80, 220))
+        show_coordinator()
+        subprocess.run([str(helper), 'copy-png', str(source)], check=True, timeout=30)
+        ui.run('focus', 'coordinator.chat.composer')
+        time.sleep(0.5)
+        ui.run('key', 'cmd-v')
+        wait_for('the pasted image as an attachment', lambda: ui.exists('coordinator.chat.attachments'), timeout=20)
+        before = events()[-1:]
+        ui.send(word('MAC-FILE-OK'))
+        reply('MAC-FILE-OK', after=before[0] if before else None)
+        settle()
+        mac_files = sorted((folder / 'attachments').glob('*/Pasted-image.png'))
+        require(len(mac_files) == 1, f"The Mac's file is not in the coordinator's folder: {mac_files}")
+        mac_file, mac_bytes = mac_files[0], mac_files[0].read_bytes()
+
+        conversation_id = conversation()['conversationID']
+        _, epoch = queued_during_a_turn('OTHER-PHONE-ROW', 'other-row')
+        request_id = phone_send_file(word('REMOVED-ROW'), 'removed-row', epoch, 'phone-photo.png', PHONE_PNG,
+                                     request_id=mac_file.parent.name.lower())
+        known = set((folder / 'attachments').glob('*/phone-photo.png'))
+        mark_log()
+        os.kill(stream_processes(app_pid())[0]['pid'], 9)
+        _, rows = held_rows((request_id,), "the phone's message held after the agent's end")
+        phone_copy = sorted(set((folder / 'attachments').glob('*/phone-photo.png')) - known)
+        require(len(phone_copy) == 1 and phone_copy[0].parent != mac_file.parent,
+                f"The phone's file has no folder of its own: {phone_copy}")
+        mark_log()
+        resumed = queue_action('coordinator_resume_agent', conversation_id)
+        require(resumed == 'updated', f'The phone\'s Resume of the agent gave {resumed}')
+        started_direct(resumes=True)
+        removed = queue_action('coordinator_remove', conversation_id, clientRequestID=request_id)
+        require(removed == 'updated', f'The phone\'s Remove gave {removed}')
+        require(not any(e['id'] == request_id for e in queue()['entries']), f'The row stayed: {queue()}')
+        left = sorted(str(path.relative_to(folder)) for path in (folder / 'attachments').glob('*/*'))
+        require(not phone_copy[0].parent.exists(), f"Remove left the phone's file: {left}")
+        require(mac_file.is_file() and mac_file.read_bytes() == mac_bytes, f"Remove deleted the Mac's file: {left}")
+        # The other row goes too, so that the next part starts with an empty queue.
+        for entry in queue()['entries']:
+            queue_action('coordinator_remove', conversation_id, clientRequestID=entry['id'])
+        require(mac_file.is_file(), "Remove of the other row deleted the Mac's file")
+        require(copies('REMOVED-ROW') == 0, 'Toastty sent the removed message')
+        settle()
+        step("a phone removed its held row, whose ID named the folder of the Mac's file: only the phone's own file went",
+             requestID=request_id, macFile=str(mac_file), phoneFile=str(phone_copy[0]), row=rows[request_id],
+             filesAfterRemove=left)
+
+    # 17. A coordinator in a terminal. A phone's queued message waits through a kill of the app, and
     #     through the end of the agent in the terminal: each time it is held as not sent, and it runs once
     #     after the phone lets it go. Toastty follows a terminal Codex session only with its hooks, so the
     #     part is Claude Code's only.
@@ -1581,7 +1634,7 @@ def run(check, agent_type, frames, only=()):
              'end, and each ran once after the phone let it go',
              afterKill=kept_rows, afterEnd=ended_rows, heldLog=held_log[-1], killed=pids, screen=screen()[-400:])
 
-    # 17. The way back: with the setting off, the same conversation goes on in the terminal. The part
+    # 18. The way back: with the setting off, the same conversation goes on in the terminal. The part
     #     makes its own record of the agent's conversations before it stops the app, so it also runs alone.
     def terminal_again():
         if not any(e['kind'] == 'assistant_message' for e in events()):
@@ -2306,7 +2359,8 @@ sys.exit(child.wait())
         parts = (phone_message, mac_message, idle_wake, busy_turn, steered_turn, stopped_turn, permission_request,
                  question, text_command, compaction, continue_in_terminal, back_to_a_direct_session,
                  closed_workspace, crash_at_the_prompt, crash_during_a_turn, phone_after_a_quit,
-                 phone_queue_when_the_agent_ends, phone_queue_in_a_terminal, terminal_again, sign_in,
+                 phone_queue_when_the_agent_ends, phone_remove_keeps_the_macs_file, phone_queue_in_a_terminal,
+                 terminal_again, sign_in,
                  replay_streamed_text, streamed_text)
         unknown = set(only) - {body.__name__ for body in parts}
         require(not unknown, f'No such part: {sorted(unknown)}')
