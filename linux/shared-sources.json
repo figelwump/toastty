@@ -38,9 +38,11 @@
         "ToasttyMarkdownChunking.swift",
         "ToasttyMarkdownSegment.swift",
         "ToasttyMarkdownTable.swift",
+        "ToasttyMessageCardModels.swift",
         "ToasttyNewMessagesMarker.swift",
         "ToasttyOfferModels.swift",
         "ToasttyOutcomeFeedback.swift",
+        "ToasttyQuestionCardModels.swift",
         "ToasttySendPresentation.swift",
         "ToasttyToolCall.swift",
         "ToasttyTranscriptDisplayItem.swift",
@@ -55,10 +57,6 @@
     },
     "ConversationUITests": {
       "source": "Tests/ConversationUI",
-      "exclude": [
-        "ToasttyMessageCardsTests.swift",
-        "ToasttyQuestionCardsTests.swift"
-      ],
       "implicitImports": [
         "ToasttyFoundationShim"
       ]

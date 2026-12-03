@@ -59,6 +59,16 @@ final class TranscriptView {
     private var workingIndicator: ToasttyTranscriptWorkingIndicator?
     private var newMessages: ToasttyNewMessagesMarker?
     private var pendingScroll: ScrollRequest?
+    /// The coordinator's cards and offers: the tasks they draw from, the
+    /// answers to the offers, and what a click on a card does. `nil` draws
+    /// their blocks as code.
+    private var messageCards: ToasttyMessageCards?
+    private var offerCards: ToasttyOfferCards?
+    /// The choices and folds of the cards, kept while a card draws again.
+    private let cardSelections = ToasttyOfferSelections()
+    /// Counts the changes to what the cards show, so that only the blocks
+    /// with cards draw again.
+    private var cardsRevision = 0
     private var scrollTick: guint = 0
     private var scrollIdle: guint = 0
 
@@ -75,6 +85,8 @@ final class TranscriptView {
         var isWorking: Bool
         var newMessages: ToasttyNewMessagesMarker?
         var chipsRevision: Int
+        var cards: ToasttyMessageCards?
+        var offers: ToasttyOfferCards?
     }
 
     init() {
@@ -142,13 +154,23 @@ final class TranscriptView {
         workingIndicator: ToasttyTranscriptWorkingIndicator?,
         newMessages: ToasttyNewMessagesMarker?,
         jumpRequest: UInt64,
-        chipsRevision: Int
+        chipsRevision: Int,
+        cards: ToasttyMessageCards? = nil,
+        offers: ToasttyOfferCards? = nil
     ) {
         self.workingIndicator = workingIndicator
         let inputs = Inputs(
             state: state, answerStates: answerStates, sessionStatus: sessionStatus,
-            isWorking: workingIndicator != nil, newMessages: newMessages, chipsRevision: chipsRevision
+            isWorking: workingIndicator != nil, newMessages: newMessages, chipsRevision: chipsRevision,
+            cards: cards, offers: offers
         )
+        // The cards follow their tasks' records and the offers' answers.
+        // The actions are the same for the life of the chat.
+        if cards != messageCards || offers != offerCards || (cards == nil) != (messageCards == nil) {
+            cardsRevision += 1
+        }
+        messageCards = cards
+        offerCards = offers
         let jump = jumpRequest != lastJumpRequest
         lastJumpRequest = jumpRequest
         let conversationID = state.rows.last?.id.conversationID
@@ -179,6 +201,12 @@ final class TranscriptView {
         }
         updateElapsedTimer()
         updateJumpButton()
+    }
+
+    /// A card's choice or fold changed: its blocks draw again.
+    private func cardsChanged() {
+        cardsRevision += 1
+        redraw()
     }
 
     /// Draws again with the current inputs, after a fold changed.
@@ -230,7 +258,9 @@ final class TranscriptView {
         case newDivider(count: Int)
         case quietChecks(ToasttyQuietCheckRun, isOpen: Bool)
         case strip(ToasttyTranscriptTurn, isExpanded: Bool, isLive: Bool, isWorking: Bool)
-        case block(ToasttyTranscriptBlock, isWork: Bool, open: Set<String>, isWorkingLine: Bool, answer: AnswerKey?, chips: Int)
+        /// `cards` counts the changes to the cards of a block that has
+        /// any (`cardsRevision`), else 0.
+        case block(ToasttyTranscriptBlock, isWork: Bool, open: Set<String>, isWorkingLine: Bool, answer: AnswerKey?, chips: Int, cards: Int)
         case send(ToasttySendPresentationItem, isWorkingLine: Bool)
         case workingRow
 
@@ -240,7 +270,7 @@ final class TranscriptView {
             case .newDivider: "new"
             case .quietChecks(let run, _): "quiet-\(run.id.sequence)"
             case .strip(let turn, _, _, _): "strip-\(turn.id.sequence)"
-            case .block(let block, _, _, _, _, _): "block-\(block.id.rowID.sequence)-\(block.id.chunkIndex)"
+            case .block(let block, _, _, _, _, _, _): "block-\(block.id.rowID.sequence)-\(block.id.chunkIndex)"
             case .send(let item, _): "send-\(item.clientRequestID)"
             case .workingRow: "working"
             }
@@ -294,7 +324,8 @@ final class TranscriptView {
                 }
                 result.append(.block(
                     block, isWork: isWork, open: open, isWorkingLine: workingLine == .turn(rowID),
-                    answer: answer, chips: inputs.chipsRevision
+                    answer: answer, chips: inputs.chipsRevision,
+                    cards: Self.hasCards(block) ? cardsRevision : 0
                 ))
             }
         }
@@ -305,6 +336,25 @@ final class TranscriptView {
             result.append(.workingRow)
         }
         return result
+    }
+
+    /// The block is an agent's message, or a part of one, with a block of
+    /// the coordinator's cards or offers.
+    private static func hasCards(_ block: ToasttyTranscriptBlock) -> Bool {
+        switch block.content {
+        case .row(let row):
+            guard case .assistantMessage(let text, _) = row.content else { return false }
+            return ToasttyLiveMessage.cardFenceMarkers.contains { text.contains($0) }
+        case .messageChunk(let chunk):
+            return chunk.blocks.contains { block in
+                switch block.style {
+                case .cards, .offers: true
+                default: false
+                }
+            }
+        case .toolBatch:
+            return false
+        }
     }
 
     private func calls(block: ToasttyTranscriptBlock, rows: [ToasttyTranscriptRow]) -> [ToasttyToolCall] {
@@ -390,7 +440,7 @@ final class TranscriptView {
             return button
         case .strip(let turn, let isExpanded, let isLive, let isWorking):
             return workStrip(turn, isExpanded: isExpanded, isLive: isLive, isWorking: isWorking)
-        case .block(let block, let isWork, let open, let isWorkingLine, _, _):
+        case .block(let block, let isWork, let open, let isWorkingLine, _, _, _):
             var answer: ToasttyInteractionAnswerState?
             if case .row(let row) = block.content, case .interaction(let presentation) = row.content {
                 answer = lastInputs?.answerStates[presentation.interaction.id]
@@ -668,6 +718,8 @@ final class TranscriptView {
     }
 
     /// The agent's text, as markdown, with Copy and Reply under its end.
+    /// The coordinator's cards and offers draw as cards; when the message
+    /// ends with cards, its last card holds Copy and Reply.
     private func assistantBody(
         blocks: [ToasttyMarkdownBlock],
         text: String,
@@ -676,10 +728,16 @@ final class TranscriptView {
         showsActions: Bool
     ) -> WidgetPtr {
         let column = Gtk.vbox(spacing: 4, classes: isCommentary ? ["transcript-assistant", "commentary"] : ["transcript-assistant"])
-        Gtk.append(column, MarkdownWidgets.make(blocks: blocks, linkPresenter: actions.linkPresenter) { [weak self] url in
+        let hasActions = showsActions && isCommentary == false
+        let cardsHoldButtons = hasActions && messageCards != nil && ToasttyMessageCards.lastCardGroup(in: text) != nil
+        let cards = cardContext(
+            row: row, text: text,
+            endButtons: cardsHoldButtons ? ToasttyMessageCardEndButtons(copies: true, replies: true) : nil
+        )
+        Gtk.append(column, MarkdownWidgets.make(blocks: blocks, linkPresenter: actions.linkPresenter, cards: cards) { [weak self] url in
             self?.actions.openLink(url)
         })
-        guard showsActions, isCommentary == false else { return column }
+        guard hasActions, cardsHoldButtons == false else { return column }
         let footer = Gtk.hbox(spacing: 4)
         let copy = Gtk.iconButton("edit-copy-symbolic", tooltip: "Copy", classes: ["flat", "transcript-hover-action"])
         Signal.connect(copy, "clicked") { [weak self] in self?.actions.copy(text) }
@@ -692,6 +750,23 @@ final class TranscriptView {
         Gtk.append(footer, reply)
         Gtk.append(column, footer)
         return column
+    }
+
+    /// What the cards of the agent's message `row` need, or nil while the
+    /// chat draws neither cards nor offers.
+    private func cardContext(row: ToasttyTranscriptRow, text: String, endButtons: ToasttyMessageCardEndButtons?) -> MessageCardContext? {
+        guard messageCards != nil || offerCards != nil else { return nil }
+        return MessageCardContext(
+            cards: messageCards,
+            offers: offerCards,
+            row: ToasttyOfferRow(rowID: row.id, timestamp: row.timestamp, text: text, endButtons: endButtons),
+            selections: cardSelections,
+            linkPresenter: actions.linkPresenter,
+            onLink: { [weak self] url in self?.actions.openLink(url) },
+            copy: { [weak self] text in self?.actions.copy(text) },
+            reply: { [weak self] request in self?.actions.reply(request) },
+            changed: { [weak self] in self?.cardsChanged() }
+        )
     }
 
     /// A batch of tool calls as the coordinator folds them: one line each;
@@ -952,7 +1027,7 @@ final class TranscriptView {
 
     private func reveal(rowID: ToasttyTranscriptRowID) {
         guard let entry = entries.first(where: { entry in
-            if case .block(let block, _, _, _, _, _) = entry.item { return block.id.rowID == rowID }
+            if case .block(let block, _, _, _, _, _, _) = entry.item { return block.id.rowID == rowID }
             return false
         }) else { return }
         followsLiveEdge = false
@@ -1008,6 +1083,26 @@ final class TranscriptView {
         guard gtk_widget_compute_bounds(last.widget.widgetPointer, scroller, &bounds).bool else { return false }
         let bottom = bounds.origin.y + bounds.size.height
         return bottom > 0 && bottom <= Float(gtk_widget_get_height(scroller)) + 1
+    }
+
+    /// Scrolls so that the widget named `name` starts near the top of the
+    /// transcript, for screenshots and tests.
+    func automationReveal(named name: String) -> Bool {
+        guard let target = Gtk.find(named: name, in: list), let top = rowTop(target), let adjustment else { return false }
+        followsLiveEdge = false
+        gtk_adjustment_set_value(cast(adjustment), max(0, top - 8))
+        return true
+    }
+
+    /// How many widgets in the transcript have each of `classes`.
+    func automationCount(classes: [String]) -> [String: Int] {
+        var counts = Dictionary(uniqueKeysWithValues: classes.map { ($0, 0) })
+        func visit(_ widget: WidgetPtr) {
+            for name in classes where Gtk.hasClass(widget, name) { counts[name, default: 0] += 1 }
+            for child in Gtk.children(widget) { visit(child) }
+        }
+        visit(list)
+        return counts
     }
 
     func automationScrollToTop() {

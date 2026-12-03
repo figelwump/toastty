@@ -16,16 +16,39 @@ enum MarkdownWidgets {
     /// nil to draw it as a link.
     typealias LinkPresenter = (URL) -> ConversationLinkPresentation?
 
+    /// `cards`: the text is the coordinator's own message, and its
+    /// `toastty-cards` and `toastty-offers` blocks draw as cards
+    /// (`MessageCardWidgets`). Without it they show as the code they are.
     static func make(
         blocks: [ToasttyMarkdownBlock],
         linkPresenter: LinkPresenter?,
+        cards: MessageCardContext? = nil,
         onLink: @escaping (URL) -> Void
     ) -> WidgetPtr {
         let column = Gtk.vbox(spacing: 6, classes: ["markdown"])
-        for block in blocks {
+        for (index, block) in blocks.enumerated() {
+            if let cards, let widget = cardWidget(for: block, context: cards, isLast: index == blocks.count - 1) {
+                Gtk.append(column, widget)
+                continue
+            }
             Gtk.append(column, widget(for: block, linkPresenter: linkPresenter, onLink: onLink))
         }
         return column
+    }
+
+    /// A block of the coordinator's cards or offers, drawn as cards, or nil
+    /// for any other block.
+    private static func cardWidget(for block: ToasttyMarkdownBlock, context: MessageCardContext, isLast: Bool) -> WidgetPtr? {
+        switch block.style {
+        case .cards(let group):
+            guard let cards = context.cards else { return nil }
+            return MessageCardWidgets.group(group, cards: cards, context: context, endsMessage: isLast)
+        case .offers(let group):
+            guard let offers = context.offers else { return nil }
+            return OfferCardWidgets.group(group, offers: offers, context: context)
+        default:
+            return nil
+        }
     }
 
     static func widget(

@@ -154,11 +154,13 @@ final class ToasttyMessageCardsTests: XCTestCase {
 
     /// The message's accessibility label names the cards, which have their
     /// own labels, and leaves out their data.
+    #if !os(Linux)
     func testTheSpokenMessageNamesTheCards() {
         let spoken = ToasttyOfferGroupView.spokenText(of: Self.message(Self.cardJSON))
         XCTAssertTrue(spoken.hasSuffix("1 card"), spoken)
         XCTAssertFalse(spoken.contains("review-506"), spoken)
     }
+    #endif
 
     /// Reply on a card quotes the whole message, and the reply's strip
     /// shows the words before the block, not its data.
@@ -418,11 +420,11 @@ final class ToasttyMessageCardsTests: XCTestCase {
         XCTAssertEqual(try stopped(Self.stoppedTask(attention: .taskSpaceClosed, actions: [Self.archiveItem])).action, Self.archiveItem)
 
         // A stop that waits in the terminal opens the task's space, on the
-        // Mac: the phone has no terminal.
+        // Mac and on Linux: the phone has no terminal.
         for attention in [RemoteTaskAttention.startWaitsInTerminal, .agentNeedsInput, .agentError] {
             let waiting = try stopped(Self.stoppedTask(attention: attention, actions: [Self.archiveItem]))
             XCTAssertNil(waiting.action, "\(attention)")
-            #if os(macOS)
+            #if os(macOS) || os(Linux)
             XCTAssertTrue(waiting.showsTerminal, "\(attention)")
             XCTAssertNil(waiting.hint, "\(attention)")
             #else
@@ -658,8 +660,8 @@ final class ToasttyMessageCardsTests: XCTestCase {
     /// counts as one block.
     func testAFoldedTextShowsItsFirstBlockOrTheListItStartsWith() {
         func shown(_ text: String) -> (shown: Int, all: Int) {
-            let blocks = ToasttyMarkdownText.blocks(text)
-            return (ToasttyMessageCardText.firstBlockCount(blocks), blocks.count)
+            let blocks = ToasttyMarkdownParser.cachedBlocks(text)
+            return (ToasttyMessageCardTextFold.firstBlockCount(blocks), blocks.count)
         }
         let labeled = "- **Changes:** rows take one line.\n- **Proof:** screenshots.\n- **Not covered:** the iPad.\n- **For you:** merge it."
         XCTAssertEqual(shown(labeled).shown, 4)
