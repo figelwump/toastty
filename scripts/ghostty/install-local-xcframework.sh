@@ -148,10 +148,10 @@ if [[ ! -d "$SOURCE_PATH" ]]; then
 fi
 
 SOURCE_PATH="$(canonicalize_directory_path "$SOURCE_PATH")"
+mkdir -p "$(dirname "$DEST_PATH")"
 DEST_PATH="$(canonicalize_directory_path "$DEST_PATH")"
 METADATA_PATH="${DEST_PATH%.xcframework}.metadata.env"
 
-mkdir -p "$(dirname "$DEST_PATH")"
 rm -rf "$DEST_PATH"
 cp -R "$SOURCE_PATH" "$DEST_PATH"
 
