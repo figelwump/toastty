@@ -183,18 +183,21 @@ class Run(stopped.Run):
 
     def problems(self, surface, prefix, has, lacks, says):
         """What a look at a card finds wrong, an empty list for none."""
+        # A one-line card has no element of its own in Accessibility, only
+        # its parts.
+        line = next((part for part in ('closed', 'note') if part in has), None)
+        target = f'{prefix}-{line}' if line else prefix
         if surface == 'phone':
-            element = self.phone.bring(prefix)
+            self.phone.bring(target)
             elements = self.phone.elements()
-            element = self.phone.find(prefix, elements)
-            ids = {e.record['id'] for e in elements}
-            shown = element.text if element else ''
-            exists = ids.__contains__
+            parts = [self.phone.find(name, elements) for name in (prefix, target)]
+            shown = '\n'.join(part.text for part in parts if part)
+            exists = {e.record['id'] for e in elements}.__contains__
         else:
-            self.bring(prefix)
-            exists, shown = self.ui.exists, self.texts(prefix)
+            self.bring(target)
+            exists, shown = self.ui.exists, f'{self.texts(prefix)}\n{self.texts(target)}'
         flat = ' '.join(shown.split())
-        found = [] if exists(prefix) else [f'no card {prefix}']
+        found = [] if exists(target) else [f'no card {target}']
         found += [f'no {part}' for part in has if not exists(f'{prefix}-{part}')]
         found += [f'shows {part}' for part in lacks if exists(f'{prefix}-{part}')]
         found += [f'does not say {words!r}' for words in says if words not in flat]
@@ -527,8 +530,8 @@ def note(run):
         if surface == 'phone':
             run.phone.tap(f'{prefix}-toggle')
         elif surface == 'full':
-            run.bring(prefix)
-            run.press(f'{prefix}-toggle')
+            run.bring(f'{prefix}-toggle')
+            run.click(f'{prefix}-toggle')
     run.look('Note, opened', card, has=('note', 'task'), surfaces=('full', 'phone'))
     run.run_cli('task', 'mark-done', created[0]['taskID'])
     run.note = card
