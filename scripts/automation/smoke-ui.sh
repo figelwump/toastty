@@ -145,6 +145,8 @@ xcodebuild \
   -derivedDataPath "$DERIVED_PATH" \
   build >/dev/null
 
+toastty_export_local_ghostty_resources_dir "$ROOT_DIR"
+
 TOASTTY_AUTOMATION=1 \
 TOASTTY_SKIP_QUIT_CONFIRMATION=1 \
 TOASTTY_RUNTIME_HOME="$TOASTTY_RUNTIME_HOME" \
