@@ -327,6 +327,7 @@ test('PR routing follows platform consumers and unions a mixed diff', () => {
     [['docs/tasks.md', 'README.md', 'Tests/CI/workflow.test.mjs'], []],
     [['Project.swift', 'Sources/App/AppWindowView.swift'], ['macos']],
     [['linux/Package.swift', 'scripts/linux/package.sh'], ['linux']],
+    [['scripts/ci/keys/release-key-swift-6.x.asc'], ['linux']],
     [['ios/Project.swift', 'ios/Sources/Example.swift', 'ios/Tests/ToasttyMobileAppTests/Example.swift'], []],
     [['ios/scripts/toastty-ios.mjs'], ['scripts']],
     [['Sources/Core/State.swift'], ['macos', 'linux']],
