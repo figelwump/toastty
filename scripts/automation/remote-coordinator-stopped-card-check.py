@@ -34,9 +34,9 @@ own Accessibility tree that:
   start has the focus;
 - when the task's agent starts, the stopped card closes to one line,
   "Resolved", and the count says that one card waits;
-- a task whose setup fails (its create_hook fails until the "network" comes
-  back) gets one retry from the coordinator; after the second failure the
-  coordinator brings a stopped card with Retry Setup, and the count says
+- a task whose setup fails (its create_hook fails at once until the
+  "network" comes back) gets one retry from the coordinator; after the second
+  failure the coordinator brings a stopped card with Retry Setup, and the count says
   two; Retry Setup on the Mac passes the setup, closes the card and the
   count says one again;
 - a release task reports its tag with `task release-complete`; the
@@ -110,10 +110,10 @@ class Run(review.Run):
         config = self.user_home / '.toastty/tasks.toml'
         text = config.read_text()
         for directory, marker in self.hooks.items():
-            # A real hook takes a while: a stage that holds less than
-            # Toastty's settle time (3 s) wakes nothing, so a retry that
-            # failed at once would never reach the coordinator.
-            hook = f'test -f {marker} || {{ sleep 6; echo "tuist install: the network is unreachable" >&2; exit 1; }}'
+            # It fails at once, also after the coordinator's retry: the task
+            # is back in the stage it had within Toastty's settle time (3 s),
+            # and the second failure must still reach the coordinator.
+            hook = f'test -f {marker} || {{ echo "tuist install: the network is unreachable" >&2; exit 1; }}'
             text += f'\n[workspace.{json.dumps(str(directory))}]\ncreate_hook = {json.dumps(hook)}\n'
         config.write_text(text)
 

@@ -528,12 +528,14 @@ struct TaskMergeEndToEndTests: AutomationSocketServerTestSupport {
                 #expect(FileManager.default.fileExists(atPath: scenario.worktree))
                 #expect(scenario.store.state.workspacesByID[scenario.taskSpaceID] != nil)
                 #expect(scenario.boardItem?.stage.group == .needsYou)
+                #expect(scenario.boardItem?.stop == 1)
                 // A retry must preserve the same restriction.
                 try scenario.tasks.retryCleanup(taskID: scenario.taskID)
                 await scenario.waitUntil("the retry also keeps the checkout") {
                     if case .failed? = scenario.merges.request(workspaceID: scenario.taskSpaceID)?.phase { return true }
                     return false
                 }
+                #expect(scenario.boardItem?.stop == 2)
                 #expect(FileManager.default.fileExists(atPath: scenario.worktree))
                 #expect(scenario.merges.request(workspaceID: scenario.taskSpaceID)?.requiresAbsentWorktree == true)
                 // New metadata must not turn a saved workspace-only cleanup

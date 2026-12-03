@@ -888,7 +888,10 @@ extension TaskWebhookService {
             var attention: String?
             if case .needsYou(let reason) = item.stage { attention = reason.name }
             states[record.id] = TaskWebhookTaskState(
-                key: .init(group: "\(item.stage.group)", attention: attention, merged: item.hasMerged, critical: item.critical),
+                key: .init(
+                    group: "\(item.stage.group)", attention: attention, merged: item.hasMerged, stop: item.stop,
+                    critical: item.critical
+                ),
                 title: record.title,
                 projectRoot: record.projectRoot,
                 externalRef: record.externalRef,
