@@ -81,6 +81,9 @@ protocol TerminalSessionLifecycleTracking: AnyObject {
     /// shell. `shellWasAtPrompt` is false when the command was typed without
     /// a check that the shell showed its prompt, as a restored launch does.
     func noteManagedLaunchCommandSubmitted(sessionID: String, shellWasAtPrompt: Bool, at now: Date)
+    /// The shell in `panelID` finished a command while the panel's restored
+    /// session still starts.
+    func noteCommandFinishedDuringRestore(panelID: UUID)
     /// The shell in `panelID` is at its prompt. True while the panel's active
     /// session still waits for the shell to start a typed launch command, so
     /// the prompt does not yet mean that the agent has ended.
@@ -95,6 +98,7 @@ extension TerminalSessionLifecycleTracking {
     func handleProgramStatusEvent(_ event: TerminalProgramStatusEvent, panelID: UUID) {}
     func noteUserInput(panelID: UUID) {}
     func noteManagedLaunchCommandSubmitted(sessionID: String, shellWasAtPrompt: Bool, at now: Date) {}
+    func noteCommandFinishedDuringRestore(panelID: UUID) {}
     func isAwaitingManagedLaunchCommandStart(panelID: UUID, at now: Date) -> Bool { false }
     func noteShellLeftPrompt(panelID: UUID, at now: Date) {}
 }

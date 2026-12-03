@@ -1550,6 +1550,7 @@ final class TerminalMetadataService {
         // The shell can finish a command while a saved agent is still
         // starting. That event does not own the restored session or record.
         guard sessionLifecycleTracker?.isStartingRestoredSession(panelID: panelID) != true else {
+            sessionLifecycleTracker?.noteCommandFinishedDuringRestore(panelID: panelID)
             return true
         }
         _ = sessionLifecycleTracker?.handleCommandFinished(

@@ -258,11 +258,19 @@ enum ToasttySubspaceStatusStyle {
     }
 }
 
+extension EnvironmentValues {
+    /// Whether the row is a parent that the Needs you segment repeats only to
+    /// group its child tasks.
+    @Entry var toasttyIsGroupingParent = false
+}
+
 /// A subspace's status mark. Subspaces use squares where sessions use dots,
-/// and the quiet square doubles as the done checkbox.
+/// and the quiet square doubles as the done checkbox, except on a parent
+/// repeated only to group its children, which draws a small hollow square.
 struct ToasttySubspaceRailMark: View {
     let status: MobileSubspaceStatus
     let freshness: LiveProjectionFreshness
+    @Environment(\.toasttyIsGroupingParent) private var isGroupingParent
 
     private static let boxSize: CGFloat = 15
 
@@ -284,6 +292,10 @@ struct ToasttySubspaceRailMark: View {
                             .frame(width: 15, height: 15)
                     }
                 }
+        case .idle where isGroupingParent:
+            RoundedRectangle(cornerRadius: 2)
+                .strokeBorder(ToasttyDesignTokens.mutedText, lineWidth: 1.2)
+                .frame(width: 8, height: 8)
         case .idle:
             box.strokeBorder(ToasttyDesignTokens.mutedText, lineWidth: 1.4)
                 .frame(width: Self.boxSize, height: Self.boxSize)
@@ -359,6 +371,7 @@ struct ToasttySubspaceRow: View {
     /// Drawn on one line, as the Needs you segment lists rows.
     var compact: ToasttyCompactRow? = nil
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.toasttyIsGroupingParent) private var isGroupingParent
 
     private static let railWidth: CGFloat = 16
 
@@ -373,7 +386,7 @@ struct ToasttySubspaceRow: View {
                 ? "Opens the task space. Touch and hold for details."
                 : "Opens its session. Touch and hold for details.")
             .accessibilityIdentifier("toastty-subspace-row-\(row.id.uuidString)")
-            if showsDoneToggle {
+            if showsDoneToggle, isGroupingParent == false {
                 // The box is small; its button covers the row's leading
                 // edge so it is an easy target.
                 Button(action: toggleDone) {
@@ -860,9 +873,13 @@ extension View {
 
     /// A subspace row's leading swipe: Done, or Not Done, while the row is
     /// quiet and the Mac takes the change.
-    func toasttySubspaceDoneSwipe(_ row: MobileSubspaceRow, controller: HomeScreenController) -> some View {
+    func toasttySubspaceDoneSwipe(
+        _ row: MobileSubspaceRow,
+        controller: HomeScreenController,
+        isEnabled: Bool = true
+    ) -> some View {
         swipeActions(edge: .leading, allowsFullSwipe: true) {
-            if row.showsDoneToggle, controller.canMarkSubspacesDone {
+            if isEnabled, row.showsDoneToggle, controller.canMarkSubspacesDone {
                 Button {
                     controller.setSubspaceDone(row.id, isDone: !row.workspace.isDone)
                 } label: {
