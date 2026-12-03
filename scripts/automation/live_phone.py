@@ -26,6 +26,7 @@ PARTS = HERE / 'live-phone'
 WORKTREE = HERE.parents[1]
 DRIVER = 'ToasttyMobileLiveDriverUITests'
 PHONE_NAME = 'Check iPhone'
+SIMULATOR_NAME = 'Toastty Live Phone'
 SIMULATOR_TEMPLATE = os.environ.get('TOASTTY_IOS_SIMULATOR_TEMPLATE_NAME', 'Toastty Remote Template')
 
 PROXY = r'''
@@ -79,6 +80,28 @@ def install(worktree=WORKTREE):
                           capture_output=True, text=True)
     require(done.returncode == 0, f'live-phone/app-hook.patch does not apply any more: {done.stderr}')
     shutil.copyfile(PARTS / f'{DRIVER}.swift', test)
+
+
+def remove_lost_simulators():
+    """Deletes the simulators of checks that were stopped before their
+    cleanup. A simulator's name ends with its check's process ID."""
+    listed = json.loads(subprocess.run(['xcrun', 'simctl', 'list', 'devices', '-j'], capture_output=True, text=True,
+                                       check=True, timeout=60).stdout)
+    for device in (device for devices in listed['devices'].values() for device in devices):
+        name, _, owner = device['name'].rpartition(' ')
+        if name == SIMULATOR_NAME and owner.isdigit() and not is_running(int(owner)):
+            for action in ('shutdown', 'delete'):
+                subprocess.run(['xcrun', 'simctl', action, device['udid']], check=False, capture_output=True, timeout=120)
+
+
+def is_running(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
 
 
 class Device:
@@ -160,7 +183,8 @@ class Phone:
 
     def _build_and_run(self, node, host):
         try:
-            name = f'Toastty Live Phone {os.getpid()}'
+            remove_lost_simulators()
+            name = f'{SIMULATOR_NAME} {os.getpid()}'
             self.simulator = subprocess.run(['xcrun', 'simctl', 'clone', SIMULATOR_TEMPLATE, name],
                                             capture_output=True, text=True, check=True, timeout=300).stdout.strip()
             subprocess.run(['xcrun', 'simctl', 'boot', self.simulator], check=True, timeout=300)
