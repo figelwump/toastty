@@ -13,6 +13,7 @@ import WebKit
 @MainActor
 @Suite(.serialized)
 struct CoordinatorScratchpadTests {
+    @MainActor
     private final class Fixture {
         let chat: CoordinatorChatFixture
         let keys: CoordinatorChatTextSizeTests.Keys
