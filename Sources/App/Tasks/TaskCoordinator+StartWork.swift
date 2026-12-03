@@ -228,7 +228,7 @@ extension TaskCoordinator {
             guard startWorkAttempts[taskID] == attempt else { return }
             startWorkAttempts[taskID] = nil
             startWorkTasks[taskID] = nil
-            saveOrDefer(taskID: taskID) { $0.startWork?.state = .failed(reason: reason) }
+            saveOrDefer(taskID: taskID) { $0.stopMove(reason: reason) }
             ToasttyLog.info("Moving a task into a worktree failed", category: .tasks, metadata: [
                 "task_id": taskID.uuidString,
                 "reason": reason,

@@ -373,11 +373,11 @@ struct CoordinatorSavedQueueTests {
         `\(folder.appendingPathComponent("shot.png").path)`
         """)
         // The saved queue holds the text with the paths, as before, and the
-        // folders that the message owns: its own and the edited message's.
+        // folder that the message owns: the edited message's.
         #expect(CoordinatorQueueSnapshot.load(from: try #require(fixture.queueFileURL))?.queued.map(\.text) == [resent.text])
-        #expect(resent.attachmentFolders == [resent.id, message.id.uuidString])
+        #expect(resent.attachmentFolders == [message.id.uuidString])
         #expect(CoordinatorQueueSnapshot.load(from: try #require(fixture.queueFileURL))?.queued.map(\.attachmentFolders)
-            == [[resent.id, message.id.uuidString]])
+            == [[message.id.uuidString]])
         #expect(fixture.chat.draft.isEmpty)
         #expect(fixture.chat.attachmentDraft.attachments.isEmpty)
         #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("shot.png").path))
@@ -496,10 +496,10 @@ struct CoordinatorSavedQueueTests {
             CoordinatorMessageHeader.message(from: .unknown, text: list), id: UUID().uuidString
         ).isQueued)
         let scripted = try #require(fixture.controller.queuedEntries.last)
-        #expect(pasted.attachmentFolders == [pasted.id])
-        #expect(scripted.attachmentFolders == [scripted.id])
+        #expect(pasted.attachmentFolders.isEmpty)
+        #expect(scripted.attachmentFolders.isEmpty)
         #expect(CoordinatorQueueSnapshot.load(from: file)?.queued.map(\.attachmentFolders)
-            == [[owner.id.uuidString], [pasted.id]])
+            == [[owner.id.uuidString], []])
 
         fixture.chat.perform(.remove(clientRequestID: pasted.id))
         try fixture.controller.removeQueuedEntry(id: scripted.id, discardingAttachments: true)
@@ -559,7 +559,7 @@ struct CoordinatorSavedQueueTests {
         // Command-Return: while a turn runs, Return would steer it.
         fixture.chat.send(queueing: true)
         let resent = try await fixture.waitFor("the message waits again") { fixture.controller.queuedEntries.first }
-        #expect(resent.attachmentFolders == [resent.id])
+        #expect(resent.attachmentFolders.isEmpty)
 
         fixture.chat.perform(.remove(clientRequestID: resent.id))
         #expect(fixture.controller.queuedEntries.isEmpty)

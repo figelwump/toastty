@@ -934,13 +934,11 @@ return them as `externalRef`.
 
 Without `--workspace` or `--root`, and outside an agent session, the task
 waits in Needs you for a workspace. `[defaults]` in `tasks.toml` fills an agent, model or
-effort you leave out; optional [triage](tasks.md#optional-triage) fills them
-first when `[triage]` is set up.
+effort you leave out.
 `task set-workspace` places a task that waits for a workspace, in an open one,
 in a recently closed one from `task workspace-choices`, which Toastty reopens,
 or in a project directory (`--root`), which Toastty opens as a new workspace.
-With triage on, `task workspace-choices <task-id>` also shows the project
-triage suggested for that task, if any. `--name <project>` also lists the
+`task workspace-choices --name <project>` also lists the
 project directories with that name under `matches`: the ones Toastty knows
 (open, recent, in tasks.toml or in a task), then git repositories next to
 them that Toastty never opened, as `source: "sibling"`. See

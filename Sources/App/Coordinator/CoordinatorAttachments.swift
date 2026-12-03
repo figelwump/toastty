@@ -135,10 +135,10 @@ struct CoordinatorAttachments: Sendable {
         return path.hasSuffix("/") ? path : path + "/"
     }
 
-    /// Removes the folders older than `retention`, except those in
-    /// `waitingMessageIDs`: the folders that waiting messages own or name,
-    /// which were not typed yet.
-    func removeExpired(waitingMessageIDs: Set<String>, now: Date = Date()) {
+    /// Removes the folders older than `retention`, except those in `kept`:
+    /// the folders that messages still need, by name. These are the messages
+    /// that wait, and the ones that a quit cut off.
+    func removeExpired(keeping kept: Set<String>, now: Date = Date()) {
         let fileManager = FileManager.default
         guard let folders = try? fileManager.contentsOfDirectory(
             at: directoryURL,
@@ -146,7 +146,7 @@ struct CoordinatorAttachments: Sendable {
         ) else { return }
         for folder in folders {
             let name = folder.lastPathComponent
-            guard UUID(uuidString: name) != nil, waitingMessageIDs.contains(name) == false,
+            guard UUID(uuidString: name) != nil, kept.contains(name) == false,
                   let values = try? folder.resourceValues(forKeys: [.contentModificationDateKey, .isDirectoryKey]),
                   values.isDirectory == true,
                   let modified = values.contentModificationDate,

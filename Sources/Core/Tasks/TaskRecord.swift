@@ -31,12 +31,8 @@ public struct TaskRecord: Codable, Equatable, Identifiable, Sendable {
     public var externalRef: TaskExternalRef?
     /// The fields the caller set. Nothing Toastty decides overrides them.
     public var pinned: TaskFields
-    /// The fields setup used: `pinned`, completed by triage and from
-    /// `[defaults]`.
+    /// The launch fields, filled from the request and defaults.
     public var resolved: TaskFields?
-    /// What happened to triage when it did not answer in full: why it
-    /// failed, or which of its choices Toastty could not use.
-    public var triageNote: String?
     /// The top-level workspace the task belongs to; its task space nests
     /// under it.
     public var workspaceID: UUID?
@@ -45,9 +41,6 @@ public struct TaskRecord: Codable, Equatable, Identifiable, Sendable {
     /// is set, so later moves of the work keep the same config.
     public var projectRoot: String?
     public var setup: TaskSetupState
-    /// While the task waits for a workspace: the project that is not open
-    /// which triage suggested. The picker chooses it first.
-    public var suggestedWorkspace: TaskWorkspaceSuggestion?
     /// The task whose agent created this one, when an agent split its work.
     /// Shown as "started from"; it does not nest task spaces.
     public var parentTaskID: UUID?
@@ -74,6 +67,10 @@ public struct TaskRecord: Codable, Equatable, Identifiable, Sendable {
     /// The task's pull request, copied from the task space's `github-pr`
     /// annotation so it outlives the task space.
     public var pullRequestURL: String?
+    /// The task's Scratchpads, such as its verification report, in the order
+    /// in which the task got them. Copied from the task space, so they
+    /// outlive it. Optional so records saved before it existed still load.
+    public var scratchpads: [TaskScratchpad]?
     /// Set by an agent whose work has no pull request, when it is ready for
     /// the user to look at.
     public var readyForReviewAt: Date?
@@ -144,6 +141,14 @@ public struct TaskRecord: Codable, Equatable, Identifiable, Sendable {
     /// turn a quit may have cut off, pending checks, and the user's last
     /// input. Optional so records saved before it existed still load.
     public var stateTimes: TaskStateTimes?
+    /// How many times setup or the move into a worktree stopped. A retry
+    /// that fails again leaves the task in the stage it had; only this
+    /// number says that it is a new stop. Every place that records such a
+    /// stop counts it, with `stopSetup`, `stopMove` or `countStop`.
+    /// Optional so records saved before it existed still load.
+    public var stopCount: Int?
+    /// The same for the task's cleanup, counted with `countCleanupStop`.
+    public var cleanupStopCount: Int?
     /// The task space, once setup made it.
     public var taskSpaceWorkspaceID: UUID? {
         operation.taskSpace?.workspaceID
@@ -156,6 +161,27 @@ public struct TaskRecord: Codable, Equatable, Identifiable, Sendable {
     /// in the worktree after a move, else the one setup started.
     public var currentSessionID: String? {
         operation.worktreeSession?.sessionID ?? operation.agentLaunch?.sessionID
+    }
+
+    public mutating func countStop() {
+        stopCount = (stopCount ?? 0) + 1
+    }
+
+    public mutating func countCleanupStop() {
+        cleanupStopCount = (cleanupStopCount ?? 0) + 1
+    }
+
+    /// Setup stopped, and with it a start in a worktree.
+    public mutating func stopSetup(reason: String) {
+        setup = .setupFailed(reason: reason)
+        startWork?.state = .failed(reason: reason)
+        countStop()
+    }
+
+    /// The move of a started task into a worktree stopped.
+    public mutating func stopMove(reason: String) {
+        startWork?.state = .failed(reason: reason)
+        countStop()
     }
 
     public init(
@@ -556,17 +582,6 @@ public enum TaskStartWorkState: Codable, Equatable, Sendable {
 
 /// The choices that place and start a task. Each one is optional: the
 /// caller may set some, and setup fills the rest.
-/// A project that is not open, by its title and root directory.
-public struct TaskWorkspaceSuggestion: Codable, Equatable, Sendable {
-    public var title: String
-    public var rootDirectory: String
-
-    public init(title: String, rootDirectory: String) {
-        self.title = title
-        self.rootDirectory = rootDirectory
-    }
-}
-
 public struct TaskFields: Codable, Equatable, Sendable {
     public var workspaceID: UUID?
     /// An agent profile ID from agents.toml.
@@ -575,7 +590,7 @@ public struct TaskFields: Codable, Equatable, Sendable {
     public var effort: String?
     /// The first prompt, sent before the task text.
     public var prompt: String?
-    /// A title and slug the caller chose. Triage does not replace them.
+    /// A title and slug the caller chose.
     public var title: String?
     public var slug: String?
     /// The skill the first message names before everything else:
@@ -697,7 +712,7 @@ public enum TaskSource: Codable, Equatable, Sendable {
 
 /// How far setup got. A task is Starting until it has started.
 public enum TaskSetupState: Codable, Equatable, Sendable {
-    /// Triage is choosing what the caller left out.
+    /// Legacy records saved before the workspace and launch fields were resolved.
     case routing
     /// No open workspace was chosen; the user picks one.
     case needsWorkspace(reason: String)

@@ -111,6 +111,8 @@ struct TaskSessionInfo: Equatable {
     var hasBackgroundWork = false
     /// The provider conversation Toastty confirmed for the session.
     var nativeConversationID: String?
+    /// The native conversation the resume observer is looking for.
+    var observedResumeConversationID: String? = nil
     var title: String?
     var status: SessionStatus? = nil
     var statusUpdatedAt: Date? = nil
@@ -404,8 +406,6 @@ final class TaskCoordinator: ObservableObject {
         var sourceDiscoveryTimeout: Duration = .seconds(60)
         var pollInterval: Duration = .milliseconds(250)
     }
-    /// Runs `[triage] command`; `nil` turns triage off.
-    let triageRunner: (any TaskTriageRunning)?
     /// The closed workspaces a task can reopen.
     let recentWorkspaces: RecentWorkspacesStore?
     let homeDirectoryPath: String
@@ -497,7 +497,6 @@ final class TaskCoordinator: ObservableObject {
         terminalReadinessTimeout: Duration = .seconds(10),
         mergePromptTurnTimeout: Duration = TaskCoordinator.defaultMergePromptTurnTimeout,
         timing: StartWorkTiming = StartWorkTiming(),
-        triageRunner: (any TaskTriageRunning)? = nil,
         recentWorkspaces: RecentWorkspacesStore? = nil,
         homeDirectoryPath: String = NSHomeDirectory()
     ) {
@@ -514,7 +513,6 @@ final class TaskCoordinator: ObservableObject {
         self.terminalReadinessTimeout = terminalReadinessTimeout
         self.mergePromptTurnTimeout = mergePromptTurnTimeout
         self.timing = timing
-        self.triageRunner = triageRunner
         self.recentWorkspaces = recentWorkspaces
         self.homeDirectoryPath = homeDirectoryPath
         store.addActionAppliedObserver { [weak self] action, previous, next in
@@ -622,20 +620,10 @@ final class TaskCoordinator: ObservableObject {
             title: pinnedTitle,
             slug: pinnedSlug
         )
-        // A value the caller set that cannot work fails the request now,
-        // whether or not triage runs.
-        let pinnedProfile = try checkedPinnedFields(pinned)
+        try checkedPinnedFields(pinned)
 
-        // Triage runs only for what the caller left out. Without triage,
-        // `[defaults]` fills the agent, and a task with no workspace waits
-        // for the user to pick one. A fork uses neither.
         let setup: TaskSetupState
-        var resolved: TaskFields?
-        let missing = TaskTriage.missingFields(
-            pinned: pinned,
-            workspaceID: workspaceID,
-            pinnedAgent: pinnedProfile.map(Self.triageAgent)
-        )
+        let resolved: TaskFields?
         let parentTaskID = caller.workspaceID.flatMap { store.state.workspacesByID[$0]?.taskID }
         let startSkill = projectRoot.flatMap { config.startSkill(forProjectRoot: $0.path, homeDirectoryPath: homeDirectoryPath) }
         let startPrompt = projectRoot.flatMap { config.startPrompt(forProjectRoot: $0.path, homeDirectoryPath: homeDirectoryPath) }
@@ -652,8 +640,6 @@ final class TaskCoordinator: ObservableObject {
                 startPrompt: startPrompt
             )
             setup = .settingUp
-        } else if missing.isEmpty == false, isTriageEnabled(config) {
-            setup = .routing
         } else if let workspaceID {
             resolved = try resolvedFields(
                 pinned: pinned,
@@ -667,6 +653,7 @@ final class TaskCoordinator: ObservableObject {
             // The agent and its settings are known now, so they are checked
             // now rather than after the user picks a workspace.
             _ = try resolvedFields(pinned: pinned, workspaceID: nil, defaults: config.defaults)
+            resolved = nil
             setup = .needsWorkspace(reason: Self.noWorkspaceReason)
         }
 
@@ -741,9 +728,7 @@ final class TaskCoordinator: ObservableObject {
         }
         // The launcher refuses a first message it cannot pass, and every
         // retry would fail the same way, so the request fails now. A fork's
-        // message names its task space, which setup makes later. While triage
-        // routes the task, `resolved` is empty, so the check uses the
-        // project's start skill and prompt, which setup adds later.
+        // message names its task space, which setup makes later.
         let firstMessage = record.forkSource == nil
             ? TaskPrompt.compose(
                 skill: resolved?.skill ?? pinned.skill ?? startSkill,
@@ -769,7 +754,7 @@ final class TaskCoordinator: ObservableObject {
         }
         if let projectToOpen {
             let opened = try openProject(
-                title: Self.projectTitle(rootDirectory: projectToOpen.rootDirectory, suggestion: nil, homeDirectoryPath: homeDirectoryPath),
+                title: URL(filePath: projectToOpen.rootDirectory).lastPathComponent,
                 rootDirectory: projectToOpen.rootDirectory,
                 workspaceID: projectToOpen.workspaceID,
                 reusingOpenWorkspace: false
@@ -843,14 +828,11 @@ final class TaskCoordinator: ObservableObject {
             "workspace_id": record.workspaceID?.uuidString ?? "",
             "agent": record.resolved?.agent ?? "",
             "attachments": String(record.attachments.count),
-            "routing": String(record.setup == .routing),
         ])
         switch record.setup {
-        case .routing:
-            startRouting(taskID: record.id)
         case .settingUp:
             startSetup(taskID: record.id)
-        case .needsWorkspace, .setupFailed, .started:
+        case .routing, .needsWorkspace, .setupFailed, .started:
             break
         }
         return record
@@ -859,9 +841,7 @@ final class TaskCoordinator: ObservableObject {
     // MARK: - Retry, delete
 
     /// Runs setup again for a task whose setup failed, or a move into a
-    /// worktree that failed, from the last step it finished. A task that
-    /// has no workspace or agent yet fills them again, from triage when it
-    /// is on.
+    /// worktree that failed, from the last step it finished.
     func retry(taskID: UUID) throws {
         guard let record = records.record(id: taskID) else {
             throw TaskError("No task has ID \(taskID.uuidString).")
@@ -887,27 +867,20 @@ final class TaskCoordinator: ObservableObject {
             startStartWork(taskID: taskID)
             return
         }
-        let needsRouting = record.resolved == nil || record.workspaceID == nil
-        do {
-            try records.save(id: taskID) {
-                $0.setup = needsRouting ? .routing : .settingUp
-                if $0.startWork != nil { $0.startWork?.state = .running }
-            }
-        } catch {
-            throw TaskError("Toastty could not save the task: \(error.localizedDescription)")
+        guard record.resolved != nil, record.workspaceID != nil else {
+            try finishPendingSetup(record)
+            return
         }
-        if needsRouting {
-            startRouting(taskID: taskID)
-        } else {
-            startSetup(taskID: taskID)
+        try saveSetup(taskID: taskID) {
+            $0.setup = .settingUp
+            if $0.startWork != nil { $0.startWork?.state = .running }
         }
+        startSetup(taskID: taskID)
     }
 
     /// Places a task that has not started in a workspace the user chose:
     /// an open one, or a recently closed one or a project directory, which
     /// Toastty opens.
-    /// Triage then runs for anything else still missing, with the
-    /// workspace fixed.
     func setWorkspace(taskID: UUID, choice: TaskWorkspaceChoice) throws {
         guard let record = records.record(id: taskID) else {
             throw TaskError("No task has ID \(taskID.uuidString).")
@@ -945,27 +918,23 @@ final class TaskCoordinator: ObservableObject {
             let rootDirectory = TasksConfigFile.normalizedPath(path, homeDirectoryPath: homeDirectoryPath)
             try checkProjectUnchanged(record, newRoot: rootDirectory)
             workspaceID = try openProject(
-                title: Self.projectTitle(rootDirectory: rootDirectory, suggestion: record.suggestedWorkspace, homeDirectoryPath: homeDirectoryPath),
+                title: URL(filePath: rootDirectory).lastPathComponent,
                 rootDirectory: rootDirectory
             )
         }
-        do {
-            try records.save(id: taskID) {
-                $0.pinned.workspaceID = workspaceID
-                $0.workspaceID = workspaceID
-                $0.projectRoot = nil
-                $0.resolved = nil
-                $0.suggestedWorkspace = nil
-                $0.setup = .routing
-            }
-        } catch {
-            throw TaskError("Toastty could not save the task: \(error.localizedDescription)")
+        var pending = record
+        pending.pinned.workspaceID = workspaceID
+        pending.workspaceID = workspaceID
+        // A reserved worktree keeps this task tied to its project.
+        if pending.operation.base == nil && pending.operation.worktree == nil {
+            pending.projectRoot = nil
         }
+        pending.resolved = nil
+        try finishPendingSetup(pending)
         ToasttyLog.info("Placed a task in a chosen workspace", category: .tasks, metadata: [
             "task_id": taskID.uuidString,
             "workspace_id": workspaceID.uuidString,
         ])
-        startRouting(taskID: taskID)
     }
 
     /// A move into a worktree pins its base commit and reserves its
@@ -983,43 +952,14 @@ final class TaskCoordinator: ObservableObject {
         }
     }
 
-    /// The workspaces a task can be placed in, for the picker: the open
-    /// top-level ones, then recently closed ones whose project is not open,
-    /// and the project triage suggested for `taskID`, if any.
-    func workspaceChoices(taskID: UUID? = nil) -> TaskWorkspaceChoices {
-        let recent = (recentWorkspaces?.items ?? []).filter { openWorkspace(onRoot: $0.rootDirectory) == nil }
-        var choices = TaskWorkspaceChoices(
+    /// Open top-level workspaces and recently closed projects for the picker.
+    func workspaceChoices() -> TaskWorkspaceChoices {
+        TaskWorkspaceChoices(
             open: topLevelWorkspaces().map {
                 TaskWorkspaceChoices.Open(id: $0.id, title: $0.title, rootDirectory: Self.rootDirectory(of: $0, fileManager: fileManager))
             },
-            recent: recent
+            recent: (recentWorkspaces?.items ?? []).filter { openWorkspace(onRoot: $0.rootDirectory) == nil }
         )
-        if let taskID, let record = records.record(id: taskID), case .needsWorkspace = record.setup,
-           let suggestion = record.suggestedWorkspace {
-            let target = TasksConfigFile.normalizedPath(suggestion.rootDirectory, homeDirectoryPath: homeDirectoryPath)
-            let choice: TaskWorkspaceChoice
-            if let open = openWorkspace(onRoot: suggestion.rootDirectory) {
-                choice = .open(open.id)
-            } else if let item = recent.first(where: { TasksConfigFile.normalizedPath($0.rootDirectory, homeDirectoryPath: homeDirectoryPath) == target }) {
-                choice = .recent(item.id)
-            } else {
-                choice = .directory(suggestion.rootDirectory)
-            }
-            // A reopened or open workspace keeps its own title; a directory
-            // opens under the suggestion's, as `projectTitle` names it.
-            let title: String
-            if case .directory = choice {
-                title = suggestion.title
-            } else {
-                title = choices.title(of: choice) ?? suggestion.title
-            }
-            choices.suggested = TaskWorkspaceChoices.Suggested(
-                title: title,
-                rootDirectory: suggestion.rootDirectory,
-                choice: choice
-            )
-        }
-        return choices
     }
 
     /// The project directories whose folder name, or workspace title,
@@ -1089,42 +1029,6 @@ final class TaskCoordinator: ObservableObject {
             }
         }
         return matches
-    }
-
-    /// The title for a workspace opened on a project directory: the
-    /// suggestion's, else the directory's name.
-    static func projectTitle(rootDirectory: String, suggestion: TaskWorkspaceSuggestion?, homeDirectoryPath: String) -> String {
-        if let suggestion,
-           TasksConfigFile.normalizedPath(suggestion.rootDirectory, homeDirectoryPath: homeDirectoryPath) == rootDirectory {
-            return suggestion.title
-        }
-        return URL(filePath: rootDirectory).lastPathComponent
-    }
-
-    /// The projects that are not open, for triage to suggest: recently
-    /// closed workspaces, then the `[workspace."<root>"]` roots in
-    /// tasks.toml, one per root directory, each still a directory. `open`
-    /// holds the open workspaces' git roots, so a terminal inside a nested
-    /// repository does not hide the project around it.
-    private func closedWorkspaces(config: TasksConfig, open: [TaskTriage.Workspace]) -> [TaskTriage.ClosedWorkspace] {
-        var seen = Set(open.map { TasksConfigFile.normalizedPath($0.rootDirectory, homeDirectoryPath: homeDirectoryPath) })
-        var result: [TaskTriage.ClosedWorkspace] = []
-        func add(title: String?, root: String) {
-            let normalized = TasksConfigFile.normalizedPath(root, homeDirectoryPath: homeDirectoryPath)
-            guard seen.insert(normalized).inserted, isDirectory(normalized) else { return }
-            result.append(TaskTriage.ClosedWorkspace(
-                title: title ?? URL(filePath: normalized).lastPathComponent,
-                rootDirectory: normalized,
-                guidelines: config.workspace(forProjectRoot: normalized, homeDirectoryPath: homeDirectoryPath)?.guidelines
-            ))
-        }
-        for item in recentWorkspaces?.items ?? [] {
-            add(title: item.title, root: item.rootDirectory)
-        }
-        for workspace in config.workspaces {
-            add(title: nil, root: workspace.path)
-        }
-        return result
     }
 
     /// Opens a project that is not open as a new top-level workspace, or
@@ -1279,12 +1183,19 @@ final class TaskCoordinator: ObservableObject {
             }
             records.update(id: record.id) {
                 $0.cleanup?.problem = "Toastty quit before the cleanup finished. Clean Up continues it."
+                $0.countCleanupStop()
             }
         }
-        // Triage changes nothing outside the record, so a triage the last
-        // run did not finish simply runs again.
-        for record in records.records where record.setup == .routing && setupAttempts[record.id] == nil {
-            startRouting(taskID: record.id)
+        // Older versions could quit while a task still needed its launch fields.
+        for record in records.records where record.setup == .routing {
+            do {
+                try finishPendingSetup(record)
+            } catch {
+                saveOrDefer(taskID: record.id) {
+                    $0.setup = .setupFailed(reason: error.localizedDescription)
+                    $0.countStop()
+                }
+            }
         }
         for record in records.records where record.setup == .settingUp && setupAttempts[record.id] == nil {
             // A fork counts once it reported a conversation of its own.
@@ -1294,10 +1205,8 @@ final class TaskCoordinator: ObservableObject {
                     if $0.startWork != nil { $0.startWork?.state = .finished }
                 }
             } else {
-                let reason = "Toastty quit before setup finished. Retry to continue."
                 saveOrDefer(taskID: record.id) {
-                    $0.setup = .setupFailed(reason: reason)
-                    if $0.startWork != nil { $0.startWork?.state = .failed(reason: reason) }
+                    $0.stopSetup(reason: "Toastty quit before setup finished. Retry to continue.")
                 }
             }
         }
@@ -1314,7 +1223,7 @@ final class TaskCoordinator: ObservableObject {
                 }
             } else {
                 saveOrDefer(taskID: record.id) {
-                    $0.startWork?.state = .failed(reason: "Toastty quit before the move into the worktree finished. Retry to continue.")
+                    $0.stopMove(reason: "Toastty quit before the move into the worktree finished. Retry to continue.")
                 }
             }
         }
@@ -1530,9 +1439,8 @@ final class TaskCoordinator: ObservableObject {
             base: base,
             parent: parentTask(of: record)
         )
-        // Routing checked the message without the worktree line, which is
-        // known only now. Triage's own prompt is the part that can go; the
-        // caller's message was checked when the task was made.
+        // Older records may have a generated prompt. It can be dropped
+        // if the final message with the worktree line exceeds the limit.
         if prompt.utf8.count > AgentLaunchService.maximumInitialPromptUTF8Count,
            firstPrompt != nil, record.pinned.prompt == nil {
             firstPrompt = nil
@@ -1546,11 +1454,7 @@ final class TaskCoordinator: ObservableObject {
                 base: base,
                 parent: parentTask(of: record)
             )
-            let dropped = "Toastty left out triage's first prompt, which made the agent's first message longer than \(AgentLaunchService.maximumInitialPromptUTF8Count / 1024) KB."
-            saveOrDefer(taskID: taskID) {
-                $0.resolved?.prompt = nil
-                $0.triageNote = [$0.triageNote, dropped].compactMap { $0 }.joined(separator: " ")
-            }
+            saveOrDefer(taskID: taskID) { $0.resolved?.prompt = nil }
         }
         let promptWithoutSkills = Self.promptWithoutSkills(prompt, TaskPrompt.compose(
             skill: resolved.skill,
@@ -1643,317 +1547,79 @@ final class TaskCoordinator: ObservableObject {
         guard setupAttempts[taskID] == attempt else { return }
         setupAttempts[taskID] = nil
         setupTasks[taskID] = nil
-        saveOrDefer(taskID: taskID) {
-            $0.setup = .setupFailed(reason: reason)
-            if $0.startWork != nil { $0.startWork?.state = .failed(reason: reason) }
-        }
+        saveOrDefer(taskID: taskID) { $0.stopSetup(reason: reason) }
         ToasttyLog.info("Task setup failed", category: .tasks, metadata: [
             "task_id": taskID.uuidString,
             "reason": reason,
         ])
     }
 
-    // MARK: - Routing
+    // MARK: - Pending setup
 
-    /// Triage needs a command to run.
-    private func isTriageEnabled(_ config: TasksConfig) -> Bool {
-        triageRunner != nil && config.triage?.command != nil
-    }
-
-    /// Whether triage is on now, for the setup card's Retry Triage. False when
-    /// tasks.toml cannot be read.
-    var isTriageConfigured: Bool {
-        (try? configLoader()).map(isTriageEnabled) ?? false
-    }
-
-    /// Why a task waits when no workspace was named and triage is off.
     static let noWorkspaceReason = "No workspace was named. Pick a workspace for this task."
 
-    private func startRouting(taskID: UUID) {
-        let attempt = UUID()
-        setupAttempts[taskID] = attempt
-        setupTasks.removeValue(forKey: taskID)?.cancel()
-        setupTasks[taskID] = Task { [weak self] in
-            await self?.route(taskID: taskID, attempt: attempt)
-        }
-    }
-
-    private func isRouting(taskID: UUID, attempt: UUID) -> Bool {
-        setupAttempts[taskID] == attempt
-            && records.record(id: taskID)?.setup == .routing
-            && Task.isCancelled == false
-    }
-
-    /// Fills what the caller left out, with triage when it is on and
-    /// `[defaults]` after it, then starts setup. Without a workspace, the
-    /// task waits for the user to pick one.
-    private func route(taskID: UUID, attempt: UUID) async {
-        guard isRouting(taskID: taskID, attempt: attempt), let record = records.record(id: taskID) else { return }
-        let config: TasksConfig
+    /// Resolves a task after workspace selection or retry, including older
+    /// records saved before an agent and workspace were resolved.
+    private func finishPendingSetup(_ record: TaskRecord) throws {
+        var pending = record
+        let newRoot: String?
         do {
-            config = try configLoader()
+            newRoot = try resolvePendingSetup(&pending)
         } catch {
-            routingEnded(taskID: taskID, attempt: attempt) {
-                $0.setup = .setupFailed(reason: "\(error.localizedDescription) Fix the file, then retry.")
-            }
-            return
+            pending.setup = .setupFailed(reason: error.localizedDescription)
+            newRoot = nil
         }
+        if pending.setup != .settingUp { pending.countStop() }
+        try saveSetup(taskID: record.id) { $0 = pending }
+        if let newRoot, let workspaceID = pending.workspaceID {
+            _ = store.send(.setWorkspaceRootDirectory(workspaceID: workspaceID, rootDirectory: newRoot))
+        }
+        if pending.setup == .settingUp {
+            startSetup(taskID: record.id)
+        }
+    }
 
-        // A workspace the caller or the user chose that has closed sends the
-        // task back to the user; triage never moves it somewhere else.
-        if let chosenID = record.workspaceID, store.state.workspacesByID[chosenID] == nil {
-            routingEnded(taskID: taskID, attempt: attempt) {
-                $0.setup = .needsWorkspace(reason: "The task's workspace closed. Pick a workspace.")
-            }
-            return
+    /// Returns the root to save on the workspace after the task record is saved.
+    private func resolvePendingSetup(_ record: inout TaskRecord) throws -> String? {
+        guard let workspaceID = record.workspaceID ?? record.pinned.workspaceID else {
+            record.setup = .needsWorkspace(reason: Self.noWorkspaceReason)
+            return nil
         }
-        let fixedID = record.workspaceID
-        // Triage may choose only agents that take the model and effort the
-        // caller set.
-        let agents = triageAgents().filter {
-            (record.pinned.model == nil || $0.acceptsModel) && (record.pinned.effort == nil || $0.acceptsEffort)
+        guard store.state.workspacesByID[workspaceID] != nil else {
+            record.setup = .needsWorkspace(reason: "The task's workspace closed. Pick a workspace.")
+            return nil
         }
-        var workspaces = await openWorkspaces(config: config)
-        guard isRouting(taskID: taskID, attempt: attempt) else { return }
-        var closed = fixedID == nil ? closedWorkspaces(config: config, open: workspaces) : []
-        let pinnedAgent = record.pinned.agent.flatMap { id in agents.first { $0.id == id } }
-        let missing = TaskTriage.missingFields(pinned: record.pinned, workspaceID: fixedID, pinnedAgent: pinnedAgent)
-
-        var answer: TaskTriage.Answer?
-        var triageFailure: String?
-        if missing.isEmpty == false, isTriageEnabled(config), let triage = config.triage, let triageRunner {
-            do {
-                let input = TaskTriage.Input(
-                    text: record.text,
-                    fileNames: record.attachments.map(\.displayName),
-                    fixed: record.pinned,
-                    fixedWorkspace: fixedID.flatMap { id in workspaces.first { $0.id == id } },
-                    workspaces: workspaces,
-                    closedWorkspaces: closed,
-                    agents: agents,
-                    guidelines: try triageGuidelines(triage)
-                )
-                ToasttyLog.info("Running triage", category: .tasks, metadata: [
-                    "task_id": taskID.uuidString,
-                    "missing": missing.map(\.rawValue).joined(separator: ","),
-                ])
-                switch await triageRunner.run(prompt: TaskTriage.prompt(for: input), triage: triage) {
-                case .success(let triageAnswer):
-                    answer = triageAnswer
-                case .failure(.cancelled):
-                    return
-                case .failure(let failure):
-                    triageFailure = failure.message
-                }
-            } catch {
-                triageFailure = "Triage failed: \(error.localizedDescription)"
-            }
-            guard isRouting(taskID: taskID, attempt: attempt) else { return }
-            // A workspace may have closed, or opened, while triage ran.
-            workspaces = await openWorkspaces(config: config)
-            guard isRouting(taskID: taskID, attempt: attempt) else { return }
-            if fixedID == nil {
-                closed = closedWorkspaces(config: config, open: workspaces)
-            }
+        let config = try configLoader()
+        let projectRoot = try resolvedProjectRoot(workspaceID: workspaceID)
+        if let startWork = record.startWork {
+            _ = try newStartWork(
+                branchPrefix: startWork.branchPrefix,
+                base: startWork.base,
+                source: startWork.source,
+                projectRoot: projectRoot.path,
+                config: config
+            )
         }
-        guard let current = records.record(id: taskID) else { return }
-        let stillFixedID = fixedID.flatMap { store.state.workspacesByID[$0] == nil ? nil : $0 }
-        let resolution = TaskTriage.resolve(
-            pinned: current.pinned,
-            workspaceID: stillFixedID,
-            answer: answer,
-            workspaces: workspaces,
-            closedWorkspaces: closed,
-            agents: agents,
-            homeDirectoryPath: homeDirectoryPath
+        let resolved = try resolvedFields(
+            pinned: record.pinned,
+            workspaceID: workspaceID,
+            defaults: config.defaults,
+            skill: record.release == nil ? config.startSkill(forProjectRoot: projectRoot.path, homeDirectoryPath: homeDirectoryPath) : nil,
+            startPrompt: record.release == nil ? config.startPrompt(forProjectRoot: projectRoot.path, homeDirectoryPath: homeDirectoryPath) : nil
         )
-        var notes = triageFailure.map { [$0] } ?? []
-        if resolution.rejected.isEmpty == false {
-            notes.append("Toastty ignored triage's " + resolution.rejected.joined(separator: "; ") + ".")
-        }
-        let triageNote = notes.isEmpty ? nil : notes.joined(separator: " ")
-        if let triageNote {
-            ToasttyLog.info("Triage did not answer in full", category: .tasks, metadata: [
-                "task_id": taskID.uuidString,
-                "note": triageNote,
-            ])
-        }
-        let title = current.titleSetByUser ? current.title : resolution.title ?? current.title
-        var slug = current.slug
-        if current.pinned.slug == nil, let triageSlug = resolution.slug, triageSlug != current.slug {
-            let taken = Set(records.records.lazy.filter { $0.id != taskID }.map(\.slug))
-            slug = TaskRecord.uniqueSlug(triageSlug, taken: taken)
-        }
+        record.workspaceID = workspaceID
+        record.projectRoot = projectRoot.path
+        record.resolved = resolved
+        record.setup = .settingUp
+        if record.startWork != nil { record.startWork?.state = .running }
+        return projectRoot.isNew ? projectRoot.path : nil
+    }
 
-        let fixedClosed = fixedID != nil && stillFixedID == nil
-        guard fixedClosed == false, let workspaceID = resolution.workspaceID, store.state.workspacesByID[workspaceID] != nil else {
-            let reason: String
-            if fixedClosed {
-                reason = "The task's workspace closed. Pick a workspace."
-            } else if let triageFailure {
-                reason = "\(triageFailure) Pick a workspace."
-            } else if isTriageEnabled(config) {
-                reason = resolution.workspaceReason ?? "Triage did not choose an open workspace."
-            } else {
-                reason = Self.noWorkspaceReason
-            }
-            let suggestion = fixedClosed ? nil : resolution.suggestedWorkspace.map {
-                TaskWorkspaceSuggestion(title: $0.title, rootDirectory: $0.rootDirectory)
-            }
-            routingEnded(taskID: taskID, attempt: attempt) {
-                $0.title = title
-                $0.slug = slug
-                $0.triageNote = triageNote
-                $0.suggestedWorkspace = suggestion
-                $0.setup = .needsWorkspace(reason: reason)
-            }
-            return
-        }
-
-        let projectRoot: (path: String, isNew: Bool)
-        var resolved: TaskFields
-        var finalNote = triageNote
+    private func saveSetup(taskID: UUID, _ update: (inout TaskRecord) -> Void) throws {
         do {
-            projectRoot = try resolvedProjectRoot(workspaceID: workspaceID)
-            // A worktree needs a git repository at the project root the task
-            // now has.
-            if let startWork = current.startWork {
-                _ = try newStartWork(
-                    branchPrefix: startWork.branchPrefix,
-                    base: startWork.base,
-                    source: startWork.source,
-                    projectRoot: projectRoot.path,
-                    config: config
-                )
-            }
-            resolved = try resolvedFields(
-                pinned: TaskFields(
-                    workspaceID: current.pinned.workspaceID,
-                    agent: resolution.agent,
-                    model: resolution.model,
-                    effort: resolution.effort,
-                    prompt: resolution.prompt,
-                    skill: current.pinned.skill
-                ),
-                workspaceID: workspaceID,
-                defaults: config.defaults,
-                // A release that comes back here keeps to its release skill.
-                skill: current.release == nil
-                    ? config.startSkill(forProjectRoot: projectRoot.path, homeDirectoryPath: homeDirectoryPath)
-                    : nil,
-                startPrompt: current.release == nil
-                    ? config.startPrompt(forProjectRoot: projectRoot.path, homeDirectoryPath: homeDirectoryPath)
-                    : nil
-            )
-            let firstMessage = TaskPrompt.compose(
-                skill: resolved.skill,
-                startPrompt: resolved.startPrompt,
-                firstPrompt: resolved.prompt,
-                text: current.text,
-                attachmentPaths: current.attachments.map(\.path),
-                parent: parentTask(of: current)
-            )
-            // The caller's own message was checked when the task was made, so
-            // only triage's prompt can push it over; the task starts without it.
-            if firstMessage.utf8.count > AgentLaunchService.maximumInitialPromptUTF8Count, current.pinned.prompt == nil {
-                resolved.prompt = nil
-                let dropped = "Toastty left out triage's first prompt, which made the agent's first message longer than \(AgentLaunchService.maximumInitialPromptUTF8Count / 1024) KB."
-                finalNote = [triageNote, dropped].compactMap { $0 }.joined(separator: " ")
-            }
+            try records.save(id: taskID, update)
         } catch {
-            routingEnded(taskID: taskID, attempt: attempt) {
-                $0.title = title
-                $0.slug = slug
-                $0.triageNote = triageNote
-                $0.setup = .setupFailed(reason: error.localizedDescription)
-            }
-            return
-        }
-
-        do {
-            // Saved at once: setup reads these fields, and a crash after
-            // this point must not run triage a second time.
-            try records.save(id: taskID) {
-                $0.workspaceID = workspaceID
-                $0.projectRoot = projectRoot.path
-                $0.resolved = resolved
-                $0.title = title
-                $0.slug = slug
-                $0.triageNote = finalNote
-                $0.suggestedWorkspace = nil
-                $0.setup = .settingUp
-            }
-        } catch {
-            routingEnded(taskID: taskID, attempt: attempt) {
-                $0.setup = .setupFailed(reason: "Toastty could not save the task: \(error.localizedDescription)")
-            }
-            return
-        }
-        if projectRoot.isNew {
-            _ = store.send(.setWorkspaceRootDirectory(workspaceID: workspaceID, rootDirectory: projectRoot.path))
-        }
-        ToasttyLog.info("Routed a task", category: .tasks, metadata: [
-            "task_id": taskID.uuidString,
-            "workspace_id": workspaceID.uuidString,
-            "agent": resolved.agent ?? "",
-            "triage": String(answer != nil),
-        ])
-        startSetup(taskID: taskID)
-    }
-
-    private func routingEnded(taskID: UUID, attempt: UUID, _ body: (inout TaskRecord) -> Void) {
-        guard setupAttempts[taskID] == attempt else { return }
-        setupAttempts[taskID] = nil
-        setupTasks[taskID] = nil
-        saveOrDefer(taskID: taskID, body)
-    }
-
-    /// The installed agents that can take a task as their first message.
-    private func triageAgents() -> [TaskTriage.Agent] {
-        (launcher?.launchProfileSummaries() ?? [])
-            .filter { $0.isInstalled && $0.acceptsInitialPrompt }
-            .map(Self.triageAgent)
-    }
-
-    private static func triageAgent(_ profile: AgentLaunchProfileSummary) -> TaskTriage.Agent {
-        TaskTriage.Agent(
-            id: profile.profileID,
-            name: profile.displayName,
-            acceptsModel: profile.supportsModel,
-            acceptsEffort: profile.supportsReasoningEffort
-        )
-    }
-
-    /// The open top-level workspaces with a known directory, in window
-    /// order, each with the guidelines from its tasks.toml section. A root
-    /// that is not saved is looked up off the main actor; a workspace that
-    /// closed meanwhile is left out.
-    private func openWorkspaces(config: TasksConfig) async -> [TaskTriage.Workspace] {
-        let candidates = topLevelWorkspaces().map { workspace in
-            (
-                id: workspace.id,
-                title: workspace.title,
-                savedRoot: workspace.rootDirectory,
-                terminalDirectory: workspace.rootDirectory == nil
-                    ? Self.firstTerminalDirectory(in: workspace, fileManager: fileManager)
-                    : nil
-            )
-        }
-        let roots = await Task.detached(priority: .userInitiated) {
-            candidates.map { candidate -> String? in
-                if let saved = candidate.savedRoot { return saved }
-                guard let directory = candidate.terminalDirectory else { return nil }
-                return RepositoryRootLocator.inferRepoRoot(from: directory) ?? directory
-            }
-        }.value
-        return zip(candidates, roots).compactMap { candidate, root in
-            guard let root, store.state.workspacesByID[candidate.id] != nil else { return nil }
-            return TaskTriage.Workspace(
-                id: candidate.id,
-                title: candidate.title,
-                rootDirectory: root,
-                guidelines: config.workspace(forProjectRoot: root, homeDirectoryPath: homeDirectoryPath)?.guidelines
-            )
+            throw TaskError("Toastty could not save the task: \(error.localizedDescription)")
         }
     }
 
@@ -2007,28 +1673,6 @@ final class TaskCoordinator: ObservableObject {
         return RepositoryRootLocator.inferRepoRootBestEffort(from: directory).repoRoot ?? directory
     }
 
-    /// `[triage] guidelines`, or the file `guidelines_file` names: an
-    /// absolute path, one under `~`, or one relative to `~/.toastty`.
-    private func triageGuidelines(_ triage: TasksConfig.Triage) throws -> String? {
-        if let guidelines = triage.guidelines { return guidelines }
-        guard let file = triage.guidelinesFile else { return nil }
-        var path = file
-        if path == "~" || path.hasPrefix("~/") {
-            path = homeDirectoryPath + path.dropFirst()
-        } else if path.hasPrefix("/") == false {
-            path = TasksConfigFile.fileURL(homeDirectoryPath: homeDirectoryPath)
-                .deletingLastPathComponent()
-                .appending(path: path)
-                .path(percentEncoded: false)
-        }
-        do {
-            let text = try String(contentsOfFile: path, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.isEmpty ? nil : text
-        } catch {
-            throw TaskError("could not read guidelines_file \(path)")
-        }
-    }
-
     // MARK: - Resolution
 
     func validatedClientRequestID(_ raw: String?) throws -> String? {
@@ -2063,7 +1707,7 @@ final class TaskCoordinator: ObservableObject {
 
     /// The top-level workspace a task belongs to: the one asked for, or the
     /// calling agent's own. A subspace resolves to its parent. `nil` when
-    /// neither is known; triage or the user chooses it later.
+    /// neither is known; the user chooses it later.
     private func resolvedWorkspaceID(_ requested: UUID?, caller: TaskCaller) throws -> UUID? {
         guard let candidate = requested ?? caller.workspaceID else {
             return nil
@@ -2073,7 +1717,7 @@ final class TaskCoordinator: ObservableObject {
         }
         // The coordinator's workspace is not a project. A task the
         // coordinator creates without naming one has no workspace yet, like
-        // a task from quick entry: triage places it, or it waits for one.
+        // a task from quick entry without a project: it waits for one.
         if workspace.isCoordinator {
             guard requested == nil else {
                 throw TaskError("The coordinator's workspace is not a project. Pass the task's project workspace or root directory.")
@@ -2120,7 +1764,7 @@ final class TaskCoordinator: ObservableObject {
         skill: String? = nil,
         startPrompt: String? = nil
     ) throws -> TaskFields {
-        guard let agent = pinned.agent ?? defaults.agent ?? triageAgents().first?.id else {
+        guard let agent = pinned.agent ?? defaults.agent ?? firstInstalledTaskProfileID() else {
             throw TaskError("Toastty found no installed agent that can take a task. \(Self.installAgentAdvice)")
         }
         let profile = try checkedProfile(agent)
@@ -2146,15 +1790,17 @@ final class TaskCoordinator: ObservableObject {
         return fields
     }
 
+    private func firstInstalledTaskProfileID() -> String? {
+        launcher?.launchProfileSummaries().first { $0.isInstalled && $0.acceptsInitialPrompt }?.profileID
+    }
+
     static let installAgentAdvice = "Install Claude Code or Codex, or add a profile to ~/.toastty/agents.toml."
 
-    /// Checks the agent, model and effort a caller set, before triage or
-    /// `[defaults]` add anything, and returns the agent's profile.
-    private func checkedPinnedFields(_ pinned: TaskFields) throws -> AgentLaunchProfileSummary? {
+    /// Checks the agent, model and effort a caller set before applying defaults.
+    private func checkedPinnedFields(_ pinned: TaskFields) throws {
         let profile = try pinned.agent.map(checkedProfile)
         if let model = pinned.model { try checkModel(model, profile: profile) }
         if let effort = pinned.effort { try checkEffort(effort, profile: profile) }
-        return profile
     }
 
     func checkedProfile(_ agent: String) throws -> AgentLaunchProfileSummary {
@@ -2173,8 +1819,7 @@ final class TaskCoordinator: ObservableObject {
         return profile
     }
 
-    /// `profile` is `nil` when triage will choose the agent; then only the
-    /// value's form is checked.
+    /// With no profile, only the value's form is checked.
     func checkModel(_ model: String, profile: AgentLaunchProfileSummary?) throws {
         if let profile, profile.supportsModel == false {
             throw TaskError("Agent \(profile.profileID) does not accept a model.")

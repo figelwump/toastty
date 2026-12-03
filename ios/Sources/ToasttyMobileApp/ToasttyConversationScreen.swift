@@ -237,7 +237,10 @@ struct ToasttyConversationScreen: View {
                 // The coordinator's cards draw from the tasks' records, in
                 // the scope of the task action presenter, which asks before
                 // a merge.
-                .modifier(ToasttyOptionalCoordinatorCards(controller: isCoordinatorRoot ? controller : nil))
+                .modifier(ToasttyOptionalCoordinatorCards(
+                    controller: isCoordinatorRoot ? controller : nil,
+                    openScratchpad: openTaskScratchpad
+                ))
                 // The phone has a transcript only while the conversation is
                 // open, and each opening loads it again; another tab, or a
                 // screen pushed over it, closes it. Each load gets a new
@@ -628,6 +631,14 @@ struct ToasttyConversationScreen: View {
         presentPreview(file.selection(conversationID: conversationID))
     }
 
+    /// A card's shortcut to one of its task's Scratchpads.
+    private func openTaskScratchpad(_ scratchpad: RemoteTaskScratchpad, of task: RemoteTaskSummary) {
+        guard selectedPreview == nil else { return }
+        presentPreview(ToasttyPreviewSelection(
+            target: .taskScratchpad(taskID: task.id, documentID: scratchpad.documentID), title: scratchpad.title
+        ))
+    }
+
     private func presentPreview(_ selection: ToasttyPreviewSelection) {
         isComposerFocused = false
         // The composer drops the keyboard only after the next view update,
@@ -641,7 +652,7 @@ struct ToasttyConversationScreen: View {
     private func previewDetents(for selection: ToasttyPreviewSelection) -> Set<PresentationDetent> {
         if selection.coordinatorFile != nil { return [.large] }
         return switch selection.target {
-        case .panel: [.large]
+        case .panel, .taskScratchpad: [.large]
         case .conversationFile: [.medium, .large]
         }
     }

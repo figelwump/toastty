@@ -149,6 +149,12 @@ final class HomeScreenController {
     var sendCoordinatorResume: (@MainActor (RemoteConversationID) async -> ToasttyCoordinatorResumeOutcome)?
     /// Tasks with an action on its way to the Mac.
     var tasksWithActionInFlight: Set<UUID> = []
+    /// Merges that the user started on this phone, by task, until the Mac's
+    /// board shows them. The value marks one request.
+    private(set) var startedMerges: [UUID: UUID] = [:]
+    /// How long a merge that the Mac started waits for the board to show it.
+    @ObservationIgnored
+    var startedMergeLimit: Duration = .seconds(10)
     @ObservationIgnored
     var sendTaskAction: (@MainActor (RemoteTaskActionRequest) async -> ToasttyTaskActionSendOutcome)?
     @ObservationIgnored
@@ -351,6 +357,7 @@ final class HomeScreenController {
         reconcilePendingSubspaceDone()
         reconcilePendingConversationFlag()
         reconcileClosingConversations()
+        reconcileStartedMerges()
         presentSnapshot()
         self.connectionState = connectionState
         self.freshness = freshness
@@ -1023,7 +1030,41 @@ final class HomeScreenController {
     func applyFixtureHostSnapshot(_ transform: (MobileHomeSnapshot) -> MobileHomeSnapshot) {
         guard runtimeMode == .fixture else { return }
         hostSnapshot = transform(hostSnapshot)
+        reconcileStartedMerges()
         presentSnapshot()
+    }
+
+    /// Marks a merge that the user started here. Returns the mark for
+    /// `endMergeRequest`.
+    func beginMerge(of taskID: UUID) -> UUID {
+        let mark = UUID()
+        startedMerges[taskID] = mark
+        return mark
+    }
+
+    /// The request ended. A merge that the Mac started stays marked until
+    /// the board shows it, for a limited time: a merge that stops at once
+    /// may never show there.
+    func endMergeRequest(of taskID: UUID, mark: UUID, started: Bool) {
+        guard started else { return dropStartedMerge(of: taskID, mark: mark) }
+        Task { @MainActor [weak self, startedMergeLimit] in
+            try? await Task.sleep(for: startedMergeLimit)
+            self?.dropStartedMerge(of: taskID, mark: mark)
+        }
+    }
+
+    private func dropStartedMerge(of taskID: UUID, mark: UUID) {
+        if startedMerges[taskID] == mark { startedMerges[taskID] = nil }
+    }
+
+    /// Drops the marks of the merges that the Mac's board shows. The card
+    /// then follows the board, also when the merge stops.
+    private func reconcileStartedMerges() {
+        guard startedMerges.isEmpty == false else { return }
+        startedMerges = startedMerges.filter { taskID, _ in
+            guard let control = hostSnapshot.taskBoard?.task(id: taskID)?.mergeControl else { return false }
+            return (control.kind == .merge || control.kind == .openPullRequest) && control.isMergeStarting != true
+        }
     }
 
     func announceTaskAction(_ message: String) {

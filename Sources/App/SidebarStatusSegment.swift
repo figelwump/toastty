@@ -397,6 +397,11 @@ struct SidebarTaskRecordRow: View {
             if TaskBoardPresentation.releaseAfterMergeRequestedAt(item) != nil {
                 TaskReleaseAfterMergeMark()
             }
+            // The same label as a task space row that rests on its wait.
+            if TaskBoardPresentation.restingWait(item) != nil {
+                SidebarView.sessionWaitingChip()
+                    .fixedSize()
+            }
             if isCompact {
                 Spacer(minLength: 0)
                 compactTag

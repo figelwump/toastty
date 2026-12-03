@@ -8,8 +8,8 @@ import Foundation
 /// Only messages that a person sent are saved. A message from
 /// `coordinator send` waits in memory, and a wake digest is saved with the
 /// task changes it is made from. A message that a paired device queued for
-/// a direct session waits in the conversation's own queue, which is in
-/// memory: its copy is saved here (`deviceQueued`).
+/// the coordinator's conversation waits in that conversation's own queue,
+/// which is in memory: its copy is saved here (`deviceQueued`).
 struct CoordinatorQueueSnapshot: Codable, Equatable {
     struct Entry: Codable, Equatable {
         var id: String
@@ -31,10 +31,32 @@ struct CoordinatorQueueSnapshot: Codable, Equatable {
         var originalID: String?
 
         /// What the entry owns: an entry from an older file owns only its
-        /// own folder. Its text never adds one.
+        /// own folder. Only this Mac made the IDs in such a file. Its text
+        /// never adds one.
         var ownedAttachmentFolders: [String] {
             attachmentFolders ?? [id]
         }
+    }
+
+    /// A message that a paired device queued in the coordinator's
+    /// conversation (`deviceQueued`).
+    struct DeviceEntry: Codable, Equatable {
+        var id: String
+        /// The device's text. When `files` lists files, the text is without
+        /// them; in a file of a build before `files`, the text names them.
+        var text: String
+        /// The files that the device attached, as Toastty stored the
+        /// upload. `nil` without files, and in a file of a build before the
+        /// list.
+        var files: [AttachedFile]?
+    }
+
+    /// A file of a device's message, where Toastty stored the upload.
+    struct AttachedFile: Codable, Equatable {
+        var path: String
+        /// The name that the user gave the file. The upload has a random
+        /// name.
+        var name: String
     }
 
     var version = 1
@@ -48,13 +70,13 @@ struct CoordinatorQueueSnapshot: Codable, Equatable {
     /// first queued one, or any one that "Steer now" types into a running
     /// turn. After a relaunch nobody knows whether the terminal took it.
     var typingEntryID: String?
-    /// The messages that paired devices queued for the coordinator's direct
-    /// session and that waited in the conversation's send queue, in the
-    /// order they were queued. After a relaunch each one waits with the
-    /// paused entries, marked `quitBeforeTaken`: Toastty does not send it
-    /// again without the user. `nil` for none, and in a file of a build
-    /// before the list.
-    var deviceQueued: [Entry]?
+    /// The messages that paired devices queued for the coordinator's
+    /// conversation and that waited in its send queue, in the order they
+    /// were queued. After a relaunch each one waits with the paused
+    /// entries, marked `quitBeforeTaken`: Toastty does not send it again
+    /// without the user. `nil` for none, and in a file of a build before
+    /// the list.
+    var deviceQueued: [DeviceEntry]?
 
     static func load(from url: URL) -> CoordinatorQueueSnapshot? {
         guard let data = try? Data(contentsOf: url) else { return nil }

@@ -79,8 +79,10 @@ struct CoordinatorWorkspaceRecord: Codable, Equatable {
         /// A person sent it: in the Mac's chat or on a phone. `false` for
         /// Toastty's digest or a message from `coordinator send`.
         var byUser: Bool
-        /// The folders of attached files that the entry owned, when this
-        /// Mac sent it (`CoordinatorController.QueuedEntry.attachmentFolders`).
+        /// The folders of attached files that the entry owned, when the
+        /// coordinator's queue sent it
+        /// (`CoordinatorController.QueuedEntry.attachmentFolders`). `nil`
+        /// for a message that a paired device sent to the conversation.
         var attachmentFolders: [String]?
         /// The ID that its sender first sent it under, when an earlier
         /// recovery gave it a new one (`QueuedEntry.originalID`). `nil`

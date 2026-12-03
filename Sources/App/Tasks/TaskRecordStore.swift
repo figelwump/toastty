@@ -12,6 +12,7 @@ final class TaskRecordStore: ObservableObject {
     private static let currentSnapshotVersion = 1
 
     @Published private(set) var records: [TaskRecord]
+    private var recordIndicesByID: [UUID: Int]?
 
     private let fileURL: URL?
     private let persistDebounceInterval: TimeInterval
@@ -33,7 +34,17 @@ final class TaskRecordStore: ObservableObject {
     }
 
     func record(id: UUID) -> TaskRecord? {
-        records.first { $0.id == id }
+        index(of: id).map { records[$0] }
+    }
+
+    private func index(of id: UUID) -> Int? {
+        if recordIndicesByID == nil {
+            recordIndicesByID = Dictionary(
+                records.enumerated().map { ($0.element.id, $0.offset) },
+                uniquingKeysWith: { first, _ in first }
+            )
+        }
+        return recordIndicesByID?[id]
     }
 
     func record(clientRequestID: String, source: TaskSource) -> TaskRecord? {
@@ -58,7 +69,7 @@ final class TaskRecordStore: ObservableObject {
     /// not added and the error is thrown.
     func insert(_ record: TaskRecord) throws {
         guard self.record(id: record.id) == nil else { return }
-        try commit(records + [record])
+        try commit(records + [record], changesIndices: true)
     }
 
     /// Changes one record and saves at once. Use it for a setup step that
@@ -66,7 +77,7 @@ final class TaskRecordStore: ObservableObject {
     /// save fails, the change is dropped and the error is thrown.
     @discardableResult
     func save(id: UUID, _ body: (inout TaskRecord) -> Void) throws -> TaskRecord? {
-        guard let index = records.firstIndex(where: { $0.id == id }) else { return nil }
+        guard let index = index(of: id) else { return nil }
         var next = records
         body(&next[index])
         guard next[index] != records[index] else { return next[index] }
@@ -77,7 +88,7 @@ final class TaskRecordStore: ObservableObject {
     /// Changes one record and saves after a short delay.
     @discardableResult
     func update(id: UUID, _ body: (inout TaskRecord) -> Void) -> TaskRecord? {
-        guard let index = records.firstIndex(where: { $0.id == id }) else { return nil }
+        guard let index = index(of: id) else { return nil }
         var record = records[index]
         body(&record)
         guard record != records[index] else { return record }
@@ -111,8 +122,8 @@ final class TaskRecordStore: ObservableObject {
     /// Removes a record and saves at once. When the save fails, the record
     /// stays and the error is thrown.
     func remove(id: UUID) throws {
-        guard records.contains(where: { $0.id == id }) else { return }
-        try commit(records.filter { $0.id != id })
+        guard index(of: id) != nil else { return }
+        try commit(records.filter { $0.id != id }, changesIndices: true)
     }
 
     /// Writes every record now, including changes `update` left for a
@@ -129,7 +140,7 @@ final class TaskRecordStore: ObservableObject {
 
     /// Writes `next` and only then publishes it, so memory never shows a
     /// state that the disk refused.
-    private func commit(_ next: [TaskRecord]) throws {
+    private func commit(_ next: [TaskRecord], changesIndices: Bool = false) throws {
         if let fileURL {
             pendingPersistWorkItem?.cancel()
             pendingPersistWorkItem = nil
@@ -140,7 +151,10 @@ final class TaskRecordStore: ObservableObject {
                 try Self.writeSnapshotData(data, to: fileURL)
             }
         }
+        // Published observers see the previous records while the setter runs.
+        // Invalidate afterwards so that any lookup in a callback uses that same order.
         records = next
+        if changesIndices { recordIndicesByID = nil }
     }
 
     private func schedulePersist() {

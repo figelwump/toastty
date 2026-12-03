@@ -61,6 +61,8 @@ extension CoordinatorController {
         let copies = try await Task.detached(priority: .userInitiated) {
             try attachments.stage(files, names: names, messageID: id)
         }.value
+        // Without files, `stage` made no folder for this message.
+        let ownFolders = copies.isEmpty ? [] : [id.uuidString]
         do {
             // The copy took time. The message is for the coordinator that
             // was there when the user sent it, not for one opened since.
@@ -80,12 +82,12 @@ extension CoordinatorController {
                 delivered,
                 steering: steering && message.quickEntry == nil,
                 id: id.uuidString,
-                attachmentFolders: carriedFolders
+                attachmentFolders: ownFolders + carriedFolders
             )
         } catch {
             // Not taken: the copies have no message. The staged files stay
             // with the folder of the message they came from.
-            attachments.discard(folders: [id.uuidString])
+            attachments.discard(folders: ownFolders)
             throw error
         }
     }

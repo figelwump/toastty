@@ -648,6 +648,7 @@ public struct SessionRegistry: Codable, Equatable, Sendable {
             agent: record.agent,
             status: projected.status,
             isStartingRestore: record.isActive && record.isStartingRestore,
+            startedAt: record.startedAt,
             projection: projected.projection,
             waitingSummary: projected.projection.isWaitingOnChildren
                 ? Self.waitingSummary(for: record)
@@ -663,6 +664,7 @@ public struct SessionRegistry: Codable, Equatable, Sendable {
             agentStatusUpdatedAt: record.agentStatusUpdatedAt,
             turnStartedAt: projected.status.kind == .working ? record.turnStartedAt : nil,
             lastTurnDuration: record.lastTurnDuration,
+            lastTurnEndedAt: record.lastTurnEndedAt,
             isActive: record.isActive,
             scopedWorkspaceIDs: record.scopedWorkspaceIDs,
             effectiveScopedWorkspaceIDs: record.scopedWorkspaceIDs.map { $0.union([record.workspaceID]) }
@@ -800,7 +802,9 @@ public struct SessionRegistry: Codable, Equatable, Sendable {
             return record.status.map { ($0, .none) }
         }
         if record.isStartingRestore {
-            return (SessionStatus(kind: .working, summary: "Starting", detail: "Starting"), .none)
+            // The agent has no turn yet, so it lists as an idle one does.
+            // `isStartingRestore` is what holds messages back.
+            return (SessionStatus(kind: .idle, summary: "Starting", detail: "Starting"), .none)
         }
 
         let outstandingCount = record.backgroundActivitiesByID.count

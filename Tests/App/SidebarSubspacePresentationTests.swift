@@ -192,6 +192,14 @@ final class SidebarSubspacePresentationTests: XCTestCase {
         var unread = line(.ready)
         unread.showsUnreadSessionAccent = true
         XCTAssertFalse(isWaiting([waiting, unread]))
+
+        // A task that rests on its `task waiting` mark shows the same label
+        // next to its clock.
+        let resting = Presentation.Row(
+            id: UUID(), title: "task", status: .waiting, annotations: [:], summary: nil,
+            spawningSessionID: nil, spawnerName: nil, sessions: [line(.idle)]
+        )
+        XCTAssertTrue(resting.isWaiting)
     }
 
     func testWaitingRemainsAvailableInAccessibilityAndHoverDetails() {
@@ -614,6 +622,11 @@ final class SidebarSubspacePresentationTests: XCTestCase {
         var markedWithOpenPullRequest = row("done", status: .done, doneAt: Date())
         markedWithOpenPullRequest.acceptsDoneMark = false
         XCTAssertTrue(P.showsDoneToggle(markedWithOpenPullRequest))
+        // The dimmed copy of a parent that Needs you shows only to group its
+        // children: its mark is no checkbox.
+        var groupingParent = row("parent", status: .idle)
+        groupingParent.isGroupingParent = true
+        XCTAssertFalse(P.showsDoneToggle(groupingParent))
     }
 
     func testLinkedChildrenDrawUnderTheTaskThatStartedThemOneLevelDeep() {

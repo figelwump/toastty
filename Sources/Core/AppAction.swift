@@ -190,6 +190,9 @@ public enum AppAction: Equatable, Sendable {
     case setSidebarWorkspaceCollapsed(windowID: UUID, workspaceID: UUID, collapsed: Bool)
     /// Shows or hides the Tasks view. Selecting a workspace hides it.
     case setTasksViewShown(windowID: UUID, shown: Bool)
+    /// Shows a Scratchpad preview over the workspace, or closes it with
+    /// `nil`. Selecting a workspace and showing the Tasks view close it.
+    case setScratchpadPreview(windowID: UUID, preview: ScratchpadPreview?)
     case setSidebarWidth(windowID: UUID, width: Double, defaultWidth: Double)
     /// Opens or hides the coordinator's dock in a window.
     case setCoordinatorDockVisible(windowID: UUID, visible: Bool)
@@ -366,6 +369,8 @@ public extension AppAction {
             return "setSidebarWorkspaceCollapsed"
         case .setTasksViewShown:
             return "setTasksViewShown"
+        case .setScratchpadPreview:
+            return "setScratchpadPreview"
         case .setCoordinatorDockVisible:
             return "setCoordinatorDockVisible"
         case .setCoordinatorDockWidth:

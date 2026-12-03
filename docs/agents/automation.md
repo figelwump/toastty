@@ -545,6 +545,29 @@ It checks, in this order:
   `coordinator_send_cut_off_again` then runs the cut-off message as a new
   message. A request that names another notice or another conversation is
   answered `stale` and changes nothing.
+- A phone's queued messages when the agent ends by itself
+  (`phone_queue_when_the_agent_ends`). The phone queues a message and a
+  message with a PNG file during a turn, and the check kills only the
+  agent's process. The phone reads both in `/api/coordinator.queue` as held
+  entries with `quitBeforeTaken`, under its own IDs, the file is in the
+  coordinator's `attachments` folder under its own name, and its upload
+  is gone. The phone's `coordinator_resume_agent` starts the agent, nothing
+  runs for 15 seconds, and after the phone's `coordinator_resume` each
+  message runs once; the message names the coordinator's copy of the file.
+- Remove of a phone's held row (`phone_remove_keeps_the_macs_file`). The
+  check pastes an image into the Mac chat's field and sends it. The phone
+  queues a message with a file under an ID that names the folder of the
+  Mac's image, the agent ends, and the phone removes the held row: the
+  phone's file goes, and the Mac's image stays. The part needs the mini's
+  screen unlocked and replaces the mini's clipboard.
+- The same for a coordinator in a terminal (`phone_queue_in_a_terminal`,
+  Claude Code only). The check relaunches with the setting off. A message
+  that the phone queued is saved in `coordinator-queue.json`, waits through
+  a kill of the app as a held entry, and runs once after the phone lets it
+  go. Then the check kills only Claude Code in the terminal while a phone
+  message waits: the message is held, Open on the Mac goes on with the
+  conversation in the terminal, nothing runs until the phone lets it go,
+  and then it runs once.
 - With the setting off, the next launch resumes the same conversation in
   the terminal, and it takes a message there, in the transcript that was
   written last before the app stopped. The part records the agent's
@@ -564,8 +587,18 @@ It checks, in this order:
   sign-in that works, the coordinator starts by itself, goes on with the
   saved conversation and takes a message. The script's `auth login` is a
   stand-in: the real one needs a person at a browser.
-- Continue in Terminal, the way back after it, and Sign In are Claude
-  Code's only: with `--agent codex` the check skips them.
+- Sign In with `--agent codex`: the profile's command becomes a stand-in
+  that runs the real Codex with an empty Codex home, so it has no sign-in,
+  and that answers `login` for the check. The start fails for no sign-in,
+  the phone's queue reads the reason with no conversation to resume, and the
+  notice has Sign In, which types `codex login`. After the sign-in the
+  stand-in relays the real Codex, and the coordinator goes on with the saved
+  conversation. The stand-in then answers one turn with the lines of Codex
+  0.172.0 for a sign-in that it cannot refresh: the session ends, the Mac's
+  notice has Sign In and no Resume, the phone's Resume changes nothing, and
+  a second sign-in goes on with the same conversation.
+- Continue in Terminal and the way back after it are Claude Code's only:
+  with `--agent codex` the check skips them.
 - Streamed text: the app runs once more, in automation mode, with a new
   coordinator whose chat is on screen. The chat shows a long answer while
   Claude writes it, in three draws or more, and the answer's row takes the
@@ -606,12 +639,14 @@ example `--gui-session --part continue_in_terminal --part
 back_to_a_direct_session`. A part can need the state that the part before
 it leaves.
 
-For a Codex coordinator, run the same check with `--agent codex` and without
-`--gui-session` (Codex's sign-in is a file, readable over SSH):
+For a Codex coordinator, run the same check with `--agent codex`. Codex's
+sign-in is a file, readable over SSH, but the Sign In part presses controls
+in the real window, so keep `--gui-session`: it serves those presses from
+the SSH side, which Accessibility trusts.
 
 ```bash
 sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
-  --validation-command 'python3 scripts/automation/remote-coordinator-direct-session-check.py --agent codex'
+  --validation-command 'python3 scripts/automation/remote-coordinator-direct-session-check.py --agent codex --gui-session'
 ```
 
 It covers
@@ -852,13 +887,18 @@ the task (see [Review cards](../tasks.md#review-cards)) whose text is up to
 four bulleted lines with the skill's bold labels, and then, through the
 real UI with `ax-drive.swift`, that the chat draws the card without the
 block's data and without Open PR and shows each labeled line without Show
-all; Reply quotes the message; the card's task
+all; the card's shortcut opens the task's Scratchpad in the coordinator's
+right panel, and from the dock as a preview that follows a new revision,
+keeps keys from the terminal under it, closes on Escape with the workspace as
+it was, and whose Open task selects the Scratchpad in the task's space; Reply
+quotes the message; the card's task
 chip opens the task's space with the chat in the dock; Merge PR in the dock
 sends the task's agent the merge request and the card shows the merge under
 way; the merged pull request closes the card to one line; a second task,
 ready for review with no pull request, comes as a card with Complete Task,
-whose alert's default button marks the task Done and closes the card; and a
-relaunch draws the same closed cards. It
+whose alert's default button marks the task Done and closes the card; a third
+task's card keeps its Scratchpad after the task's space closes; and a
+relaunch draws the same cards. It
 writes `result.json`, the app log, Claude's transcripts and the task agent's
 events under `remote-coordinator-review-card-check` (or `…-direct`) in the
 run's artifacts. A build that can capture its window outside automation mode
