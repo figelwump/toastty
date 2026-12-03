@@ -319,11 +319,15 @@ enum ToasttyStateDirectoryInUseNotice {
               response & 0x3 == CFOptionFlags(kCFUserNotificationDefaultResponse) else {
             return
         }
-        // UserNotificationCenter owns the alert, so this copy is not the
-        // active app here, and `activate(from: .current)` is ignored for an
-        // inactive caller.
         application.yieldActivation(to: runningApplication)
         runningApplication.activate(options: [.activateAllWindows])
+        // The switch occurs after this call returns. In one of two runs on the
+        // Mac mini, the running copy stayed behind when this copy exited at
+        // once. Wait for the switch before this copy exits.
+        let deadline = Date().addingTimeInterval(2)
+        while runningApplication.isActive == false, Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+        }
     }
 
     static func runningBundlePath(processID: Int32) -> String? {
