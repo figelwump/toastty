@@ -808,21 +808,33 @@ final class CoordinatorController: ObservableObject {
         // the chat, its files are under the ID of the message it was. It
         // also keeps each folder its text names, so the files are there
         // when it is typed; a name in a text only keeps a folder, and never
-        // removes one. So does a message that a quit cut off: the next start
-        // of the conversation puts it into the queue, or offers to send it
-        // again.
-        let unfinished = directMessagesInTurn + (cutOffMessage.map { [$0] } ?? [])
-        let kept = (queuedEntries + pausedEntries).map { (folders: $0.attachmentFolders, text: $0.text) }
-            + unfinished.map { (folders: $0.attachmentFolders ?? [], text: $0.text) }
+        // removes one.
+        let owned = (queuedEntries + pausedEntries).flatMap(\.attachmentFolders)
+            + unfinishedMessages.flatMap { $0.attachmentFolders ?? [] }
         self.attachments.removeExpired(
-            keeping: kept.reduce(into: Set<String>()) { ids, message in
-                ids.formUnion(message.folders)
-                ids.formUnion(self.attachments.messageIDs(namedIn: message.text))
-            },
+            keeping: foldersNamedByWaitingMessages(in: self.attachments.directoryURL).union(owned),
             now: now()
         )
         refreshFolderOfARestoredCoordinator()
         saveWorkspaceRecord()
+    }
+
+    /// The messages that the direct session's process got and that a quit
+    /// can cut off, or did: the next start of the conversation puts them
+    /// into the queue, or offers to send them again.
+    private var unfinishedMessages: [CoordinatorWorkspaceRecord.UnfinishedMessage] {
+        directMessagesInTurn + (cutOffMessage.map { [$0] } ?? [])
+    }
+
+    /// The folders in `directory` that the texts of the messages that wait
+    /// for the coordinator name in paths, also of the `unfinishedMessages`.
+    /// Files in them must stay. `directory` is the coordinator's attachments
+    /// or the uploads of paired devices.
+    func foldersNamedByWaitingMessages(in directory: URL) -> Set<String> {
+        let texts = (queuedEntries + pausedEntries).map(\.text) + unfinishedMessages.map(\.text)
+        return texts.reduce(into: []) { folders, text in
+            folders.formUnion(CoordinatorAttachments.folders(in: directory, namedIn: text))
+        }
     }
 
     /// Puts the coordinator's mark back on its workspace when the layout has

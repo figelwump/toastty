@@ -1345,7 +1345,7 @@ final class ConversationUIRenderTests: XCTestCase {
         XCTAssertEqual(answered.spinners, 0)
 
         // A digest and a message from `coordinator send` that wait show as
-        // their line and card, with the queue's caption and Remove.
+        // their lines, with the queue's caption and Remove.
         let waitingQueue = { (position: Int) in
             ToasttySendPresentationItem.Content.queued(ToasttyQueuedSendPresentation(
                 position: position, attachmentCount: 0, isPaused: false, canSteer: false, canEdit: false
@@ -1361,14 +1361,13 @@ final class ConversationUIRenderTests: XCTestCase {
             ToasttySendPresentationItem(
                 clientRequestID: "from-task", text: "[Toastty] From task Fix the unread dot\nChecks passed.",
                 content: waitingQueue(2),
-                hostMessage: ToasttyHostMessagePresentation(
-                    summary: "From task Fix the unread dot · waiting", text: "Checks passed.",
-                    style: .sender(name: "task Fix the unread dot", timeText: "waiting")
-                )
+                hostMessage: .sender("task Fix the unread dot", text: "Checks passed.\n\nThe second paragraph.",
+                                     timeText: "waiting")
             ),
         ], working: true, name: "coordinator-waiting-messages")
         XCTAssertFalse(waiting.texts.contains { $0.contains("[Toastty]") }, "A waiting message shows raw")
-        XCTAssertTrue(waiting.texts.contains { $0.contains("Checks passed.") })
+        XCTAssertFalse(waiting.texts.contains { $0.contains("The second paragraph.") },
+                       "A waiting sender's message shows as its closed line")
 
         // A turn that the user started shows its line under the message
         // before any work comes.
@@ -1424,6 +1423,112 @@ final class ConversationUIRenderTests: XCTestCase {
         XCTAssertTrue(shownTexts().contains { $0.contains("Checking its pull request") }, "The line does not open the work")
         XCTAssertTrue(shownTexts().contains { $0.contains("[Toastty] Wake") }, "The open line does not show the digest")
         try keep(try Self.snapshot(hostingView), name: "coordinator-wake-open")
+    }
+
+    /// A message that `coordinator send` brought is one muted line: its
+    /// sender, its first line and its time. A click opens the whole message
+    /// under the line, as Markdown, with a block of cards as text, also in
+    /// a chat that draws cards; a second click closes it. The coordinator's
+    /// answer stays under the line. In a narrow chat the line stays one
+    /// line, and the message's text is cut before the sender's name.
+    func testASendersMessageIsOneLineThatOpensInPlace() throws {
+        guard #available(macOS 15.0, *) else {
+            throw XCTSkip("The shared transcript uses scroll APIs from macOS 15.")
+        }
+        let body = """
+        Both are on `main`.
+
+        - **#604** merged at `1ae697d53`.
+        - **#608** merged at `f777a97f2`.
+
+        ```toastty-cards
+        {"cards":[{"kind":"review","task":"8C2F1D3A-4B5C-4D6E-8F70-1A2B3C4D5E6F"}]}
+        ```
+        """
+        let sent = CoordinatorMessageHeader.message(
+            from: .task(id: UUID(), title: "Message cards 3: rows, stopped and released cards"), text: body
+        )
+        let message = try XCTUnwrap(CoordinatorChatTranscript.hostMessage(sent, timeText: "12:46 PM"))
+        XCTAssertEqual(message.summary,
+                       "From task Message cards 3: rows, stopped and released cards · Both are on main. · 12:46 PM")
+        let rows = [
+            Self.row(1, .hostMessage(message)),
+            Self.row(2, .assistantMessage(text: "Both step 3 pull requests are merged.", phase: .final)),
+        ]
+        for (width, name) in [(CGFloat(560), "full"), (CGFloat(340), "narrow")] {
+            let size = CGSize(width: width, height: 420)
+            let transcript = ToasttyTranscriptView(
+                state: ToasttyConversationPresentationState(rows: rows, phase: .live, revision: .initial, historyTruncated: false),
+                isSubmitting: false,
+                readAcknowledgementEpoch: .ready,
+                jumpToLiveEdgeRequest: .constant(0),
+                canAcknowledgeRead: false,
+                options: Self.coordinatorOptions
+            )
+            .environment(\.toasttyDrawsMessageCards, true)
+            .environment(\.toasttyDrawsOfferCards, true)
+            let (hostingView, window) = Self.host(transcript, size: size)
+            defer { window.close() }
+            // A click reaches SwiftUI only in a window that is on screen. Off
+            // the visible screen, so the real pointer never moves over it.
+            window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+            window.makeKeyAndOrderFront(nil)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+            let scale = hostingView.window?.backingScaleFactor ?? 2
+            func shownTexts() -> [String] {
+                Self.descendants(of: hostingView, as: ToasttyTranscriptTextView.self).map(\.string)
+            }
+            func settle() throws -> [ClosedRange<CGFloat>] {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+                hostingView.layoutSubtreeIfNeeded()
+                return Self.drawnRows(in: try Self.snapshot(hostingView), scale: scale)
+            }
+
+            let closed = try settle()
+            let line = try XCTUnwrap(closed.first)
+            XCTAssertLessThan(line.upperBound - line.lowerBound, 24, "The line wraps: \(closed)")
+            XCTAssertTrue(shownTexts().contains { $0.contains("Both step 3 pull requests are merged.") })
+            XCTAssertFalse(shownTexts().contains { $0.contains("1ae697d53") }, "A closed line shows the message")
+            try keep(try Self.snapshot(hostingView), name: "coordinator-sender-line-\(name)-closed")
+
+            try click(CGPoint(x: width / 2, y: (line.lowerBound + line.upperBound) / 2),
+                      in: hostingView, window: window, size: size)
+            _ = try settle()
+            let open = shownTexts()
+            XCTAssertTrue(open.contains { $0.contains("Both are on main.") })
+            XCTAssertTrue(open.contains { $0.contains("1ae697d53") })
+            XCTAssertFalse(open.contains { $0.contains("**") || $0.contains("`main`") }, "The message shows as Markdown")
+            XCTAssertTrue(open.contains { $0.contains(#""cards""#) }, "A sender's block of cards stays text")
+            XCTAssertTrue(open.contains { $0.contains("Both step 3 pull requests are merged.") })
+            try keep(try Self.snapshot(hostingView), name: "coordinator-sender-line-\(name)-open")
+
+            try click(CGPoint(x: width / 2, y: (line.lowerBound + line.upperBound) / 2),
+                      in: hostingView, window: window, size: size)
+            _ = try settle()
+            XCTAssertFalse(shownTexts().contains { $0.contains("1ae697d53") }, "A second click closes the message")
+        }
+
+        // While the turn that the message started runs, its work strip
+        // shows that the coordinator works: the line does not as well.
+        let running = ToasttyTranscriptView(
+            state: ToasttyConversationPresentationState(
+                rows: [rows[0], Self.row(3, .toolStarted(callID: "read", name: "Bash", detail: "toastty task list"))],
+                phase: .live, revision: .initial, historyTruncated: false
+            ),
+            isSubmitting: false,
+            readAcknowledgementEpoch: .working,
+            workingIndicator: ToasttyTranscriptWorkingIndicator(turnElapsed: .init(
+                secondsAtReceipt: 16, receivedAtMonotonicTime: ProcessInfo.processInfo.systemUptime
+            )),
+            jumpToLiveEdgeRequest: .constant(0),
+            canAcknowledgeRead: false,
+            options: Self.coordinatorOptions
+        )
+        let (runningView, runningWindow) = Self.host(running, size: CGSize(width: 560, height: 420))
+        defer { runningWindow.close() }
+        try keep(try Self.snapshot(runningView), name: "coordinator-sender-line-running")
+        XCTAssertEqual(Self.descendants(of: runningView, as: ToasttyLayerAnimationNSView.self).count, 1,
+                       "More than one thing says that the coordinator works")
     }
 
     private static let coordinatorOptions = ToasttyTranscriptOptions(

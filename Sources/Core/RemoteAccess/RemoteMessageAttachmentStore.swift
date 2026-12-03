@@ -29,13 +29,21 @@ public actor RemoteMessageAttachmentStore {
     public static let maximumStoredBytes = 256 * 1024 * 1024
     private let root: URL
     private let maximumBytes: Int
-    /// The folders of the uploads that queued messages name. The sweep
-    /// keeps them at any age. In memory, as the send queue is.
+    /// The folders of the uploads that messages in the send queue name. In
+    /// memory, as that queue is.
     private var queuedUploads: Set<String> = []
+    /// The folders of the uploads that messages waiting outside the send
+    /// queue name now.
+    private let otherWaitingUploads: @Sendable () async -> Set<String>
 
-    public init(root: URL, maximumBytes: Int = maximumStoredBytes) {
+    public init(
+        root: URL,
+        maximumBytes: Int = maximumStoredBytes,
+        otherWaitingUploads: @escaping @Sendable () async -> Set<String> = { [] }
+    ) {
         self.root = root
         self.maximumBytes = maximumBytes
+        self.otherWaitingUploads = otherWaitingUploads
     }
 
     /// With `forQueuedMessage`, the upload stays until `release` or
@@ -44,12 +52,13 @@ public actor RemoteMessageAttachmentStore {
         _ attachments: [RemoteMessageAttachment],
         forQueuedMessage: Bool = false,
         at date: Date = Date()
-    ) throws -> Staged {
+    ) async throws -> Staged {
         guard !attachments.isEmpty, RemoteAttachmentPolicy.validationError(for: attachments) == nil else {
             throw StorageError.invalidAttachments
         }
+        let otherWaiting = await otherWaitingUploads()
         try prepareRoot()
-        let used = try sweepAndMeasure(at: date)
+        let used = try sweepAndMeasure(keeping: otherWaiting, at: date)
         guard attachments.reduce(used, { $0 + $1.data.count }) <= maximumBytes else { throw StorageError.unavailable }
         let directory = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         guard mkdir(directory.path, 0o700) == 0 else { throw StorageError.unavailable }
@@ -75,9 +84,20 @@ public actor RemoteMessageAttachmentStore {
     /// files must stay for who reads them now, such as the agent that got
     /// the message. `retention` starts again at `date`.
     public func release(_ staged: Staged, at date: Date = Date()) {
-        guard queuedUploads.remove(staged.directory.lastPathComponent) != nil,
-              isOwnedDirectory(staged.directory) else { return }
-        try? FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: staged.directory.path)
+        let upload = staged.directory.lastPathComponent
+        guard queuedUploads.remove(upload) != nil else { return }
+        renew([upload], at: date)
+    }
+
+    /// `retention` starts again at `date` for these uploads, by folder name.
+    /// Not on the actor: a caller whose message stops naming an upload
+    /// renews it in the same step, so no sweep comes between the two.
+    public nonisolated func renew(_ uploads: Set<String>, at date: Date = Date()) {
+        for upload in uploads where UUID(uuidString: upload) != nil {
+            let directory = root.appendingPathComponent(upload, isDirectory: true)
+            guard isOwnedDirectory(directory) else { continue }
+            try? FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: directory.path)
+        }
     }
 
     public func discard(_ staged: Staged) {
@@ -95,9 +115,10 @@ public actor RemoteMessageAttachmentStore {
         try? FileManager.default.removeItem(at: staged.directory)
     }
 
-    public func cleanup(at date: Date = Date()) throws {
+    public func cleanup(at date: Date = Date()) async throws {
+        let otherWaiting = await otherWaitingUploads()
         try prepareRoot()
-        _ = try sweepAndMeasure(at: date)
+        _ = try sweepAndMeasure(keeping: otherWaiting, at: date)
     }
 
     private func prepareRoot() throws {
@@ -108,18 +129,21 @@ public actor RemoteMessageAttachmentStore {
         guard isOwnedDirectory(root), chmod(root.path, 0o700) == 0 else { throw StorageError.unavailable }
     }
 
-    private func isOwnedDirectory(_ url: URL) -> Bool {
+    private nonisolated func isOwnedDirectory(_ url: URL) -> Bool {
         var info = stat()
         return lstat(url.path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFDIR && info.st_uid == getuid()
     }
 
-    private func sweepAndMeasure(at date: Date) throws -> Int {
+    /// Removes the uploads older than `retention`. An upload that a waiting
+    /// message names stays at any age.
+    private func sweepAndMeasure(keeping otherWaiting: Set<String>, at date: Date) throws -> Int {
+        let waiting = queuedUploads.union(otherWaiting)
         var total = 0
         for directory in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
             guard UUID(uuidString: directory.lastPathComponent) != nil, isOwnedDirectory(directory) else { continue }
             var info = stat()
             guard lstat(directory.path, &info) == 0 else { throw StorageError.unavailable }
-            if queuedUploads.contains(directory.lastPathComponent) == false,
+            if waiting.contains(directory.lastPathComponent) == false,
                date.timeIntervalSince1970 - Double(info.st_mtimespec.tv_sec) > Self.retention {
                 // Foundation removes symlinks themselves; it does not traverse
                 // their targets. Only generated direct-child directories qualify.

@@ -98,9 +98,12 @@ struct CoordinatorAttachments: Sendable {
         FileManager.default.fileExists(atPath: folderURL(messageID: messageID).path)
     }
 
-    /// The messages whose folders `text` names as paths.
-    func messageIDs(namedIn text: String) -> Set<String> {
-        let prefix = folderPathPrefix
+    /// The folders in `directory` that `text` names in paths, for a directory
+    /// that has one folder for each message, named by a UUID: this one, or
+    /// the one with paired devices' uploads.
+    static func folders(in directory: URL, namedIn text: String) -> Set<String> {
+        let path = directory.path(percentEncoded: false)
+        let prefix = path.hasSuffix("/") ? path : path + "/"
         var ids: Set<String> = []
         var remainder = text[...]
         while let found = remainder.range(of: prefix) {
@@ -127,12 +130,6 @@ struct CoordinatorAttachments: Sendable {
         for file in files where isStagedCopy(file) == false {
             throw CoordinatorError("\(file.lastPathComponent) is no longer attached. Remove it and attach the file again.")
         }
-    }
-
-    /// `<attachments>/`, as a message's paths start.
-    private var folderPathPrefix: String {
-        let path = directoryURL.path(percentEncoded: false)
-        return path.hasSuffix("/") ? path : path + "/"
     }
 
     /// Removes the folders older than `retention`, except those in `kept`:

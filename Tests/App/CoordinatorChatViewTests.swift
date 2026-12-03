@@ -66,33 +66,6 @@ final class CoordinatorChatViewTests: XCTestCase {
         XCTAssertEqual(text.selectedRange(), selection)
     }
 
-    func testSenderCardShowsShortMessagesAndOnlyShortensLongMessages() throws {
-        let short = "How should we prevent GUI checks from failing while Screen Sharing is connected?"
-        XCTAssertNil(ToasttySenderMessageCard.preview(of: short))
-        let long = short + "\n\n" + String(repeating: "Evidence from the validation Mac. ", count: 30) + "End of the evidence."
-        let preview = try XCTUnwrap(ToasttySenderMessageCard.preview(of: long))
-        XCTAssertTrue(preview.hasPrefix(short))
-        XCTAssertFalse(preview.contains("End of the evidence."))
-
-        let message = ToasttyHostMessagePresentation(
-            summary: "From task Coordinator left panel design · 10:05",
-            text: long,
-            style: .sender(name: "task Coordinator left panel design", timeText: "10:05")
-        )
-        for expanded in [false, true] {
-            let card = ToasttySenderMessageCard(
-                sender: "task Coordinator left panel design", timeText: "10:05", text: message.text,
-                isExpanded: expanded, toggleExpansion: {}, accessibilitySuffix: "sender-test"
-            )
-            let (host, window) = Self.host(card.padding(30))
-            defer { window.close() }
-            let text = Self.descendants(of: host, as: ToasttyTranscriptTextView.self).map(\.string).joined(separator: "\n")
-            XCTAssertTrue(text.contains(short))
-            XCTAssertEqual(text.contains("End of the evidence."), expanded)
-            try attachImage(of: host, name: expanded ? "sender-card-expanded" : "sender-card-preview")
-        }
-    }
-
     func testTaskMessageAndAnswerStayVisibleBeforeAFoldedWakeTurn() throws {
         guard #available(macOS 15.0, *) else { throw XCTSkip("The transcript requires macOS 15.") }
         let conversationID = RemoteConversationID()
@@ -124,7 +97,9 @@ final class CoordinatorChatViewTests: XCTestCase {
         let (host, window) = Self.host(transcript)
         defer { window.close() }
         let text = Self.descendants(of: host, as: ToasttyTranscriptTextView.self).map(\.string).joined(separator: "\n")
-        XCTAssertTrue(text.contains(question))
+        // The task's message shows as its line, which reads its first line.
+        guard case .hostMessage(let line) = rows[0].content else { return XCTFail("The task's message is not a line") }
+        XCTAssertEqual(line.summary, "From task Coordinator left panel design · \(question) · 10:05")
         XCTAssertTrue(text.contains(answer))
         XCTAssertFalse(text.contains("[Toastty] From"))
         XCTAssertFalse(text.contains("Nothing needs you."), "Only the quiet digest's own answer folds")

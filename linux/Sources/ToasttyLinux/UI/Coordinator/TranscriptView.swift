@@ -633,7 +633,7 @@ final class TranscriptView {
             Gtk.append(column, line)
             Gtk.append(column, selectable(presentation.text, classes: ["transcript-host-text"]))
             return column
-        case .sender(let name, let timeText):
+        case .sender(let name, _, let timeText):
             let card = Gtk.vbox(spacing: 6, classes: ["transcript-sender"])
             let header = Gtk.hbox(spacing: 6)
             // A task's title can be long: cut it rather than widen the chat.

@@ -138,6 +138,13 @@ final class RemoteAccessCoordinatorQueueBridge: @unchecked Sendable {
             )
         }
     }
+
+    /// The folders of the uploads that the coordinator's waiting messages
+    /// name, for the attachment store's sweep.
+    @MainActor
+    func namedUploads() -> Set<String> {
+        service?.uploadsNamedByCoordinatorMessages() ?? []
+    }
 }
 
 /// Bridges the gateway's read of the finished tasks into the main-actor-owned
@@ -926,7 +933,10 @@ final class RemoteAccessService: ObservableObject {
     ) {
         let attachmentStoreDirectoryURL = runtimePaths.remoteAccessDirectoryURL.appendingPathComponent("attachments", isDirectory: true)
         self.attachmentStoreDirectoryURL = attachmentStoreDirectoryURL
-        self.attachmentStore = RemoteMessageAttachmentStore(root: attachmentStoreDirectoryURL)
+        self.attachmentStore = RemoteMessageAttachmentStore(
+            root: attachmentStoreDirectoryURL,
+            otherWaitingUploads: { [coordinatorQueueBridge] in await coordinatorQueueBridge.namedUploads() }
+        )
         coordinatorPageCacheURL = runtimePaths.configDirectoryURL.appendingPathComponent("coordinator-transcript-page.json")
         self.previewScratchpadDirectory = runtimePaths.scratchpadDocumentsDirectoryURL
         self.store = store
@@ -2464,7 +2474,11 @@ final class RemoteAccessService: ObservableObject {
             controller.deviceNoticeChanges
         )
         .sink { [weak self] in
-            guard let self, self.isEnabled else { return }
+            guard let self else { return }
+            // Still the queue before the change: a message that it sends,
+            // or gives to the chat's field, leaves its files 7 days more.
+            self.attachmentStore.renew(self.uploadsNamedByCoordinatorMessages())
+            guard self.isEnabled else { return }
             self.scheduleSessionListBroadcast()
         }
     }
@@ -2533,15 +2547,19 @@ final class RemoteAccessService: ObservableObject {
         let held = controller.holdMessagesOfEndedConversation(messages)
         for entry in entries where held.ids.contains(entry.clientRequestID) {
             if held.keepsUploads.contains(entry.clientRequestID) {
-                // The held message, or its saved copy, names them. The
-                // attachment store's sweep removes them with its other old
-                // uploads.
+                // The held message, or its saved copy, names them.
                 releaseQueuedUploads(of: entry)
             } else {
                 discardQueuedEntries([entry])
             }
         }
         return held.ids
+    }
+
+    /// The folders of the uploads that messages in the coordinator's own
+    /// queue name, and its messages that a quit cut off.
+    fileprivate func uploadsNamedByCoordinatorMessages() -> Set<String> {
+        coordinatorQueueController?.foldersNamedByWaitingMessages(in: attachmentStoreDirectoryURL) ?? []
     }
 
     /// The coordinator's own queue now, for a device's read. The Stop's
