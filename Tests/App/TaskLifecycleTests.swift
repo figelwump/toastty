@@ -214,12 +214,19 @@ struct TaskLifecycleTests {
         let worktree = try #require(task.worktree)
 
         #expect(fixture.coordinator.isMergeStarting(taskID: task.id) == false)
-        try fixture.coordinator.requestMerge(taskID: task.id)
+        var starts = 0
+        fixture.launcher.confirmsConversation = false
+        try fixture.coordinator.requestMerge(taskID: task.id) { starts += 1 }
         // No agent works on the merge yet, so the board cannot show it.
         #expect(fixture.coordinator.isMergeStarting(taskID: task.id))
 
         await fixture.waitUntil("an agent starts") { fixture.launcher.calls.count == 2 }
         await fixture.waitUntil("the start ends") { fixture.coordinator.isMergeStarting(taskID: task.id) == false }
+        // The merge starts once the agent reports its conversation.
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(starts == 0)
+        fixture.sessions.confirm("launched-2")
+        await fixture.waitUntil("the merge starts") { starts == 1 }
         let launch = fixture.launcher.calls[1]
         // The task's own agent, not the default one.
         #expect(launch.profileID == "claude")

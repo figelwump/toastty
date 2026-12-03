@@ -137,7 +137,7 @@ extension TaskCoordinator {
     /// `onStart` runs once, when this merge starts: the task's agent has the
     /// merge prompt, or the pull request script took a direct merge. It can
     /// be long after the call, and it never runs for a merge that is
-    /// refused, cancelled or not delivered.
+    /// refused, cancelled or not delivered, or whose agent does not start.
     func requestMerge(
         taskID: UUID, route requestedRoute: TaskMergeRoute? = nil, onStart: @escaping @MainActor () -> Void = {}
     ) throws {
@@ -947,7 +947,7 @@ extension TaskCoordinator {
         mergeDeliveryTasks[taskID] = Task { [weak self] in
             guard let self else { return }
             do {
-                _ = try await Self.launchWhenTerminalIsReady(timeout: self.terminalReadinessTimeout) {
+                let launch = try await Self.launchWhenTerminalIsReady(timeout: self.terminalReadinessTimeout) {
                     try await launcher.launchTask(
                         profileID: profileID,
                         workspaceID: target.taskSpaceID,
@@ -971,12 +971,29 @@ extension TaskCoordinator {
                     )
                 }
                 self.mergeDeliveryTasks[taskID] = nil
-                // Not after a Cancel Merge that came too late for the launch.
-                if self.records.record(id: taskID)?.mergeRequestedAt == requestedAt { onStart() }
+                self.runWhenAgentStarts(sessionID: launch.sessionID, taskID: taskID, requestedAt: requestedAt, onStart)
             } catch {
                 self.mergeDeliveryTasks[taskID] = nil
                 if error is CancellationError { return }
                 self.mergePromptFailed(taskID: taskID, reason: Self.launchFailureReason(for: error))
+            }
+        }
+    }
+
+    /// The launch only typed the agent's command. The agent has the merge
+    /// prompt once it reports its conversation; it can also exit first, or
+    /// wait for a login or a folder-trust answer.
+    private func runWhenAgentStarts(
+        sessionID: String, taskID: UUID, requestedAt: Date, _ onStart: @escaping @MainActor () -> Void
+    ) {
+        let interval = timing.pollInterval
+        let deadline = ContinuousClock.now.advanced(by: mergePromptTurnTimeout)
+        Task { [weak self] in
+            while ContinuousClock.now < deadline,
+                  let self, self.records.record(id: taskID)?.mergeRequestedAt == requestedAt,
+                  let session = self.sessions?.session(sessionID), session.isActive {
+                if session.nativeConversationID != nil { return onStart() }
+                try? await Task.sleep(for: interval)
             }
         }
     }

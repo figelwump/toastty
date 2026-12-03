@@ -159,11 +159,15 @@ enum CoordinatorMessageCardHost {
             ])
             // As the top bar's Complete Task: it asks first.
             TaskActions.perform("Unable to Complete Task") {
+                var confirmed = false
                 // Also when the task is done but its space could not close.
                 defer {
-                    if coordinator.records.record(id: taskID)?.doneAt != nil { closeScratchpads(taskID) }
+                    if confirmed, coordinator.records.record(id: taskID)?.doneAt != nil { closeScratchpads(taskID) }
                 }
-                try TaskActions.run(.markDone, taskID: taskID, coordinator: coordinator, confirmComplete: confirmComplete)
+                try TaskActions.run(.markDone, taskID: taskID, coordinator: coordinator) { record, check in
+                    confirmed = confirmComplete(record, check)
+                    return confirmed
+                }
             }
         case .stopped(let action, let taskID):
             guard let coordinator = board.coordinator else { return }
