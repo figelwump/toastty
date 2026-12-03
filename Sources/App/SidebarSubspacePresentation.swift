@@ -90,6 +90,9 @@ enum SidebarSubspacePresentation {
         /// that task with a ↖.
         var listsApartFromParent = false
         var parentTaskTitle: String? { listsApartFromParent ? parentTask?.title : nil }
+        /// The Needs you segment repeats the row only to group its child
+        /// tasks; the row's own place, if any, is in the other bucket.
+        var isGroupingParent = false
         /// How many of the tasks this one started have merged, such as
         /// "1/3 merged".
         var childProgressLabel: String? = nil
@@ -431,9 +434,11 @@ enum SidebarSubspacePresentation {
 
     /// The rail mark toggles the done mark only while it is a box: idle,
     /// done, or a ready turn the user can wave off. A working, approval, or
-    /// error mark is about the agent, not the task.
+    /// error mark is about the agent, not the task. A parent that Needs you
+    /// repeats only to group its children shows its mark without the box: the
+    /// copy is not where the user finishes the parent.
     static func showsDoneToggle(_ row: Row) -> Bool {
-        guard canToggleDone(row) else { return false }
+        guard row.isGroupingParent == false, canToggleDone(row) else { return false }
         switch row.status {
         case .idle, .ready, .done, .question, .review, .waiting: return true
         case .needsApproval, .error, .working, .toShip: return false

@@ -622,6 +622,11 @@ final class SidebarSubspacePresentationTests: XCTestCase {
         var markedWithOpenPullRequest = row("done", status: .done, doneAt: Date())
         markedWithOpenPullRequest.acceptsDoneMark = false
         XCTAssertTrue(P.showsDoneToggle(markedWithOpenPullRequest))
+        // The dimmed copy of a parent that Needs you shows only to group its
+        // children: its mark is no checkbox.
+        var groupingParent = row("parent", status: .idle)
+        groupingParent.isGroupingParent = true
+        XCTAssertFalse(P.showsDoneToggle(groupingParent))
     }
 
     func testLinkedChildrenDrawUnderTheTaskThatStartedThemOneLevelDeep() {
