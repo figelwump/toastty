@@ -977,12 +977,11 @@ private struct ToasttyReviewCardView: View {
                 if let title = review.buttonTitle {
                     // One button for the merge before and while it runs, so
                     // that it stays in its place.
-                    ToasttyMessageCardButton(title: title, style: .primary) {
+                    ToasttyMessageCardButton(title: title, style: review.action == nil ? .busy : .primary) {
                         guard let action = review.action else { return }
                         actions.run(action, review.task)
                     }
                     .disabled(review.action == nil)
-                    .opacity(review.action == nil ? 0.45 : 1)
                     .accessibilityIdentifier("toastty-card-\(card.id)-\(review.action?.action == .markDone ? "complete" : "merge")")
                 }
             }
@@ -1587,10 +1586,13 @@ struct ToasttyMessageCardTaskTitle: View {
     }
 }
 
-/// A card's button: the main one in the app's amber, or a bordered one.
+/// A card's button: the main one in the app's amber, the same one disabled
+/// while what it started runs, or a bordered one.
 struct ToasttyMessageCardButton: View {
     enum Style {
         case primary
+        /// Disabled, with a title to read.
+        case busy
         case secondary
     }
 
@@ -1600,6 +1602,18 @@ struct ToasttyMessageCardButton: View {
     let action: () -> Void
 
     var body: some View {
+        Group {
+            if style == .busy {
+                button.buttonStyle(ToasttyUndimmedButtonStyle())
+            } else {
+                button.buttonStyle(.plain)
+            }
+        }
+        .fixedSize()
+        .accessibilityLabel(title)
+    }
+
+    private var button: some View {
         Button(action: action) {
             HStack(spacing: 5) {
                 if let systemImage {
@@ -1623,14 +1637,12 @@ struct ToasttyMessageCardButton: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .accessibilityLabel(title)
     }
 
     private var foreground: Color {
         switch style {
         case .primary: ConversationDesignTokens.inkOnAmber
+        case .busy: ConversationDesignTokens.amberText
         case .secondary: ConversationDesignTokens.primaryText
         }
     }
@@ -1638,7 +1650,15 @@ struct ToasttyMessageCardButton: View {
     private var background: Color {
         switch style {
         case .primary: ConversationDesignTokens.amber
+        case .busy: ConversationDesignTokens.amber.opacity(0.18)
         case .secondary: Color.white.opacity(0.07)
         }
+    }
+}
+
+/// Draws a disabled button's label as it is. The plain style dims it.
+private struct ToasttyUndimmedButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
     }
 }
