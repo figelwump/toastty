@@ -50,6 +50,7 @@ final class LiveConversationController {
     /// The chat's header shows the connection from this phase too.
     @ObservationIgnored
     var onPhaseChange: @MainActor () -> Void = {}
+    var onCoveredHistoryReady: @MainActor () -> Void = {}
     private(set) var runtimePhase: ConversationRuntimePhase = .idle
     private(set) var change: LiveConversationChange = .initial
     private(set) var cursor: ConversationEventCursor?
@@ -66,6 +67,9 @@ final class LiveConversationController {
     /// chat shows the messages that Toastty typed as the Mac's coordinator
     /// chat does.
     private(set) var isCoordinatorChat = false
+    /// The agent of the coordinator's conversation, by the name that a held
+    /// message the coordinator never took gives it.
+    private(set) var coordinatorAgentName = CoordinatorCutOffText.defaultAgentName
     private(set) var composerAuthority = ConversationComposerAuthority()
     private(set) var sendReconciliation = SendReconciliationState()
     private(set) var lastSendGateFailure: ConversationSendGateFailure?
@@ -158,6 +162,21 @@ final class LiveConversationController {
     /// The app is active. The chat is on screen while this controller
     /// exists: it closes when another screen covers it.
     private var isSceneActive = true
+    private var isCoveredBySavedPage = false
+    private(set) var pageConfirmedAt: Date?
+    private(set) var resnapshotCount: UInt64 = 0
+    var hasRequestedResnapshot: Bool {
+        if case .resnapshotRequired = runtimePhase { return true }
+        return false
+    }
+    var confirmedConnectionGeneration: UInt64 { connectionGeneration }
+
+    func setCoveredBySavedPage(_ covered: Bool) {
+        guard isCoveredBySavedPage != covered else { return }
+        isCoveredBySavedPage = covered
+        if !covered { chatReading.userCameBack() }
+        updateChatReading()
+    }
     private var chatReadReportTask: Task<Void, Never>?
     /// Reads of messages that arrive together go to the Mac together.
     static let chatReadReportDelay: Duration = .seconds(1)
@@ -485,12 +504,22 @@ final class LiveConversationController {
         return result
     }
 
-    func consumeIsCoordinatorChat(_ isCoordinatorChat: Bool) {
-        guard self.isCoordinatorChat != isCoordinatorChat else { return }
-        self.isCoordinatorChat = isCoordinatorChat
-        change = .rebuild
-        refreshTranscriptPresentation(contentChanged: true)
-        updateLiveMessage()
+    /// `agent` is the conversation's agent, as the session list names it.
+    func consumeIsCoordinatorChat(_ isCoordinatorChat: Bool, agent: AgentKind? = nil) {
+        let agentName = agent?.productName ?? CoordinatorCutOffText.defaultAgentName
+        if self.isCoordinatorChat != isCoordinatorChat {
+            self.isCoordinatorChat = isCoordinatorChat
+            coordinatorAgentName = agentName
+            change = .rebuild
+            refreshTranscriptPresentation(contentChanged: true)
+            updateLiveMessage()
+        } else if coordinatorAgentName != agentName {
+            // Only the held rows' warning says the name.
+            coordinatorAgentName = agentName
+            guard isCoordinatorChat else { return }
+            change = .metadataOnly
+            refreshTranscriptPresentation()
+        }
     }
 
     /// Whether the Mac shares the coordinator chat's read point, and the
@@ -567,7 +596,7 @@ final class LiveConversationController {
     /// Readable retained content is not permission to write during the
     /// foreground probe. The view observes readiness to retry its live edge.
     var canAcknowledgeRead: Bool {
-        connectionPhase == .live && phase == .live
+        !isCoveredBySavedPage && connectionPhase == .live && phase == .live
     }
 
     /// Called by the view after it has established that the selected sheet is
@@ -699,6 +728,8 @@ final class LiveConversationController {
             return
         }
 
+        pageConfirmedAt = state.pageConfirmedAt
+        resnapshotCount = state.resnapshotCount
         let contentChanged = !hasConsumedState || state.events != events
             || state.projectionRunID != projectionRunID
             || state.projectionGeneration != projectionGeneration
@@ -771,6 +802,9 @@ final class LiveConversationController {
         // takes the live text's place.
         updateLiveMessage()
         reconcileInteractionAnswerStates()
+        if isCoveredBySavedPage, phase == .live, pageConfirmedAt != nil {
+            onCoveredHistoryReady()
+        }
     }
 
     /// The sends that the Mac brought back under new IDs, as every read of
@@ -932,7 +966,8 @@ final class LiveConversationController {
                 .init(
                     queue: $0,
                     mayChange: mayChangeCoordinatorQueue && inputControl?.canQueue == true,
-                    removeFailures: coordinatorRemoveFailures
+                    removeFailures: coordinatorRemoveFailures,
+                    agentName: coordinatorAgentName
                 )
             }
         )
@@ -1009,7 +1044,7 @@ final class LiveConversationController {
     /// live rows count, as on the Mac, where rows that are still being read
     /// from the transcript do not.
     private func updateChatReading() {
-        guard readsCoordinatorChat else {
+        guard readsCoordinatorChat && !isCoveredBySavedPage else {
             if coordinatorNewMessages != nil { coordinatorNewMessages = nil }
             return
         }
@@ -1048,7 +1083,7 @@ final class LiveConversationController {
     }
 
     private func sendChatReadReport() async -> Bool {
-        guard let report = chatReading.report(in: transcriptPresentation.rows) else { return true }
+        guard !isCoveredBySavedPage, let report = chatReading.report(in: transcriptPresentation.rows) else { return false }
         do {
             guard try await readCoordinatorChatAction(chatReadRequest(report)) != nil else { return false }
             // The Mac moved its read point, had it, or cannot take it.
@@ -1064,7 +1099,7 @@ final class LiveConversationController {
     private func flushChatReadReport() {
         chatReadReportTask?.cancel()
         chatReadReportTask = nil
-        guard readsCoordinatorChat, let report = chatReading.report(in: transcriptPresentation.rows) else { return }
+        guard !isCoveredBySavedPage, readsCoordinatorChat, let report = chatReading.report(in: transcriptPresentation.rows) else { return }
         let request = chatReadRequest(report)
         let action = readCoordinatorChatAction
         Task { _ = try? await action(request) }

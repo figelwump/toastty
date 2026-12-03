@@ -5,7 +5,7 @@ import RemoteProtocol
 extension AppControlActionID {
     var isTaskAction: Bool {
         switch self {
-        case .taskCreate, .taskRetry, .taskRecoverFable, .taskDelete, .taskSetWorkspace, .taskSetRelease, .taskStartWork, .taskSend, .taskWatch, .taskUnwatch,
+        case .taskCreate, .taskRetry, .taskRestartAgent, .taskRecoverFable, .taskDelete, .taskSetWorkspace, .taskSetRelease, .taskStartWork, .taskSend, .taskWatch, .taskUnwatch,
              .taskMerge, .taskRequestMerge, .taskCancelMerge, .taskCleanUp, .taskReadyForReview, .taskNeedsReply, .taskAnswer, .taskWaiting,
              .taskProductionDown,
              .taskMarkDone, .taskArchive, .taskRelease, .taskReleaseComplete, .taskAdopt, .windowTasksShow, .windowTasksHide, .windowSidebarSetSegment,
@@ -34,6 +34,8 @@ extension AppControlExecutor {
             let record = try visibleTask(args: args, coordinator: coordinator)
             try perform { try coordinator.retry(taskID: record.id) }
             return .init(didMutateState: true, result: coordinator.records.record(id: record.id).map { Self.taskSnapshot($0) })
+        case .taskRestartAgent:
+            throw AutomationSocketError.invalidPayload("task.restart-agent waits for the resume command to be submitted; use app_control.run_action")
         case .taskRecoverFable:
             guard messageSender() == .coordinator else {
                 throw AutomationSocketError.invalidPayload("Only the coordinator can request a Fable quota recovery.")
@@ -115,7 +117,10 @@ extension AppControlExecutor {
                 }
             }
             let updated = try perform {
-                try coordinator.needsReply(taskID: record.id, question: args.taskString("question"), approval: approval, fleetChecks: fleetChecks)
+                try coordinator.needsReply(
+                    taskID: record.id, question: args.taskString("question"), approval: approval, fleetChecks: fleetChecks,
+                    askingSessionID: callerManagedSession()?.sessionID
+                )
             }
             return .init(didMutateState: true, result: Self.taskSnapshot(updated))
         case .taskAnswer:
@@ -558,13 +563,16 @@ extension AppControlExecutor {
             // of what the feed compares: it changes only with agentState.
             // So are lastOutputAt and lastUserInputAt, which move while an
             // agent works or the user types and would list the task on
-            // every poll.
+            // every poll. The stop is compared though no snapshot shows it: a
+            // retry that fails again sends an event, whose receiver polls.
             let records = coordinator.records.records
             let snapshots = Dictionary(uniqueKeysWithValues: records.map {
                 ($0.id, liveTaskSnapshot($0, coordinator: coordinator, stage: stages[$0.id], includeReply: false))
             })
             let entries = Dictionary(uniqueKeysWithValues: records.map { record in
-                (record.id, TaskChangeFeed.Entry(snapshot: .object(snapshots[record.id] ?? [:]), visibility: Self.visibility(of: record)))
+                var compared = snapshots[record.id] ?? [:]
+                compared["stop"] = .int(stages[record.id]?.stop ?? 0)
+                return (record.id, TaskChangeFeed.Entry(snapshot: .object(compared), visibility: Self.visibility(of: record)))
             })
             let changes = coordinator.changeFeed.observe(entries, since: args.taskString("changedSince"))
             let parent = try args.taskString("parent").map { raw -> UUID in
@@ -589,13 +597,12 @@ extension AppControlExecutor {
                 "reset": .bool(args.taskString("changedSince") != nil && changes.reset),
             ]
         case .taskWorkspaceChoices:
-            let taskID = try args.taskString("taskID").map { raw -> UUID in
+            if let raw = args.taskString("taskID") {
                 guard let id = UUID(uuidString: raw), let record = coordinator.records.record(id: id), callerMaySee(record) else {
                     throw AutomationSocketError.invalidPayload("No task has ID \(raw).")
                 }
-                return id
             }
-            var snapshot = workspaceChoicesSnapshot(coordinator.workspaceChoices(taskID: taskID))
+            var snapshot = workspaceChoicesSnapshot(coordinator.workspaceChoices())
             if let name = args.taskString("name") {
                 let isScoped = requestContext().callerSessionID.map(callerIsWorkspaceScoped(sessionID:)) ?? false
                 let matches = coordinator.projectMatches(named: name, workspaceScope: isScoped ? { self.callerMayAutomateWorkspace($0) } : nil)
@@ -664,7 +671,7 @@ extension AppControlExecutor {
             "state": .string(status.activity.rawValue),
             "sessionID": optional(status.session?.sessionID),
             "panelID": optional(status.session?.panelID.uuidString),
-            "summary": optional(status.session?.status?.summary),
+            "summary": optional(status.activity == .starting ? "Starting" : status.session?.status?.summary),
             "failure": optional(status.session?.status?.claudeFableQuota == nil ? nil : "claudeFableQuota"),
             "recoveringModel": .bool(coordinator.recoveringFableTaskPanels[record.id] != nil),
             "modelRecovery": modelRecovery,
@@ -778,6 +785,37 @@ extension AppControlExecutor {
             throw AutomationSocketError.invalidPayload("tasks are not available in this Toastty instance")
         }
         return taskCoordinator
+    }
+
+    func prepareTaskRestartAgent(args: [String: AutomationJSONValue]) throws -> (TaskCoordinator, UUID, UUID?) {
+        let coordinator = try requiredTaskCoordinator()
+        let record = try visibleTask(args: args, coordinator: coordinator)
+        if let workspaceID = record.taskSpaceWorkspaceID {
+            try enforceWorkspaceAutomationAccess(workspaceID)
+        }
+        guard args["conversationID"] != nil else { return (coordinator, record.id, nil) }
+        guard messageSender() == .coordinator else {
+            throw AutomationSocketError.invalidPayload("Only the coordinator can supply a recovery conversation ID.")
+        }
+        guard let raw = args.taskString("conversationID"), let id = UUID(uuidString: raw) else {
+            throw AutomationSocketError.invalidPayload("conversationID must be a provider conversation UUID")
+        }
+        return (coordinator, record.id, id)
+    }
+
+    func finishTaskRestartAgent(_ coordinator: TaskCoordinator, taskID: UUID, conversationID: UUID?) async throws -> AppControlActionOutcome {
+        do {
+            let launch = try await coordinator.restartAgent(taskID: taskID, legacyConversationID: conversationID)
+            return .init(didMutateState: true, result: [
+                "taskID": .string(taskID.uuidString),
+                "workspaceID": .string(launch.workspaceID.uuidString),
+                "panelID": .string(launch.panelID.uuidString),
+                "sessionID": .string(launch.sessionID),
+                "status": .string("submitted"),
+            ])
+        } catch let error as TaskError {
+            throw AutomationSocketError.invalidPayload(error.message)
+        }
     }
 
     private func perform<T>(_ body: () throws -> T) throws -> T {
@@ -927,24 +965,7 @@ extension AppControlExecutor {
                 "closedAt": .string(ISO8601DateFormatter().string(from: item.closedAt)),
             ])
         }
-        var snapshot: [String: AutomationJSONValue] = ["open": .array(open), "recent": .array(recent)]
-        if let suggested = choices.suggested {
-            var object: [String: AutomationJSONValue] = [
-                "title": .string(suggested.title),
-                "rootDirectory": .string(suggested.rootDirectory),
-            ]
-            // The task.set-workspace argument that places the task there.
-            switch suggested.choice {
-            case .open(let id):
-                if callerMayAutomateWorkspace(id) { object["workspace"] = .string(id.uuidString) }
-            case .recent(let id):
-                if isScoped == false { object["recentWorkspace"] = .string(id.uuidString) }
-            case .directory(let path):
-                if isScoped == false { object["rootDirectory"] = .string(path) }
-            }
-            snapshot["suggested"] = .object(object)
-        }
-        return snapshot
+        return ["open": .array(open), "recent": .array(recent)]
     }
 
     private func visibleTask(args: [String: AutomationJSONValue], coordinator: TaskCoordinator) throws -> TaskRecord {
@@ -1007,6 +1028,7 @@ extension AppControlExecutor {
                 ($0, TaskStageSnapshot(
                     stage: item.stage,
                     finishedThroughChildren: item.finishedThroughChildren,
+                    stop: item.stop,
                     pullRequest: item.pullRequest.flatMap { pullRequests?.answer(for: $0) },
                     pullRequestLookupProblem: item.pullRequestLookupProblem
                 ))
@@ -1123,10 +1145,9 @@ extension AppControlExecutor {
             "model": optional(record.resolved?.model),
             "effort": optional(record.resolved?.effort),
             "prompt": optional(record.resolved?.prompt),
-            "triageNote": optional(record.triageNote),
-            "suggestedWorkspace": record.suggestedWorkspace.map {
-                .object(["title": .string($0.title), "rootDirectory": .string($0.rootDirectory)])
-            } ?? .null,
+            // Preserve the keys for existing socket clients.
+            "triageNote": .null,
+            "suggestedWorkspace": .null,
             "files": .array(record.attachments.map { .string($0.path) }),
             "filesRemovedAt": date(record.attachmentsRemovedAt),
             "setup": .object(setup),
@@ -1137,6 +1158,8 @@ extension AppControlExecutor {
             "readyForReviewAt": date(record.readyForReviewAt),
             "replyRequest": record.replyRequest.map {
                 .object([
+                    // A coordinator's question card names the question by it.
+                    "id": optional($0.id?.uuidString),
                     "askedAt": date($0.askedAt), "question": optional($0.question),
                     "approvalID": optional($0.approvalID?.uuidString),
                     "fleetChecks": $0.fleetChecks.map {
@@ -1145,6 +1168,20 @@ extension AppControlExecutor {
                 ])
             } ?? .null,
             "lastApprovalAnswer": record.lastApprovalAnswer.map { .object(approvalAnswerSnapshot($0)) } ?? .null,
+            // How the latest questions ended: a question card's answers and
+            // their delivery, or the user's typing in the task.
+            "questionAnswers": .array((record.questionAnswers ?? []).map { answer in
+                .object([
+                    "requestID": .string(answer.requestID.uuidString),
+                    "outcome": .string(answer.outcome.rawValue),
+                    "at": date(answer.at),
+                    "cardID": optional(answer.cardID),
+                    "answers": .array(answer.answers.map {
+                        .object(["question": optional($0.question), "choice": .string($0.choice)])
+                    }),
+                    "delivery": optional(answer.delivery?.rawValue),
+                ])
+            }),
             "waiting": record.waiting.map {
                 .object(["on": .string($0.on), "since": date($0.since), "wakeAt": date($0.wakeAt), "wokenAt": date($0.wokenAt)])
             } ?? .null,
@@ -1292,6 +1329,8 @@ struct TaskStageSnapshot: Equatable {
     var stage: TaskStage
     /// The task reached To ship or Done because its child tasks finished.
     var finishedThroughChildren = false
+    /// See `TaskBoardItem.stop`.
+    var stop = 0
     /// GitHub's last answer about the task's pull request, if any.
     var pullRequest: TaskPullRequestState?
     /// Why GitHub has not answered about it, while it has not.

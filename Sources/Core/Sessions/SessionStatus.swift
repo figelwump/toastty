@@ -149,6 +149,8 @@ public struct WorkspaceSessionStatus: Equatable, Sendable {
     public var parentSessionID: String?
     public var agent: AgentKind
     public var status: SessionStatus
+    public var isStartingRestore = false
+    public var startedAt: Date?
     public var projection: SessionStatusProjection
     /// What the session waits on; present only while `projection` is
     /// `.waitingOnChildren`.
@@ -169,6 +171,8 @@ public struct WorkspaceSessionStatus: Equatable, Sendable {
     /// resuming) has no turn of its own and leaves this `nil`.
     public var turnStartedAt: Date?
     public var lastTurnDuration: TimeInterval?
+    /// When the previous turn ended; see `SessionRecord.lastTurnEndedAt`.
+    public var lastTurnEndedAt: Date?
     public var isActive: Bool
     public var scopedWorkspaceIDs: Set<UUID>?
     public var effectiveScopedWorkspaceIDs: Set<UUID>?
@@ -184,6 +188,8 @@ public struct WorkspaceSessionStatus: Equatable, Sendable {
         parentSessionID: String? = nil,
         agent: AgentKind,
         status: SessionStatus,
+        isStartingRestore: Bool = false,
+        startedAt: Date? = nil,
         projection: SessionStatusProjection = .none,
         waitingSummary: SessionWaitingSummary? = nil,
         children: [SessionChildRow] = [],
@@ -195,6 +201,7 @@ public struct WorkspaceSessionStatus: Equatable, Sendable {
         agentStatusUpdatedAt: Date? = nil,
         turnStartedAt: Date? = nil,
         lastTurnDuration: TimeInterval? = nil,
+        lastTurnEndedAt: Date? = nil,
         isActive: Bool,
         scopedWorkspaceIDs: Set<UUID>? = nil,
         effectiveScopedWorkspaceIDs: Set<UUID>? = nil
@@ -205,6 +212,8 @@ public struct WorkspaceSessionStatus: Equatable, Sendable {
         self.parentSessionID = Self.normalizedOptionalText(parentSessionID)
         self.agent = agent
         self.status = status
+        self.isStartingRestore = isStartingRestore
+        self.startedAt = startedAt
         self.projection = projection
         self.waitingSummary = waitingSummary
         self.children = children
@@ -216,6 +225,7 @@ public struct WorkspaceSessionStatus: Equatable, Sendable {
         self.agentStatusUpdatedAt = agentStatusUpdatedAt
         self.turnStartedAt = turnStartedAt
         self.lastTurnDuration = lastTurnDuration
+        self.lastTurnEndedAt = lastTurnEndedAt
         self.isActive = isActive
         self.scopedWorkspaceIDs = scopedWorkspaceIDs
         self.effectiveScopedWorkspaceIDs = effectiveScopedWorkspaceIDs

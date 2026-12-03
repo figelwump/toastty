@@ -90,6 +90,9 @@ enum SidebarSubspacePresentation {
         /// that task with a ↖.
         var listsApartFromParent = false
         var parentTaskTitle: String? { listsApartFromParent ? parentTask?.title : nil }
+        /// The Needs you segment repeats the row only to group its child
+        /// tasks; the row's own place, if any, is in the other bucket.
+        var isGroupingParent = false
         /// How many of the tasks this one started have merged, such as
         /// "1/3 merged".
         var childProgressLabel: String? = nil
@@ -127,9 +130,12 @@ enum SidebarSubspacePresentation {
         /// `TaskBoardPresentation.menuItems`.
         var taskMenu: [[TaskBoardPresentation.MenuItem]]? = nil
 
-        /// A subspace is waiting only when none of its working sessions is
-        /// actively making progress. Attention and unread ready states win.
+        /// Whether the row shows the "waiting" label: none of its working
+        /// sessions is actively making progress, or its task rests on a
+        /// `task waiting` mark, which also shows the clock. Attention and
+        /// unread ready states win.
         var isWaiting: Bool {
+            if status == .waiting { return true }
             guard status == .working else { return false }
             let workingSessions = sessions.filter { $0.statusKind == .working }
             return workingSessions.isEmpty == false && workingSessions.allSatisfy(\.isWaiting)
@@ -428,9 +434,11 @@ enum SidebarSubspacePresentation {
 
     /// The rail mark toggles the done mark only while it is a box: idle,
     /// done, or a ready turn the user can wave off. A working, approval, or
-    /// error mark is about the agent, not the task.
+    /// error mark is about the agent, not the task. A parent that Needs you
+    /// repeats only to group its children shows its mark without the box: the
+    /// copy is not where the user finishes the parent.
     static func showsDoneToggle(_ row: Row) -> Bool {
-        guard canToggleDone(row) else { return false }
+        guard row.isGroupingParent == false, canToggleDone(row) else { return false }
         switch row.status {
         case .idle, .ready, .done, .question, .review, .waiting: return true
         case .needsApproval, .error, .working, .toShip: return false
@@ -579,11 +587,7 @@ enum SidebarSubspacePresentation {
         children: [TaskBoardItem]
     ) -> (open: [SubspaceHoverTipModel.ChildTask], finished: [SubspaceHoverTipModel.ChildTask]) {
         func childTask(_ item: TaskBoardItem, stage: SubspaceHoverTipModel.Stage) -> SubspaceHoverTipModel.ChildTask? {
-            guard case .task(let taskID) = item.id else { return nil }
-            let otherProject = item.projectWorkspaceID != parent.projectWorkspaceID || item.projectTitle != parent.projectTitle
-            return SubspaceHoverTipModel.ChildTask(
-                taskID: taskID, item: item, stage: stage, projectTitle: otherProject ? item.projectTitle : nil
-            )
+            familyTask(item, stage: stage, relativeTo: parent)
         }
         var open: [(bucket: SidebarBucket, child: SubspaceHoverTipModel.ChildTask)] = []
         var finished: [(date: Date, child: SubspaceHoverTipModel.ChildTask)] = []
@@ -609,6 +613,61 @@ enum SidebarSubspacePresentation {
                 .sorted { $0.element.date != $1.element.date ? $0.element.date > $1.element.date : $0.offset < $1.offset }
                 .map(\.element.child)
         )
+    }
+
+    /// A related task as a family list shows it. It names its project when
+    /// that is not `reference`'s project.
+    private static func familyTask(
+        _ item: TaskBoardItem,
+        stage: SubspaceHoverTipModel.Stage,
+        relativeTo reference: TaskBoardItem
+    ) -> SubspaceHoverTipModel.ChildTask? {
+        guard case .task(let taskID) = item.id else { return nil }
+        let otherProject = item.projectWorkspaceID != reference.projectWorkspaceID || item.projectTitle != reference.projectTitle
+        return SubspaceHoverTipModel.ChildTask(
+            taskID: taskID, item: item, stage: stage, projectTitle: otherProject ? item.projectTitle : nil
+        )
+    }
+
+    /// The top bar's task family for a task: the task that started it and
+    /// the tasks it started, listed as its task space card lists them.
+    /// `nil` when it has neither, so the top bar shows no family button.
+    /// Children list in the sidebar's order for `workspaceIDs`, the window's
+    /// workspaces, before they are grouped.
+    static func taskFamily(
+        of taskID: UUID,
+        items: [TaskBoardItem],
+        workspaceIDs: [UUID]
+    ) -> TaskFamily? {
+        guard let item = items.first(where: { $0.id == .task(taskID) }) else { return nil }
+        let parent: SubspaceHoverTipModel.ChildTask? = item.parentTaskID.flatMap { parentTaskID in
+            guard parentTaskID != taskID,
+                  let parentItem = items.first(where: { $0.id == .task(parentTaskID) }) else { return nil }
+            return familyTask(parentItem, stage: familyStage(parentItem), relativeTo: item)
+        }
+        let children = items.filter { $0.parentTaskID == taskID && $0.id != item.id }
+        let progress = TaskBoard.childProgress(of: taskID, items: children)
+        let childTasks = progress == nil
+            ? (open: [], finished: [])
+            : hoverTipChildTasks(of: item, children: SidebarStatusSections.sidebarOrder(children, workspaceIDs: workspaceIDs))
+        guard parent != nil || progress != nil else { return nil }
+        return TaskFamily(
+            parent: parent,
+            openChildTasks: childTasks.open,
+            finishedChildTasks: childTasks.finished,
+            childProgress: progress
+        )
+    }
+
+    /// A family task's stage chip: its sidebar group while it is open, or
+    /// its stage once it has left the groups.
+    private static func familyStage(_ item: TaskBoardItem) -> SubspaceHoverTipModel.Stage {
+        if let bucket = SidebarBucket.task(item) { return .bucket(bucket) }
+        switch item.stage {
+        case .toShip: return .toShip
+        case .done: return .done
+        case .starting, .needsYou, .running, .idle, .archived: return .archived
+        }
     }
 
     /// The card's stage chip: the row's own group, as the group counts
@@ -659,4 +718,16 @@ enum SidebarSubspacePresentation {
         case .idle: return 4
         }
     }
+}
+
+/// A task's parent and the tasks it started, as the top bar's task family
+/// lists them.
+struct TaskFamily: Hashable {
+    var parent: SubspaceHoverTipModel.ChildTask?
+    /// Open child tasks, most urgent first.
+    var openChildTasks: [SubspaceHoverTipModel.ChildTask]
+    /// To ship and Done children, newest first.
+    var finishedChildTasks: [SubspaceHoverTipModel.ChildTask]
+    /// `nil` when the task started no task that is not archived.
+    var childProgress: TaskBoard.ChildProgress?
 }

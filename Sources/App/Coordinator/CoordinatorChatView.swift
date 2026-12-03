@@ -90,9 +90,14 @@ struct CoordinatorChatView: View {
                 }
             }
             if let coordinator = sessionRuntimeStore.taskCoordinator, let webhooks = coordinator.webhooks {
-                CoordinatorTaskApprovalCards(items: items, coordinator: coordinator, webhooks: webhooks)
-                    .frame(maxWidth: Self.maximumContentWidth)
-                    .padding(.horizontal, 16)
+                CoordinatorTaskApprovalCards(
+                    items: items, coordinator: coordinator, webhooks: webhooks, sessionRuntimeStore: sessionRuntimeStore
+                ) { record, request in
+                    let question = request.fleetChecks.map { "\($0.question) \($0.detail)" } ?? request.question ?? ""
+                    model.reply(toApprovalOf: record.id, title: record.title, question: question)
+                }
+                .frame(maxWidth: Self.maximumContentWidth)
+                .padding(.horizontal, 16)
             }
             composerArea(mentionCandidates: CoordinatorMentionCandidate.candidates(from: items))
         }
@@ -110,7 +115,21 @@ struct CoordinatorChatView: View {
             items: items,
             board: board,
             store: store,
-            sessionRuntimeStore: sessionRuntimeStore
+            sessionRuntimeStore: sessionRuntimeStore,
+            openTaskSpace: { [controller, windowID] workspaceID in
+                // The chat stays beside the task, in the dock.
+                controller.openTaskSpaceFromChat(workspaceID: workspaceID, fallbackWindowID: windowID)
+            },
+            showTerminalPanel: { [controller] panelID in
+                controller.showTaskTerminalFromChat(panelID: panelID)
+            },
+            openScratchpad: { [controller, host] scratchpad, taskID in
+                guard controller.openTaskScratchpad(scratchpad, taskID: taskID, from: host) == false else { return }
+                WorkspaceMergeCoordinator.presentAlert(
+                    title: "Unable to Open \u{201C}\(scratchpad.title)\u{201D}",
+                    message: "Toastty no longer has this Scratchpad."
+                )
+            }
         ))
         .environment(\.conversationTextScale, model.textScale)
         .environment(\.openURL, linkOpener.action)
@@ -413,10 +432,10 @@ struct CoordinatorChatView: View {
         // The link's click is the current event: the text view calls this
         // while it handles the click.
         let holdsShift = NSApp.currentEvent?.modifierFlags.contains(.shift) == true
-        let showsTasksView = store.state.window(id: windowID)?.showsTasksView == true
+        let workspaceIsCovered = store.state.window(id: windowID)?.workspaceIsCovered == true
         switch CoordinatorChatLinks.action(
             for: url,
-            webPagesOpenInSystemBrowser: holdsShift || showsTasksView,
+            webPagesOpenInSystemBrowser: holdsShift || workspaceIsCovered,
             taskTarget: { taskID in
                 guard chips.chips[taskID] != nil, let record = board.coordinator?.records.record(id: taskID) else { return nil }
                 if let workspaceID = record.taskSpaceWorkspaceID, store.state.workspacesByID[workspaceID] != nil {
@@ -547,8 +566,9 @@ enum CoordinatorChatLinks {
         /// An `http` or `https` page, in a Toastty browser.
         case openWebPageInToastty
         /// An `http` or `https` page, in the system browser: the click held
-        /// Shift, as for a link in a terminal, or the Tasks view covers the
-        /// window's workspace, so a Toastty browser could not be seen.
+        /// Shift, as for a link in a terminal, or the Tasks view or a
+        /// Scratchpad preview covers the window's workspace, so a Toastty
+        /// browser could not be seen.
         case openWebPageInSystemBrowser
         case ignore
     }

@@ -11,6 +11,13 @@ struct ToasttyMobileRootView: View {
     /// The selected tab and each tab's stack. Without the Mac's task system
     /// there is no tab bar, and Home's stack is the only one.
     @State private var tabs = ToasttyMobileTabState()
+    @State private var previewViewport: ToasttyTranscriptHandoff = .liveEdge
+    @State private var liveViewport: ToasttyTranscriptHandoff?
+    @State private var receivedPreviewSnapshot = false
+    @State private var capturedSnapshot: CoordinatorPreviewSnapshot?
+    @State private var capturedResnapshotCount: UInt64?
+    @State private var coordinatorOverlayPresented = false
+    @State private var protectedDataAvailable = UIApplication.shared.isProtectedDataAvailable
     @State private var tasksScrollRequest: ToasttyTasksScrollRequest?
     @State private var pendingDeepLinkDestination: ToasttyMobileDeepLinkDestination?
     @State private var presentedSheet: ToasttyMobileSheet?
@@ -177,7 +184,20 @@ struct ToasttyMobileRootView: View {
             // The loading branch must stay a single view identity across the
             // restoring → connecting handoff so its animations run
             // uninterrupted and only the caption crossfades.
-            if let loadingPhase {
+            if let page = visiblePreview {
+                let canShowText = scenePhase == .active && protectedDataAvailable
+                ToasttyCoordinatorPreviewView(page: page,
+                    isOffline: sessionController.state == .paired(.unreachable)
+                        || sessionController.homeController.latestTransportFailure != nil
+                        || sessionController.homeController.chatConnection == .offline,
+                    onViewportChange: { if canShowText { previewViewport = $0 } },
+                    onExit: exitPreview,
+                    onRetry: sessionController.refreshLiveSessions)
+                    .opacity(canShowText ? 1 : 0)
+                    .accessibilityHidden(!canShowText)
+                    .allowsHitTesting(canShowText)
+                    .background(ToasttyDesignTokens.background.ignoresSafeArea())
+            } else if let loadingPhase {
                 AppSessionLoadingView(phase: loadingPhase)
                     .transition(.opacity)
             } else {
@@ -205,7 +225,24 @@ struct ToasttyMobileRootView: View {
         .background {
             AppIconBadgeSync(sessionController: sessionController, controller: appIconBadgeController)
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: loadingPhase == nil)
+        .onReceive(sessionController.coordinatorPreview.macHistoryUpdates) { _ in updateCoordinatorPreview() }
+        .onChange(of: previewInputs, initial: true) { _, _ in updateCoordinatorPreview() }
+        .onChange(of: coordinatorRootIsVisible) { wasVisible, visible in
+            if wasVisible && !visible { forgetCoordinatorVisit() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
+            protectedDataAvailable = false
+            sessionController.coordinatorPreview.hidePageForProtection()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+            protectedDataAvailable = true
+            if sessionController.state == .keychainLocked {
+                Task { await sessionController.retryRestoration() }
+            } else if sessionController.coordinatorPreview.page == nil {
+                sessionController.coordinatorPreview.retryRestore()
+            }
+        }
+        .animation(reduceMotion || sessionController.coordinatorPreview.enabled ? nil : .easeInOut(duration: 0.3), value: loadingPhase == nil)
         .sensoryFeedback(trigger: sessionController.state) { old, new in
             ToasttyHapticFeedback.pairingCompleted(from: old, to: new)
         }
@@ -217,6 +254,7 @@ struct ToasttyMobileRootView: View {
             if let pushBridge { sessionController.pushController?.attachBridge(pushBridge) }
             recordDiagnostic(.authStarted)
             observeSessionState(sessionController.state)
+            queueWaitingSharedDraft()
             await sessionController.restoreIfNeeded()
             observeSessionState(sessionController.state)
             queueWaitingSharedDraft()
@@ -239,7 +277,7 @@ struct ToasttyMobileRootView: View {
             }
         }
         .onChange(of: sessionController.homeController.isShowingNewSessionForm) { _, isShowing in
-            if isShowing == false { routePendingDeepLinkIfAvailable() }
+            if isShowing { forgetCoordinatorVisit() } else { routePendingDeepLinkIfAvailable() }
         }
         .onChange(of: sessionController.homeController.snapshot) { _, newSnapshot in
             pruneComposerState(to: newSnapshot)
@@ -254,7 +292,9 @@ struct ToasttyMobileRootView: View {
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .active:
+                protectedDataAvailable = UIApplication.shared.isProtectedDataAvailable
                 sessionController.sceneBecameActive()
+                if sessionController.coordinatorPreview.page == nil { sessionController.coordinatorPreview.retryRestore() }
                 queueWaitingSharedDraft()
             case .inactive:
                 sessionController.sceneBecameInactive()
@@ -283,6 +323,120 @@ struct ToasttyMobileRootView: View {
             isLoaded: $fixtureCoordinatorIsLoaded
         ))
 #endif
+    }
+
+    private var coordinatorRootIsVisible: Bool {
+        tabs.selected == .coordinator && navigationPath.isEmpty && !coordinatorOverlayPresented
+            && presentedSheet == nil && sharedNewTask == nil && sharedNewSession == nil
+    }
+
+    private var hasExplicitDestination: Bool {
+        pendingDeepLinkDestination != nil || routedDestinationSinceActivation
+            || presentedSheet != nil || !navigationPath.isEmpty || tabs.selected == .tasks
+            || sessionController.homeController.isShowingNewSessionForm
+            || sessionController.pushController?.hasWaitingTap == true
+    }
+
+    private var visiblePreview: CoordinatorPreviewPage? {
+        guard sessionController.state.isPaired, sessionController.state != .paired(.authorizationDenied),
+              !hasExplicitDestination else { return nil }
+        guard let page = sessionController.coordinatorPreview.page, page.isFresh(at: Date()) else { return nil }
+        return page
+    }
+
+    /// Observe small authority and receipt values. Live text and composer edits
+    /// never trigger projection or disk work.
+    private struct PreviewInputs: Equatable {
+        let state: AppSessionState
+        let snapshot: CoordinatorPreviewSnapshot?
+        let connection: UInt64?
+        let conversationID: UUID?
+        let phase: LiveConversationPhase?
+        let confirmedAt: Date?
+        let resnapshotCount: UInt64?
+        let savedAt: Date?
+        let isRoot: Bool
+        let explicit: Bool
+        let active: Bool
+    }
+
+    private var previewInputs: PreviewInputs? {
+        let cache = sessionController.coordinatorPreview
+        guard cache.enabled else { return nil }
+        let live = sessionController.liveController
+        let chat = live?.activeConversationController
+        return PreviewInputs(state: sessionController.state, snapshot: live?.coordinatorPreviewSnapshot,
+            connection: live?.connectionGeneration, conversationID: chat?.conversationID,
+            phase: chat?.phase, confirmedAt: chat?.pageConfirmedAt, resnapshotCount: chat?.resnapshotCount,
+            savedAt: cache.page?.confirmedAt, isRoot: coordinatorRootIsVisible, explicit: hasExplicitDestination,
+            active: scenePhase == .active && protectedDataAvailable)
+    }
+
+    private func forgetCoordinatorVisit() {
+        capturedSnapshot = nil
+        capturedResnapshotCount = nil
+        liveViewport = nil
+        previewViewport = .liveEdge
+        sessionController.coordinatorPreview.beginLeavingRoot()
+    }
+
+    private func exitPreview() {
+        forgetCoordinatorVisit()
+        selectTab(.home)
+    }
+
+    private func updateCoordinatorPreview() {
+        let cache = sessionController.coordinatorPreview
+        guard cache.enabled else { return }
+        if sessionController.pushController?.hasWaitingTap == true {
+            forgetCoordinatorVisit()
+            return
+        }
+        guard let live = sessionController.liveController,
+              let snapshot = live.coordinatorPreviewSnapshot else { return }
+        let chat = live.activeConversationController
+        if let capturedSnapshot, capturedSnapshot != snapshot
+            || chat?.hasRequestedResnapshot == true
+            || (capturedResnapshotCount != nil && chat?.resnapshotCount != capturedResnapshotCount) {
+            forgetCoordinatorVisit()
+        }
+        if !receivedPreviewSnapshot && cache.page == nil {
+            // The authenticated list won the race with the local read. Home
+            // is now the destination, including on the next ordinary launch.
+            forgetCoordinatorVisit()
+        }
+        receivedPreviewSnapshot = true
+        if let page = visiblePreview {
+            guard scenePhase == .active, protectedDataAvailable else { return }
+            // Prepare the ordinary runtime without marking any rows read.
+            live.setCoveredBySavedPage(true)
+            if showsTasksTab && showsCoordinatorTab { openCoordinatorTab() }
+            if snapshot.conversationID != page.conversationID || snapshot.runID != page.projectionRunID
+                || snapshot.generation != page.projectionGeneration
+                || chat.map({ $0.resnapshotCount > 0 || $0.hasRequestedResnapshot }) == true {
+                forgetCoordinatorVisit()
+                return
+            }
+            guard sessionController.state == .paired(.live), let chat,
+                  chat.conversationID == page.conversationID, chat.phase == .live,
+                  chat.confirmedConnectionGeneration == live.connectionGeneration,
+                  chat.projectionRunID == page.projectionRunID, chat.projectionGeneration == page.projectionGeneration,
+                  chat.pageConfirmedAt != nil else { return }
+            let savedIDs = Set(page.rows.map(\.id))
+            liveViewport = chat.transcriptPresentation.rows.contains { savedIDs.contains($0.id) } ? previewViewport : nil
+        }
+        // A late private-file read must never replace an accepted Mac screen.
+        cache.cancelRestore()
+        guard coordinatorRootIsVisible, scenePhase == .active, protectedDataAvailable,
+              sessionController.state == .paired(.live), let chat, chat.isCoordinatorChat,
+              chat.phase == .live, chat.confirmedConnectionGeneration == live.connectionGeneration,
+              chat.conversationID == snapshot.conversationID, chat.projectionRunID == snapshot.runID,
+              let generation = chat.projectionGeneration, generation == snapshot.generation,
+              let confirmedAt = chat.pageConfirmedAt else { return }
+        capturedSnapshot = snapshot
+        capturedResnapshotCount = chat.resnapshotCount
+        cache.save(conversationID: chat.conversationID, projectionRunID: snapshot.runID,
+                   projectionGeneration: generation, confirmedAt: confirmedAt, events: chat.events)
     }
 
     private var sessionGate: some View {
@@ -320,6 +474,7 @@ struct ToasttyMobileRootView: View {
         .onAppear {
             // The stack can be (re)inserted while a selection already exists,
             // e.g. after a keychain-lock cycle; onChange alone would miss it.
+            sessionController.liveController?.setCoveredBySavedPage(false)
             syncNavigationPath(with: sessionController.homeController.selectedConversationPresentation)
             sessionController.pushController?.setOpenConversation(screenConversationID)
             handleNotificationTap()
@@ -370,6 +525,7 @@ struct ToasttyMobileRootView: View {
                     presentation: settingsPresentation,
                     diagnostics: $diagnostics,
                     onUnpair: unpair,
+                    coordinatorPreview: sessionController.coordinatorPreview,
                     pushController: sessionController.pushController
                 )
               }
@@ -495,6 +651,9 @@ struct ToasttyMobileRootView: View {
     private var coordinatorRoot: some View {
         if let coordinatorConversationID {
             conversationScreen(for: coordinatorConversationID, isCoordinatorRoot: true)
+                .onAppear {
+                    if tabs.selected == .coordinator { sessionController.liveController?.setCoveredBySavedPage(false) }
+                }
         } else {
             ToasttyCoordinatorUnavailableView(
                 isLive: sessionController.homeController.freshness == .live,
@@ -508,7 +667,10 @@ struct ToasttyMobileRootView: View {
         ToasttyHomeView(
             controller: sessionController.homeController,
             refresh: sessionController.refreshLiveSessions,
-            onSettings: { presentedSheet = .settings },
+            onSettings: {
+                forgetCoordinatorVisit()
+                presentedSheet = .settings
+            },
             openWorkspace: openWorkspace,
             // Reinstall advice outlasts the relay cooldown error that usually follows it.
             notificationError: sessionController.pushController?.configuration == nil
@@ -543,7 +705,10 @@ struct ToasttyMobileRootView: View {
     /// conversation all act on it.
     private var navigationPath: [ToasttyMobileRoute] {
         get { tabs.selectedPath }
-        nonmutating set { tabs.selectedPath = newValue }
+        nonmutating set {
+            if !newValue.isEmpty, newValue != tabs.selectedPath { forgetCoordinatorVisit() }
+            tabs.selectedPath = newValue
+        }
     }
 
     /// Shows a tab with its stack as the user left it. The open conversation
@@ -552,6 +717,7 @@ struct ToasttyMobileRootView: View {
     /// that tab shows again.
     private func selectTab(_ tab: ToasttyMobileTab) {
         guard tabs.selected != tab else { return }
+        forgetCoordinatorVisit()
         tabs.selected = tab
         openScreenConversation()
     }
@@ -630,6 +796,7 @@ struct ToasttyMobileRootView: View {
 
     private func handleDeepLink(_ url: URL) {
         guard let destination = deepLinkParser?.parse(url) else { return }
+        forgetCoordinatorVisit()
         switch sessionController.state {
         case .restoring, .keychainLocked:
             pendingDeepLinkDestination = destination
@@ -758,6 +925,7 @@ struct ToasttyMobileRootView: View {
               sessionController.pushController?.pendingConversationID == nil,
               sessionController.pushController?.pendingTaskTap == nil,
               let draftID = sharedDraftStore.waitingDraftID() else { return }
+        forgetCoordinatorVisit()
         pendingDeepLinkDestination = .sharedDraft(draftID)
         routePendingDeepLinkIfAvailable()
     }
@@ -770,6 +938,7 @@ struct ToasttyMobileRootView: View {
 
     private func handleNotificationTap() {
         guard let push = sessionController.pushController else { return }
+        if push.hasWaitingTap { forgetCoordinatorVisit() }
         if let tap = push.pendingTaskTap {
             pendingDeepLinkDestination = .task(tap.taskID, conversationID: tap.conversationID)
             push.consumedTaskTap()
@@ -865,7 +1034,9 @@ struct ToasttyMobileRootView: View {
             newMessages: conversationNewMessages(for: conversationID),
             retryConnection: sessionController.refreshLiveSessions,
             liveMessage: liveConversation?.conversationID == conversationID
-                && liveConversation?.showsLiveMessage == true ? liveConversation?.liveMessage : nil
+                && liveConversation?.showsLiveMessage == true ? liveConversation?.liveMessage : nil,
+            transcriptHandoff: isCoordinatorRoot ? liveViewport : nil,
+            onCoordinatorOverlayChanged: { coordinatorOverlayPresented = $0 }
         )
         .id(conversationID)
 #if DEBUG
@@ -1021,6 +1192,7 @@ struct ToasttyMobileRootView: View {
                 wakeTurns: Self.fixtureCoordinatorWakeTurns,
                 offers: Self.fixtureCoordinatorOffers,
                 cards: Self.fixtureCoordinatorCards,
+                stoppedCards: Self.fixtureCoordinatorStoppedCards,
                 responses: fixtureIncoming?.responses ?? 0
             )
         }
@@ -1118,7 +1290,8 @@ struct ToasttyMobileRootView: View {
             attachedImages: fixtureCoordinatorAttachedImages,
             wakeTurns: Self.fixtureCoordinatorWakeTurns,
             offers: Self.fixtureCoordinatorOffers,
-            cards: Self.fixtureCoordinatorCards
+            cards: Self.fixtureCoordinatorCards,
+            stoppedCards: Self.fixtureCoordinatorStoppedCards
         ).rows
         return CoordinatorChatReadPoint.marker(in: rows, after: sessionController.homeController.snapshot.coordinatorChatRead)
     }
@@ -1138,6 +1311,12 @@ struct ToasttyMobileRootView: View {
     /// coordinator chat with a message of review cards.
     static let fixtureCoordinatorCards =
         ProcessInfo.processInfo.environment["TOASTTY_MOBILE_FIXTURE_COORDINATOR_CARDS"] == "1"
+
+    /// `TOASTTY_MOBILE_FIXTURE_COORDINATOR_STOPPED_CARDS=1` ends the fixture
+    /// coordinator chat with a message of notes, stopped cards and a
+    /// released card, and shares the released card's release task.
+    static let fixtureCoordinatorStoppedCards =
+        ProcessInfo.processInfo.environment["TOASTTY_MOBILE_FIXTURE_COORDINATOR_STOPPED_CARDS"] == "1"
 
     /// The fixture coordinator chat's answers to its offers: those in its
     /// events, then those of the messages that wait, as the live chat

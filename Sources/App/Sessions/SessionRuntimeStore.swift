@@ -163,6 +163,7 @@ final class SessionRuntimeStore: ObservableObject {
     private var nativeBindingConfirmationBySessionID: [
         String: ManagedNativeSessionBindingConfirmation
     ] = [:]
+    private(set) var observedResumeConversationBySessionID: [String: String] = [:]
     private var nativeBindingIDBySessionID: [String: UUID] = [:]
     private var nativeBindingSessionIDsWithLocalInput: Set<String> = []
     private var sessionsAwaitingResumePromptStabilization: Set<String> = []
@@ -172,9 +173,14 @@ final class SessionRuntimeStore: ObservableObject {
     private struct PendingManagedLaunchCommand {
         let submittedAt: Date
         /// The shell showed its prompt at or after submission. Only then does
-        /// a busy shell mean that it runs the typed command. Before the first
-        /// prompt, a starting shell is busy too.
+        /// a busy shell mean that it runs the typed command, and a finished
+        /// command that the typed one ended. Before the first prompt, a
+        /// starting shell is busy too.
         var shellShowedPrompt: Bool
+        /// The shell finished the typed command during a restore: the
+        /// agent's process ended, or the line never started it. A later
+        /// report in the terminal can then come from another process.
+        var shellFinishedTheCommand = false
     }
     private var pendingManagedLaunchCommandsBySessionID: [String: PendingManagedLaunchCommand] = [:]
     /// The sessions whose agent Toastty runs as its own process, not in the
@@ -426,6 +432,7 @@ final class SessionRuntimeStore: ObservableObject {
         codexSessionReconciliationBySessionID = [:]
         codexStatusTrackingSourceBySessionID = [:]
         nativeBindingConfirmationBySessionID = [:]
+        observedResumeConversationBySessionID = [:]
         nativeBindingIDBySessionID = [:]
         nativeBindingSessionIDsWithLocalInput = []
         sessionsAwaitingResumePromptStabilization = []
@@ -535,6 +542,7 @@ final class SessionRuntimeStore: ObservableObject {
         let boundToADifferentConversation = nativeBindingConfirmationBySessionID[managedSessionID]
             .map { $0.nativeSessionID != candidate.nativeSessionID
                 || $0.sessionFilePath != candidate.sessionFilePath } ?? false
+        objectWillChange.send()
         nativeBindingConfirmationBySessionID[managedSessionID] = candidate
         if boundToADifferentConversation {
             cancelProviderSessionNameRefresh(sessionID: managedSessionID)
@@ -554,6 +562,14 @@ final class SessionRuntimeStore: ObservableObject {
         nativeBindingConfirmationBySessionID[managedSessionID]
     }
 
+    /// The native conversation the observer is looking for. It is a
+    /// progress signal and does not confirm a binding for this session.
+    func setObservedResumeConversation(sessionID: String, conversationID: String?) {
+        guard observedResumeConversationBySessionID[sessionID] != conversationID else { return }
+        objectWillChange.send()
+        observedResumeConversationBySessionID[sessionID] = conversationID
+    }
+
     /// Set before Toastty types the launch command for an ended Claude Coordinator.
     func markFirstPromptForResumeStabilization(sessionID: String) {
         sessionsAwaitingResumePromptStabilization.insert(sessionID)
@@ -564,8 +580,12 @@ final class SessionRuntimeStore: ObservableObject {
     }
 
     func completeResumePromptStabilization(_ confirmation: ManagedNativeSessionBindingConfirmation) -> Bool {
-        guard isCurrentNativeSessionBinding(confirmation) else { return false }
-        return sessionsAwaitingResumePromptStabilization.remove(confirmation.managedSessionID) != nil
+        let sessionID = confirmation.managedSessionID
+        guard isCurrentNativeSessionBinding(confirmation),
+              let session = sessionRegistry.activeSession(sessionID: sessionID),
+              sessionsAwaitingResumePromptStabilization.remove(sessionID) != nil else { return false }
+        taskCoordinator?.recheckWakeAfterResume(sessionID: sessionID, workspaceID: session.workspaceID)
+        return true
     }
 
     /// Records user- or automation-authored terminal input against the exact
@@ -845,6 +865,7 @@ final class SessionRuntimeStore: ObservableObject {
         repoRoot: String?,
         scopedWorkspaceIDs: Set<UUID>? = nil,
         launchReason: AgentHookLaunchReason = .managed,
+        isStartingRestore: Bool = false,
         at now: Date
     ) {
         exclusiveSessionUnreadByPanelID.removeValue(forKey: panelID)
@@ -903,6 +924,7 @@ final class SessionRuntimeStore: ObservableObject {
             cwd: cwd,
             repoRoot: repoRoot,
             scopedWorkspaceIDs: scopedWorkspaceIDs,
+            isStartingRestore: isStartingRestore,
             at: now
         )
         ToasttyLog.info(
@@ -1089,6 +1111,12 @@ final class SessionRuntimeStore: ObservableObject {
         codexHookEvent: CodexHookEvent?,
         at now: Date
     ) {
+        let isStartingRestore = sessionRegistry.activeSession(sessionID: sessionID)?.isStartingRestore == true
+        if isStartingRestore {
+            // Only a report from this launch can release the restore. Shell
+            // output and the time Return was typed cannot prove it started.
+            guard origin == .provider, pendingManagedLaunchCommandsBySessionID[sessionID] != nil else { return }
+        }
         // The agent's own report after the wait ran out: it started.
         if origin == .provider {
             sessionIDsWithUnstartedFirstPrompt.remove(sessionID)
@@ -1138,8 +1166,18 @@ final class SessionRuntimeStore: ObservableObject {
             sessionID: sessionID,
             status: storedStatus,
             fromAgent: isUIOnlyReadyCollapse == false,
+            confirmsRestoreStartup: isStartingRestore,
             at: now
         )
+        if isStartingRestore {
+            pendingManagedLaunchCommandsBySessionID.removeValue(forKey: sessionID)
+            if let record = nextRegistry.activeSession(sessionID: sessionID) {
+                ToasttyLog.info("Restored managed agent reported startup", category: .terminal, metadata: [
+                    "session_id": sessionID, "panel_id": record.panelID.uuidString, "agent": record.agent.rawValue,
+                    "status_update_source": statusUpdateSource,
+                ])
+            }
+        }
         if previousRecord?.turnStartedAt == nil, nextRegistry.sessionsByID[sessionID]?.turnStartedAt != nil {
             // Unread from an earlier turn must not be retired by this turn's exit.
             if let panelID = previousRecord?.panelID {
@@ -3409,7 +3447,7 @@ final class SessionRuntimeStore: ObservableObject {
             }
         }
         publish(nextRegistry, reason: "stop_session", at: now)
-        if let activeRecord {
+        if let activeRecord, !activeRecord.isStartingRestore {
             clearPersistedResumeRecord(panelID: activeRecord.panelID)
         }
     }
@@ -3427,7 +3465,7 @@ final class SessionRuntimeStore: ObservableObject {
             nextRegistry.stopSessionForPanel(panelID: panelID, at: now)
         }
         publish(nextRegistry, reason: "stop_session_for_panel", at: now)
-        if activeRecord != nil {
+        if let activeRecord, !activeRecord.isStartingRestore {
             clearPersistedResumeRecord(panelID: panelID)
         }
     }
@@ -5898,9 +5936,10 @@ final class SessionRuntimeStore: ObservableObject {
     }
 
     private func isPanelCurrentlyFocused(_ panelID: UUID, state: AppState) -> Bool {
-        // A workspace under the Tasks view is selected but not seen.
+        // A workspace under the Tasks view or a preview is selected but not
+        // seen.
         guard let selection = state.selectedWorkspaceSelection(),
-              selection.window.showsTasksView == false else {
+              selection.window.workspaceIsCovered == false else {
             return false
         }
         guard selection.workspace.focusedPanelID == panelID else {
@@ -6232,6 +6271,15 @@ private struct PendingCodexHookApproval {
 }
 
 extension SessionRuntimeStore: TerminalSessionLifecycleTracking {
+    func isStartingRestoredSession(panelID: UUID) -> Bool {
+        sessionRegistry.activeSession(for: panelID)?.isStartingRestore == true
+    }
+
+    func canSubmitRestoredManagedLaunch(sessionID: String, panelID: UUID) -> Bool {
+        guard let session = sessionRegistry.activeSession(for: panelID) else { return false }
+        return session.sessionID == sessionID && session.isStartingRestore
+    }
+
     func activeSessionUsesStatusNotifications(panelID: UUID) -> Bool {
         sessionRegistry.activeSession(for: panelID)?.usesSessionStatusNotifications == true
     }
@@ -6459,9 +6507,63 @@ extension SessionRuntimeStore: TerminalSessionLifecycleTracking {
     }
 
     /// A hook of the session's agent reported the agent's own session.
-    func noteStartReportFromHook(sessionID: String) {
-        guard sessionRegistry.activeSession(sessionID: sessionID) != nil else { return }
+    func noteStartReportFromHook(sessionID: String, nativeSessionID: String? = nil, at now: Date = Date()) {
+        guard let record = sessionRegistry.activeSession(sessionID: sessionID) else { return }
         sessionIDsWithStartReportFromHook.insert(sessionID)
+        if record.isStartingRestore,
+           let nativeSessionID,
+           pendingManagedLaunchCommandsBySessionID[sessionID] != nil,
+           case .terminal(let terminal)? = store?.state.workspacesByID[record.workspaceID]?.panelState(for: record.panelID),
+           terminal.resumeRecord?.nativeSessionID.caseInsensitiveCompare(nativeSessionID) == .orderedSame {
+            if record.agent == .claude {
+                // Its startup hook can precede the first terminal composer.
+                markFirstPromptForResumeStabilization(sessionID: sessionID)
+            }
+            updateStatus(sessionID: sessionID, status: Self.interruptedIdleStatus, at: now)
+        }
+    }
+
+    /// A terminal's program status (OSC 7501) while its restored session
+    /// starts, after this launch typed its resume command.
+    ///
+    /// Codex's hooks report nothing when `codex resume` opens its prompt:
+    /// its first hook comes with the first turn. Its chat screen reports its
+    /// state in the terminal instead. The root record's `idle` comes only
+    /// from that screen, after any onboarding question, so Codex then takes
+    /// input. The report names no conversation, so it does not count after
+    /// the shell finished the typed command.
+    func noteProgramStatusDuringRestore(_ event: TerminalProgramStatusEvent, record: SessionRecord, at now: Date) {
+        guard record.isStartingRestore, var pending = pendingManagedLaunchCommandsBySessionID[record.sessionID] else {
+            return
+        }
+        switch event {
+        case .prompt:
+            // The shell runs the typed command next, so the next command
+            // that it finishes is that one.
+            pending.shellShowedPrompt = true
+            pendingManagedLaunchCommandsBySessionID[record.sessionID] = pending
+        case .report(let report):
+            guard record.agent == .codex, report.app == "codex", report.id?.isEmpty != false,
+                  report.state == .idle, !pending.shellFinishedTheCommand else { return }
+            // A session without Codex's hooks shows this terminal status in
+            // their place (`allowProgramStatusFallback`). Codex's own report
+            // there does not end that.
+            let showsTerminalStatus = programStatusRuntime.fallbackSessionIDs.contains(record.sessionID)
+            updateStatus(
+                sessionID: record.sessionID,
+                status: Self.interruptedIdleStatus,
+                origin: .provider,
+                isUIOnlyReadyCollapse: false,
+                statusUpdateSource: "codex_program_status",
+                codexHookEvent: nil,
+                at: now
+            )
+            if showsTerminalStatus {
+                allowProgramStatusFallback(sessionID: record.sessionID)
+            }
+        case .reset, .exit:
+            return
+        }
     }
 
     func hasStartReportFromHook(sessionID: String) -> Bool {
@@ -6560,6 +6662,7 @@ extension SessionRuntimeStore: TerminalSessionLifecycleTracking {
 
     func handleCommandFinished(panelID: UUID, exitCode: Int?, at now: Date) -> Bool {
         guard let record = sessionRegistry.activeSession(for: panelID),
+              !record.isStartingRestore,
               directSessionIDs.contains(record.sessionID) == false else {
             return false
         }
@@ -6634,10 +6737,23 @@ extension SessionRuntimeStore: TerminalSessionLifecycleTracking {
         )
     }
 
+    func noteCommandFinishedDuringRestore(panelID: UUID) {
+        guard let record = sessionRegistry.activeSession(for: panelID), record.isStartingRestore,
+              var pending = pendingManagedLaunchCommandsBySessionID[record.sessionID],
+              // Before that prompt, the shell finished a command that ran
+              // before the typed one.
+              pending.shellShowedPrompt else { return }
+        pending.shellFinishedTheCommand = true
+        pendingManagedLaunchCommandsBySessionID[record.sessionID] = pending
+    }
+
     func isAwaitingManagedLaunchCommandStart(panelID: UUID, at now: Date) -> Bool {
-        guard let record = sessionRegistry.activeSession(for: panelID),
-              var pending = pendingManagedLaunchCommandsBySessionID[record.sessionID] else {
-            return false
+        guard let record = sessionRegistry.activeSession(for: panelID) else { return false }
+        guard var pending = pendingManagedLaunchCommandsBySessionID[record.sessionID] else { return record.isStartingRestore }
+        if record.isStartingRestore {
+            // A shell that is still at its prompt after this interval never
+            // handed the terminal to the agent. Keep the saved conversation.
+            return now.timeIntervalSince(pending.submittedAt) < Self.managedLaunchCommandStartTimeout
         }
         let waited = now.timeIntervalSince(pending.submittedAt)
         guard waited < Self.managedLaunchCommandStartTimeout else {
@@ -6665,6 +6781,7 @@ extension SessionRuntimeStore: TerminalSessionLifecycleTracking {
 
     func noteShellLeftPrompt(panelID: UUID, at now: Date) {
         guard let record = sessionRegistry.activeSession(for: panelID),
+              !record.isStartingRestore,
               let pending = pendingManagedLaunchCommandsBySessionID[record.sessionID] else {
             return
         }

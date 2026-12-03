@@ -30,31 +30,7 @@ public struct TasksConfig: Equatable, Sendable {
         case direct
     }
 
-    public struct Triage: Equatable, Sendable {
-        public static let defaultTimeoutSeconds = 120
-        public static let timeoutRange = 5...600
-
-        /// The command line Toastty runs to place a task, with its model
-        /// and effort.
-        public var command: String?
-        public var guidelines: String?
-        public var guidelinesFile: String?
-        public var timeoutSeconds: Int
-
-        public init(
-            command: String? = nil,
-            guidelines: String? = nil,
-            guidelinesFile: String? = nil,
-            timeoutSeconds: Int = defaultTimeoutSeconds
-        ) {
-            self.command = command
-            self.guidelines = guidelines
-            self.guidelinesFile = guidelinesFile
-            self.timeoutSeconds = timeoutSeconds
-        }
-    }
-
-    /// Used for any field the caller and triage leave out.
+    /// Used for fields the caller leaves out.
     public struct Defaults: Equatable, Sendable {
         public var agent: String?
         public var model: String?
@@ -125,7 +101,6 @@ public struct TasksConfig: Equatable, Sendable {
     public struct Workspace: Equatable, Sendable {
         /// The root directory as written in the file.
         public var path: String
-        public var guidelines: String?
         public var createHook: String?
         public var branchPrefix: String?
         public var releaseTags: String?
@@ -148,7 +123,6 @@ public struct TasksConfig: Equatable, Sendable {
 
         public init(
             path: String,
-            guidelines: String? = nil,
             createHook: String? = nil,
             branchPrefix: String? = nil,
             releaseTags: String? = nil,
@@ -162,7 +136,6 @@ public struct TasksConfig: Equatable, Sendable {
             releaseSkill: String? = nil
         ) {
             self.path = path
-            self.guidelines = guidelines
             self.createHook = createHook
             self.branchPrefix = branchPrefix
             self.releaseTags = releaseTags
@@ -177,7 +150,6 @@ public struct TasksConfig: Equatable, Sendable {
         }
     }
 
-    public var triage: Triage?
     public var defaults: Defaults
     public var quickEntry: QuickEntry
     public var coordinator: Coordinator
@@ -185,13 +157,11 @@ public struct TasksConfig: Equatable, Sendable {
     public var workspaces: [Workspace]
 
     public init(
-        triage: Triage? = nil,
         defaults: Defaults = Defaults(),
         quickEntry: QuickEntry = QuickEntry(),
         coordinator: Coordinator = Coordinator(),
         workspaces: [Workspace] = []
     ) {
-        self.triage = triage
         self.defaults = defaults
         self.quickEntry = quickEntry
         self.coordinator = coordinator
@@ -272,9 +242,7 @@ public enum TasksConfigFile {
             .appending(path: fileName, directoryHint: .notDirectory)
     }
 
-    /// Writes a short file that names the quick entry shortcut, when there
-    /// is no file yet, so "Change the key…" opens something to edit. It
-    /// sets nothing: the shortcut line is a comment.
+    /// Creates the commented starter file if the user has no file yet.
     public static func ensureTemplateExists(
         fileManager: FileManager = .default,
         homeDirectoryPath: String = NSHomeDirectory()
@@ -289,13 +257,49 @@ public enum TasksConfigFile {
     }
 
     public static let templateContents = """
-    # Toastty task settings. Toastty reads this file at launch and when you
-    # choose Reload Configuration. docs/tasks.md lists every setting.
+    # Toastty task settings. Uncomment a section heading and the settings
+    # you want to use. See docs/tasks.md for the full reference.
 
-    [quick_entry]
-    # The key that opens quick entry from any app. "none" turns it off.
-    # A key written here wins over the answer in the What's new sheet.
-    # shortcut = "opt+shift+t"
+    # [defaults]
+    # Fill in the agent settings a task request leaves out.
+    # agent = "claude"
+    # model = "claude-opus-5-5"
+    # effort = "high"
+    #
+    # These also work in a workspace section, where they take precedence.
+    # start_skill = "toastty-task-start" # Use "none" to omit the skill line.
+    # start_prompt = "Include verification results in the handoff."
+    # merge = "agent" # Use "direct" for Toastty to handle the merge.
+    # merge_skill = "toastty-task-merge"
+    # merge_prompt = "Check the pull request's CI results before merging."
+    # release_skill = "toastty-release" # Enables Release for all projects.
+
+    # [coordinator]
+    # The coordinator has its own agent settings. Its default agent is claude.
+    # agent = "claude"
+    # model = "claude-opus-5-5"
+    # effort = "high"
+
+    # [quick_entry]
+    # Opens quick entry from any app and overrides the What's new choice.
+    # shortcut = "opt+shift+t" # Use "none" to turn it off.
+
+    # [workspace."~/Projects/toastty"]
+    # Runs inside each new task worktree.
+    # create_hook = "sv exec -- scripts/dev/bootstrap-worktree.sh"
+    # branch_prefix = "feat"
+    # start_skill = "toastty-task-start"
+    # start_prompt = "Include the verification report in the task workspace."
+    # merge = "agent" # Use "direct" for Toastty to handle the merge.
+    # merge_skill = "toastty-task-merge"
+    # merge_prompt = "Check for unresolved review threads before merging."
+    # release_skill = "toastty-release"
+    # Optional project instructions for the release agent.
+    # release_prompt = "Update the internal release calendar after publishing."
+    # Match tags that ship merges to the default branch.
+    # release_tags = "v*"
+    # Use "reported" when each release must name the tasks it ships.
+    # release_tracking = "tags"
 
     """
 
@@ -345,7 +349,7 @@ private extension String {
 /// values. Every error names its line.
 private struct TasksConfigParser {
     private enum Table: Hashable {
-        case triage
+        case retiredTriage
         case defaults
         case quickEntry
         case coordinator
@@ -353,7 +357,7 @@ private struct TasksConfigParser {
 
         var name: String {
             switch self {
-            case .triage: "[triage]"
+            case .retiredTriage: "[triage]"
             case .defaults: "[defaults]"
             case .quickEntry: "[quick_entry]"
             case .coordinator: "[coordinator]"
@@ -369,7 +373,7 @@ private struct TasksConfigParser {
 
     private typealias Entries = [String: (value: Value, line: Int)]
 
-    private static let expectedTables = "[triage], [defaults], [quick_entry], [coordinator] or [workspace.\"<root directory>\"]"
+    private static let expectedTables = "[defaults], [quick_entry], [coordinator] or [workspace.\"<root directory>\"]"
 
     /// Tables and keys from an earlier draft of this file, with what
     /// replaced them.
@@ -378,9 +382,6 @@ private struct TasksConfigParser {
         "start": "[start] was replaced by start_skill in [defaults] or a [workspace.\"<root directory>\"] table",
     ]
     private static let replacedKeys: [String: String] = [
-        "profile": "profile was replaced by command, the full command line Toastty runs for triage",
-        "guidance": "guidance was renamed to guidelines",
-        "timeout-seconds": "timeout-seconds was renamed to timeout_seconds",
         "script": "script was replaced by create_hook in a [workspace.\"<root directory>\"] table",
         "skill": "skill was replaced by start_skill",
     ]
@@ -390,7 +391,7 @@ private struct TasksConfigParser {
     func parse(contents: String) throws -> TasksConfig {
         let lines = contents.components(separatedBy: .newlines)
         var values: [Table: Entries] = [:]
-        var tableOrder: [(table: Table, line: Int)] = []
+        var tableOrder: [Table] = []
         var workspaceRoots: [String: Int] = [:]
         var currentTable: Table?
 
@@ -418,7 +419,7 @@ private struct TasksConfigParser {
                     workspaceRoots[root] = lineNumber
                 }
                 values[table] = [:]
-                tableOrder.append((table, lineNumber))
+                tableOrder.append(table)
                 currentTable = table
                 continue
             }
@@ -460,11 +461,13 @@ private struct TasksConfigParser {
         }
 
         var config = TasksConfig()
-        for (table, line) in tableOrder {
+        for table in tableOrder {
             let entries = values[table] ?? [:]
             switch table {
-            case .triage:
-                config.triage = try triage(entries, tableLine: line)
+            case .retiredTriage:
+                // Consume old values with the normal parser so quoted
+                // content cannot be mistaken for settings in another table.
+                break
             case .defaults:
                 config.defaults = try defaults(entries)
             case .quickEntry:
@@ -479,33 +482,6 @@ private struct TasksConfigParser {
     }
 
     // MARK: - Tables
-
-    private func triage(_ entries: Entries, tableLine: Int) throws -> TasksConfig.Triage {
-        let table = Table.triage
-        try Self.rejectUnknownKeys(entries, table: table, allowed: ["command", "guidelines", "guidelines_file", "timeout_seconds"])
-        let guidelines = try Self.text("guidelines", in: entries, table: table)
-        let guidelinesFile = try Self.string("guidelines_file", in: entries, table: table)
-        if guidelines != nil, guidelinesFile != nil, let line = entries["guidelines_file"]?.line {
-            throw TasksConfigParseError(line: line, message: "[triage] sets both guidelines and guidelines_file; keep one")
-        }
-        var timeoutSeconds = TasksConfig.Triage.defaultTimeoutSeconds
-        if let entry = entries["timeout_seconds"] {
-            let range = TasksConfig.Triage.timeoutRange
-            guard case .integer(let seconds) = entry.value, range.contains(seconds) else {
-                throw TasksConfigParseError(
-                    line: entry.line,
-                    message: "[triage] timeout_seconds must be a whole number from \(range.lowerBound) to \(range.upperBound)"
-                )
-            }
-            timeoutSeconds = seconds
-        }
-        return TasksConfig.Triage(
-            command: try Self.string("command", in: entries, table: table),
-            guidelines: guidelines,
-            guidelinesFile: guidelinesFile,
-            timeoutSeconds: timeoutSeconds
-        )
-    }
 
     private func defaults(_ entries: Entries) throws -> TasksConfig.Defaults {
         let table = Table.defaults
@@ -563,7 +539,8 @@ private struct TasksConfigParser {
             entries,
             table: table,
             allowed: [
-                "guidelines", "create_hook", "branch_prefix", "release_tags", "release_tracking", "release_prompt", "merge", "merge_prompt",
+                "guidelines", // Retired. Accept it in existing workspace sections.
+                "create_hook", "branch_prefix", "release_tags", "release_tracking", "release_prompt", "merge", "merge_prompt",
                 "start_prompt", "start_skill", "merge_skill", "release_skill",
             ]
         )
@@ -586,7 +563,6 @@ private struct TasksConfigParser {
         }
         return TasksConfig.Workspace(
             path: path,
-            guidelines: try Self.text("guidelines", in: entries, table: table),
             createHook: try Self.string("create_hook", in: entries, table: table),
             branchPrefix: branchPrefix,
             releaseTags: try Self.string("release_tags", in: entries, table: table),
@@ -609,7 +585,7 @@ private struct TasksConfigParser {
         }
         let name = String(header.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
         switch name {
-        case "triage": return .triage
+        case "triage": return .retiredTriage
         case "defaults": return .defaults
         case "quick_entry": return .quickEntry
         case "coordinator": return .coordinator

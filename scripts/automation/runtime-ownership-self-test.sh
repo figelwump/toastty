@@ -70,4 +70,41 @@ write_manifest 999999 "$RUNTIME_LABEL" "$RUNTIME_HOME" "$SOCKET_PATH"
 assert_rejects "stale pid" \
   toastty_assert_run_owned_instance "$INSTANCE_JSON" "$RUN_ID" "$RUNTIME_HOME" "$SOCKET_PATH" 1
 
+GHOSTTY_FIXTURE_ROOT="$TEST_ROOT/toastty"
+GHOSTTY_FIXTURE_REPO="$TEST_ROOT/ghostty checkout"
+GHOSTTY_FIXTURE_RESOURCES="$GHOSTTY_FIXTURE_REPO/zig-out/share/ghostty"
+mkdir -p "$GHOSTTY_FIXTURE_ROOT/Dependencies"
+
+resolved_ghostty_resources_dir() {
+  (
+    unset GHOSTTY_RESOURCES_DIR
+    [[ $# -eq 0 ]] || export GHOSTTY_RESOURCES_DIR="$1"
+    toastty_export_local_ghostty_resources_dir "$GHOSTTY_FIXTURE_ROOT"
+    printf '%s' "${GHOSTTY_RESOURCES_DIR:-}"
+  )
+}
+
+assert_ghostty_resources_dir() {
+  local description="$1"
+  local expected="$2"
+  shift 2
+  local actual
+  actual="$(resolved_ghostty_resources_dir "$@")"
+  if [[ "$actual" != "$expected" ]]; then
+    echo "error: $description: expected '$expected', got '$actual'" >&2
+    exit 1
+  fi
+}
+
+assert_ghostty_resources_dir "no Ghostty metadata" ""
+
+printf 'GHOSTTY_SOURCE_REPO=%q\n' "$GHOSTTY_FIXTURE_REPO" \
+  > "$GHOSTTY_FIXTURE_ROOT/Dependencies/GhosttyKit.Debug.metadata.env"
+assert_ghostty_resources_dir "checkout without built resources" ""
+
+mkdir -p "$GHOSTTY_FIXTURE_RESOURCES/shell-integration/zsh"
+: > "$GHOSTTY_FIXTURE_RESOURCES/shell-integration/zsh/ghostty-integration"
+assert_ghostty_resources_dir "checkout with built resources" "$GHOSTTY_FIXTURE_RESOURCES"
+assert_ghostty_resources_dir "caller override" "/custom/ghostty" "/custom/ghostty"
+
 echo "ok: runtime ownership guard self-test passed"

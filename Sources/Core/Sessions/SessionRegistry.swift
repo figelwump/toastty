@@ -33,6 +33,7 @@ public struct SessionRegistry: Codable, Equatable, Sendable {
         cwd: String?,
         repoRoot: String?,
         scopedWorkspaceIDs: Set<UUID>? = nil,
+        isStartingRestore: Bool = false,
         at now: Date
     ) {
         if let existingRecord = sessionsByID[sessionID],
@@ -49,7 +50,7 @@ public struct SessionRegistry: Codable, Equatable, Sendable {
             sessionsByID[existingActiveSessionID] = existingRecord
         }
 
-        let record = SessionRecord(
+        var record = SessionRecord(
             sessionID: sessionID,
             agent: agent,
             panelID: panelID,
@@ -64,6 +65,7 @@ public struct SessionRegistry: Codable, Equatable, Sendable {
             startedAt: now,
             updatedAt: now
         )
+        record.isStartingRestore = isStartingRestore
 
         if let existingOrderIndex = sessionOrder.firstIndex(of: sessionID) {
             sessionOrder.remove(at: existingOrderIndex)
@@ -103,13 +105,16 @@ public struct SessionRegistry: Codable, Equatable, Sendable {
         sessionID: String,
         status: SessionStatus,
         fromAgent: Bool = true,
+        confirmsRestoreStartup: Bool = false,
         at now: Date
     ) {
         guard var record = sessionsByID[sessionID], record.isActive else { return }
         Self.applyTurnTiming(to: &record, nextStatusKind: status.kind, at: now)
-        if TaskAgentState(statusKind: record.status?.kind) != TaskAgentState(statusKind: status.kind) {
+        if (record.isStartingRestore && confirmsRestoreStartup)
+            || TaskAgentState(statusKind: record.status?.kind) != TaskAgentState(statusKind: status.kind) {
             record.stateChangedAt = now
         }
+        if confirmsRestoreStartup { record.isStartingRestore = false }
         record.status = status
         record.statusUpdatedAt = now
         if fromAgent || record.agentStatusUpdatedAt == nil {
@@ -642,6 +647,8 @@ public struct SessionRegistry: Codable, Equatable, Sendable {
             parentSessionID: record.parentSessionID,
             agent: record.agent,
             status: projected.status,
+            isStartingRestore: record.isActive && record.isStartingRestore,
+            startedAt: record.startedAt,
             projection: projected.projection,
             waitingSummary: projected.projection.isWaitingOnChildren
                 ? Self.waitingSummary(for: record)
@@ -657,6 +664,7 @@ public struct SessionRegistry: Codable, Equatable, Sendable {
             agentStatusUpdatedAt: record.agentStatusUpdatedAt,
             turnStartedAt: projected.status.kind == .working ? record.turnStartedAt : nil,
             lastTurnDuration: record.lastTurnDuration,
+            lastTurnEndedAt: record.lastTurnEndedAt,
             isActive: record.isActive,
             scopedWorkspaceIDs: record.scopedWorkspaceIDs,
             effectiveScopedWorkspaceIDs: record.scopedWorkspaceIDs.map { $0.union([record.workspaceID]) }
@@ -792,6 +800,11 @@ public struct SessionRegistry: Codable, Equatable, Sendable {
     ) -> (status: SessionStatus, projection: SessionStatusProjection)? {
         guard record.isActive else {
             return record.status.map { ($0, .none) }
+        }
+        if record.isStartingRestore {
+            // The agent has no turn yet, so it lists as an idle one does.
+            // `isStartingRestore` is what holds messages back.
+            return (SessionStatus(kind: .idle, summary: "Starting", detail: "Starting"), .none)
         }
 
         let outstandingCount = record.backgroundActivitiesByID.count

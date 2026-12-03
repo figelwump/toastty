@@ -876,6 +876,7 @@ toastty task create [<text>] [--file <path> ...] [--workspace <id> | --root <dir
 toastty task start-work [--base <ref>] [--branch-prefix <prefix>] [--title <text>] [--slug <slug>]
 toastty task get [<task-id>]
 toastty task retry|delete <task-id>
+toastty task restart-agent <task-id> [--conversation <provider-conversation-id>]
 toastty task set-workspace <task-id> (--workspace <id> | --recent <id> | --root <dir>)
 toastty task set-release [<task-id>] (--after-merge | --clear)
 toastty task list [--changed-since <cursor>] [--include-reply] [--parent <task-id>]
@@ -929,13 +930,11 @@ return them as `externalRef`.
 
 Without `--workspace` or `--root`, and outside an agent session, the task
 waits in Needs you for a workspace. `[defaults]` in `tasks.toml` fills an agent, model or
-effort you leave out; optional [triage](tasks.md#optional-triage) fills them
-first when `[triage]` is set up.
+effort you leave out.
 `task set-workspace` places a task that waits for a workspace, in an open one,
 in a recently closed one from `task workspace-choices`, which Toastty reopens,
 or in a project directory (`--root`), which Toastty opens as a new workspace.
-With triage on, `task workspace-choices <task-id>` also shows the project
-triage suggested for that task, if any. `--name <project>` also lists the
+`task workspace-choices --name <project>` also lists the
 project directories with that name under `matches`: the ones Toastty knows
 (open, recent, in tasks.toml or in a task), then git repositories next to
 them that Toastty never opened, as `source: "sibling"`. See
@@ -950,7 +949,9 @@ under `worktree`, and `task retry` continues a move that failed.
 `task get` and `task list` report each task's `stage`: its `group`
 (`needsYou`, `running`, `idle`, `toShip`, `done` or `archived`), `needsUser`, and for
 Needs you the `attention` and `reason`. A task that is starting reports
-`running`; its `setup` and `worktree` say how far it got. A task that reached
+`running`. Its `setup` and `worktree` say how far it got. When Toastty relaunches
+and resumes a saved agent, `agentState.state` is `starting` and messages wait for its prompt.
+A task that reached
 `toShip` or `done` because its child tasks finished also reports
 `finishedThroughChildren: true`; its record has no merge or done time of its
 own. See [Stages](tasks.md#stages).

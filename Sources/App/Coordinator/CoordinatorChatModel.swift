@@ -222,7 +222,7 @@ final class CoordinatorChatModel: ObservableObject {
     /// Shows the notice again once `startGrace` is over for this session.
     private var startGraceWake: (sessionID: String, task: Task<Void, Never>)?
     /// The newest text that the direct session in `panelID` reported.
-    private var livePartial: (panelID: UUID, text: ClaudeStreamSession.PartialText)?
+    private var livePartial: (panelID: UUID, text: DirectSessionPartialText)?
     /// Shows that text at the chat's pace, until its row is in the
     /// transcript. The iPhone's chat uses the same rules.
     private lazy var livePresenter = ToasttyLiveMessagePresenter(
@@ -745,6 +745,15 @@ final class CoordinatorChatModel: ObservableObject {
         // Only a message the user wrote in the chat can go into the running
         // turn.
         let turnTakesSteer = controller.canSteer
+        // A message that the coordinator never took names the agent of its
+        // conversation, as a phone's chat names it. After the agent ended,
+        // the chat has no conversation: the name is the ended agent's.
+        let notSentWarning = Self.quitBeforeTakenWarning(
+            agentName: summary?.provider.productName
+                ?? controller.endedAgentName
+                ?? controller.directSessionAgent?.productName
+                ?? CoordinatorCutOffText.defaultAgentName
+        )
         for (index, entry) in controller.pausedEntries.enumerated() {
             items.append(ToasttySendPresentationItem(
                 clientRequestID: entry.id,
@@ -754,7 +763,7 @@ final class CoordinatorChatModel: ObservableObject {
                     attachmentCount: Self.attachmentCount(of: entry.text),
                     isPaused: true,
                     canSteer: turnTakesSteer && entry.canBeSteered,
-                    warning: entry.quitBeforeTaken ? Self.quitBeforeTakenWarning : nil
+                    warning: entry.quitBeforeTaken ? notSentWarning : nil
                 )),
                 quote: CoordinatorChatTranscript.quote(of: entry.text),
                 hostMessage: CoordinatorChatTranscript.hostMessage(entry.text, timeText: waitingTime)
@@ -801,9 +810,13 @@ final class CoordinatorChatModel: ObservableObject {
         return items
     }
 
-    /// On a paused message that a direct session's process got before
-    /// Toastty quit, and that Claude's transcript does not have.
-    static let quitBeforeTakenWarning = CoordinatorCutOffText.notSent + " Send it, edit it, or remove it."
+    /// On a paused message that the coordinator's agent never took: a
+    /// direct session's process got it before Toastty quit, or it waited
+    /// for a conversation that ended. `agentName` names the conversation's
+    /// agent.
+    static func quitBeforeTakenWarning(agentName: String) -> String {
+        CoordinatorCutOffText.notSent(agentName: agentName) + " Send it, edit it, or remove it."
+    }
 
     /// The files that a waiting message names, as Toastty wrote them.
     static func attachmentCount(of text: String) -> Int {
@@ -1148,6 +1161,24 @@ final class CoordinatorChatModel: ObservableObject {
             return
         }
         replyTarget = CoordinatorReplyTarget(request)
+        requestComposerFocus()
+    }
+
+    /// Reply on a task's approval card: the composer's message answers
+    /// the task's question, which the reply quotes with the task's link, so
+    /// the coordinator reads which task and question the user means.
+    func reply(toApprovalOf taskID: UUID, title: String, question: String) {
+        guard isSendingFiles == false else { return }
+        guard CoordinatorMessageHeader.hasOtherHeader(draft) == false else {
+            transientNotice = .failure(Self.otherHeaderReplyRefusal)
+            return
+        }
+        replyTarget = CoordinatorReplyTarget(
+            text: CoordinatorMessageHeader.quoteText(
+                CoordinatorMessageHeader.approvalQuote(taskID: taskID, title: title, question: question)
+            ),
+            time: nil
+        )
         requestComposerFocus()
     }
 
@@ -1504,7 +1535,7 @@ final class CoordinatorChatModel: ObservableObject {
     // MARK: - The answer as the agent writes it
 
     // A direct session reports the text of the coordinator's answer while
-    // Claude writes it. The text is no part of the conversation: the chat
+    // its agent writes it. The text is no part of the conversation: the chat
     // draws it after the last row, as it will draw the answer's row, until
     // that row is in the transcript. `ToasttyLiveMessagePresenter` holds
     // the rules, which the iPhone's chat shares: the pace of the draws,
@@ -1512,7 +1543,7 @@ final class CoordinatorChatModel: ObservableObject {
 
     /// Takes the text that the direct session in `panelID` writes now, or
     /// `nil` when it has none. Called for each piece of the text.
-    func noteDirectSessionPartialText(_ partial: ClaudeStreamSession.PartialText?, panelID: UUID) {
+    func noteDirectSessionPartialText(_ partial: DirectSessionPartialText?, panelID: UUID) {
         if let partial {
             livePartial = (panelID, partial)
         } else if let live = livePartial, live.panelID == panelID {
@@ -1534,9 +1565,7 @@ final class CoordinatorChatModel: ObservableObject {
             ToasttyLiveMessagePresenter.Text(
                 id: .init(session: live.text.id.session, serial: live.text.id.serial),
                 text: live.text.text,
-                rowEventIDs: live.text.transcriptFingerprints.map {
-                    ConversationProjector.eventID(provider: .claude, fingerprint: $0)
-                }
+                rowEventIDs: live.text.rowEventIDs
             )
         }
         livePresenter.update()

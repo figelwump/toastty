@@ -76,6 +76,7 @@ public struct ClaudeStreamSession: DirectSessionDriver {
     public private(set) var phase: Phase = .starting
     /// Why the process had to stop, when Claude reported a provider failure.
     public private(set) var stoppingFailure: ClaudeStreamFailure?
+    public var failedForMissingSignIn: Bool { stoppingFailure == .signedOut }
     public private(set) var account: Account?
     /// Claude's own ID of the conversation, from its first turn.
     public private(set) var nativeSessionID: String?
@@ -699,7 +700,7 @@ public struct ClaudeStreamSession: DirectSessionDriver {
             // The text before is in the transcript: this is a new one.
             partialTextSerial += 1
             partialText = PartialText(
-                id: .init(session: identity, serial: partialTextSerial), text: "", transcriptFingerprints: []
+                provider: .claude, id: .init(session: identity, serial: partialTextSerial), text: "", transcriptFingerprints: []
             )
             partialTextNeedsBreak = false
         }

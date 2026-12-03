@@ -60,6 +60,93 @@ struct TaskAppControlTests {
         return state
     }
 
+    @Test func restartAgentUsesTheSavedConversationAfterTheTerminalCloses() async throws {
+        let fixture = try TaskCoordinatorTests.Fixture()
+        useLiveSessions(fixture)
+        let task = try await fixture.coordinator.create(TaskCreateRequest(
+            text: "Only send this on first setup", workspaceID: fixture.workspaceID, agent: "codex"
+        ))
+        await fixture.waitForSetup(task.id)
+        let saved = try #require(fixture.record(task.id))
+        let space = try #require(saved.operation.taskSpace)
+        let executor = makeExecutor(fixture, coordinator: fixture.coordinator)
+        let args: [String: AutomationJSONValue] = ["taskID": .string(task.id.uuidString)]
+        await expectInvalidPayload("This task already has a running or recovering agent.") {
+            _ = try await executor.runActionAsync(id: "task.restart-agent", args: args, context: context())
+        }
+        fixture.sessionRuntimeStore.stopSessionForPanel(panelID: space.panelID, reason: .ghosttyCommandFinished(exitCode: 0), at: Date())
+        await expectInvalidPayload("This task has no saved conversation to resume.") {
+            _ = try await executor.runActionAsync(id: "task.restart-agent", args: args, context: context())
+        }
+        await expectInvalidPayload("Only the coordinator can supply a recovery conversation ID.") {
+            var override = args
+            override["conversationID"] = .string(UUID().uuidString)
+            _ = try await executor.runActionAsync(id: "task.restart-agent", args: override, context: context())
+        }
+
+        let file = fixture.root.appendingPathComponent("conversation.jsonl")
+        try Data("{}\n".utf8).write(to: file)
+        let nativeID = UUID().uuidString.lowercased()
+        let resume = ManagedAgentResumeRecord(
+            agent: .codex, nativeSessionID: nativeID, sessionFilePath: file.path,
+            cwd: fixture.projectRoot, capturedAt: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        #expect(fixture.store.send(.updateTerminalPanelResumeRecord(panelID: space.panelID, resumeRecord: resume)))
+        #expect(fixture.store.send(.updateTerminalPanelResumeRecord(panelID: space.panelID, resumeRecord: nil)))
+        #expect(fixture.savedRecord(task.id)?.operation.savedConversation?.resume == resume)
+        #expect(fixture.store.send(.createBackgroundTerminalTab(
+            workspaceID: space.workspaceID, tabID: UUID(), panelID: UUID(), terminalCWD: fixture.projectRoot
+        )))
+        #expect(fixture.store.send(.closePanel(panelID: space.panelID)))
+        let selectedWorkspace = fixture.store.state.selectedWorkspaceSelection()?.workspaceID
+        fixture.router.promptStateByPanelID[space.panelID] = .busy
+        await expectInvalidPayload("The task terminal is busy or its shell prompt is unavailable. Check it for a running agent.") {
+            _ = try await executor.runActionAsync(id: "task.restart-agent", args: args, context: context())
+        }
+        fixture.router.promptStateByPanelID[space.panelID] = .idleAtPrompt
+
+        let launched = try await executor.runActionAsync(id: "task.restart-agent", args: args, context: context())
+        #expect(launched.result?["status"] == .string("submitted"))
+        #expect(launched.result?["panelID"] == .string(space.panelID.uuidString))
+        let command = try #require(fixture.router.sentTextByPanelID[space.panelID])
+        #expect(command.contains(" resume "))
+        #expect(command.contains(nativeID))
+        #expect(!command.contains(task.text))
+        #expect(fixture.record(task.id)?.currentSessionID != saved.currentSessionID)
+        #expect(fixture.store.state.selectedWorkspaceSelection()?.workspaceID == selectedWorkspace)
+    }
+
+    @Test func legacyRestartRefusesAConversationRetainedByAnotherTaskInTheSameProject() async throws {
+        let fixture = try TaskCoordinatorTests.Fixture()
+        useLiveSessions(fixture)
+        let target = try await fixture.coordinator.create(TaskCreateRequest(
+            text: "Target", workspaceID: fixture.workspaceID, agent: "codex"
+        ))
+        let owner = try await fixture.coordinator.create(TaskCreateRequest(
+            text: "Owner", workspaceID: fixture.workspaceID, agent: "codex"
+        ))
+        await fixture.waitForSetup(target.id)
+        await fixture.waitForSetup(owner.id)
+        let targetPanel = try #require(fixture.record(target.id)?.operation.taskSpace?.panelID)
+        let ownerPanel = try #require(fixture.record(owner.id)?.operation.taskSpace?.panelID)
+        for panelID in [targetPanel, ownerPanel] {
+            fixture.sessionRuntimeStore.stopSessionForPanel(panelID: panelID, reason: .ghosttyCommandFinished(exitCode: 0), at: Date())
+        }
+        let nativeID = UUID()
+        let resume = ManagedAgentResumeRecord(
+            agent: .codex, nativeSessionID: nativeID.uuidString.lowercased(),
+            sessionFilePath: fixture.root.appendingPathComponent("retained.jsonl").path,
+            cwd: fixture.projectRoot, capturedAt: Date()
+        )
+        try fixture.coordinator.records.save(id: owner.id) {
+            $0.operation.savedConversation = .init(panelID: ownerPanel, resume: resume)
+        }
+        await #expect(throws: TaskError("The supplied conversation already belongs to another task.")) {
+            _ = try await fixture.coordinator.restartAgent(taskID: target.id, legacyConversationID: nativeID)
+        }
+        #expect(fixture.record(target.id)?.operation.savedConversation == nil)
+    }
+
     @Test func pullRequestAnnotationRequiresAnExplicitWorkspaceAndTheReleaseAgentOwnsItsLink() async throws {
         let fixture = try TaskCoordinatorTests.Fixture()
         let board = TaskBoardStore(
@@ -418,7 +505,7 @@ struct TaskAppControlTests {
             args: ["taskID": .string(id.uuidString), "workspace": .string(fixture.workspaceID.uuidString)],
             context: context()
         )
-        #expect(placed.result.map(setupState) == "routing")
+        #expect(placed.result.map(setupState) == "settingUp")
         await fixture.waitUntil("the task starts") { fixture.record(id)?.setup == .started }
         let got = try executor.runQuery(id: "task.get", args: ["taskID": .string(id.uuidString)])
         #expect(got["workspaceID"] == .string(fixture.workspaceID.uuidString))
@@ -593,31 +680,42 @@ struct TaskAppControlTests {
         #expect(opened.title == "minecraft-mods")
     }
 
-    @Test func triagesSuggestionIsInTheChoicesAndRootDirectoryOpensIt() async throws {
+    @Test func legacyConfigKeepsWorkspaceChoicesAndAllowsAnExplicitDirectory() async throws {
         let fixture = try TaskCoordinatorTests.Fixture()
-        fixture.config.triage = TasksConfig.Triage(command: "fake-triage")
         let website = fixture.root.appendingPathComponent("website", isDirectory: true)
         try FileManager.default.createDirectory(at: website.appendingPathComponent(".git"), withIntermediateDirectories: true)
-        fixture.config.workspaces = [TasksConfig.Workspace(path: website.path)]
+        let marker = fixture.root.appendingPathComponent("legacy-command-ran")
+        fixture.config = try TasksConfigFile.parse(contents: """
+        [triage]
+        command = "touch '\(marker.path)'"
+        [defaults]
+        agent = "claude"
+        model = "claude-opus-5-5"
+        effort = "high"
+        """)
         let websiteRoot = TasksConfigFile.normalizedPath(website.path)
         let executor = makeExecutor(fixture, coordinator: fixture.coordinator)
-        fixture.triage.answer(.success(TaskTriage.Answer(workspace: website.path, reason: "The website is not open.")))
         let outcome = try await executor.runActionAsync(
             id: "task.create",
             args: ["text": .string("pricing typo"), "agent": .string("codex"), "model": .string("gpt-6.1-sol"), "effort": .string("high"), "prompt": .string("Fix it.")],
             context: context()
         )
         let id = try taskID(outcome.result)
-        await fixture.waitUntil("triage ends") { fixture.record(id)?.setup != .routing }
+        #expect(fixture.record(id)?.setup == .needsWorkspace(reason: TaskCoordinator.noWorkspaceReason))
 
         let got = try executor.runQuery(id: "task.get", args: ["taskID": .string(id.uuidString)])
-        #expect(got["suggestedWorkspace"] == .object(["title": .string("website"), "rootDirectory": .string(websiteRoot)]))
+        #expect(got["suggestedWorkspace"] == .null)
+        #expect(got["triageNote"] == .null)
         let choices = try executor.runQuery(id: "task.workspace-choices", args: ["taskID": .string(id.uuidString)])
-        // For a directory, rootDirectory is also the task.set-workspace argument.
-        #expect(choices["suggested"] == .object([
-            "title": .string("website"),
-            "rootDirectory": .string(websiteRoot),
-        ]))
+        #expect(choices["suggested"] == nil)
+        guard case .array(let open)? = choices["open"] else { throw TaskError("Missing open workspaces.") }
+        #expect(open.count == 1)
+
+        // An older caller can still ask to retry this task. It stays in the picker.
+        _ = try executor.runAction(
+            id: "task.retry", args: ["taskID": .string(id.uuidString)], context: context()
+        )
+        #expect(fixture.record(id)?.setup == .needsWorkspace(reason: TaskCoordinator.noWorkspaceReason))
 
         await expectInvalidPayload("rootDirectory must be an absolute path or start with ~") {
             _ = try executor.runAction(
@@ -635,6 +733,20 @@ struct TaskAppControlTests {
         let openedID = try #require(fixture.record(id)?.workspaceID)
         #expect(fixture.store.state.workspacesByID[openedID]?.rootDirectory == websiteRoot)
         #expect(fixture.store.state.workspacesByID[openedID]?.title == "website")
+        #expect(fixture.record(id)?.resolved?.agent == "codex")
+        #expect(fixture.record(id)?.resolved?.model == "gpt-6.1-sol")
+        #expect(fixture.record(id)?.resolved?.effort == "high")
+        #expect(fixture.record(id)?.resolved?.prompt == "Fix it.")
+        let defaulted = try await executor.runActionAsync(
+            id: "task.create", args: ["text": .string("Follow up"), "workspace": .string(openedID.uuidString)],
+            context: context()
+        )
+        let defaultID = try taskID(defaulted.result)
+        await fixture.waitForSetup(defaultID)
+        #expect(fixture.record(defaultID)?.resolved?.agent == "claude")
+        #expect(fixture.record(defaultID)?.resolved?.model == "claude-opus-5-5")
+        #expect(fixture.record(defaultID)?.resolved?.effort == "high")
+        #expect(FileManager.default.fileExists(atPath: marker.path) == false)
     }
 
     /// Text typed through `LiveTaskSessions`, in order.

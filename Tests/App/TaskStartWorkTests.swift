@@ -236,7 +236,6 @@ struct TaskStartWorkTests {
         let recordsFile: URL
         let workspaceID: UUID
         var config = TasksConfig()
-        let triage = FakeTriageRunner()
         let recentWorkspaces = RecentWorkspacesStore.inMemory()
         private(set) var coordinator: TaskCoordinator!
 
@@ -277,7 +276,6 @@ struct TaskStartWorkTests {
                     forkConfirmationTimeout: .milliseconds(600),
                     pollInterval: .milliseconds(20)
                 ),
-                triageRunner: triage,
                 recentWorkspaces: recentWorkspaces
             )
             coordinator.sessions = sessions
@@ -404,6 +402,12 @@ struct TaskStartWorkTests {
         #expect(reason.hasPrefix("Toastty did not see the forked conversation start"))
         #expect(fixture.sessions.closedPanels.isEmpty)
         #expect(failed.operation.worktreeSession?.sessionID == "launched-2")
+        #expect(failed.stopCount == 1)
+
+        // Still no conversation: the retry stops again, which is a new stop.
+        try fixture.coordinator.retry(taskID: task.id)
+        await fixture.waitForMove(task.id)
+        #expect(fixture.record(task.id)?.stopCount == 2)
 
         // The fork was only slow: Retry launches nothing new and finishes
         // once its conversation appears.
@@ -1098,13 +1102,12 @@ struct TaskStartWorkTests {
         #expect(fixture.sessions.closedPanels.isEmpty)
     }
 
-    // MARK: - With triage
+    // MARK: - Setup recovery
 
     @Test func aTaskWhoseWorktreeWasMadeCannotMoveToAnotherProject() async throws {
         let fixture = try Fixture()
         try fixture.repository.pushToRemote("upstream")
         fixture.config = TasksConfig(
-            triage: .init(command: "fake-triage"),
             workspaces: [TasksConfig.Workspace(
                 path: fixture.repository.project,
                 createHook: "test -f ready || { echo 'bootstrap: run setup first' >&2; exit 4; }"
@@ -1117,11 +1120,10 @@ struct TaskStartWorkTests {
         let otherWorkspace = try #require(fixture.store.state.workspacesByID.values.first { $0.title == "other" })
         _ = fixture.store.send(.setWorkspaceRootDirectory(workspaceID: otherWorkspace.id, rootDirectory: other.project))
 
-        fixture.triage.answer(.success(TaskTriage.Answer(agent: "codex", firstPrompt: "Start with the composer.")))
         let created = try await fixture.coordinator.create(TaskCreateRequest(
             text: "Fix the composer", workspaceID: fixture.workspaceID, startWork: true
         ))
-        #expect(created.setup == .routing)
+        #expect(created.setup == .settingUp)
         await fixture.waitUntil("setup fails on the hook") {
             if case .setupFailed? = fixture.record(created.id)?.setup { return true }
             return false
@@ -1147,9 +1149,17 @@ struct TaskStartWorkTests {
             try fixture.coordinator.setWorkspace(taskID: created.id, choice: .recent(recent.id))
         }
 
-        // The same project is fine: setup continues in the same worktree.
+        // A failed pick in the same project must keep the worktree tied to it.
+        fixture.config.defaults.agent = "missing"
+        try fixture.coordinator.setWorkspace(taskID: created.id, choice: .open(fixture.workspaceID))
+        #expect(fixture.record(created.id)?.projectRoot == fixture.repository.project)
+        #expect(throws: TaskError.self) {
+            try fixture.coordinator.setWorkspace(taskID: created.id, choice: .open(otherWorkspace.id))
+        }
+
+        // The same project can continue in its existing worktree.
+        fixture.config.defaults.agent = nil
         FileManager.default.createFile(atPath: "\(worktree.path)/ready", contents: Data())
-        fixture.triage.answer(.success(TaskTriage.Answer(agent: "codex")))
         try fixture.coordinator.setWorkspace(taskID: created.id, choice: .open(fixture.workspaceID))
         await fixture.waitUntil("the task starts") { fixture.record(created.id)?.setup == .started }
         let started = try #require(fixture.record(created.id))
@@ -1157,33 +1167,32 @@ struct TaskStartWorkTests {
         #expect(fixture.launcher.calls.last?.cwd == worktree.path)
     }
 
-    @Test func triagesPromptIsLeftOutWhenTheWorktreeLineMakesTheMessageTooLong() async throws {
+    @Test func anOldGeneratedPromptCanBeDroppedWhenTheWorktreeLineMakesTheMessageTooLong() async throws {
         let fixture = try Fixture()
         try fixture.repository.pushToRemote("upstream")
-        fixture.config = TasksConfig(triage: .init(command: "fake-triage"))
-        // Longer than the worktree line, so leaving it out makes room.
-        let triagePrompt = String(repeating: "Start with the composer views. ", count: 33)
-        // Just under the limit with triage's prompt, so routing accepts it;
-        // the worktree line added at launch pushes it over.
+        let generatedPrompt = String(repeating: "Start with the composer views. ", count: 33)
         let limit = AgentLaunchService.maximumInitialPromptUTF8Count
-        let wrapper = "\n\nThe task, as written:\n\n"
-        let text = String(repeating: "x", count: limit - 10 - triagePrompt.utf8.count - wrapper.utf8.count)
-        fixture.triage.answer(.success(TaskTriage.Answer(agent: "codex", firstPrompt: triagePrompt)))
-
-        let created = try await fixture.coordinator.create(TaskCreateRequest(
-            text: text, workspaceID: fixture.workspaceID, startWork: true
-        ))
-        await fixture.waitUntil("setup ends") {
-            let setup = fixture.record(created.id)?.setup
-            return setup != .routing && setup != .settingUp
-        }
-        let record = try #require(fixture.record(created.id))
+        let old = TaskRecord(
+            createdAt: Date(),
+            text: String(repeating: "x", count: limit - generatedPrompt.utf8.count - 100),
+            title: "Fix the composer",
+            slug: "fix-the-composer",
+            source: .cli,
+            resolved: TaskFields(
+                workspaceID: fixture.workspaceID, agent: "codex", prompt: generatedPrompt, skill: TaskPrompt.defaultStartSkill
+            ),
+            workspaceID: fixture.workspaceID,
+            projectRoot: fixture.repository.project,
+            setup: .setupFailed(reason: "Toastty quit before setup finished."),
+            startWork: TaskStartWork(branchPrefix: "task", requestedAt: Date())
+        )
+        try fixture.coordinator.records.insert(old)
+        try fixture.coordinator.retry(taskID: old.id)
+        await fixture.waitUntil("setup ends") { fixture.record(old.id)?.setup != .settingUp }
+        let record = try #require(fixture.record(old.id))
         #expect(record.setup == .started)
         #expect(record.resolved?.prompt == nil)
-        #expect(record.triageNote == "Toastty left out triage's first prompt, which made the agent's first message longer than 64 KB.")
         let launch = try #require(fixture.launcher.calls.last)
-        let worktree = try #require(record.worktree)
-        #expect(launch.prompt.hasPrefix("Use the toastty-task-start skill.\n\nYou are in the git worktree \(worktree.path)"))
         #expect(launch.prompt.contains("Start with the composer views.") == false)
         #expect(launch.prompt.utf8.count <= limit)
     }

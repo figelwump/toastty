@@ -987,6 +987,7 @@ final class CoordinatorChatViewTests: XCTestCase {
             webhooksFileURL: nil, outboxFileURL: nil, secrets: InMemoryTaskWebhookSecretStore(),
             timing: .init(passInterval: .seconds(3600), startupDelay: 0, settleInterval: 0)
         )
+        let sessionRuntimeStore = SessionRuntimeStore()
         let merge = try await fixture.startedTask()
         let signing = try await fixture.startedTask()
         let longer = try await fixture.startedTask()
@@ -1025,7 +1026,9 @@ final class CoordinatorChatViewTests: XCTestCase {
         func render(_ items: [TaskBoardItem], name: String) throws -> (texts: [String], height: CGFloat) {
             final class Height { var value: CGFloat = 0 }
             let height = Height()
-            let cards = CoordinatorTaskApprovalCards(items: items, coordinator: coordinator, webhooks: webhooks)
+            let cards = CoordinatorTaskApprovalCards(
+                items: items, coordinator: coordinator, webhooks: webhooks, sessionRuntimeStore: sessionRuntimeStore
+            ) { _, _ in }
                 .environment(\.conversationLinkPresenter, CoordinatorTaskChips(items: items).presenter)
                 .frame(width: width)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height.value = $0 }
@@ -1066,6 +1069,20 @@ final class CoordinatorChatViewTests: XCTestCase {
         XCTAssertTrue(answered.texts.contains { $0.hasPrefix("Approved by you for") && $0.contains(mergeTitle) },
                       "The answered card must say what was answered for which task: \(answered.texts)")
         XCTAssertFalse(answered.texts.contains("Merge PR #561 into main?"), "The answered card shrinks to one line")
+
+        let signingSession = try XCTUnwrap(signing.operation.agentLaunch?.sessionID)
+        var restored = try XCTUnwrap(fixture.sessions.sessions[signingSession])
+        fixture.sessions.stop(signingSession)
+        restored.sessionID = "restored-signing-session"
+        restored.nativeConversationID = nil
+        restored.observedResumeConversationID = try XCTUnwrap(fixture.record(signing.id)?.replyRequest?.approvalOrigin?.conversationID)
+        fixture.sessions.sessions[restored.sessionID] = restored
+        let checking = try render(items([(signing, signingTitle)]), name: "task-approval-checking-restored-conversation")
+        XCTAssertTrue(checking.texts.contains { $0.contains(lastParagraph) }, "Keep the question visible during the check")
+        fixture.sessions.sessions[restored.sessionID]?.observedResumeConversationID = nil
+        let failed = try render(items([(signing, signingTitle)]), name: "task-approval-needs-new-request")
+        XCTAssertTrue(failed.texts.contains { $0.hasPrefix("from") && $0.contains(signingTitle) },
+                      "Keep the link to the task available after the check fails")
     }
 
     // MARK: - Fixture

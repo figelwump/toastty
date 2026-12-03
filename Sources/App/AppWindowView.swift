@@ -264,6 +264,19 @@ struct AppWindowView: View {
                         )
                     }
                 }
+                // A task's Scratchpad, opened from the coordinator's dock.
+                .overlay {
+                    if let preview = store.window(id: windowID)?.scratchpadPreview,
+                       let coordinatorController, let documents = coordinatorController.scratchpadDocuments {
+                        ScratchpadPreviewView(
+                            preview: preview,
+                            windowID: windowID,
+                            store: store,
+                            controller: coordinatorController,
+                            documents: documents
+                        )
+                    }
+                }
             }
             .animation(.easeInOut(duration: 0.15), value: sidebarVisible)
             .animation(.easeInOut(duration: 0.15), value: dockShows)

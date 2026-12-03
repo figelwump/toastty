@@ -151,8 +151,15 @@ struct TaskCoordinationTests {
         let nextID = try #require(next.replyRequest?.approvalID)
         #expect(throws: TaskError.self) { try submit(nextID) }
         let nextGrant = try #require(webhooks.fleetAnswerGrant(for: approvedWebhook, task: next, scope: different))
+        fixture.sessions.stop(session)
+        #expect(throws: TaskError.self) {
+            try coordinator.grantFleetAnswers(taskID: task.id, questionID: nextID, grant: nextGrant)
+        }
+        fixture.sessions.sessions[session]?.isActive = true
         try coordinator.grantFleetAnswers(taskID: task.id, questionID: nextID, grant: nextGrant)
+        fixture.sessions.stop(session)
         #expect(try submit(nextID).delivery == .queued)
+        fixture.sessions.sessions[session]?.isActive = true
         try coordinator.revokeFleetAnswers(taskID: task.id, grant: try #require(fixture.record(task.id)?.fleetAnswerGrant))
         #expect(fixture.record(task.id)?.lastApprovalAnswer?.delivery == .cancelled)
         let renewed = try #require(fixture.record(task.id)?.replyRequest?.approvalID)
@@ -179,15 +186,74 @@ struct TaskCoordinationTests {
 
         fixture.sessions.stop(session)
         agent.sessionID = "new-session"
-        agent.nativeConversationID = restored ? "original-conversation" : "another-conversation"
+        agent.nativeConversationID = nil
         fixture.sessions.sessions[agent.sessionID] = agent
         fixture.sessions.report(agent.sessionID, .ready)
+        reloaded.evaluateWatches()
+        #expect(fixture.record(task.id)?.lastApprovalAnswer?.delivery == .queued)
+        #expect(try messages(fixture, to: task).isEmpty)
+
+        fixture.sessions.sessions[agent.sessionID]?.nativeConversationID = restored ? "original-conversation" : "another-conversation"
         reloaded.evaluateWatches()
 
         let answer = try #require(fixture.record(task.id)?.lastApprovalAnswer)
         #expect(answer.delivery == (restored ? .sent : .cancelled))
         #expect(try messages(fixture, to: task).count == (restored ? 1 : 0))
         if restored { #expect(answer.sessionID == agent.sessionID) }
+    }
+
+    @Test(arguments: [TaskApprovalAnswer.Decision.approve, .decline])
+    func savedApprovalNeedsTheOriginalConversationAfterRelaunch(decision: TaskApprovalAnswer.Decision) async throws {
+        let fixture = try Fixture()
+        let task = try await fixture.startedTask()
+        let session = try sessionID(task)
+        fixture.sessions.sessions[session]?.nativeConversationID = "original-conversation"
+        let asked = try fixture.coordinator.needsReply(taskID: task.id, question: "Read the test receipt?", approval: true)
+        let request = try #require(asked.replyRequest)
+        let questionID = try #require(request.approvalID)
+        let reloaded = fixture.makeCoordinator(records: TaskRecordStore(fileURL: fixture.recordsFile))
+        fixture.replaceCoordinator(reloaded)
+        let saved = try #require(fixture.record(task.id))
+
+        var restored = try #require(fixture.sessions.sessions[session])
+        fixture.sessions.stop(session)
+        #expect(reloaded.approvalConversationStatus(of: saved, for: request) == .needsNewRequest)
+        #expect(throws: TaskError.self) {
+            try reloaded.answerApproval(taskID: task.id, questionID: questionID, decision: decision)
+        }
+        restored.sessionID = "restored-session"
+        restored.nativeConversationID = nil
+        restored.observedResumeConversationID = "original-conversation"
+        fixture.sessions.sessions[restored.sessionID] = restored
+        fixture.sessions.report(restored.sessionID, .ready)
+        #expect(reloaded.approvalConversationStatus(of: saved, for: request) == .checking)
+        #expect(throws: TaskError("Checking the restored conversation…")) {
+            try reloaded.answerApproval(taskID: task.id, questionID: questionID, decision: decision)
+        }
+
+        fixture.sessions.sessions[restored.sessionID]?.observedResumeConversationID = nil
+        #expect(reloaded.approvalConversationStatus(of: saved, for: request) == .needsNewRequest)
+        #expect(throws: TaskError("Toastty couldn’t verify the original conversation. Open the task and ask its agent to send a new approval request.")) {
+            try reloaded.answerApproval(taskID: task.id, questionID: questionID, decision: decision)
+        }
+        fixture.sessions.sessions[restored.sessionID]?.nativeConversationID = "different-conversation"
+        #expect(reloaded.approvalConversationStatus(of: saved, for: request) == .needsNewRequest)
+        #expect(throws: TaskError.self) {
+            try reloaded.answerApproval(taskID: task.id, questionID: questionID, decision: decision)
+        }
+        #expect(fixture.record(task.id)?.replyRequest?.approvalID == questionID)
+        #expect(fixture.record(task.id)?.lastApprovalAnswer == nil)
+        #expect(try messages(fixture, to: task).isEmpty)
+
+        fixture.sessions.sessions[restored.sessionID]?.nativeConversationID = "original-conversation"
+        #expect(reloaded.approvalConversationStatus(of: saved, for: request) == .available)
+        let answer = try reloaded.answerApproval(taskID: task.id, questionID: questionID, decision: decision)
+        #expect(answer.delivery == .sent)
+        #expect(answer.sessionID == restored.sessionID)
+        #expect(throws: TaskError.self) {
+            try reloaded.answerApproval(taskID: task.id, questionID: questionID, decision: decision)
+        }
+        #expect(try messages(fixture, to: task).count == 1)
     }
 
     /// A send that the agent's open prompt takes at once: the session that
@@ -221,16 +287,25 @@ struct TaskCoordinationTests {
         fixture.sessions.stop(try sessionID(task))
         fixture.sessions.sessions["restored"] = TaskSessionInfo(
             sessionID: "restored", agent: .claude, panelID: panel, workspaceID: try #require(task.taskSpaceWorkspaceID),
-            cwd: nil, isActive: true, isInTurn: false, nativeConversationID: nil, title: nil
+            cwd: nil, isActive: true, isStartingRestore: true, isInTurn: false, nativeConversationID: nil, title: nil
         )
 
-        let reached = try await sendTyped(fixture, to: task, "Rebase on main, please")
-        #expect(reached.sessionID == "restored")
-        #expect(fixture.sessions.steered.map(\.text) == ["Rebase on main, please"])
-        // A restored agent has reported no status yet. The prompt that its
-        // conversation shows open is free for the message.
-        let mayTypeAtPrompt = try #require(fixture.sessions.mayTypeAtPrompt)
-        #expect(mayTypeAtPrompt())
+        fixture.sessions.steerResult = .success(.sent)
+        let send = try await fixture.coordinator.send(taskID: task.id, text: "Rebase on main, please", from: "a")
+        guard case .saved(_, _, let pending) = send else {
+            Issue.record("Expected a send during startup to wait")
+            return
+        }
+        #expect(pending.sessionID == "restored")
+        #expect(fixture.sessions.steered.isEmpty)
+        fixture.coordinator.evaluateWatches()
+        #expect(try messages(fixture, to: task).isEmpty)
+
+        fixture.sessions.sessions["restored"]?.isStartingRestore = false
+        fixture.sessions.report("restored", .ready)
+        fixture.coordinator.evaluateWatches()
+        fixture.coordinator.evaluateWatches()
+        #expect(try messages(fixture, to: task) == ["Rebase on main, please"])
     }
 
     @Test func sendFollowsTheTaskIntoItsWorktreeSession() async throws {
@@ -670,6 +745,17 @@ struct TaskCoordinationTests {
         fixture.sessions.report(session, .working)
         #expect(coordinator.evaluateWakes() == TaskCoordinator.wakeRetryInterval)
         fixture.sessions.report(session, .ready)
+        fixture.sessions.sessions[session]?.isStartingRestore = true
+        coordinator.wakeRetryAt = [:]
+        #expect(coordinator.agentStatus(of: task).activity == .starting)
+        #expect(coordinator.evaluateWakes() == TaskCoordinator.wakeRetryInterval)
+        #expect(try wakes().isEmpty)
+        #expect(waiting()?.wokenAt == nil)
+        fixture.sessions.sessions[session]?.isStartingRestore = false
+        coordinator.recheckWakeAfterResume(sessionID: "other-session", workspaceID: taskSpace)
+        #expect(coordinator.wakeRetryAt[task.id] != nil)
+        coordinator.recheckWakeAfterResume(sessionID: session, workspaceID: taskSpace)
+        #expect(coordinator.wakeRetryAt[task.id] == nil)
         // A tracked interaction can still occupy the prompt while the
         // session reports ready and there is no recent user input.
         fixture.sessions.sessionsShowingInteraction.insert(session)
@@ -806,6 +892,12 @@ struct TaskCoordinationTests {
             Issue.record("expected a fired watch waiting for a prompt")
             return
         }
+
+        fixture.sessions.report(watcherSession, .ready)
+        fixture.sessions.sessions[watcherSession]?.isStartingRestore = true
+        fixture.coordinator.evaluateWatches()
+        #expect(try messages(fixture, to: watcher).isEmpty)
+        fixture.sessions.sessions[watcherSession]?.isStartingRestore = false
 
         // A provider can still show an interaction while its hooks say ready.
         fixture.sessions.sessionsShowingInteraction.insert(watcherSession)

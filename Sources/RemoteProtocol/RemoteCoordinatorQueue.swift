@@ -18,8 +18,9 @@ import Foundation
 /// attached files, never their paths.
 ///
 /// The same read carries what the Mac's chat says above its composer about
-/// a direct session (`cutOffTurn`, `endedAgent`), so that a device's chat
-/// can say it too. Both quote or concern the user's messages, and change
+/// a direct session's cut-off turn (`cutOffTurn`) and about the
+/// coordinator's agent that does not run (`endedAgent`), so that a device's
+/// chat can say it too. Both quote or concern the user's messages, and change
 /// with the same revision.
 public struct RemoteCoordinatorQueue: Codable, Equatable, Sendable {
     public var protocolVersion: String
@@ -92,8 +93,10 @@ public struct RemoteCoordinatorCutOffTurn: Codable, Equatable, Sendable {
     }
 }
 
-/// The coordinator's direct session does not run while Toastty on the Mac
-/// does: its agent ended by itself, or its last start failed.
+/// The coordinator's agent does not run while Toastty on the Mac does: it
+/// ended by itself, as a direct session or in the coordinator's terminal,
+/// or its last start failed. An older Mac sends it only for a direct
+/// session.
 public struct RemoteCoordinatorEndedAgent: Codable, Equatable, Sendable {
     /// Why, as the Mac's chat says it: "Claude Code ended (status 9).", or
     /// the reason that the start failed.
@@ -220,13 +223,16 @@ public enum CoordinatorCutOffText {
             + "Its reply may be missing or incomplete. Nothing was sent again."
     }
 
-    /// The agent a notice names when the Mac does not say: an older Mac's
-    /// direct session is always Claude Code.
+    /// The agent a notice names when the Mac does not say, or a phone does
+    /// not know: an older Mac's direct session is always Claude Code.
     public static let defaultAgentName = "Claude Code"
 
-    /// On a held message that the coordinator never took.
-    public static let notSent = "Not sent: Toastty or Claude Code quit before the coordinator took this message, "
-        + "so the conversation does not have it."
+    /// On a held message that the coordinator never took, naming the
+    /// agent of the coordinator's conversation.
+    public static func notSent(agentName: String) -> String {
+        "Not sent: Toastty or \(agentName) quit before the coordinator took this message, "
+            + "so the conversation does not have it."
+    }
 }
 
 /// Wire contract for reading the coordinator's own queue.

@@ -837,6 +837,18 @@ enum SidebarSessionPresentation {
         ((path as NSString).standardizingPath as NSString).abbreviatingWithTildeInPath
     }
 
+    /// A path's display forms, longest first: the whole path, then ".../"
+    /// and fewer of its last folders, down to the last one, as
+    /// `abbreviatedPathLabel` writes it. A view shows the first that fits,
+    /// so a cut path keeps its end, the part that tells worktrees apart.
+    static func frontTrimmedPathLabels(_ path: String) -> [String] {
+        let components = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard components.count > 1 else { return [path] }
+        return [path] + (1..<components.count).map { dropped in
+            ".../" + components.dropFirst(dropped).joined(separator: "/")
+        }
+    }
+
     static func sessionChildExecutionProfileText(
         _ profile: SessionAgentExecutionProfile?
     ) -> String? {

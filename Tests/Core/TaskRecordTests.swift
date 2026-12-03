@@ -77,8 +77,7 @@ struct TaskRecordTests {
 
         \(TaskPrompt.replyLine)
         """)
-        // Before the worktree line and a first prompt that triage or the
-        // caller wrote.
+        // Before the worktree line and the caller's first prompt.
         #expect(TaskPrompt.compose(
             skill: "task-start",
             firstPrompt: "Start with the views.",
