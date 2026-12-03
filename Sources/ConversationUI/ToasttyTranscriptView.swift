@@ -2757,12 +2757,9 @@ private struct ToasttySenderLineLabel: View {
                 .truncationMode(.tail)
                 .layoutValue(key: ToasttySenderLineLayout.Part.self, value: .sender)
             if excerpt.isEmpty == false {
-                // A width of zero hides it whole, with its ellipsis.
                 Text("· \(excerpt)")
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .frame(minWidth: 0, alignment: .leading)
-                    .clipped()
                     .layoutValue(key: ToasttySenderLineLayout.Part.self, value: .excerpt)
             }
             Text("· \(timeText)")
@@ -2773,6 +2770,8 @@ private struct ToasttySenderLineLabel: View {
                     .conversationFont(.caption2, weight: .semibold)
             }
         }
+        // The layout puts a text that leaves the line outside its bounds.
+        .clipped()
         .conversationFont(.caption)
         .foregroundStyle(ConversationDesignTokens.mutedText)
         .frame(maxWidth: .infinity)
@@ -2797,7 +2796,7 @@ private struct ToasttySenderLineLayout: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let widths = widths(available: proposal.width, subviews: subviews)
         let shown = widths.filter { $0 > 0 }
-        let height = zip(subviews, widths).map { subview, width in
+        let height = zip(subviews, widths).filter { $0.1 > 0 }.map { subview, width in
             subview.sizeThatFits(ProposedViewSize(width: width, height: nil)).height
         }.max() ?? 0
         return CGSize(width: shown.reduce(0, +) + spacing * CGFloat(max(shown.count - 1, 0)), height: height)
@@ -2806,12 +2805,17 @@ private struct ToasttySenderLineLayout: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         var x = bounds.minX
         for (subview, width) in zip(subviews, widths(available: bounds.width, subviews: subviews)) {
+            guard width > 0 else {
+                // Out of the line: its clip hides it.
+                subview.place(at: CGPoint(x: bounds.maxX + 10_000, y: bounds.minY), proposal: .zero)
+                continue
+            }
             let size = subview.sizeThatFits(ProposedViewSize(width: width, height: nil))
             subview.place(
                 at: CGPoint(x: x, y: bounds.midY - size.height / 2),
                 proposal: ProposedViewSize(width: width, height: size.height)
             )
-            if width > 0 { x += width + spacing }
+            x += width + spacing
         }
     }
 
@@ -2827,7 +2831,9 @@ private struct ToasttySenderLineLayout: Layout {
             if widths[sender] + spacing + widths[excerpt] <= room { return widths }
             let excerptRoom = room - widths[sender] - spacing
             if excerptRoom >= minimumExcerptWidth {
-                widths[excerpt] = excerptRoom
+                // A cut text is as wide as what it shows, with its ellipsis.
+                widths[excerpt] = min(subviews[excerpt].sizeThatFits(ProposedViewSize(width: excerptRoom, height: nil)).width,
+                                      excerptRoom)
                 return widths
             }
             widths[excerpt] = 0
