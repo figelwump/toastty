@@ -29,7 +29,8 @@ final class CoordinatorWindowUI {
     private let resize: SplitViewResizeHandle
     let dockChat: CoordinatorChatView
     let panelChat: CoordinatorChatView
-    private var pushToTalk: CoordinatorPushToTalk?
+    /// Internal for automation, which presses the chord through it.
+    private(set) var pushToTalk: CoordinatorPushToTalk?
     private var dictationStatus: AnyCancellable?
     private var dismissRecordingToast: (() -> Void)?
     private let panelAccessories: WidgetPtr
@@ -191,8 +192,15 @@ final class CoordinatorWindowUI {
             switch phase {
             case .recording:
                 LinuxDictationRecording.playStartCue()
-                if self.visibleChat == nil {
-                    self.dismissRecordingToast = self.controller?.showDictationRecordingToast()
+                if self.visibleChat == nil, let dictation, let toast = self.controller?.showDictationRecordingToast() {
+                    // With no chat on screen, the toast shows the live words.
+                    let words = dictation.$liveTranscript.removeDuplicates().sink { text in
+                        toast.setTitle(Self.recordingToastTitle(text))
+                    }
+                    self.dismissRecordingToast = {
+                        words.cancel()
+                        toast.dismiss()
+                    }
                 }
             case .transcribing:
                 if self.visibleChat == nil { self.controller?.toast("Transcribing for Coordinator…") }
@@ -207,6 +215,17 @@ final class CoordinatorWindowUI {
                 break
             }
         }
+    }
+
+    /// The recording toast's one line: the end of what was heard so far.
+    static func recordingToastTitle(_ live: String) -> String {
+        let words = live.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { return "Recording for Coordinator…" }
+        let limit = 60
+        guard words.count > limit else { return "Recording: \(words)" }
+        let tail = words.suffix(limit)
+        let fromWord = tail.drop { !$0.isWhitespace }.trimmingCharacters(in: .whitespaces)
+        return "Recording: …" + (fromWord.isEmpty ? String(tail) : fromWord)
     }
 
     // MARK: - Render

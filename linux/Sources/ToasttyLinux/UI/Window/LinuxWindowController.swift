@@ -754,12 +754,23 @@ public final class LinuxWindowController {
         adw_toast_overlay_add_toast(cast(toastOverlay), toast)
     }
 
-    func showDictationRecordingToast() -> () -> Void {
-        let toast = adw_toast_new("Recording for Coordinator…")!
+    struct DictationRecordingToast {
+        let setTitle: @MainActor (String) -> Void
+        let dismiss: @MainActor () -> Void
+    }
+
+    /// A toast that stays until dismissed. Its title is plain text, so the
+    /// live words it shows are never read as markup.
+    func showDictationRecordingToast() -> DictationRecordingToast {
+        let toast = adw_toast_new(CoordinatorWindowUI.recordingToastTitle(""))!
         let reference = GObjectRef(sinking: toast)
+        adw_toast_set_use_markup(toast, 0)
         adw_toast_set_timeout(toast, 0)
         adw_toast_overlay_add_toast(cast(toastOverlay), toast)
-        return { adw_toast_dismiss(cast(reference.pointer)) }
+        return DictationRecordingToast(
+            setTitle: { adw_toast_set_title(cast(reference.pointer), $0) },
+            dismiss: { adw_toast_dismiss(cast(reference.pointer)) }
+        )
     }
 
     // MARK: Window lifecycle
