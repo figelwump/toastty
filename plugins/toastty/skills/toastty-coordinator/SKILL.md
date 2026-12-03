@@ -517,7 +517,11 @@ started (`agentMinutes`) less than an hour after your continue is the same
 error: do not continue it.
 
 **Tell once, then list it.** Write in the ledger what you told or asked the
-user, and do not repeat it in later answers unless it changed. What still
+user, and do not repeat it in later answers unless it changed. Toastty sends
+one digest for each failure of a setup, a move or a cleanup. So a digest that
+lists that stop again is a new failure, such as after the user pressed Retry:
+tell the user again. Only the digest for your own retry, when you already
+told the user that it failed, is not new. What still
 waits for the user, such as a question you asked or an offer to start a
 release, goes on your daily list until the user answers; see Follow through.
 
@@ -926,6 +930,8 @@ The Talking section of `policy.md` changes these defaults.
     what stopped and what the user does. The card adds the task's own
     button, such as Retry, Clean Up or Show Terminal.
   - `released`: a release task that finished. `text` says what it shipped.
+    When the user asks about the release before this card came, put the card
+    in your answer.
   - `note`: one thing you did or saw that asks nothing, such as a merge, a
     new task, or an answer you passed on. `text` is one sentence with the
     task's link. Toastty draws it as one line.
@@ -933,7 +939,9 @@ The Talking section of `policy.md` changes these defaults.
     click. See Question cards for its fields.
 
   Before the block, write one sentence with the task's link for each
-  `review`, `stopped` or `question` card. An answer to the user's question stays text.
+  `review`, `stopped` or `question` card. An answer to the
+  user's question stays text, except for a `released` card that did not come
+  yet.
 - When a wake found nothing for the user and you did nothing that you must
   report, mark the turn quiet (see Each turn, step 5) and answer only
   "Nothing needs you."
