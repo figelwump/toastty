@@ -264,8 +264,51 @@ final class CoordinatorChatView {
             guard let coordinator = self?.ui.board.coordinator else { return "Not sent. Toastty could not reach the task." }
             return CoordinatorMessageCardHost.answer(request, coordinator: coordinator)
         },
-        showTerminal: { [weak self] shown in self?.showTerminal(of: shown) }
+        showTerminal: { [weak self] shown in self?.showTerminal(of: shown) },
+        openScratchpad: { [weak self] scratchpad, shown in
+            guard let self, self.openTaskScratchpad(scratchpad, taskID: shown.id) == false else { return }
+            TaskActions.presentFailure(
+                "Unable to Open \u{201C}\(scratchpad.title)\u{201D}", "Toastty no longer has this Scratchpad."
+            )
+        }
     )
+
+    /// A card's shortcut to one of its task's Scratchpads, also when the
+    /// task's space is closed: a tab of the right panel beside the chat, as
+    /// for a link in the chat. In the full view that is the coordinator's
+    /// own panel (macOS `CoordinatorController.openTaskScratchpad`); the
+    /// dock has no panel of its own, so the workspace beside it shows it.
+    /// Returns false when Toastty no longer has the document; the task then
+    /// loses it, since no panel can bring it back.
+    private func openTaskScratchpad(_ scratchpad: RemoteTaskScratchpad, taskID: UUID) -> Bool {
+        let store = ui.store
+        let documents = ui.logic.webPanelRuntimeRegistry.scratchpadDocumentStore
+        guard let workspaceID = store.state.workspaceSelection(in: windowID)?.workspaceID else { return false }
+        guard FileManager.default.fileExists(atPath: documents.documentURL(for: scratchpad.documentID).path) else {
+            ToasttyLog.info("A card's Scratchpad is gone", category: .tasks, metadata: [
+                "task_id": taskID.uuidString,
+                "document_id": scratchpad.documentID.uuidString,
+            ])
+            ui.board.coordinator?.records.update(id: taskID) { record in
+                record.scratchpads?.removeAll { $0.documentID == scratchpad.documentID }
+            }
+            return false
+        }
+        ToasttyLog.info("Opened a task's Scratchpad from a card in the coordinator chat", category: .tasks, metadata: [
+            "task_id": taskID.uuidString,
+            "document_id": scratchpad.documentID.uuidString,
+            "host": host == .dock ? "dock" : "panel",
+        ])
+        let item = RecentRightPanelItem(
+            id: .scratchpad(documentID: scratchpad.documentID), title: scratchpad.title,
+            detail: "Scratchpad", updatedAt: Date()
+        )
+        guard store.openRecentRightPanelItem(item, workspaceID: workspaceID, documentStore: documents) else { return false }
+        // Focus mode gives the right panel no width, so it ends, as for a
+        // link in the chat.
+        store.send(.exitFocusedPanelMode(workspaceID: workspaceID))
+        return true
+    }
 
     private lazy var offerActions = ToasttyOfferActions(
         send: { [weak self] answers, offeredAt in self?.model?.sendOfferAnswers(answers, offeredAt: offeredAt) ?? false },
@@ -421,6 +464,7 @@ final class CoordinatorChatView {
     func automationScrollToTop() { transcript.automationScrollToTop() }
     func automationReveal(named name: String) -> Bool { transcript.automationReveal(named: name) }
     func automationCount(classes: [String]) -> [String: Int] { transcript.automationCount(classes: classes) }
+    var automationWaitingCards: String? { transcript.automationWaitingCards }
     var automationComposerText: String { composer.text }
 }
 #endif

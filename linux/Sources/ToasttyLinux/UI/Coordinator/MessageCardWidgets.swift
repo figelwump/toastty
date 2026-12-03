@@ -92,7 +92,7 @@ enum MessageCardWidgets {
         case .stopped(let stopped):
             widget = stoppedCard(card, stopped, actions: cards.actions, key: key, context: context, copies: copies)
         case .released(let released):
-            widget = releasedCard(card, released, key: key, context: context, copies: copies)
+            widget = releasedCard(card, released, actions: cards.actions, key: key, context: context, copies: copies)
         case .question(let question) where question.isOpen:
             widget = openQuestionCard(card, question, actions: cards.actions, key: key, context: context, copies: copies)
         case .question(let question):
@@ -132,6 +132,7 @@ enum MessageCardWidgets {
         }
         let frame = frame(card, task: review.task, tone: "review", badge: "◆", label: "Review", details: details, context: context)
         append(frame.body, cardText(card.text, key: key, context: context, folds: true))
+        append(frame.body, shortcuts(card, task: review.task, actions: actions, key: key, context: context))
         var primary: WidgetPtr?
         if let title = review.buttonTitle {
             // One button for the merge before and while it runs, so that
@@ -169,7 +170,7 @@ enum MessageCardWidgets {
         var primary: WidgetPtr?
         if let action = stopped.action {
             let button = Gtk.button(action.title, classes: ["message-card-button", "primary"])
-            Gtk.setName(button, "coordinator.card.\(card.id).\(action.action.rawValue)")
+            Gtk.setName(button, "coordinator.card.\(card.id).\(stoppedIdentifier(action.action))")
             Signal.connect(button, "clicked") { actions.run(action, stopped.task) }
             primary = button
         } else if stopped.showsTerminal {
@@ -196,6 +197,7 @@ enum MessageCardWidgets {
     private static func releasedCard(
         _ card: CoordinatorMessageCard,
         _ released: ToasttyReleasedCard,
+        actions: ToasttyMessageCardActions,
         key: ToasttyOfferSelections.CardKey,
         context: MessageCardContext,
         copies: Bool
@@ -203,6 +205,7 @@ enum MessageCardWidgets {
         let details = released.tags.isEmpty ? [] : [MarkdownWidgets.escape(released.tags.joined(separator: " · "))]
         let frame = frame(card, task: released.task, tone: "released", badge: "▲", label: "Released", details: details, context: context)
         append(frame.body, cardText(card.text, key: key, context: context, folds: true))
+        append(frame.body, shortcuts(card, task: released.task, actions: actions, key: key, context: context))
         Gtk.append(frame.body, buttonRow(primary: nil, card: card, context: context, copies: copies))
         return frame.root
     }
@@ -282,6 +285,7 @@ enum MessageCardWidgets {
             Gtk.append(column, choices)
             Gtk.append(frame.body, column)
         }
+        append(frame.body, shortcuts(card, task: question.task, actions: actions, key: key, context: context))
 
         // The answers that Send sends: one for each question, or nil while
         // a question has no choice.
@@ -585,6 +589,74 @@ enum MessageCardWidgets {
             return true
         }
         return label
+    }
+
+    /// The button's name for a stopped card's action, as on the Mac.
+    private static func stoppedIdentifier(_ action: RemoteTaskAction) -> String {
+        switch action {
+        case .retry: "retry"
+        case .cleanUp: "clean-up"
+        case .archive: "archive"
+        default: action.rawValue
+        }
+    }
+
+    /// A card's shortcuts to its task's Scratchpads, such as the
+    /// verification report (macOS `ToasttyMessageCardShortcuts`). They come
+    /// from the task's record, so the coordinator's block cannot add one. A
+    /// task without a Scratchpad, and a chat that opens none, shows no line.
+    private static func shortcuts(
+        _ card: CoordinatorMessageCard,
+        task: RemoteTaskSummary,
+        actions: ToasttyMessageCardActions,
+        key: ToasttyOfferSelections.CardKey,
+        context: MessageCardContext
+    ) -> WidgetPtr? {
+        guard task.scratchpads.isEmpty == false, let open = actions.openScratchpad else { return nil }
+        let list = ToasttyMessageCardShortcutList(
+            task.scratchpads, showsAll: context.selections.cardsShowingAllShortcuts.contains(key)
+        )
+        let flow = gtk_flow_box_new()!
+        gtk_flow_box_set_selection_mode(cast(flow), GTK_SELECTION_NONE)
+        gtk_flow_box_set_homogeneous(cast(flow), 0)
+        gtk_flow_box_set_column_spacing(cast(flow), 8)
+        gtk_flow_box_set_row_spacing(cast(flow), 8)
+        gtk_flow_box_set_max_children_per_line(cast(flow), 12)
+        // At its natural width the box packs the buttons to the left, as the
+        // Mac's flow does, and wraps only when the card is narrow.
+        gtk_widget_set_halign(flow, GTK_ALIGN_START)
+        Gtk.addClasses(flow, ["message-card-shortcuts"])
+        Gtk.setName(flow, "coordinator.card.\(card.id).scratchpads")
+        func shortcut(_ title: String, icon: String?, name: String, tooltip: String, action: @escaping @MainActor () -> Void) {
+            let button = gtk_button_new()!
+            Gtk.addClasses(button, ["message-card-shortcut"] + (icon == nil ? ["more"] : []))
+            let line = Gtk.hbox(spacing: 6)
+            if let icon { Gtk.append(line, Gtk.image(icon, pixelSize: 14, classes: ["dim-label"])) }
+            let label = Gtk.label(title, classes: ["message-card-shortcut-title"])
+            gtk_label_set_max_width_chars(cast(label), 36)
+            Gtk.append(line, label)
+            gtk_button_set_child(cast(button), line)
+            gtk_widget_set_tooltip_text(button, tooltip)
+            Gtk.setName(button, name)
+            Signal.connect(button, "clicked") { action() }
+            gtk_flow_box_append(cast(flow), button)
+            // A shortcut is a button, not a row of the box to select.
+            if let child = gtk_widget_get_parent(button) { gtk_widget_set_focusable(child, 0) }
+        }
+        for (index, scratchpad) in list.shown.enumerated() {
+            shortcut(
+                scratchpad.title, icon: "text-x-generic-symbolic",
+                name: "coordinator.card.\(card.id).scratchpad.\(index)",
+                tooltip: "Open Scratchpad: \(scratchpad.title)"
+            ) { open(scratchpad, task) }
+        }
+        if list.moreCount > 0 {
+            shortcut(
+                "+\(list.moreCount) more", icon: nil, name: "coordinator.card.\(card.id).scratchpads-more",
+                tooltip: "Show \(list.moreCount) more"
+            ) { context.toggle(key, in: \.cardsShowingAllShortcuts) }
+        }
+        return flow
     }
 
     /// The coordinator's words on a card, as Markdown. A text of several

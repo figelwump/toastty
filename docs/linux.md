@@ -730,6 +730,13 @@ Differences from macOS:
 - Coordinator attachments: Files…, drop and paste (files or an image); no
   Photos picker. A mention shows as its `[title](toastty://task/<id>)` link
   in the field, not as a chip; the chat draws it as a chip.
+- A card's Scratchpad shortcut opens the Scratchpad as a tab of the right
+  panel of the window's selected workspace and ends focus mode: in the full
+  view that is the Coordinator workspace's own panel, and from the dock the
+  workspace beside it. macOS shows a preview over the workspace from the
+  dock. Automation names: `coordinator.card.<id>.scratchpad.<i>`,
+  `.scratchpads-more`, and `coordinator.chat.waiting-cards` for **N cards
+  wait for you**, which `coordinator press` clicks.
 - The bucketed sidebar is assembled in `SidebarTasksModel` from the shared
   rules, since macOS builds it inside `SidebarView`. Merged children do not
   fold into a "N/M merged" line yet, and a held finished task space stays in

@@ -128,6 +128,7 @@ extension CoordinatorWindowUI {
             summary["coordinatorPlainCards"] = String(counts["message-card-plain"] ?? 0)
             summary["coordinatorOfferCards"] = String(counts["offer-card"] ?? 0)
             summary["coordinatorCodeBlocks"] = String(counts["md-code"] ?? 0)
+            summary["coordinatorWaitingCards"] = chat.automationWaitingCards ?? ""
             // The narrowest the chat can be. Long text that cannot wrap or
             // cut (such as a reply's quote on one line) raises it, and the
             // chat then pushes past the window's width.

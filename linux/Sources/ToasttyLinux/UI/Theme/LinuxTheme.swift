@@ -405,7 +405,9 @@ public enum LinuxTheme {
     .transcript-tool-name { font-weight: 700; }
     .transcript-tool-detail { opacity: 0.6; }
     .transcript-tool-details { font-family: monospace; font-size: 0.78em; opacity: 0.75; padding: 6px 8px; border-radius: 6px; background-color: alpha(currentColor, 0.05); }
-    .transcript-jump { box-shadow: 0 2px 8px alpha(black, 0.2); }
+    .transcript-jump { box-shadow: 0 2px 8px alpha(black, 0.2); background-color: var(--window-bg-color);
+        background-image: linear-gradient(alpha(currentColor, 0.1), alpha(currentColor, 0.1)); }
+    .transcript-jump:hover { background-image: linear-gradient(alpha(currentColor, 0.16), alpha(currentColor, 0.16)); }
     .markdown .md-heading { font-weight: 800; }
     .markdown .md-h1 { font-size: 1.3em; }
     .markdown .md-h2 { font-size: 1.15em; }
@@ -469,6 +471,17 @@ public enum LinuxTheme {
     .question-choice-suggested { font-size: 0.66em; font-weight: 700; color: var(--toastty-card-question); }
     .message-card-plain, .message-card-rows { border-radius: 10px; border: 1px solid alpha(currentColor, 0.13); background-color: alpha(currentColor, 0.03); }
     .message-card-plain { padding: 10px 12px; }
+    .message-card-shortcuts, .message-card-shortcuts > flowboxchild { padding: 0; background: none; }
+    .message-card-shortcut { padding: 2px 10px; min-height: 26px; border-radius: 8px; font-size: 0.9em;
+        background-color: alpha(currentColor, 0.04); border: 1px solid alpha(currentColor, 0.14); }
+    .message-card-shortcut:hover { background-color: alpha(currentColor, 0.1); }
+    .message-card-shortcut.more { opacity: 0.75; }
+    .waiting-cards-pill { padding: 2px 11px; min-height: 22px; border-radius: 999px; font-size: 0.85em; font-weight: 600;
+        color: var(--toastty-card-amber);
+        background-image: linear-gradient(alpha(var(--toastty-card-amber), 0.1), alpha(var(--toastty-card-amber), 0.1));
+        background-color: var(--window-bg-color);
+        border: 1px solid alpha(var(--toastty-card-amber), 0.3); box-shadow: 0 2px 5px alpha(black, 0.35); }
+    .waiting-cards-pill:hover { background-image: linear-gradient(alpha(var(--toastty-card-amber), 0.18), alpha(var(--toastty-card-amber), 0.18)); }
     .message-card-rows-title { font-family: monospace; font-size: 0.74em; font-weight: 700; opacity: 0.5; padding: 7px 11px 0 11px; }
     .message-card-line { padding: 5px 11px; }
     .message-card-line-mark { font-weight: 800; font-size: 0.86em; }

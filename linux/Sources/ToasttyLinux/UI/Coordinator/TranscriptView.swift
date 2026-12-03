@@ -35,6 +35,9 @@ final class TranscriptView {
     private let scroller: WidgetPtr
     private let list: WidgetPtr
     private let jumpButton: WidgetPtr
+    /// "2 cards wait for you ↑" (macOS `ToasttyWaitingCardsPill`).
+    private let waitingPill: WidgetPtr
+    private var waitingCards: ToasttyWaitingCards?
     private let banner: WidgetPtr
     var actions = TranscriptActions()
     var foldsRunningWork = true
@@ -75,6 +78,8 @@ final class TranscriptView {
     private enum ScrollRequest {
         case liveEdge
         case widget(String)
+        /// A card (`coordinator.card.<cardID>`) in the item `key`.
+        case card(key: String, cardID: String)
         case position(key: String?, offset: Double, fallback: Double)
     }
 
@@ -119,7 +124,20 @@ final class TranscriptView {
         Gtk.setVisible(jumpButton, false)
         Gtk.setName(jumpButton, "coordinator.chat.jump")
         gtk_overlay_add_overlay(cast(root), jumpButton)
+
+        // The coordinator's cards that wait for the user, over the
+        // transcript's bottom, so the chat's size does not change. It moves
+        // up while Jump to latest shows under it.
+        waitingPill = Gtk.button("", classes: ["waiting-cards-pill"])
+        gtk_widget_set_halign(waitingPill, GTK_ALIGN_CENTER)
+        gtk_widget_set_valign(waitingPill, GTK_ALIGN_END)
+        gtk_widget_set_margin_bottom(waitingPill, Self.waitingPillMargin)
+        gtk_widget_set_tooltip_text(waitingPill, "Show the oldest card that waits for you")
+        Gtk.setVisible(waitingPill, false)
+        Gtk.setName(waitingPill, "coordinator.chat.waiting-cards")
+        gtk_overlay_add_overlay(cast(root), waitingPill)
         Signal.connect(jumpButton, "clicked") { [weak self] in self?.jumpToLiveEdge() }
+        Signal.connect(waitingPill, "clicked") { [weak self] in self?.revealOldestWaitingCard() }
 
         if let adjustment = gtk_scrolled_window_get_vadjustment(cast(scroller)) {
             Signal.connect(adjustment, "value-changed") { [weak self] in self?.scrollChanged() }
@@ -199,6 +217,7 @@ final class TranscriptView {
             // changed the adjustment while the still-hidden dock was laying out.
             jumpToLiveEdge()
         }
+        updateWaitingCards()
         updateElapsedTimer()
         updateJumpButton()
     }
@@ -214,6 +233,7 @@ final class TranscriptView {
         guard lastState != nil else { return }
         keepScrollForUpdate()
         rebuild()
+        updateWaitingCards()
         updateJumpButton()
     }
 
@@ -1012,6 +1032,13 @@ final class TranscriptView {
             }
         case .widget(let key):
             if let y = rowTop(key: key) { gtk_adjustment_set_value(cast(adjustment), max(0, y - 24)) }
+        case .card(let key, let cardID):
+            guard let entry = entries.first(where: { $0.item.key == key }) else { break }
+            let row = entry.widget.widgetPointer
+            let card = Gtk.find(named: "coordinator.card.\(cardID)", in: row)
+            if let y = card.flatMap({ rowTop($0) }) ?? rowTop(row) {
+                gtk_adjustment_set_value(cast(adjustment), max(0, y - 24))
+            }
         case .position(let key, let offset, let fallback):
             let value = key.flatMap { rowTop(key: $0) }.map { $0 + offset } ?? fallback
             gtk_adjustment_set_value(cast(adjustment), value)
@@ -1039,6 +1066,47 @@ final class TranscriptView {
         actions.loadOlder()
     }
 
+    private static let waitingPillMargin: Int32 = 14
+
+    /// The count of the coordinator's cards that still ask the user for
+    /// something, as their tasks' records are now, and room for it at the
+    /// end of the transcript so that it does not cover the last message.
+    private func updateWaitingCards() {
+        let waiting = lastState.flatMap { state in messageCards?.waitingCards(in: state.preparedTranscript.cardBlocks) }
+        waitingCards = waiting
+        if let waiting {
+            gtk_button_set_label(cast(waitingPill), "\(waiting.title)  ↑")
+        }
+        Gtk.setVisible(waitingPill, waiting != nil)
+        gtk_widget_set_margin_bottom(list, waiting == nil ? 0 : 32)
+    }
+
+    /// A click on the count: the oldest card that waits, at the top of the
+    /// transcript. A card in a folded turn or run of checks opens it first.
+    /// The reader then owns the position, as after a scroll by hand.
+    private func revealOldestWaitingCard() {
+        guard let waiting = waitingCards, let state = lastState else { return }
+        let blockID = waiting.oldestBlockID
+        let turn = state.turns.first { $0.workBlockIDs.contains(blockID) }
+        var opened = false
+        if let turn, turnFold.isExpanded(turn.id) == false {
+            turnFold.toggle(turn.id)
+            opened = true
+        }
+        let isWorking = lastInputs?.sessionStatus?.activity == .working
+        let liveTurnID = ToasttyTranscriptLayout.liveTurnID(state, isSessionWorking: isWorking)
+        let turnID = turn?.id ?? blockID.rowID
+        if let run = ToasttyTranscriptLayout.quietCheckRuns(state, liveTurnID: liveTurnID)
+            .first(where: { $0.contains(turnID: turnID) && quietCheckFold.isOpen($0) == false }) {
+            quietCheckFold.open(run)
+            opened = true
+        }
+        if opened { redraw() }
+        followsLiveEdge = false
+        requestScroll(.card(key: "block-\(blockID.rowID.sequence)-\(blockID.chunkIndex)", cardID: waiting.oldestCardID))
+        applyPendingScroll()
+    }
+
     private func updateJumpButton() {
         let shows = isAtLiveEdge == false && entries.isEmpty == false
         if let count = newMessages?.count, count > 0 {
@@ -1047,6 +1115,7 @@ final class TranscriptView {
             gtk_button_set_label(cast(jumpButton), "Jump to latest")
         }
         Gtk.setVisible(jumpButton, shows)
+        gtk_widget_set_margin_bottom(waitingPill, shows ? Self.waitingPillMargin + 52 : Self.waitingPillMargin)
     }
 
     /// The running turn's time, such as "working · 16s", every second.
@@ -1093,6 +1162,10 @@ final class TranscriptView {
         gtk_adjustment_set_value(cast(adjustment), max(0, top - 8))
         return true
     }
+
+    /// The count of cards that wait for the user, as the pill says it, or
+    /// nil while the pill hides.
+    var automationWaitingCards: String? { waitingCards?.title }
 
     /// How many widgets in the transcript have each of `classes`.
     func automationCount(classes: [String]) -> [String: Int] {
