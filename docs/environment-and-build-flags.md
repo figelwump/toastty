@@ -79,7 +79,7 @@ The `ToasttyMobileApp` scheme starts the real pairing flow with an empty home sn
 
 | Flag | Default | Effect |
 |---|---|---|
-| `TOASTTY_RUNTIME_HOME` | unset | Enables an isolated runtime sandbox for dev/test runs. When set, Toastty stores config, workspace layouts and annotation styles, generated agent-plugin state, the agent-hook starter template, Scratchpad documents, terminal profiles, pane restore journals, the default log path, `instance.json`, and UI-managed defaults under this directory instead of the shared user locations. The preferred automation socket path is also derived from this sandbox identity, but lives under the system temp directory to stay within Unix socket path-length limits. If that stable runtime-home socket path is already owned by a live Toastty listener, Toastty preserves the existing listener and falls back to a per-process sibling path such as `events-v1-<pid>.sock`. Explicit overrides such as `TOASTTY_USER_SKILLS_ROOT`, `TOASTTY_TERMINAL_PROFILES_PATH`, `TOASTTY_LOG_FILE`, and `TOASTTY_SOCKET_PATH` still win. |
+| `TOASTTY_RUNTIME_HOME` | unset | Enables an isolated runtime sandbox for dev/test runs. When set, Toastty stores config, workspace layouts and annotation styles, generated agent-plugin state, the agent-hook starter template, Scratchpad documents, terminal profiles, pane restore journals, the default log path, `instance.json`, and UI-managed defaults under this directory instead of the shared user locations. The preferred automation socket path is also derived from this sandbox identity, but lives under the system temp directory to stay within Unix socket path-length limits. Only one Toastty process at a time can use a runtime home; see `docs/runtime-sandboxing.md`. Explicit overrides such as `TOASTTY_USER_SKILLS_ROOT`, `TOASTTY_TERMINAL_PROFILES_PATH`, `TOASTTY_LOG_FILE`, and `TOASTTY_SOCKET_PATH` still win. |
 | `TOASTTY_DEV_WORKTREE_ROOT` | unset | Enables a stable worktree-derived runtime sandbox for manual dev/debug/test runs when `TOASTTY_RUNTIME_HOME` is not set. Toastty derives `artifacts/dev-runs/worktree-<basename>-<hash>/runtime-home` under this worktree root, then applies the same isolation model described for `TOASTTY_RUNTIME_HOME`. Use this for repeated manual launches from one worktree. The Tuist-generated `ToasttyApp` and `ToasttyApp-Release` Run schemes already set it to `$(SRCROOT)`. |
 | `TOASTTY_RUNTIME_LABEL` | unset | Optional run-owned label recorded in `instance.json` and automation ready files. With `TOASTTY_DEV_WORKTREE_ROOT` and no explicit `TOASTTY_RUNTIME_HOME`, it overrides the stable worktree label and derives `artifacts/dev-runs/worktree-<label>/runtime-home`. With explicit `TOASTTY_RUNTIME_HOME`, it is metadata only; the provided runtime-home path still wins. Repo automation helpers set this from their `RUN_ID` and verify it before driving socket actions. |
 | `TOASTTY_USER_SKILLS_ROOT` | unset (`~/.toastty/skills` source) | Overrides the user skill-package source directory read by the app. Without the override, runtime-isolated instances intentionally read the real user's `~/.toastty/skills`; only generated snapshots, staging, and receipts move into the runtime home. Automated harnesses set this to a run-owned directory for full isolation. Toastty also advertises the resolved source path to supported managed agents through their reserved launch environment. |
@@ -118,7 +118,7 @@ XCTest-hosted processes default to no file sink unless `TOASTTY_LOG_FILE` or `TO
 | Variable | Effect |
 |---|---|
 | `XDG_CONFIG_HOME` | Used when looking for `ghostty/config` before falling back to `~/.config/ghostty/config`. |
-| `TMPDIR` | Used for the default automation socket location when `TOASTTY_SOCKET_PATH` is unset. With runtime isolation enabled, Toastty derives a short preferred temp socket path from the sandbox identity, and may fall back to a per-process sibling path if that preferred path is already live. |
+| `TMPDIR` | Used for the default automation socket location when `TOASTTY_SOCKET_PATH` is unset. With runtime isolation enabled, Toastty derives a short preferred temp socket path from the sandbox identity. |
 
 ## Launch Arguments
 
@@ -145,7 +145,7 @@ These flags are consumed by the app when it is launched in automation mode.
 | `TOASTTY_RUN_ID` | `default` | Automation run identifier when `--run-id` is not passed. |
 | `TOASTTY_FIXTURE` | unset | Automation fixture name when `--fixture` is not passed. |
 | `TOASTTY_ARTIFACTS_DIR` | temp directory derived from run ID | Directory for automation artifacts when `--artifacts-dir` is not passed. |
-| `TOASTTY_SOCKET_PATH` | temp socket path derived from the active runtime home, otherwise `$TMPDIR/toastty-$UID/events-v1.sock` | Unix socket path for automation requests when `--socket-path` is not passed. With runtime isolation enabled, the preferred runtime-home-derived socket may resolve at launch to a per-process fallback such as `events-v1-<pid>.sock` if the stable path is already owned by a live listener. In that case, `instance.json`, automation ready files, and Toastty-injected `TOASTTY_SOCKET_PATH` values are the authoritative resolved path. |
+| `TOASTTY_SOCKET_PATH` | temp socket path derived from the active runtime home, otherwise `$TMPDIR/toastty-$UID/events-v1.sock` | Unix socket path for automation requests when `--socket-path` is not passed. `instance.json`, automation ready files, and Toastty-injected `TOASTTY_SOCKET_PATH` values give the path that a launch uses. |
 | `TOASTTY_RUNTIME_LABEL` | unset | Run-owned runtime label used by automation helpers to confirm the socket target belongs to the run before sending actions. |
 | `TOASTTY_DISABLE_ANIMATIONS` | unset | Disables animations in automation mode. |
 | `TOASTTY_FIXED_LOCALE` | unset | Forces a fixed locale identifier for automation determinism. |
@@ -472,4 +472,4 @@ TOASTTY_SOCKET_PATH="${TMPDIR:-/tmp}/toastty-$(id -u)/events-v1.sock" \
 /path/to/Toastty.app/Contents/MacOS/Toastty --automation
 ```
 
-If a runtime-isolated launch falls back to a per-process socket because the preferred stable path is already live, `instance.json` and `automation-ready-<run-id>.json` record the resolved path that clients should use.
+`instance.json` and `automation-ready-<run-id>.json` record the socket path that clients should use. This example uses the shared user state, so it quits while another Toastty uses `~/.toastty`; set `TOASTTY_RUNTIME_HOME` to run it beside that app.

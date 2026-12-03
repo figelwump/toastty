@@ -1246,6 +1246,7 @@ code (macOS branches unchanged); run a macOS build
 |---|---|
 | `Sources/Core/Runtime/ToasttyRuntimePaths.swift` | XDG state dir for the user-home log; `$XDG_RUNTIME_DIR` socket base (`socketBaseDirectoryPath`, `linuxXDGRuntimeDirectoryPath`), then `$TMPDIR`, then `~/.toastty/run` instead of `/tmp` |
 | `Sources/Core/Automation/AutomationSocketLocator.swift` | `socketDirectoryURL` uses `$XDG_RUNTIME_DIR/toastty`, otherwise `socketBaseDirectoryPath`; made `public` for the CLI probe and tests |
+| `Sources/App/Automation/AutomationSocketServer.swift` | The GTK launcher still uses the per-process fallback for an occupied default socket. Linux does not use the Darwin listener PID lookup for the Mac state-folder lock. |
 | `Sources/Core/Automation/AutomationSocketDirectory.swift` (new; used by `AutomationSocketLocator`, `AutomationSocketServer` and `ToasttySocketClient`) | (unguarded, applies to macOS too) the server never binds in another user's socket directory; clients ignore discovery data in a directory that is not theirs or that others can write to, and refuse sockets owned by another user. Linux needed it because the socket directory could fall back to the shared `/tmp`. New file: `tuist generate` on macOS |
 | `Sources/CLIKit/DiagnosticsSocketProbe.swift` | socket directory comes from `AutomationSocketLocator` on Linux |
 | `Sources/Core/RemoteAccess/RemotePreviewFileReader.swift` | no `/private` aliases for `/tmp`, `/var`, `/etc`; descriptor path via `/proc/self/fd` instead of `F_GETPATH` |

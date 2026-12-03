@@ -139,6 +139,8 @@ public enum AutomationSocketLocator {
             .appendingPathComponent(discoveryRecordFilename, isDirectory: false)
     }
 
+    /// Where a Toastty on the shared user state binds its per-process
+    /// socket, `events-v1-<pid>.sock`, and writes its discovery record.
     public static func socketDirectoryURL(environment: [String: String]) -> URL {
         #if os(Linux)
         // $XDG_RUNTIME_DIR is already per-user (0700), so no uid suffix.

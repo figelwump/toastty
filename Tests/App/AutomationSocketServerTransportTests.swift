@@ -65,6 +65,7 @@ struct AutomationSocketServerTransportTests: AutomationSocketServerTestSupport {
         }
     }
 
+    #if os(Linux)
     @Test
     func recommendedSocketPathFallsBackWhenRuntimePreferredPathIsLive() throws {
         let runtimeSocketEnvironment = try makeRuntimeSocketEnvironment()
@@ -89,6 +90,7 @@ struct AutomationSocketServerTransportTests: AutomationSocketServerTestSupport {
         #expect(resolvedSocketPath != preferredSocketPath)
         #expect(resolvedSocketPath.hasSuffix("/events-v1-4242.sock"))
     }
+    #endif
 
     @Test
     func staleSocketFileCanBeReplacedDuringStartup() async throws {

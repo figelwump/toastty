@@ -193,6 +193,7 @@
         "TextInputResponderPolicy.swift",
         "Theme.swift",
         "ToasttyApp.swift",
+        "Runtime/ToasttyStateDirectoryLock.swift",
         "ToasttyApplicationIconPolicy.swift",
         "Updates/SparkleUpdateDiagnostics.swift",
         "Updates/SparkleUpdaterBridge.swift",
