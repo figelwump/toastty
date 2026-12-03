@@ -2281,7 +2281,7 @@ final class CoordinatorChatFixture {
     func quit() async throws {
         chat.hide()
         typedObserver = nil
-        let isGone = { [weak controller = controller] in controller == nil }
+        let isGone: @MainActor () -> Bool = { [weak controller = controller] in controller == nil }
         launched = nil
         try await waitUntil("the end of the controller that quit", timeout: .seconds(60), isGone)
     }
