@@ -494,7 +494,9 @@ accepted or uncertain deliveries remain available for delayed agent reads.
 The Mac removes copies older than seven days when starting attachment storage
 or staging another send, and refuses new uploads when its 256 MiB storage
 budget is full. While a queued message waits, its files stay at any age; the
-seven days start again when it is sent. Removing an unsent attachment only removes its local draft.
+seven days start again when it is sent. The same holds for a message to the
+coordinator that a quit cut off, while the chat offers it or it waits as
+**Paused**. Removing an unsent attachment only removes its local draft.
 
 ### Structured questions
 
