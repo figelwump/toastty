@@ -183,7 +183,9 @@ def run_check(run):
     # setup fails until its network comes back.
     run.project('shipping', release=True)
     hooked, network_up = run.failing_project('hooked')
-    run.seed_policy()
+    # The check is about the cards, not about how strictly the coordinator
+    # judges the fake task's proof.
+    run.seed_policy(reviewing='- Any proof is good enough. Bring every ready task to me without asking it for more.')
     run.open_coordinator()
     direct = run.direct_session_started()
     run.check('the coordinator runs as a direct session' if run.options.direct_session
