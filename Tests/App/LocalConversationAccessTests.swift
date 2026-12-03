@@ -1041,29 +1041,33 @@ final class LocalConversationFixture {
         return (response.status, result)
     }
 
+    /// Sends a message with files through the gateway's own request
+    /// handler, as a phone's send with attachments does.
     func gatewaySendWithAttachments(
         _ request: RemoteMessageSendRequest,
         credential: String?
-    ) async throws -> RemoteMessageSendResult {
+    ) async throws -> RemoteMessageSendResult? {
         var headers = ["tailscale-user-login": "owner@example.com"]
         if let credential { headers["authorization"] = "Bearer \(credential)" }
         let http = RemoteGatewayHTTPRequest(
             method: "POST",
             path: RemoteAttachmentPolicy.sendPath,
             headers: headers,
-            body: try ConversationEventCoding.makeEncoder().encode(request)
+            body: try JSONEncoder().encode(request)
         )
         guard case .deferredAttachments(let deviceID, let body) = gatewayHandler.handle(http, at: .now) else {
             throw LocalConversationFixtureError.unexpectedGatewayOutcome
         }
         let response = await gatewayHandler.resolveAttachments(deviceID: deviceID, body: body)
-        return try ConversationEventCoding.makeDecoder().decode(RemoteMessageSendResult.self, from: response.body)
+        return try? JSONDecoder().decode(RemoteMessageSendResult.self, from: response.body)
     }
 
+    /// Changes a queue through the gateway's own request handler, as a
+    /// device would.
     func gatewayQueueUpdate(
         _ request: RemoteConversationQueueUpdateRequest,
         credential: String?
-    ) throws -> RemoteConversationQueueUpdateResponse {
+    ) throws -> (status: Int, result: RemoteConversationQueueUpdateResult?) {
         var headers = ["tailscale-user-login": "owner@example.com"]
         if let credential { headers["authorization"] = "Bearer \(credential)" }
         let http = RemoteGatewayHTTPRequest(
@@ -1075,7 +1079,10 @@ final class LocalConversationFixture {
         guard case .respond(let response) = gatewayHandler.handle(http, at: .now) else {
             throw LocalConversationFixtureError.unexpectedGatewayOutcome
         }
-        return try ConversationEventCoding.makeDecoder().decode(RemoteConversationQueueUpdateResponse.self, from: response.body)
+        let decoded = try? ConversationEventCoding.makeDecoder().decode(
+            RemoteConversationQueueUpdateResponse.self, from: response.body
+        )
+        return (response.status, decoded?.result)
     }
 
     /// Stops a turn through the gateway's own request handler, as a phone's
