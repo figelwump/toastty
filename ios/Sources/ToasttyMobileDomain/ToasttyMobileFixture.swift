@@ -262,6 +262,19 @@ public enum ToasttyMobileFixture {
 
     public static let finishedOlderDoneTaskID = UUID(uuidString: "D1000000-0000-0000-0000-000000000032")!
 
+    public static let releaseTaskID = UUID(uuidString: "D1000000-0000-0000-0000-000000000033")!
+
+    /// A release task that finished last month and reported its tags: the
+    /// coordinator's released card names it. Only the fixture that shows
+    /// that card shares it, so the other fixture chats' lists stay as they
+    /// are.
+    public static let releaseFinishedTask = RemoteFinishedTask(
+        id: releaseTaskID, title: "Release toastty 0.10.1", group: .done, stageTitle: "Done",
+        stageReason: "marked done", statusLine: "Done", projectTitle: "toastty",
+        doneAt: Date().addingTimeInterval(-31 * 24 * 60 * 60),
+        release: RemoteTaskRelease(tags: ["v0.10.1", "ios-v0.1.0"])
+    )
+
     /// The fixture Mac's recent finished tasks, which leave its task board:
     /// a Done task whose task space closed two days ago, with its merged
     /// pull request; an archived one, which finished yesterday; and a Done
@@ -330,6 +343,7 @@ public enum ToasttyMobileFixture {
                     ),
                     actions: [mergeItem, archiveItem],
                     childProgress: RemoteTaskChildProgress(merged: 1, total: 2),
+                    attention: .awaitingReply,
                     question: RemoteTaskQuestion(id: questionRequestID, text: "Should the badge count tasks or sessions?"),
                     questionAnswers: [RemoteTaskQuestionAnswer(requestID: earlierQuestionRequestID, outcome: .inTask)]
                 ),
@@ -349,14 +363,16 @@ public enum ToasttyMobileFixture {
                     taskSpaceWorkspaceID: needsApprovalSubspaceID, pullRequest: pullRequest(36, .open),
                     activityAt: now,
                     mergeControl: mergeControl(pullRequest: 36),
-                    actions: [mergeItem, archiveItem]
+                    actions: [mergeItem, archiveItem],
+                    attention: .agentNeedsInput
                 ),
                 RemoteTaskSummary(
                     id: setupFailedTaskID, title: "Composer blank line", group: .needsYou,
                     statusLine: "⚠ setup failed", rowSummary: "⚠ setup failed",
                     stageTitle: "Needs you", stageReason: "create_hook exited 1: tuist install failed",
                     projectWorkspaceID: toasttyID, projectTitle: "toastty", activityAt: now,
-                    actions: [RemoteTaskActionItem(action: .retry, title: "Retry Setup"), deleteItem]
+                    actions: [RemoteTaskActionItem(action: .retry, title: "Retry Setup"), deleteItem],
+                    attention: .setupFailed
                 ),
                 RemoteTaskSummary(
                     id: workingSubspaceID, hasRecord: false, title: "ios-subspaces", group: .running,
@@ -454,9 +470,8 @@ public enum ToasttyMobileFixture {
 
     public static let pickWorkspaceTaskID = UUID(uuidString: "D1000000-0000-0000-0000-000000000020")!
 
-    /// `quietTaskHome` with a task that waits for the user to pick its
-    /// workspace, as the Mac sends one when no workspace was named and
-    /// triage is off: only Delete, and the step to take on the Mac.
+    /// A task waiting for a workspace, with Delete and instructions to
+    /// choose its workspace on the Mac.
     public static let pickWorkspaceTaskHome = makeQuietTaskHome(needsYou: [
         RemoteTaskSummary(
             id: pickWorkspaceTaskID, title: "Fix the settings typo", group: .needsYou,

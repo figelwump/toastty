@@ -50,6 +50,56 @@ struct CoordinatorTerminalHandoffTests {
     done
     """#
 
+    /// Stands in for `codex app-server` 0.172.0, with the lines that it
+    /// writes for the requests of Toastty's driver. Its account is a
+    /// ChatGPT plan when the file `signed-in` is beside the script, and
+    /// none otherwise. A message starts a turn that does not end. When the
+    /// file is gone by then, Codex refuses the turn as it does when it
+    /// cannot refresh its sign-in. Each start adds its arguments to the
+    /// file `starts`, and each conversation request its method to the
+    /// file `threads`.
+    static let codexStandIn = #"""
+    #!/bin/sh
+    directory=$(dirname "$0")
+    printf '%s\n' "$*" >> "$directory/starts"
+    thread=codex-thread
+    rollout="$directory/rollout-$thread.jsonl"
+    while IFS= read -r line; do
+      id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
+      case "$line" in
+        *'"method":"initialize"'*)
+          printf '{"id":%s,"result":{"codexHome":"%s"}}\n' "$id" "$directory"
+          ;;
+        *'"method":"account/read"'*)
+          if [ -f "$directory/signed-in" ]; then
+            printf '{"id":%s,"result":{"account":{"type":"chatgpt","planType":"pro"},"requiresOpenaiAuth":true}}\n' "$id"
+          else
+            printf '{"id":%s,"result":{"account":null,"userId":null,"requiresOpenaiAuth":true,"workspaceRouting":null}}\n' "$id"
+          fi
+          ;;
+        *'"method":"skills/list"'*)
+          printf '{"id":%s,"result":{"data":[{"cwd":"%s","skills":[{"name":"toastty-coordinator","enabled":true}],"errors":[]}]}}\n' "$id" "$directory"
+          ;;
+        *'"method":"thread/start"'*|*'"method":"thread/resume"'*)
+          printf '%s\n' "$line" | sed -n 's/.*"method":"\(thread\/[a-z]*\)".*/\1/p' >> "$directory/threads"
+          [ -f "$rollout" ] || printf '{}\n' > "$rollout"
+          printf '{"id":%s,"result":{"thread":{"id":"%s","path":"%s","cliVersion":"0.172.0","status":{"type":"idle"},"turns":[]},"model":"gpt-6.2-sol","modelProvider":"openai","approvalPolicy":"on-request"}}\n' "$id" "$thread" "$rollout"
+          ;;
+        *'"method":"turn/start"'*)
+          printf '{"id":%s,"result":{"turn":{"id":"turn-1","items":[],"status":"inProgress","error":null}}}\n' "$id"
+          printf '{"method":"turn/started","params":{"threadId":"%s","turn":{"id":"turn-1","items":[],"status":"inProgress","error":null}}}\n' "$thread"
+          if [ ! -f "$directory/signed-in" ]; then
+            client=$(printf '%s' "$line" | sed -n 's/.*"clientUserMessageId":"\([^"]*\)".*/\1/p')
+            printf '{"method":"item/completed","params":{"threadId":"%s","turnId":"turn-1","item":{"type":"userMessage","id":"item-1","clientId":"%s","content":[{"type":"text","text":"refused","text_elements":[]}]}}}\n' "$thread" "$client"
+            error='{"message":"Your access token could not be refreshed. Please log out and sign in again.","codexErrorInfo":"unauthorized","additionalDetails":null,"misalignment":null}'
+            printf '{"method":"error","params":{"error":%s,"willRetry":false,"threadId":"%s","turnId":"turn-1"}}\n' "$error" "$thread"
+            printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"turn-1","items":[],"status":"failed","error":%s}}}\n' "$thread" "$error"
+          fi
+          ;;
+      esac
+    done
+    """#
+
     @MainActor
     final class Host: DirectConversationSessionHost {
         private(set) var attached: [any DirectConversationSession] = []
@@ -79,13 +129,19 @@ struct CoordinatorTerminalHandoffTests {
         let host = Host()
         let nativeSessionID = UUID().uuidString.lowercased()
 
-        init(directSessionStartTimeout: Duration = .seconds(10)) throws {
+        /// With `.codex`, the coordinator's agent is Codex, and its stand-in
+        /// is `codexStandIn`.
+        init(agent: AgentKind = .claude, directSessionStartTimeout: Duration = .seconds(10)) throws {
             base = try CoordinatorControllerTests.Fixture(
                 directSession: true,
                 directSessionStartTimeout: directSessionStartTimeout
             )
-            let script = bin.appendingPathComponent("claude")
-            try Data(CoordinatorTerminalHandoffTests.claudeStandIn.utf8).write(to: script)
+            if agent == .codex {
+                base.tasks.config.coordinator = TasksConfig.Coordinator(agent: "codex")
+            }
+            let script = bin.appendingPathComponent(agent.rawValue)
+            try Data((agent == .codex ? CoordinatorTerminalHandoffTests.codexStandIn : CoordinatorTerminalHandoffTests.claudeStandIn).utf8)
+                .write(to: script)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
             base.controller.directSessionHost = host
         }
@@ -99,14 +155,23 @@ struct CoordinatorTerminalHandoffTests {
             try #require(controller.location?.panelID)
         }
 
-        /// The user finished the sign-in: Claude Code has a plan from now on.
-        func signInToClaude() throws {
+        /// The user finished the sign-in: the stand-in has a plan from now
+        /// on, Claude Code's or Codex's.
+        func signInToTheAgent() throws {
             try Data().write(to: bin.appendingPathComponent("signed-in"))
         }
 
-        /// The sign-in is gone, as after a sign-out in another Claude Code.
-        func signOutOfClaude() throws {
+        /// The sign-in is gone, as after a sign-out in another Claude Code
+        /// or Codex.
+        func signOutOfTheAgent() throws {
             try FileManager.default.removeItem(at: bin.appendingPathComponent("signed-in"))
+        }
+
+        /// The method of each conversation request to Codex's stand-in,
+        /// oldest first: `thread/start` or `thread/resume`.
+        func codexThreadRequests() throws -> [String] {
+            try String(contentsOf: bin.appendingPathComponent("threads"), encoding: .utf8)
+                .split(separator: "\n").map(String.init)
         }
 
         func denyClaudeAccess() throws {
@@ -189,7 +254,7 @@ struct CoordinatorTerminalHandoffTests {
 
         /// Starts the coordinator as a direct session that runs.
         func openAsDirectSession() async throws {
-            try signInToClaude()
+            try signInToTheAgent()
             try Data("{}\n".utf8).write(to: transcript)
             let hooks = reportStartsFromTheHooks()
             defer { hooks.cancel() }
@@ -249,7 +314,7 @@ struct CoordinatorTerminalHandoffTests {
         try fixture.controller.signIn()
         fixture.router.promptStateByPanelID[panelID] = .busy
         try await Task.sleep(for: CoordinatorController.signInPollInterval * 2)
-        try fixture.signInToClaude()
+        try fixture.signInToTheAgent()
         fixture.router.promptStateByPanelID[panelID] = .idleAtPrompt
         await fixture.base.waitUntil("the start after the sign-in", timeout: .seconds(10)) {
             (try? fixture.base.status())?.agentState == .running && fixture.controller.showsTerminal == false
@@ -296,7 +361,7 @@ struct CoordinatorTerminalHandoffTests {
         // The sign-in ends, and the coordinator starts.
         let hooks = fixture.reportStartsFromTheHooks()
         defer { hooks.cancel() }
-        try fixture.signInToClaude()
+        try fixture.signInToTheAgent()
         fixture.router.promptStateByPanelID[panelID] = .idleAtPrompt
         await fixture.base.waitUntil("the start after the sign-in", timeout: .seconds(10)) {
             (try? fixture.base.status())?.agentState == .running
@@ -322,7 +387,7 @@ struct CoordinatorTerminalHandoffTests {
         defer { hooks.cancel() }
         fixture.router.promptStateByPanelID[panelID] = .busy
         try await Task.sleep(for: CoordinatorController.signInPollInterval * 2)
-        try fixture.signInToClaude()
+        try fixture.signInToTheAgent()
         fixture.router.promptStateByPanelID[panelID] = .idleAtPrompt
         // The start ends after the agent runs: it waits for the hooks' report.
         await fixture.base.waitUntil("the start after the sign-in", timeout: .seconds(10)) {
@@ -347,7 +412,7 @@ struct CoordinatorTerminalHandoffTests {
 
         // The user signs out in another Claude Code. Claude Code refuses
         // the next message, and Toastty ends the session.
-        try fixture.signOutOfClaude()
+        try fixture.signOutOfTheAgent()
         let direct = try #require(fixture.host.attached.first)
         #expect(direct.send(text: "What needs me?", clientRequestID: "m1", deliveryMode: .prompt) == .delivered)
         await fixture.base.waitUntil("the end of the session", timeout: .seconds(10)) {
@@ -369,13 +434,71 @@ struct CoordinatorTerminalHandoffTests {
         try await Task.sleep(for: CoordinatorController.signInPollInterval * 2)
         let hooks = fixture.reportStartsFromTheHooks()
         defer { hooks.cancel() }
-        try fixture.signInToClaude()
+        try fixture.signInToTheAgent()
         fixture.router.promptStateByPanelID[panelID] = .idleAtPrompt
         await fixture.base.waitUntil("the start after the sign-in", timeout: .seconds(10)) {
             (try? fixture.base.status())?.agentState == .running && fixture.controller.isStarting == false
         }
         #expect(try fixture.base.status().agentIsDirectSession)
         #expect(try fixture.starts().last?.contains("--resume \(fixture.nativeSessionID)") == true)
+    }
+
+    /// Codex as the coordinator: a start without a sign-in, and a sign-in
+    /// lost while the session runs, offer Sign In, which types
+    /// `codex login`. The start after it goes on with the same
+    /// conversation.
+    @Test func aCodexCoordinatorWithoutItsSignInOffersCodexsSignIn() async throws {
+        let fixture = try Fixture(agent: .codex)
+        await #expect(throws: CoordinatorError.self) { try await fixture.controller.open() }
+        let panelID = try fixture.panelID()
+        var status = try fixture.base.status()
+        #expect(status.agentState == .notRunning)
+        #expect(status.startFailureNeedsSignIn)
+        #expect(status.startFailure?.contains("without a ChatGPT plan sign-in") == true)
+
+        // Sign In types Codex's sign-in, not Claude's.
+        try fixture.controller.signIn()
+        let command = try #require(fixture.router.sentTextByPanelID[panelID])
+        #expect(command.hasSuffix("/bin/codex login\n"))
+        #expect(command.hasPrefix("TOASTTY_MANAGED_AGENT_SHIM_BYPASS=1 "))
+        #expect(try fixture.base.status().awaitsSignIn)
+        fixture.router.promptStateByPanelID[panelID] = .busy
+        try await Task.sleep(for: CoordinatorController.signInPollInterval * 2)
+        try fixture.signInToTheAgent()
+        fixture.router.promptStateByPanelID[panelID] = .idleAtPrompt
+        await fixture.base.waitUntil("the start after the sign-in", timeout: .seconds(10)) {
+            (try? fixture.base.status())?.agentState == .running && fixture.controller.isStarting == false
+        }
+        #expect(try fixture.base.session().agent == .codex)
+        #expect(try fixture.base.status().agentIsDirectSession)
+        #expect(try fixture.codexThreadRequests() == ["thread/start"])
+
+        // The sign-in is gone. Codex refuses the next turn, and Toastty
+        // ends the session and offers Sign In, not Resume.
+        try fixture.signOutOfTheAgent()
+        let direct = try #require(fixture.host.attached.first)
+        #expect(direct.send(text: "What needs me?", clientRequestID: "m1", deliveryMode: .prompt) == .delivered)
+        await fixture.base.waitUntil("the end of the session", timeout: .seconds(10)) {
+            (try? fixture.base.status())?.startFailureNeedsSignIn == true
+        }
+        status = try fixture.base.status()
+        #expect(status.agentState == .notRunning)
+        #expect(status.startFailure?.contains("lost its ChatGPT plan sign-in") == true)
+        #expect(fixture.controller.canResumeEndedAgent)
+        #expect(fixture.controller.canResumeEndedAgentFromDevice == false)
+
+        // Sign In, and the start after it, go on with the conversation.
+        try fixture.controller.signIn()
+        #expect(fixture.router.sentTextByPanelID[panelID]?.hasSuffix("/bin/codex login\n") == true)
+        fixture.router.promptStateByPanelID[panelID] = .busy
+        try await Task.sleep(for: CoordinatorController.signInPollInterval * 2)
+        try fixture.signInToTheAgent()
+        fixture.router.promptStateByPanelID[panelID] = .idleAtPrompt
+        await fixture.base.waitUntil("the start after the second sign-in", timeout: .seconds(10)) {
+            (try? fixture.base.status())?.agentState == .running && fixture.controller.isStarting == false
+        }
+        #expect(try fixture.base.session().agent == .codex)
+        #expect(try fixture.codexThreadRequests() == ["thread/start", "thread/resume"])
     }
 
     @Test func accessDenialOffersResumeOfTheSameConversationWithoutSignIn() async throws {
@@ -455,7 +578,7 @@ struct CoordinatorTerminalHandoffTests {
         #expect(try fixture.base.status().awaitsSignIn)
 
         // The user signs in and restarts by hand while the command runs.
-        try fixture.signInToClaude()
+        try fixture.signInToTheAgent()
         let hooks = fixture.reportStartsFromTheHooks()
         defer { hooks.cancel() }
         _ = try await fixture.controller.restart()

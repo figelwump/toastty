@@ -16,9 +16,13 @@ struct TaskMergeEndToEndTests: AutomationSocketServerTestSupport {
             let baseHead = try scenario.git(["rev-parse", baseBranch], in: scenario.repo)
             let merged = try scenario.watch(.merged)
             let done = try scenario.watch(.done)
-            // The merge skill calls task merge in the middle of its turn.
+            // The task waited for another pull request to merge first. The
+            // merge skill calls task merge in the middle of its turn, and
+            // the merge ends the wait.
+            try scenario.tasks.setWaiting(taskID: scenario.taskID, reason: "pull request 552 to merge first", wakeAt: nil)
             scenario.reportAgent(.working)
             try scenario.tasks.merge(taskID: scenario.taskID, expectedHead: scenario.head, caller: scenario.agentCaller)
+            #expect(scenario.record?.waiting == nil)
             #expect(scenario.fired(merged) == false)
 
             await scenario.waitUntil("GitHub merges it") { FileManager.default.fileExists(atPath: scenario.mergedMarker) }

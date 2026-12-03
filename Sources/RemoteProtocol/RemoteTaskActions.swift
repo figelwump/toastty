@@ -45,7 +45,7 @@ public enum RemoteTaskAction: String, Codable, Equatable, Hashable, Sendable, Ca
     case cleanUp = "clean_up"
     /// Leave what a stopped cleanup left behind.
     case keepAsIs = "keep_as_is"
-    /// Retry a failed setup, move, or triage.
+    /// Retry a failed setup or worktree move.
     case retry
     case delete
     /// Answer the task's open question from a coordinator's question card

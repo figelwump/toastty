@@ -298,8 +298,10 @@ On GitHub:
 - Set the workspace's `github-pr` annotation to the pull request, as
   `toastty-capabilities` describes. Toastty reads the pull request from it: the
   task shows as ready for review while the pull request is open, not a draft,
-  and no agent works on it. Do not run `task ready-for-review` for work with a
-  GitHub pull request.
+  no agent works on it, and no `task waiting` mark is set. Do not run
+  `task ready-for-review` for work with a GitHub pull request. A pull request
+  that must wait for another one to merge stays ready: the wait starts when
+  the user presses Merge, as `toastty-task-merge` describes.
 - Open the pull request in a browser panel in this task workspace's right
   panel, as `toastty-capabilities` describes. Reuse a panel that already shows
   it.
@@ -516,7 +518,7 @@ To wait on something outside Toastty, such as an email reply, a person
 outside Toastty, or a date, run
 `toastty task waiting --on "<what the task waits for>"` and end your turn.
 The task then rests in Idle with a clock and that reason, not in Needs you,
-and a task with child tasks stays open. The mark stays across turns. For
+also when its pull request is ready, and a task with child tasks stays open. The mark stays across turns. For
 dated work, add `--wake <ISO time>`, such as `--wake 2026-12-01T17:00:00Z`:
 at that time Toastty sends you one line, starting `[Toastty wake`, and the
 mark clears when that turn starts. Run `task waiting` again before the turn

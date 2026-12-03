@@ -1104,7 +1104,6 @@ struct ToasttyApp: App {
                 guard let sessionRuntimeStore, sessionRuntimeStore.isWorkspaceScoped(sessionID: sessionID) else { return }
                 _ = sessionRuntimeStore.addScope(sessionID: sessionID, workspaceIDs: [workspaceID])
             },
-            triageRunner: TaskLiveTriageRunner(),
             recentWorkspaces: recentWorkspaces
         )
         taskCoordinator.merges = sessionRuntimeStore.workspaceMergeCoordinator
