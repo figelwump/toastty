@@ -1644,9 +1644,10 @@ relaunch resumes does not show it.
   text, and the time, such as "From task Fix the unread dot · Checks
   passed. · 12:46 PM". When the line is short of room, the text is cut
   first, then the sender's name. A click opens the full message under the
-  line, as Markdown; a second click closes it. Offers and cards in it stay
-  text. The coordinator's answer stays in the transcript under the line.
-  The message never shows as your message.
+  line, as Markdown, and the line then shows only the sender and the time;
+  a second click closes it. Offers and cards in it stay text. The
+  coordinator's answer stays in the transcript under the line. The message
+  never shows as your message.
 - **Task chips.** A link `[title](toastty://task/<id>)` in the coordinator's
   text, or a task you mentioned in your message, shows as a chip with the
   task's stage color, its current title and its

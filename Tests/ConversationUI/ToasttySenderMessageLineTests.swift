@@ -98,7 +98,8 @@ final class ToasttySenderMessageLineTests: XCTestCase {
     }
 
     /// Tasks, agent sessions, named programs and terminal commands draw the
-    /// same line, from the sender that Toastty's first line names.
+    /// same line, from the sender that Toastty's first line names. Open,
+    /// the line leaves out the text's first line, which shows under it.
     func testEverySenderDrawsTheSameLine() {
         let senders: [(CoordinatorMessageHeader.Sender, String)] = [
             (.task(id: UUID(), title: "Message cards 3"), "task Message cards 3"),
@@ -110,6 +111,8 @@ final class ToasttySenderMessageLineTests: XCTestCase {
             let text = CoordinatorMessageHeader.message(from: sender, text: "Both are on **main**.\n\nDetails", messageID: UUID())
             let message = CoordinatorChatTranscript.hostMessage(text, timeText: "12:46 PM")
             XCTAssertEqual(message?.summary, "From \(name) · Both are on main. · 12:46 PM")
+            XCTAssertEqual(message?.lineText(isOpen: false), message?.summary)
+            XCTAssertEqual(message?.lineText(isOpen: true), "From \(name) · 12:46 PM", "The text is under the open line")
             XCTAssertEqual(message?.text, "Both are on **main**.\n\nDetails")
             XCTAssertEqual(message?.style, .sender(name: name, excerpt: "Both are on main.", timeText: "12:46 PM"))
         }

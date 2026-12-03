@@ -115,10 +115,21 @@ public struct ToasttyHostMessagePresentation: Equatable, Sendable {
     public static func sender(_ name: String, text: String, timeText: String) -> Self {
         let excerpt = senderExcerpt(of: text)
         return ToasttyHostMessagePresentation(
-            summary: ["From \(name)", excerpt, timeText].filter { $0.isEmpty == false }.joined(separator: " · "),
+            summary: senderLine(name: name, excerpt: excerpt, timeText: timeText),
             text: text,
             style: .sender(name: name, excerpt: excerpt, timeText: timeText)
         )
+    }
+
+    /// The line's words. Open, a sender's line shows only who sent the
+    /// message and the time: the text is under it.
+    public func lineText(isOpen: Bool) -> String {
+        guard isOpen, case .sender(let name, _, let timeText) = style else { return summary }
+        return Self.senderLine(name: name, excerpt: "", timeText: timeText)
+    }
+
+    private static func senderLine(name: String, excerpt: String, timeText: String) -> String {
+        ["From \(name)", excerpt, timeText].filter { $0.isEmpty == false }.joined(separator: " · ")
     }
 
     /// The message is Toastty's own line, such as a digest. Where the

@@ -2442,7 +2442,7 @@ private struct ToasttySendTailItemView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(message.summary), \(queuedAccessibilityState(queued))")
+        .accessibilityLabel("\(message.lineText(isOpen: hostMessageIsExpanded)), \(queuedAccessibilityState(queued))")
         .accessibilityIdentifier("toastty-mobile-send-queued-\(item.clientRequestID)")
     }
 
@@ -2662,8 +2662,9 @@ private struct ToasttyMessageQuoteStrip: View {
 /// with the turn's running time: "Toastty · 1 update · working 16s".
 ///
 /// A sender's message (`Style.sender`) shows who sent it, the first line of
-/// its text and the time, and opens to its text as Markdown. Its offers and
-/// cards stay text: only the agent's own message draws them.
+/// its text and the time, and opens to its text as Markdown; open, the line
+/// leaves the first line out. Its offers and cards stay text: only the
+/// agent's own message draws them.
 private struct ToasttyHostMessageLine: View {
     let message: ToasttyHostMessagePresentation
     let isExpanded: Bool
@@ -2680,7 +2681,7 @@ private struct ToasttyHostMessageLine: View {
                     }
                 } else if case .sender(let name, let excerpt, let timeText) = message.style {
                     ToasttySenderLineLabel(
-                        sender: name, excerpt: excerpt, timeText: timeText,
+                        sender: name, excerpt: isExpanded ? "" : excerpt, timeText: timeText,
                         isExpanded: isExpanded, opens: opens
                     )
                 } else {
@@ -2689,7 +2690,7 @@ private struct ToasttyHostMessageLine: View {
             }
             .buttonStyle(.plain)
             .disabled(opens == false)
-            .accessibilityLabel(workingIndicator == nil ? message.summary : workingText(elapsed: nil))
+            .accessibilityLabel(workingIndicator == nil ? message.lineText(isOpen: isExpanded) : workingText(elapsed: nil))
             .accessibilityValue(opens ? (isExpanded ? "Expanded" : "Collapsed") : "")
             .accessibilityIdentifier("toastty-mobile-transcript-host-message-\(accessibilitySuffix)")
 

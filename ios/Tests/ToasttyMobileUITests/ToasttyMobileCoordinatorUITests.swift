@@ -627,9 +627,12 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertTrue(waitUntilHittable(digest))
         XCTAssertEqual(digest.value as? String, "Collapsed")
         let fromTask = app.buttons.matching(NSPredicate(
-            format: "label BEGINSWITH %@", "From task early-session-titles · Done the first pass. Should the old API"
+            format: "label BEGINSWITH %@", "From task early-session-titles · "
         )).firstMatch
         XCTAssertTrue(waitUntilHittable(fromTask))
+        let closedLabel = fromTask.label
+        XCTAssertTrue(closedLabel.hasPrefix("From task early-session-titles · Done the first pass. Should the old API"),
+                      closedLabel)
         XCTAssertEqual(fromTask.value as? String, "Collapsed")
         XCTAssertFalse(textView(containing: "Should the old API stay for one release?", in: app).exists,
                        "A closed line shows the message's text only in the line")
@@ -640,11 +643,15 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         fromTask.tap()
         XCTAssertTrue(waitForValue("Expanded", of: fromTask))
         XCTAssertTrue(textView(containing: "Should the old API stay for one release?", in: app).waitForExistence(timeout: 5))
+        // Open, the line shows only the sender and the time: the text is
+        // under it, once.
+        XCTAssertFalse(fromTask.label.contains("Done the first pass"), fromTask.label)
         attachScreenshot(named: "coordinator-chat-sender-open", of: app)
         // Open, the row's element also covers the message under the line:
         // the tap goes to the line at its top.
         fromTask.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: 12)).tap()
         XCTAssertTrue(waitForValue("Collapsed", of: fromTask))
+        XCTAssertEqual(fromTask.label, closedLabel)
         XCTAssertTrue(textView(containing: "Should the old API stay for one release?", in: app).waitForNonExistence(timeout: 5))
 
         // The digest's line opens to the whole digest.

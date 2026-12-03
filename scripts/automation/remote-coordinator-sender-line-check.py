@@ -20,7 +20,8 @@ line. The check proves from the chat's own Accessibility tree that:
 - the task's message draws as one line: "From task <title> · <its first
   line> · <time>", and its other lines do not show;
 - a click opens the whole message in place, as Markdown, with the block of
-  cards as text and no card; a second click closes it;
+  cards as text and no card, and the line then shows only the sender and
+  the time; a second click closes it;
 - the terminal command's message draws as its own line, "From a terminal
   command · …", and its text does not draw as a Toastty line;
 - the dock, beside the task's space, draws the same line, which opens and
@@ -48,6 +49,8 @@ HERE = Path(__file__).resolve().parent
 NAME = 'remote-coordinator-sender-line-check'
 TITLE = 'Message cards 3: rows, stopped and released cards'
 LINE = f'From task {TITLE} · Both are on main. · '
+# The line's start in both states: open, it leaves the first line out.
+SENDER = f'From task {TITLE} · '
 HIDDEN = '1ae697d53'
 
 
@@ -108,6 +111,9 @@ class Run(review.Run):
 
     def line_is_open(self):
         return self.ui.chat().count(HIDDEN) > self.baseline
+
+    def open_line_is_short(self):
+        return self.ui.has_label(SENDER) and not self.ui.has_label(LINE)
 
     def check_closed(self, name):
         """Takes the closed line's count of the hidden marker. Unless the
@@ -177,7 +183,7 @@ def run_check(run):
     run.capture('sender-line-full-view-closed')
 
     # 2. A click opens the message in place, as Markdown; a second closes it.
-    run.toggle_line(LINE, opens=True)
+    run.toggle_line(SENDER, opens=True)
     chat = ui.chat()
     run.check('a click opens the whole message', run.line_is_open() and 'f777a97f2' in chat, chat[-2000:])
     # The coordinator's own answer keeps its marks in Accessibility: look
@@ -186,8 +192,9 @@ def run_check(run):
               f'#604 merged at {HIDDEN} (head 9231f42c1).' in chat and '**#604**' not in chat, chat[-2000:])
     run.check('the sender\'s block of cards stays text: no card', '"kind"' in chat
               and not ui.exists('toastty-card-from-task-note') and not ui.exists('toastty-card-from-task'), chat[-2000:])
+    run.check('the open line leaves out the message\'s first line', run.open_line_is_short(), chat[-2000:])
     run.capture('sender-line-full-view-open')
-    run.toggle_line(LINE, opens=False)
+    run.toggle_line(SENDER, opens=False)
     run.check('a second click closes the message', not run.line_is_open(), ui.chat()[-1500:])
     run.step('the full view drew the task\'s line, which opened and closed')
 
@@ -215,10 +222,11 @@ def run_check(run):
     run.check('the dock draws the task\'s line', ui.has_label(LINE), ui.chat()[-1500:])
     run.check_closed('the dock\'s line is closed and shows none of the message\'s other lines')
     run.capture('sender-line-dock-closed')
-    run.toggle_line(LINE, opens=True)
+    run.toggle_line(SENDER, opens=True)
     run.check('a click in the dock opens the message', run.line_is_open(), ui.chat()[-1500:])
+    run.check('the dock\'s open line leaves out the message\'s first line', run.open_line_is_short(), ui.chat()[-1500:])
     run.capture('sender-line-dock-open')
-    run.toggle_line(LINE, opens=False)
+    run.toggle_line(SENDER, opens=False)
     run.step('the dock drew the task\'s line, which opened and closed')
 
     # 5. A relaunch draws the same closed line, which opens.
@@ -234,7 +242,7 @@ def run_check(run):
     wait_for('the task\'s line after the relaunch', lambda: run.ui.has_label(LINE), timeout=120)
     run.check_closed('after a relaunch the task\'s line is closed')
     run.capture('sender-line-relaunch-closed')
-    run.toggle_line(LINE, opens=True)
+    run.toggle_line(SENDER, opens=True)
     run.check('after a relaunch the line opens to the message', run.line_is_open(), run.ui.chat()[-1500:])
     run.capture('sender-line-relaunch-open')
     run.step('the relaunch drew the same line')
