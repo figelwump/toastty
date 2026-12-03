@@ -944,5 +944,6 @@ never a paragraph. Each line starts with its bold label, in this order:
 - `**For you:**` what the user should do or decide, with your suggestion.
 
 Leave out a line that has nothing to say. Keep each line to one short
-sentence, about 15 words; the task's report holds the details. Write each
+sentence, about 15 words; the task's report holds the details. Do not say
+where the report is: the card shows the task's Scratchpads. Write each
 line as `- **Label:** ...`, and join the lines with `\n`.

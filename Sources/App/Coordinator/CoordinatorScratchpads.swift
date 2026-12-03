@@ -1,0 +1,109 @@
+import AppKit
+import CoreState
+import Foundation
+import RemoteProtocol
+
+/// A card's shortcut to one of its task's Scratchpads, and the preview that
+/// it opens beside the dock.
+extension CoordinatorController {
+    /// Opens a task's Scratchpad for reading, also when the task's space is
+    /// closed. The full view opens it as a tab of the coordinator's own
+    /// right panel. The dock has no panel of its own: a preview covers the
+    /// workspace beside it. Returns false when Toastty no longer has the
+    /// document; a task whose space is closed then loses it, since no panel
+    /// can bring it back.
+    @discardableResult
+    func openTaskScratchpad(
+        _ scratchpad: RemoteTaskScratchpad,
+        taskID: UUID,
+        from host: CoordinatorChatModel.Host
+    ) -> Bool {
+        guard let location, let documents = scratchpadDocuments else { return false }
+        let path = documents.documentURL(for: scratchpad.documentID).path
+        guard FileManager.default.fileExists(atPath: path) else {
+            ToasttyLog.info("A card's Scratchpad is gone", category: .tasks, metadata: [
+                "task_id": taskID.uuidString,
+                "document_id": scratchpad.documentID.uuidString,
+            ])
+            sessionRuntimeStore.taskCoordinator?.records.update(id: taskID) { record in
+                record.scratchpads?.removeAll { $0.documentID == scratchpad.documentID }
+            }
+            return false
+        }
+        ToasttyLog.info("Opened a task's Scratchpad from a card in the coordinator chat", category: .tasks, metadata: [
+            "task_id": taskID.uuidString,
+            "document_id": scratchpad.documentID.uuidString,
+            "host": host == .dock ? "dock" : "panel",
+        ])
+        switch host {
+        case .panel:
+            let item = RecentRightPanelItem(
+                id: .scratchpad(documentID: scratchpad.documentID), title: scratchpad.title,
+                detail: "Scratchpad", updatedAt: Date()
+            )
+            guard store.openRecentRightPanelItem(item, workspaceID: location.workspaceID, documentStore: documents) else {
+                return false
+            }
+            // Focus mode gives the right panel no width, so it ends, as for
+            // a link in the chat.
+            _ = store.send(.exitFocusedPanelMode(workspaceID: location.workspaceID))
+        case .dock:
+            if store.window(id: location.windowID)?.scratchpadPreview == nil {
+                responderBeforeScratchpadPreview = Self.appWindow(location.windowID)?.firstResponder
+            }
+            _ = store.send(.setScratchpadPreview(
+                windowID: location.windowID,
+                preview: ScratchpadPreview(taskID: taskID, documentID: scratchpad.documentID, title: scratchpad.title)
+            ))
+        }
+        return true
+    }
+
+    /// Esc, the close button or a click beside the preview: the workspace is
+    /// as the user left it, and so is the keyboard.
+    func closeScratchpadPreview(windowID: UUID) {
+        guard let window = store.window(id: windowID), window.scratchpadPreview != nil else { return }
+        _ = store.send(.setScratchpadPreview(windowID: windowID, preview: nil))
+        let previous = responderBeforeScratchpadPreview
+        responderBeforeScratchpadPreview = nil
+        guard let appWindow = Self.appWindow(windowID) else { return }
+        // The user can have moved the keyboard to the dock's field since.
+        guard appWindow.firstResponder === appWindow || appWindow.firstResponder is FocusAwareWKWebView else { return }
+        if let view = previous as? NSView, view.window === appWindow, (view as? NSText)?.isFieldEditor != true,
+           appWindow.makeFirstResponder(view) {
+            return
+        }
+        if let workspaceID = window.selectedWorkspaceID {
+            restoreWorkspaceKeyboard(workspaceID: workspaceID)
+        }
+    }
+
+    /// Open task in the preview: the task's space, with the Scratchpad
+    /// selected in it, and the chat still beside it in the dock. A task
+    /// whose space is closed shows in the Tasks view, as for its link.
+    func openTask(of preview: ScratchpadPreview, windowID: UUID) {
+        responderBeforeScratchpadPreview = nil
+        _ = store.send(.setScratchpadPreview(windowID: windowID, preview: nil))
+        guard let coordinator = sessionRuntimeStore.taskCoordinator else { return }
+        guard let workspaceID = coordinator.records.record(id: preview.taskID)?.taskSpaceWorkspaceID,
+              let workspace = store.state.workspacesByID[workspaceID] else {
+            coordinator.board?.showTasksView(
+                windowID: windowID, selecting: .task(preview.taskID), store: store, source: .ui("coordinator_scratchpad_preview")
+            )
+            return
+        }
+        if let panel = workspace.scratchpadPanel(documentID: preview.documentID),
+           store.focusPanel(containing: panel.panelID) {
+            // Focus mode gives the right panel no width, so it ends.
+            if workspace.rightAuxPanelTabLocation(containingPanelID: panel.panelID) != nil {
+                _ = store.send(.exitFocusedPanelMode(workspaceID: workspaceID))
+            }
+            return
+        }
+        openTaskSpaceFromChat(workspaceID: workspaceID, fallbackWindowID: windowID)
+    }
+
+    private static func appWindow(_ windowID: UUID) -> NSWindow? {
+        NSApp?.windows.first { $0.identifier?.rawValue == windowID.uuidString }
+    }
+}

@@ -314,8 +314,8 @@ final class SplitLayoutCommandController {
         guard direction == .next || direction == .previous,
               let coordinatorDock,
               coordinatorDock.dockShows(in: selection.windowID),
-              // The Tasks view covers the panels: they cannot take the keyboard.
-              selection.window.showsTasksView == false else {
+              // Covered panels cannot take the keyboard.
+              selection.window.workspaceIsCovered == false else {
             return nil
         }
         let workspace = selection.workspace

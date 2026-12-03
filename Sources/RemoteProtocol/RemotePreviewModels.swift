@@ -165,6 +165,10 @@ public struct RemoteWorkspacePanel: Codable, Equatable, Sendable, Identifiable {
 public enum RemotePreviewTarget: Codable, Equatable, Sendable {
     case panel(workspaceID: UUID, panelID: UUID)
     case conversationFile(conversationID: RemoteConversationID, fileReference: String)
+    /// One of the Scratchpads that the task's record lists
+    /// (`RemoteTaskSummary.scratchpads`), also after its space closed. Only
+    /// a host that sends that list reads this target.
+    case taskScratchpad(taskID: UUID, documentID: UUID)
 }
 
 public struct RemotePreviewRequest: Codable, Equatable, Sendable {

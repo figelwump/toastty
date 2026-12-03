@@ -1596,6 +1596,7 @@ struct ToasttyApp: App {
             // Keyboard focus meant for the terminal under the chat goes to
             // the chat's composer, and Show Terminal gives it back.
             coordinatorController.connectKeyboard(to: terminalRuntimeRegistry)
+            coordinatorController.scratchpadDocuments = webPanelRuntimeRegistry.scratchpadDocumentStore
         }
         // The quick entry Agent picker offers the models the iPhone's
         // start-session screen offers.

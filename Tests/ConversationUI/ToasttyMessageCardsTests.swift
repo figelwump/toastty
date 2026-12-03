@@ -73,6 +73,24 @@ final class ToasttyMessageCardsTests: XCTestCase {
         .make(card, task: task, canActOnTasks: canAct)
     }
 
+    // MARK: - Shortcuts to the task's Scratchpads
+
+    func testACardShowsThreeScratchpadsAndAControlForTheRest() {
+        func list(_ count: Int, showsAll: Bool = false) -> ToasttyMessageCardShortcutList {
+            ToasttyMessageCardShortcutList(
+                (0..<count).map { RemoteTaskScratchpad(documentID: UUID(), title: "\($0)") }, showsAll: showsAll
+            )
+        }
+        XCTAssertEqual(list(0).shown.map(\.title), [])
+        XCTAssertEqual(list(1).shown.map(\.title), ["0"])
+        XCTAssertEqual(list(3).shown.map(\.title), ["0", "1", "2"])
+        XCTAssertEqual(list(3).moreCount, 0)
+        XCTAssertEqual(list(5).shown.map(\.title), ["0", "1", "2"])
+        XCTAssertEqual(list(5).moreCount, 2)
+        XCTAssertEqual(list(5, showsAll: true).shown.count, 5)
+        XCTAssertEqual(list(5, showsAll: true).moreCount, 0)
+    }
+
     // MARK: - The block
 
     func testABlockOfCardsIsOneGroupAndOtherBlocksStayCode() {

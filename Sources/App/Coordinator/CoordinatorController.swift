@@ -286,8 +286,8 @@ final class CoordinatorController: ObservableObject {
     /// terminal did not take the text. Messages wait for the rest of it.
     @Published private var turnThatRefusedASteer: RemoteInputEpoch?
 
-    private let store: AppStore
-    private let sessionRuntimeStore: SessionRuntimeStore
+    let store: AppStore
+    let sessionRuntimeStore: SessionRuntimeStore
     private weak var launcher: (any CoordinatorAgentLaunching)?
     private let folder: CoordinatorFolder
     /// The files the user attached to messages for the coordinator.
@@ -573,6 +573,12 @@ final class CoordinatorController: ObservableObject {
     /// The app's terminals, which give the coordinator's terminal the
     /// keyboard. Set by `connectKeyboard(to:)`.
     private weak var terminals: TerminalRuntimeRegistry?
+    /// The Scratchpads that a card's shortcut opens. Set once the app has
+    /// them.
+    var scratchpadDocuments: ScratchpadDocumentStore?
+    /// What had the keyboard before a Scratchpad preview opened beside the
+    /// dock: closing the preview gives it back.
+    weak var responderBeforeScratchpadPreview: NSResponder?
     // Workspace and window changes can schedule an automatic focus restore
     // during the switch. Keep the user's explicit request independent of it.
     private let showTerminalFocus = TerminalFocusCoordinator()
@@ -599,6 +605,11 @@ final class CoordinatorController: ObservableObject {
             return terminals?.terminalWindow(panelID: panelID)
         }
         terminalKeyLog.context = { [weak self] in self?.terminalLogFacts() ?? [:] }
+    }
+
+    /// Gives the workspace's focused panel the keyboard.
+    func restoreWorkspaceKeyboard(workspaceID: UUID) {
+        terminals?.scheduleWorkspaceFocusRestore(workspaceID: workspaceID, avoidStealingKeyboardFocus: false)
     }
 
     /// Show Terminal, in the chat's notice or in the panel's header: give

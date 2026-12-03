@@ -21,6 +21,7 @@ final class DisplayShortcutInterceptor {
     enum ShortcutAction: Equatable {
         case commandPalette
         case coordinatorDockShortcut
+        case closeScratchpadPreview(windowID: UUID)
         case closePanel
         case consumeShortcut
         case createWindow
@@ -130,6 +131,10 @@ final class DisplayShortcutInterceptor {
                chatAvailable: controller.chatIsAvailable
            ) {
             return .coordinatorDockShortcut
+        }
+        if Self.isEscape(event),
+           let windowID = scratchpadPreviewWindowID(keyWindow: NSApp.keyWindow, modalWindow: NSApp.modalWindow) {
+            return .closeScratchpadPreview(windowID: windowID)
         }
         if Self.isRepeatedNewWindowShortcut(event),
            canConsumeRepeatedWindowShortcut() {
@@ -315,6 +320,8 @@ final class DisplayShortcutInterceptor {
             toggleCommandPalette(appOwnedWindowID)
         case .coordinatorDockShortcut:
             performCoordinatorDockShortcut()
+        case .closeScratchpadPreview(let windowID):
+            closeScratchpadPreview(windowID: windowID)
         case .closePanel:
             closeFocusedPanel(preferredWindowID: appOwnedWindowID)
         case .consumeShortcut:
@@ -914,9 +921,46 @@ final class DisplayShortcutInterceptor {
         return store.state.windows.isEmpty
     }
 
+    /// Escape, with no modifier.
+    static func isEscape(_ event: NSEvent) -> Bool {
+        event.type == .keyDown && event.keyCode == UInt16(kVK_Escape)
+            && event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+    }
+
+    /// The window whose Scratchpad preview Escape closes: the key window,
+    /// wherever its keyboard is, unless a text field needs the key itself.
+    /// The page in the preview is an agent's, so it never gets the key.
+    func scratchpadPreviewWindowID(keyWindow: NSWindow?, modalWindow: NSWindow?) -> UUID? {
+        guard let windowID = Self.keyToasttyWindowID(keyWindow: keyWindow, modalWindow: modalWindow),
+              keyWindow?.attachedSheet == nil,
+              store?.window(id: windowID)?.scratchpadPreview != nil,
+              Self.textNeedsEscape(keyWindow?.firstResponder) == false else { return nil }
+        return windowID
+    }
+
+    /// Escape ends an input method's text, the composer's list of tasks, or
+    /// the edit in a field such as a workspace's name.
+    static func textNeedsEscape(_ responder: NSResponder?) -> Bool {
+        guard let textView = responder as? NSTextView else { return false }
+        if let composer = textView as? CoordinatorComposerTextView {
+            return composer.hasMarkedText() || composer.mentionPicker?.isOpen == true
+        }
+        return textView.isEditable
+    }
+
+    @discardableResult
+    private func closeScratchpadPreview(windowID: UUID) -> Bool {
+        guard store?.window(id: windowID)?.scratchpadPreview != nil,
+              let controller = sessionRuntimeStore.taskCoordinator?.coordinatorController else { return false }
+        controller.closeScratchpadPreview(windowID: windowID)
+        return true
+    }
+
     private func closeFocusedPanel(preferredWindowID: UUID? = nil) -> Bool {
         guard let store else { return false }
         guard let preferredWindowID = preferredWindowID ?? appOwnedShortcutWindowID() else { return false }
+        // The preview is what the user sees: the panel under it stays.
+        if closeScratchpadPreview(windowID: preferredWindowID) { return true }
         let preferredWorkspaceID = store.commandSelection(preferredWindowID: preferredWindowID)?.workspace.id
         guard focusedPanelCommandController.closeFocusedPanel(
             in: preferredWorkspaceID,

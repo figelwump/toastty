@@ -22,7 +22,8 @@ enum CoordinatorMessageCardHost {
         store: AppStore,
         sessionRuntimeStore: SessionRuntimeStore,
         openTaskSpace: @escaping @MainActor (UUID) -> Void,
-        showTerminalPanel: @escaping @MainActor (UUID) -> Bool
+        showTerminalPanel: @escaping @MainActor (UUID) -> Bool,
+        openScratchpad: @escaping @MainActor (_ scratchpad: RemoteTaskScratchpad, _ taskID: UUID) -> Void
     ) -> ToasttyMessageCards {
         let context = projectionContext(board: board, store: store, sessionRuntimeStore: sessionRuntimeStore)
         var tasks: [UUID: RemoteTaskSummary] = [:]
@@ -48,7 +49,8 @@ enum CoordinatorMessageCardHost {
                     guard let board, let store, let sessionRuntimeStore else { return }
                     showTerminal(of: shown, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore,
                                  openTaskSpace: openTaskSpace, showTerminalPanel: showTerminalPanel)
-                }
+                },
+                openScratchpad: { scratchpad, shown in openScratchpad(scratchpad, shown.id) }
             )
         )
     }

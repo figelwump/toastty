@@ -1043,8 +1043,8 @@ final class TaskBoardStore: ObservableObject {
     }
 
     /// Copies what an open task space shows onto its record, so the task
-    /// keeps it after the task space closes: the pull request link, and the
-    /// done mark. A new link drops the old pull request's merge, and a merge
+    /// keeps it after the task space closes: the pull request link, the
+    /// Scratchpads, and the done mark. A new link drops the old pull request's merge, and a merge
     /// GitHub already reported for the link is recorded at once.
     private func syncRecords(state: AppState) {
         guard let records = coordinator?.records else { return }
@@ -1062,6 +1062,8 @@ final class TaskBoardStore: ObservableObject {
                     next.mergeRequestedAt = nil
                     next.mergeFailure = nil
                 }
+                let scratchpads = TaskScratchpad.updated(record.scratchpads ?? [], shown: workspace.scratchpads)
+                next.scratchpads = scratchpads.isEmpty ? nil : scratchpads
                 let request = sessionRuntimeStore?.workspaceMergeRequests[workspaceID]
                 if TaskBoard.isInMergeFlow(next, request: request) == false {
                     next.doneAt = workspace.doneAt
