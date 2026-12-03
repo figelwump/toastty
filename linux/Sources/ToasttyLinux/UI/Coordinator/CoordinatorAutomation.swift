@@ -104,6 +104,9 @@ extension CoordinatorWindowUI {
             "coordinatorRunning": String(automationController?.location != nil),
             "coordinatorReplying": String(model?.replyTarget != nil),
             "coordinatorDictationSetup": String(visibleChat?.composer.isDictationSetupVisible ?? false),
+            "coordinatorDictation": model.map { "\($0.dictation.phase)" } ?? "",
+            "coordinatorDictationLive": String(model?.dictation.isLive ?? false),
+            "coordinatorDictationLiveText": model?.dictation.liveTranscript ?? "",
         ]
         if let chat = visibleChat {
             // The narrowest the chat can be. Long text that cannot wrap or

@@ -17,7 +17,8 @@ struct LinuxDictationTests {
         #expect(String(decoding: wav.prefix(4), as: UTF8.self) == "RIFF")
         #expect(String(decoding: wav[8..<16], as: UTF8.self) == "WAVEfmt ")
         #expect(String(decoding: wav[36..<40], as: UTF8.self) == "data")
-        #expect(wav[24..<28].elementsEqual([0x80, 0x3e, 0, 0]))
+        // 24 kHz, the live transcription's rate.
+        #expect(wav[24..<28].elementsEqual([0xc0, 0x5d, 0, 0]))
         #expect(wav.count >= 1068)
         #expect(wav.dropFirst(44).contains { $0 != 0 })
         let request = try OpenAIDictationClient.request(for: wav, key: "test-key", format: .wav)

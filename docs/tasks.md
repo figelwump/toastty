@@ -1431,6 +1431,9 @@ relaunch resumes does not show it.
   On Linux, focus the Coordinator message field in the dock or full view,
   then hold **F8** to record and release it to transcribe. If you switch
   windows while holding F8, Toastty stops and transcribes right away.
+  On Linux the words show in the field, dimmed, while you speak; when you
+  stop, the final transcript replaces them. If the live text stops, the
+  whole clip is still transcribed when you stop.
   The recording ends after two minutes at most. Use the × on the recording
   or transcription status to cancel. To replace or remove the key, choose
   **Dictation Settings…** from the mic's context menu on macOS or the

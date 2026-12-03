@@ -118,6 +118,13 @@ API key is saved separately as `coordinator-dictation-key` in the active
 Toastty config directory, in a user-only file (0600). Isolated runs do not
 use the normal profile's key.
 
+While recording, Toastty streams the 24 kHz audio to OpenAI's realtime
+transcription socket (`gpt-live-transcribe`) and shows the words in the field
+as they arrive. On stop it uses that session's final transcript, or uploads
+the whole clip (`gpt-transcribe`) when the live session failed. A
+runtime-isolated run can set `TOASTTY_DICTATION_TEST_AUDIO` to a WAV file,
+which plays in real time in place of the microphone for automated checks.
+
 User configuration stays in `~/.toastty` exactly as on macOS: `config`,
 `agents.toml`, terminal profiles, hooks, skills, history, scratchpad
 documents, remote-access state, and the agent shim `bin/`. Runtime isolation

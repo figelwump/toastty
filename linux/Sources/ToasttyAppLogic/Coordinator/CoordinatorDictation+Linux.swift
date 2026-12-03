@@ -14,8 +14,9 @@ extension CoordinatorDictation {
         self.init(
             keys: LinuxDictationKeyStore(file: directory.appending(path: "coordinator-dictation-key")),
             requestPermission: { true },
-            startRecording: { try LinuxDictationRecording() },
-            transcribe: { try await OpenAIDictationClient.transcribe($0, key: $1, format: .wav) }
+            startRecording: { try LinuxDictationRecording(testAudio: LinuxDictationRecording.testAudioFile) },
+            transcribe: { try await OpenAIDictationClient.transcribe($0, key: $1, format: .wav) },
+            startLive: { try OpenAILiveDictation(key: $0, onUpdate: $1) }
         )
     }
 
@@ -46,24 +47,42 @@ extension CoordinatorDictation {
 /// GStreamer uses the default microphone selected by the Linux desktop and
 /// writes raw PCM to a pipe. Anonymously piping audio means capture doesn't
 /// leave a file behind, and the pipe breaks if Toastty exits unexpectedly.
+/// It records at the live transcription's 24 kHz, which the clip upload
+/// accepts too.
 @MainActor
 final class LinuxDictationRecording: CoordinatorAudioRecording {
-    static let sampleRate: UInt32 = 16_000
+    nonisolated static let sampleRate = UInt32(OpenAILiveDictation.sampleRate)
     private let process = Process()
     private let pipe = Pipe()
     private let pcm = LinuxDictationPCM()
 
-    init(testTone: Bool = false) throws {
+    /// A WAV file that a runtime-isolated run plays in place of the
+    /// microphone, so automated checks can dictate real speech in real time.
+    static var testAudioFile: URL? {
+        guard ToasttyRuntimePaths.resolve().runtimeHomeURL != nil,
+              let path = ProcessInfo.processInfo.environment["TOASTTY_DICTATION_TEST_AUDIO"], !path.isEmpty
+        else { return nil }
+        return URL(filePath: path)
+    }
+
+    init(testTone: Bool = false, testAudio: URL? = nil) throws {
         let executable = "/usr/bin/gst-launch-1.0"
         guard FileManager.default.isExecutableFile(atPath: executable) else {
             throw CoordinatorDictationError.captureUnavailable
         }
         process.executableURL = URL(filePath: executable)
-        let source = testTone ? ["audiotestsrc", "is-live=true"] : ["autoaudiosrc"]
+        let source = if let testAudio {
+            ["filesrc", "location=\(testAudio.path)", "!", "wavparse"]
+        } else if testTone {
+            ["audiotestsrc", "is-live=true"]
+        } else {
+            ["autoaudiosrc"]
+        }
         process.arguments = ["-q"] + source + [
             "!", "audioconvert", "!", "audioresample", "!",
             "audio/x-raw,format=S16LE,layout=interleaved,rate=\(Self.sampleRate),channels=1", "!",
-            "fdsink", "fd=1", "sync=false",
+            // A file plays at the speed of speech; the microphone already does.
+            "fdsink", "fd=1", "sync=\(testAudio != nil)",
         ]
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
@@ -108,6 +127,10 @@ final class LinuxDictationRecording: CoordinatorAudioRecording {
 
     var capturedBytes: Int { pcm.count }
 
+    func streamAudio(to sink: @escaping @Sendable (Data) -> Void) {
+        pcm.stream(to: sink)
+    }
+
     /// A mono 16-bit PCM WAV is accepted by OpenAI without a codec step.
     private static func wave(_ pcm: Data) -> Data {
         let size = UInt32(pcm.count & ~1)
@@ -136,14 +159,26 @@ private final class LinuxDictationPCM: @unchecked Sendable {
     private let lock = NSLock()
     private var data = Data()
     private var taken = false
-    private let maxBytes = 120 * 16_000 * 2
+    private var sink: (@Sendable (Data) -> Void)?
+    private let maxBytes = Int(CoordinatorDictation.maximumDuration) * Int(LinuxDictationRecording.sampleRate) * 2
 
     var count: Int { lock.withLock { data.count } }
 
+    /// The sink gets chunks in order: it is called under the lock.
     func append(_ chunk: Data) {
         lock.withLock {
             guard !taken else { return }
-            data.append(chunk.prefix(maxBytes - data.count))
+            let kept = chunk.prefix(maxBytes - data.count)
+            data.append(kept)
+            if !kept.isEmpty { sink?(kept) }
+        }
+    }
+
+    func stream(to sink: @escaping @Sendable (Data) -> Void) {
+        lock.withLock {
+            guard !taken else { return }
+            if !data.isEmpty { sink(data) }
+            self.sink = sink
         }
     }
 
@@ -151,6 +186,7 @@ private final class LinuxDictationPCM: @unchecked Sendable {
         lock.withLock {
             let result = data
             taken = true
+            sink = nil
             data = Data()
             return result
         }
