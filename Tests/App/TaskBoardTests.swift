@@ -1161,6 +1161,11 @@ struct TaskBoardTests {
             await board.pullRequests?.refresh(link).value
         }
 
+        // Until GitHub answers, as right after a relaunch, the pull request
+        // can be a draft: no watch fires on it yet.
+        #expect(try item().stage == .needsYou(.review))
+        #expect(fixture.coordinator.stageConditionsByTaskID()[task.id] == nil)
+
         // No gh: one request, no second one with fewer fields.
         let callsBefore = gitHub.calls.count
         await lookup(Self.ghMissing)
@@ -1168,6 +1173,7 @@ struct TaskBoardTests {
         var current = try item()
         #expect(current.stage == .needsYou(.review))
         #expect(current.pullRequestLookupProblem == .ghMissing)
+        #expect(fixture.coordinator.stageConditionsByTaskID()[task.id] == [.readyForReview])
         #expect(TaskBoardPresentation.statusLine(current) == "⚠ install gh to check the PR")
         #expect(TaskBoardPresentation.stageDescription(current).why.contains("brew install gh"))
 
