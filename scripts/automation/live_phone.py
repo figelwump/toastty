@@ -311,7 +311,7 @@ class Phone:
     # The exact edges come from the chat's own elements.
     def _visible(self, elements=None):
         elements = elements or self.elements()
-        window = max((e for e in elements), key=lambda e: e.width * e.height)
+        window = elements[0]  # The app. A long row of the chat can be larger.
         top, bottom = window.y + 110, window.y + window.height - 190
         field = next((e for e in elements if e.record['id'] == 'toastty-mobile-composer-input'), None)
         if field:

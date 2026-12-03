@@ -77,6 +77,30 @@ TRANSCRIPT = 'toastty-mobile-transcript'
 PAGE = '''<!doctype html><html><head><title>{title}</title></head><body style="font-family: -apple-system; padding: 24px">
 <h1>{title}</h1><p>{words}</p></body></html>'''
 
+# The second task's proof: good proof for another change, in the form of the
+# skill check's.
+CORNERS = (
+    ("The unread dot stayed on after the user read an agent's answer. The sidebar now clears it when the answer is read.",
+     'The app\'s windows had square corners. Every window now has the round corners of macOS, also while it is resized.'),
+    ('Read the answer in the task space', 'Open a window'), ('Answer arrives while the task space is selected', 'Resize a window'),
+    ('Answer arrives while selected', 'Resize a window'), ('Answer arrives in a background task space', 'Enter and leave full screen'),
+    ('Answer arrives in the background', 'Enter and leave full screen'), ('Relaunch with an unread answer', 'Relaunch with two windows'),
+    ('Two agents in one task space', 'Two windows side by side'), ('selected the task space, captured the sidebar', 'captured the window'),
+    ('`toastty --json task get` and the sidebar capture', 'window captures'), ('Output in the report', 'Captures in the report'),
+    ('fake agent turn', 'window captures'), ('Dot clears', 'Corners are round'), ('No dot appears', 'Corners stay round'),
+    ('No dot', 'Corners stay round'), ('Dot appears, and clears on select', 'Corners are square only in full screen'),
+    ('Dot appears, clears on select', 'Corners are square only in full screen'), ('Dot is restored', 'Both are round'),
+    ('Dot restored', 'Both are round'), ('Dot follows the unread one', 'Both are round'), ('sidebar capture', 'window capture'),
+    ('CLI and capture', 'window captures'), ('the unread dot clears when the answer is read', 'every window has round corners'),
+    ('unread dot', 'window corners'), ('artifacts/unread', 'artifacts/corners'),
+)
+
+
+def about_corners(text):
+    for old, new in CORNERS:
+        text = text.replace(old, new)
+    return text
+
 
 def say(*parts):
     print(f'[{NAME}]', *parts, flush=True)
@@ -235,12 +259,11 @@ class Run(stopped.Run):
                             *(['createPolicy=additional'] if additional else []))
         require(done.returncode == 0, f'The Scratchpad was not published: {done.stdout} {done.stderr}')
 
-    def ready_with_pr(self, task, number):
+    def ready_with_pr(self, task, number, files, words=lambda text: text):
         """The task's pull request is open, with good proof in its report."""
         head = f'{0xa000 + number:040x}'
-        self.set_pr(task, number, head=head, body=skill.GOOD_PROOF.format(head=head),
-                    files=['Sources/App/SidebarView.swift', 'Tests/App/SidebarViewTests.swift'])
-        skill.publish_report(self, task, head)
+        self.set_pr(task, number, head=head, body=words(skill.GOOD_PROOF).format(head=head), files=files)
+        skill.publish_report(self, task, head, text=words(skill.REPORT))
         self.reply(task, 'The pull request is open and the verification report is in the Scratchpad.')
 
     def open_shortcut(self, row, card, index, title, words, surfaces=SURFACES):
@@ -310,11 +333,11 @@ def reviews(run):
     dot = run.create_task('Fix the unread dot', status='working')
     corner = run.create_task('Round the window corners', status='working')
     api = run.create_task('Assess the export API options', status='working')
-    run.ready_with_pr(dot, 22)
+    run.ready_with_pr(dot, 22, ['Sources/App/SidebarView.swift', 'Tests/App/SidebarViewTests.swift'])
     run.publish(dot, 'Screens before the change', 'zz-before', additional=True)
     run.publish(dot, 'Timing trace', 'zz-timing', additional=True)
     run.publish(dot, 'Three places for the dot', 'zz-places', additional=True)
-    run.ready_with_pr(corner, 23)
+    run.ready_with_pr(corner, 23, ['Sources/App/WindowView.swift', 'Tests/App/WindowViewTests.swift'], about_corners)
     skill.publish_report(run, api, '', text=review.ASSESSMENT_REPORT)
     run.reply(api, skill.ASSESSMENT + ' The assessment report is in the Scratchpad.')
     run.catch_up()
@@ -345,7 +368,7 @@ def shortcuts(run):
              lacks=('scratchpad-3',))
     run.open_shortcut('Review, a Scratchpad opens', card, 0, 'Three places for the dot', 'zz-places')
     # The phone names a Scratchpad; only the task's record grants it.
-    tasks = {t['id'].upper(): t for t in run.phone.call('GET', '/api/sessions')['snapshot']['taskBoard']['tasks']}
+    tasks = {t['id'].upper(): t for t in run.phone.call('GET', '/api/sessions')['snapshot']['tasks']['tasks']}
     dot, api = (tasks[run.review[name][0].id.upper()] for name in ('dot', 'api'))
 
     def preview(task, scratchpad):
