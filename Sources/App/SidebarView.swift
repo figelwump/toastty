@@ -5662,7 +5662,9 @@ struct SidebarView: View {
                 .onAppear {
                     // The box can turn into a spinner under the pointer; do
                     // not let the preview come back when it turns into a box.
-                    if hoverState.doneToggle.value == row.id {
+                    // A parent's dimmed copy shares the parent's ID but never
+                    // owns the preview, so it leaves the real row's alone.
+                    if row.isGroupingParent == false, hoverState.doneToggle.value == row.id {
                         hoverState.doneToggle.value = nil
                     }
                 }
