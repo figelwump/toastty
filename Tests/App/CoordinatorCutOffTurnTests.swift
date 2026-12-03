@@ -302,6 +302,48 @@ struct CoordinatorCutOffTurnTests {
         #expect(CoordinatorWorkspaceRecord.load(from: recordFile)?.directSession?.messagesInTurn == nil)
     }
 
+    /// The queue file lists a message under its first ID, and cannot be
+    /// written when a recovery gives the message a new one. Remove keeps the
+    /// message and its files: a relaunch would bring it back.
+    @MainActor
+    @Test func aRecoveredMessageKeepsItsFilesWhenItsRemoveCannotBeSaved() async throws {
+        let fixture = try CoordinatorChatFixture(savesQueue: true, savesWorkspaceRecord: true, agent: .claude)
+        defer { fixture.tearDown() }
+        let queueFile = try #require(fixture.queueFileURL)
+        let savedFolder = queueFile.deletingLastPathComponent()
+        let attached = try Self.oldAttachment(fixture)
+        try Self.saveRecord(fixture, messagesInTurn: [
+            .init(id: "mac-1", messageID: "uuid-steer", text: "Look at this", byUser: true, attachmentFolders: [attached.folder]),
+        ])
+        try CoordinatorQueueSnapshot(
+            workspaceID: try #require(fixture.store.state.coordinatorWorkspaceID),
+            queued: [],
+            paused: [.init(id: "mac-1", text: "Look at this", attachmentFolders: [attached.folder])],
+            typingEntryID: "mac-1"
+        ).save(to: queueFile)
+        fixture.relaunch()
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: savedFolder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: savedFolder.path) }
+        fixture.controller.recoverDirectTurnForTesting(resumes: true)
+        let recovered = try #require(fixture.controller.pausedEntries.first)
+        #expect(recovered.originalID == "mac-1")
+        #expect(throws: CoordinatorError.self) {
+            _ = try fixture.controller.removeQueuedEntry(id: recovered.id, discardingAttachments: true)
+        }
+        #expect(fixture.controller.pausedEntries == [recovered])
+        #expect(fixture.controller.attachments.isStagedCopy(attached.copy))
+
+        // Once the files can be written, Remove takes the message and its
+        // files, and a relaunch does not bring it back.
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: savedFolder.path)
+        _ = try fixture.controller.removeQueuedEntry(id: recovered.id, discardingAttachments: true)
+        #expect(fixture.controller.attachments.isStagedCopy(attached.copy) == false)
+        fixture.relaunch()
+        fixture.controller.recoverDirectTurnForTesting(resumes: true)
+        #expect(fixture.controller.pausedEntries.isEmpty)
+    }
+
     /// An attached file in a folder of its own that is older than the time
     /// that Toastty keeps one.
     @MainActor
