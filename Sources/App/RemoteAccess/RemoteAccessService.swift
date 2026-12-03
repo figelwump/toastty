@@ -5030,6 +5030,18 @@ final class RemoteAccessService: ObservableObject {
         staged: RemoteMessageAttachmentStore.Staged? = nil,
         recordedDeliveryMode: RemoteMessageDeliveryMode = .prompt
     ) -> RemoteMessageSendResult {
+        // A device chooses its request ID, and can choose the one of a
+        // message that waits in the coordinator's own queue. Toastty would
+        // then take one for a repeat of the other and lose it. The waiting
+        // message stays, and the device learns that its own was not sent.
+        if request.conversationID == coordinatorLiveConversationID(),
+           let controller = coordinatorQueueController,
+           (controller.queuedEntries + controller.pausedEntries).contains(where: { $0.id == request.clientRequestID }) {
+            ToasttyLog.info("Refused a device's message with the ID of a waiting one", category: .automation, metadata: [
+                "client_request_id": request.clientRequestID,
+            ])
+            return .rejected(reason: .epochMismatch)
+        }
         let result = performSend(
             request,
             origin: .device(device),
