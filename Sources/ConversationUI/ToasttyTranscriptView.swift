@@ -30,6 +30,9 @@ public struct ToasttyTranscriptView: View {
     let replyToMessage: (@MainActor (ToasttyMessageReplyRequest) -> Void)?
     /// Set by a chat that answers the coordinator's offers.
     let offers: ToasttyOfferCards?
+    /// What the reader chose and opened on the cards, when the host keeps
+    /// it. `nil` keeps it as long as this transcript shows.
+    let sharedOfferSelections: ToasttyOfferSelections?
     /// Where the messages that the reader has not seen start, or `nil` to
     /// draw no line.
     let newMessages: ToasttyNewMessagesMarker?
@@ -94,6 +97,7 @@ public struct ToasttyTranscriptView: View {
         options: ToasttyTranscriptOptions = ToasttyTranscriptOptions(),
         replyToMessage: (@MainActor (ToasttyMessageReplyRequest) -> Void)? = nil,
         offers: ToasttyOfferCards? = nil,
+        offerSelections: ToasttyOfferSelections? = nil,
         newMessages: ToasttyNewMessagesMarker? = nil,
         liveMessage: ToasttyLiveMessage? = nil,
         transcriptHandoff: ToasttyTranscriptHandoff? = nil
@@ -114,6 +118,7 @@ public struct ToasttyTranscriptView: View {
         self.options = options
         self.replyToMessage = replyToMessage
         self.offers = offers
+        sharedOfferSelections = offerSelections
         self.newMessages = newMessages
         self.liveMessage = liveMessage
         let opensAtSavedLiveEdge = transcriptHandoff == .liveEdge && state.phase == .live && !state.rows.isEmpty
@@ -531,7 +536,7 @@ public struct ToasttyTranscriptView: View {
             .environment(\.toasttyMessageReply, replyToMessage.map(ToasttyMessageReplyAction.init))
             .environment(\.toasttyOfferCards, offers)
             .environment(\.toasttyDrawsOfferCards, offers != nil)
-            .environment(offerSelections)
+            .environment(sharedOfferSelections ?? offerSelections)
             .environment(\.toasttyRevealRow, ToasttyRevealRowAction { blockID, card in
                 revealBlock(blockID, card: card, using: proxy)
             })

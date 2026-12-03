@@ -150,9 +150,13 @@ extension EnvironmentValues {
 /// The choices that the user made on offer cards and did not send yet, and
 /// the cards and folds that are open, also of the coordinator's other
 /// cards. The transcript holds one, so the choices stay while a card's row
-/// is off screen.
+/// is off screen. A host that shows one chat in several places, one after
+/// the other, gives its own to each transcript, so that the choices stay
+/// when the user goes from one place to the other.
 @MainActor @Observable
-final class ToasttyOfferSelections {
+public final class ToasttyOfferSelections {
+    public init() {}
+
     struct Key: Hashable {
         var rowID: ToasttyTranscriptRowID
         var offerID: String

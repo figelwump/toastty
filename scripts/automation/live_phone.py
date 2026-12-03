@@ -331,49 +331,56 @@ class Phone:
 
     # MARK: The chat
 
-    # The part of the screen between the title bar and the message field.
-    # The exact edges come from the chat's own elements.
-    def _visible(self, elements=None):
-        elements = elements or self.elements()
-        window = elements[0]  # The app. A long row of the chat can be larger.
-        top, bottom = window.y + 110, window.y + window.height - 190
-        field = next((e for e in elements if e.record['id'] == 'toastty-mobile-composer-input'), None)
-        if field:
-            bottom = min(bottom, field.y - 60)
-        return window, top, bottom
+    def _visible(self, elements):
+        """The app, and the top and the bottom of the chat that nothing
+        covers: the title bar, the message field, the count of waiting cards
+        and Jump to latest all lie over it."""
+        app = elements[0]
+        covers = [e.y for e in elements if e.record['id'] in (
+            'toastty-mobile-composer-input', 'toastty-waiting-cards', 'toastty-mobile-transcript-jump-latest')]
+        bottom = min([app.y + app.height - 200, *(y - 8 for y in covers if y > app.y + app.height / 2)])
+        return app, app.y + 125, bottom
 
     def _is_shown(self, element):
         return element.width > 0 and element.height > 0 and element.y > 60
 
-    def bring(self, identifier, tries=14):
-        """Scrolls the chat until the element's top shows, first down to the
-        newest message, then up. `None` when it is nowhere."""
-        direction, last = None, None
+    def bring(self, identifier, tries=60):
+        """Scrolls the chat until the element shows: a control whole, a card
+        with its top at the chat's top. An element that is not drawn is
+        looked for down to the newest message, then up. `None` when it is
+        nowhere."""
+        direction, last, seen = 'down', None, None
         for _ in range(tries):
             elements = self.elements()
             element = self.find(identifier, elements)
-            window, top, bottom = self._visible(elements)
-            middle = window.x + window.width / 2
+            app, top, bottom = self._visible(elements)
             if element:
-                center = element.y + min(element.height, 80) / 2
-                if top <= center <= bottom:
+                if element.height > 100:
+                    distance = element.y - (top + 10)
+                    shown = abs(distance) < 40 or (element.y >= top and element.y + element.height <= bottom)
+                else:
+                    distance = element.y + element.height / 2 - (top + bottom) / 2
+                    shown = top <= element.y and element.y + element.height <= bottom
+                # The second: the chat's edge, which scrolls no further.
+                if shown or (last is not None and abs(distance - last) < 2):
                     return element
-                distance = center - (top + bottom) / 2
-                if last is not None and abs(distance - last) < 2:
-                    return element  # The chat's edge: it scrolls no further.
                 last = distance
                 step = max(-(bottom - top) * 0.8, min((bottom - top) * 0.8, distance))
             else:
-                # Not drawn yet: look through the newest messages, then up.
-                seen = tuple(e.record['id'] for e in elements)
-                if direction is None:
-                    direction = 'down'
-                elif direction == 'down' and seen == getattr(self, '_seen', None):
+                now = [(e.record['id'], e.y) for e in elements]
+                jump = self.find('toastty-mobile-transcript-jump-latest', elements)
+                if jump and seen is None:
+                    seen = now
+                    self.tap_element(jump)
+                    time.sleep(1)
+                    continue
+                if now == seen:
                     direction = 'up'
-                self._seen = seen
+                seen, last = now, None
                 step = (bottom - top) * (0.75 if direction == 'down' else -0.75)
-            start = (top + bottom) / 2 + step / 2
-            self.ask('drag', x=middle, y=start, toX=middle, toY=start - step)
+            # At the left margin, where no control lies over the chat.
+            x, start = app.x + 24, (top + bottom) / 2 + step / 2
+            self.ask('drag', x=x, y=start, toX=x, toY=start - step)
             time.sleep(0.5)
         return self.find(identifier)
 

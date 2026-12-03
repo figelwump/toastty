@@ -29,7 +29,8 @@ frame under frames/. A section that fails stops there; the next one runs.
 - merge: Merge on the phone, until the pull request merges.
 - question: one question, answered on the phone, also after the task's space
   closed, and its Scratchpad.
-- questions: two questions on one card, answered in the dock.
+- questions: two questions on one card, chosen in the full view and sent in
+  the dock.
 - words: the user answers a question card in their own words, with Reply.
 - note: a task that the user asks for in the chat.
 - setup: a setup that fails, a retry on the phone that fails again at once,
@@ -461,7 +462,7 @@ def question_one(run):
 
 
 def question_several(run):
-    """Two questions on one card, answered in the dock."""
+    """Two questions on one card: chosen in the full view, sent in the dock."""
     run.catch_up()
     task = run.create_task('Name the release mascot', status='working')
     run.reply(task, 'Two short questions.\n\n1. Which name for the mascot? A: Toast, B: Crumb, or C: Butter. I suggest B.\n'
@@ -473,11 +474,19 @@ def question_several(run):
     run.check('the card has two questions', len(questions) == 2, questions)
     run.look('Question, two questions', card, has=('send', 'q0-c0', 'q1-c0', 'q1-c1'), says=('2 questions',))
     prefix = f'toastty-card-{card["id"]}'
-    run.show('dock')
+    run.show('full')
     butter = next(i for i, c in enumerate(questions[0]['choices']) if 'Butter' in c)
     no = next(i for i, c in enumerate(questions[1]['choices']) if 'no' in c.lower())
     run.press(f'{prefix}-q0-c{butter}')
     run.press(f'{prefix}-q1-c{no}')
+    run.bring(f'{prefix}-send')
+    run.capture('chosen-in-the-full-view')
+    # The user looks at the task before answering: the chip opens its space,
+    # with the chat in the dock.
+    run.press(f'{prefix}-task')
+    wait_for('the dock', lambda: run.selected_workspace() == task.space and run.ui.exists('coordinator.dock'), timeout=20)
+    run.bring(f'{prefix}-send')
+    run.capture('the-choice-in-the-dock')
     run.press(f'{prefix}-send')
     got = wait_for('the answers at the task', lambda: [m['text'] for m in run.messages(task)
                                                       if m['text'].startswith(question.CARD_ANSWER)], timeout=60)
