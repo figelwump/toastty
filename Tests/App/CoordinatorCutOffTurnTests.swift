@@ -81,7 +81,10 @@ struct CoordinatorCutOffTurnTests {
         """#.utf8).write(to: transcript)
         let messagesInTurn: [CoordinatorWorkspaceRecord.UnfinishedMessage] = [
             .init(id: "mac-1", messageID: "uuid-taken", text: "Summarize the open pull requests", byUser: true),
-            .init(id: "mac-steer", messageID: "uuid-steer", text: "Only the ones of this week", byUser: true),
+            .init(
+                id: "mac-steer", messageID: "uuid-steer", text: "Only the ones of this week", byUser: true,
+                attachmentFolders: ["steer-files"]
+            ),
             .init(id: "phone-1", messageID: "uuid-phone", text: "And the failing checks", byUser: true),
         ]
         try CoordinatorWorkspaceRecord(
@@ -98,7 +101,7 @@ struct CoordinatorCutOffTurnTests {
         try CoordinatorQueueSnapshot(
             workspaceID: workspaceID,
             queued: [],
-            paused: [.init(id: "mac-steer", text: "Only the ones of this week")],
+            paused: [.init(id: "mac-steer", text: "Only the ones of this week", attachmentFolders: ["steer-files"])],
             typingEntryID: "mac-steer"
         ).save(to: queueFile)
 
@@ -115,7 +118,7 @@ struct CoordinatorCutOffTurnTests {
         // Under new IDs: the conversation refuses one that it took in this
         // run. The steer keeps the folder of its files.
         #expect(Set(fixture.controller.pausedEntries.map(\.id)).isDisjoint(with: ["mac-steer", "phone-1"]))
-        #expect(fixture.controller.pausedEntries.first?.attachmentFolders.contains("mac-steer") == true)
+        #expect(fixture.controller.pausedEntries.map(\.attachmentFolders) == [["steer-files"], []])
         #expect(fixture.controller.hasInterruptedEntry == false)
         let saved = try #require(CoordinatorWorkspaceRecord.load(from: recordFile)?.directSession)
         #expect(saved.messagesInTurn == nil)
