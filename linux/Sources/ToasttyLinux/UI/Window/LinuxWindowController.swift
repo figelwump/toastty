@@ -754,6 +754,14 @@ public final class LinuxWindowController {
         adw_toast_overlay_add_toast(cast(toastOverlay), toast)
     }
 
+    func showDictationRecordingToast() -> () -> Void {
+        let toast = adw_toast_new("Recording for Coordinator…")!
+        let reference = GObjectRef(sinking: toast)
+        adw_toast_set_timeout(toast, 0)
+        adw_toast_overlay_add_toast(cast(toastOverlay), toast)
+        return { adw_toast_dismiss(cast(reference.pointer)) }
+    }
+
     // MARK: Window lifecycle
 
     private func connectWindowSignals() {

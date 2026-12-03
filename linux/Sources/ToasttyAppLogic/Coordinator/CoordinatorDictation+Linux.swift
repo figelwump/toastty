@@ -49,12 +49,13 @@ extension CoordinatorDictation {
 @MainActor
 final class LinuxDictationRecording: CoordinatorAudioRecording {
     static let sampleRate: UInt32 = 16_000
+    private static let gstreamer = "/usr/bin/gst-launch-1.0"
     private let process = Process()
     private let pipe = Pipe()
     private let pcm = LinuxDictationPCM()
 
     init(testTone: Bool = false) throws {
-        let executable = "/usr/bin/gst-launch-1.0"
+        let executable = Self.gstreamer
         guard FileManager.default.isExecutableFile(atPath: executable) else {
             throw CoordinatorDictationError.captureUnavailable
         }
@@ -107,6 +108,21 @@ final class LinuxDictationRecording: CoordinatorAudioRecording {
     }
 
     var capturedBytes: Int { pcm.count }
+
+    /// One quiet, 80 ms tone on the default output. Starting the recorder
+    /// doesn't depend on playback being available.
+    static func playStartCue() {
+        let player = Process()
+        player.executableURL = URL(filePath: gstreamer)
+        player.arguments = [
+            "-q", "audiotestsrc", "freq=750", "volume=0.12", "samplesperbuffer=3840", "num-buffers=1",
+            "!", "audio/x-raw,rate=48000", "!", "audioconvert", "!", "audioresample", "!", "autoaudiosink",
+        ]
+        player.standardInput = FileHandle.nullDevice
+        player.standardOutput = FileHandle.nullDevice
+        player.standardError = FileHandle.nullDevice
+        try? player.run()
+    }
 
     /// A mono 16-bit PCM WAV is accepted by OpenAI without a codec step.
     private static func wave(_ pcm: Data) -> Data {
