@@ -1740,10 +1740,13 @@ final class CoordinatorController: ObservableObject {
         }
         startsDirectSession = directAgent != nil
         // `open` goes on with the conversation of a terminal agent that
-        // ended by itself, with that agent, also when the setting names
-        // another one now. `restart`, or an agent that the user chose,
-        // starts a new conversation.
-        var resume = directAgent != nil || replacingBusyTerminal ? nil : endedTerminalConversationToResume(location)
+        // ended by itself, or else with the saved conversation of a direct
+        // session, with that agent, also when the setting names another one
+        // now. `restart`, or an agent that the user chose, starts a new
+        // conversation.
+        var resume = directAgent != nil || replacingBusyTerminal
+            ? nil
+            : endedTerminalConversationToResume(location) ?? savedConversationToResumeInTerminal(location)
         if let ended = resume, config.agent != ended.agent.rawValue {
             if agent == nil {
                 config = try startConfiguration(agent: ended.agent.rawValue)
@@ -1768,9 +1771,17 @@ final class CoordinatorController: ObservableObject {
             )
         }
         let terminal = try terminalForStart(location, directory: directory, replacingBusyTerminal: replacingBusyTerminal)
+        // What the direct session's last process left unfinished, when the
+        // terminal goes on with that conversation.
+        if let resume, directSession == nil, let saved = savedWorkspaceRecord?.directSession,
+           saved.agentKind == resume.agent, saved.nativeSessionID == resume.nativeSessionID {
+            recoverDirectTurn(resumes: true)
+        }
         // The terminal holds the conversation again, as after a relaunch:
         // the launch then keeps the conversation that a paired phone knows,
-        // with its settings. A launch that fails drops it again.
+        // with its settings. A launch that fails puts back what the panel
+        // had before.
+        let panelRecordBeforeLaunch = Self.resumeRecord(in: store.state, workspaceID: location.workspaceID, panelID: terminal.panelID)
         if let resume {
             _ = store.send(.updateTerminalPanelResumeRecord(panelID: terminal.panelID, resumeRecord: resume))
         }
@@ -1793,7 +1804,7 @@ final class CoordinatorController: ObservableObject {
             }
         } catch {
             if let resume, Self.resumeRecord(in: store.state, workspaceID: location.workspaceID, panelID: terminal.panelID) == resume {
-                _ = store.send(.updateTerminalPanelResumeRecord(panelID: terminal.panelID, resumeRecord: nil))
+                _ = store.send(.updateTerminalPanelResumeRecord(panelID: terminal.panelID, resumeRecord: panelRecordBeforeLaunch))
             }
             abandonReplacement(terminal)
             throw error
@@ -1901,6 +1912,41 @@ final class CoordinatorController: ObservableObject {
             $0.intersection(Set(store.state.workspacesByID.keys))
         }
         return record
+    }
+
+    /// The saved conversation that `open` goes on with in the terminal when
+    /// no agent ended in this run: the panel's own, as a direct start that
+    /// failed leaves it, or else the direct session's in
+    /// `coordinator-workspace.json`. A direct start that failed in an
+    /// older Toastty could drop the panel's record and leave only that one.
+    private func savedConversationToResumeInTerminal(_ location: CoordinatorLocation) -> ManagedAgentResumeRecord? {
+        guard let panelID = location.panelID else { return nil }
+        var candidate: ManagedAgentResumeRecord
+        if let record = Self.resumeRecord(in: store.state, workspaceID: location.workspaceID, panelID: panelID),
+           CoordinatorFolder.isSameDirectory(record.cwd, folder.directoryURL) {
+            candidate = record
+        } else if let saved = savedWorkspaceRecord, saved.panelID == panelID, let direct = saved.directSession {
+            candidate = ManagedAgentResumeRecord(
+                agent: direct.agentKind,
+                nativeSessionID: direct.nativeSessionID,
+                sessionFilePath: direct.transcriptPath,
+                cwd: folder.directoryURL.path,
+                capturedAt: now(),
+                scopedWorkspaceIDs: direct.scopedWorkspaceIDs
+            )
+        } else {
+            return nil
+        }
+        guard FileManager.default.fileExists(atPath: candidate.sessionFilePath) else {
+            ToasttyLog.warning("The coordinator's saved conversation has no transcript; starting a new one", category: .tasks, metadata: [
+                "transcript_path": candidate.sessionFilePath,
+            ])
+            return nil
+        }
+        candidate.scopedWorkspaceIDs = candidate.scopedWorkspaceIDs.map {
+            $0.intersection(Set(store.state.workspacesByID.keys))
+        }
+        return candidate
     }
 
     // MARK: - Direct session
@@ -2019,6 +2065,10 @@ final class CoordinatorController: ObservableObject {
         }
         let previous = directSession
         let terminal = try terminalForStart(location, directory: directory, replacingBusyTerminal: replacingBusyTerminal)
+        // The conversation that the terminal's panel saved. A start that
+        // fails stops its session, and the stop drops the panel's record:
+        // the failure puts it back, so that a later start goes on with it.
+        let savedConversation = savedPanelConversation(workspaceID: location.workspaceID, panelID: terminal.panelID)
         let plan: ManagedAgentLaunchPlan
         do {
             plan = try await launcher.planCoordinatorLaunch(
@@ -2035,6 +2085,7 @@ final class CoordinatorController: ObservableObject {
                 }
             )
         } catch {
+            keepSavedConversation(savedConversation, workspaceID: location.workspaceID, panelID: terminal.panelID)
             abandonReplacement(terminal)
             throw error
         }
@@ -2150,6 +2201,7 @@ final class CoordinatorController: ObservableObject {
                 directSessionHost.detachDirectSession(session)
             }
             sessionRuntimeStore.stopSession(sessionID: plan.sessionID, at: now())
+            keepSavedConversation(savedConversation, workspaceID: location.workspaceID, panelID: terminal.panelID)
             abandonReplacement(terminal)
             throw error as? CoordinatorError ?? CoordinatorError(
                 "The coordinator's agent did not start: \(error.localizedDescription)"
@@ -2174,6 +2226,45 @@ final class CoordinatorController: ObservableObject {
             "requested_action": replacingBusyTerminal ? "restart" : "open",
         ])
         return plan.sessionID
+    }
+
+    /// The conversation that the coordinator's terminal panel saved: its
+    /// resume record, and the ID that a paired device knows it by.
+    struct SavedPanelConversation: Equatable {
+        var resumeRecord: ManagedAgentResumeRecord
+        var remoteConversationID: RemoteConversationID?
+    }
+
+    private func savedPanelConversation(workspaceID: UUID, panelID: UUID) -> SavedPanelConversation? {
+        guard case .terminal(let terminal)? = store.state.workspacesByID[workspaceID]?.panelState(for: panelID),
+              let record = terminal.resumeRecord else { return nil }
+        return SavedPanelConversation(resumeRecord: record, remoteConversationID: terminal.remoteConversationID)
+    }
+
+    /// Puts back the conversation that the panel saved, after a direct
+    /// start that failed or a sign-in command: the start's plan and the
+    /// stop of its session, or the end of a command in the terminal, drop
+    /// or replace the panel's record. An agent that runs in the panel now
+    /// owns the record, and keeps it.
+    private func keepSavedConversation(_ saved: SavedPanelConversation?, workspaceID: UUID, panelID: UUID) {
+        guard let saved, sessionRuntimeStore.sessionRegistry.activeSession(for: panelID) == nil,
+              case .terminal(let terminal)? = store.state.workspacesByID[workspaceID]?.panelState(for: panelID)
+        else { return }
+        var restored = false
+        if terminal.resumeRecord != saved.resumeRecord {
+            restored = store.send(.updateTerminalPanelResumeRecord(panelID: panelID, resumeRecord: saved.resumeRecord))
+        }
+        if terminal.remoteConversationID == nil, let remoteConversationID = saved.remoteConversationID {
+            restored = store.send(.updateTerminalPanelRemoteConversationID(
+                panelID: panelID, remoteConversationID: remoteConversationID
+            )) || restored
+        }
+        guard restored else { return }
+        ToasttyLog.info("Put back the coordinator's saved conversation", category: .tasks, metadata: [
+            "panel_id": panelID.uuidString,
+            "agent": saved.resumeRecord.agent.rawValue,
+            "native_session_id": saved.resumeRecord.nativeSessionID,
+        ])
     }
 
     /// The agent's process named its conversation: its own ID of it, and
@@ -2610,6 +2701,12 @@ final class CoordinatorController: ObservableObject {
             throw CoordinatorError("The agent launcher is not available.")
         }
         let terminal = try terminalForHandoff()
+        // The end of the sign-in command drops the panel's saved
+        // conversation, as the end of any command there does. The start
+        // after it goes on with that conversation.
+        let savedConversation = savedPanelConversation(
+            workspaceID: terminal.location.workspaceID, panelID: terminal.panelID
+        )
         do {
             try launcher.typeSignInCommand(profileID: config.agent, panelID: terminal.panelID)
         } catch {
@@ -2620,10 +2717,20 @@ final class CoordinatorController: ObservableObject {
             "agent": agent.rawValue,
         ])
         openFullView(showingTerminal: true)
-        startWhenSignInEnds(location: terminal.location, panelID: terminal.panelID, agent: agent)
+        startWhenSignInEnds(
+            location: terminal.location,
+            panelID: terminal.panelID,
+            agent: agent,
+            savedConversation: savedConversation
+        )
     }
 
-    private func startWhenSignInEnds(location: CoordinatorLocation, panelID: UUID, agent: AgentKind) {
+    private func startWhenSignInEnds(
+        location: CoordinatorLocation,
+        panelID: UUID,
+        agent: AgentKind,
+        savedConversation: SavedPanelConversation?
+    ) {
         signInWatch?.cancel()
         let startCount = startCount
         let watchID = UUID()
@@ -2660,6 +2767,7 @@ final class CoordinatorController: ObservableObject {
             guard let self, self.signInWatchID == watchID else { return }
             self.signInWatch = nil
             guard let location = self.location, location.panelID == panelID else { return }
+            self.keepSavedConversation(savedConversation, workspaceID: location.workspaceID, panelID: panelID)
             ToasttyLog.info("The sign-in command ended; starting the coordinator's agent", category: .tasks)
             guard (try? await self.startAgent(
                 location, replacingBusyTerminal: false, agent: agent.rawValue
