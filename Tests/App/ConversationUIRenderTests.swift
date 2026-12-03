@@ -740,7 +740,7 @@ final class ConversationUIRenderTests: XCTestCase {
         // The full view's transcript, whose height leaves room for the card.
         let size = CGSize(width: 620, height: 700)
         func transcript() -> (NSHostingView<some View>, NSWindow) {
-            Self.host(
+            let (view, window) = Self.host(
                 ToasttyTranscriptView(
                     state: state, isSubmitting: false, readAcknowledgementEpoch: nil, jumpToLiveEdgeRequest: .constant(0),
                     canAcknowledgeRead: false, options: Self.coordinatorOptions, offerSelections: selections
@@ -748,12 +748,18 @@ final class ConversationUIRenderTests: XCTestCase {
                 .toasttyMessageCards(cards),
                 size: size
             )
+            // A click reaches SwiftUI only in a window that is on screen. Off
+            // the visible screen, so the real pointer never moves over it.
+            window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+            window.makeKeyAndOrderFront(nil)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+            return (view, window)
         }
         let (fullView, fullWindow) = transcript()
         let send = try XCTUnwrap(Self.lowestAmberButton(in: Self.snapshot(fullView), size: size), "No Send answers")
         // The card's last row of choices, "C: double-click the resize edge",
         // is above the side question and Send answers.
-        let choice = CGPoint(x: size.width / 2, y: send.y - 74)
+        let choice = CGPoint(x: size.width / 2, y: send.y - 68)
         try click(choice, in: fullView, window: fullWindow, size: size)
         try keep(Self.snapshot(fullView), name: "conversation-ui-macos-question-card-chosen")
         XCTAssertEqual(Array(selections.questionChoices.values), [2], "The click chooses C")
@@ -770,18 +776,24 @@ final class ConversationUIRenderTests: XCTestCase {
         XCTAssertEqual(sent.answers, [["C: double-click the resize edge", "No"]])
     }
 
-    /// The middle of the lowest wide amber area, from the top left: a card's
-    /// main button.
+    /// The middle of the lowest amber button, from the top left: a card's
+    /// main button. Amber text, such as the count of waiting cards, has no
+    /// solid line of the button's width.
     private static func lowestAmberButton(in bitmap: NSBitmapImageRep, size: CGSize) -> CGPoint? {
         let scale = CGFloat(bitmap.pixelsWide) / size.width
         for y in stride(from: bitmap.pixelsHigh - 1, through: 0, by: -1) {
-            let amber = stride(from: 0, to: bitmap.pixelsWide, by: 2).filter { x in
-                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
-                return color.redComponent > 0.75 && (0.5...0.75).contains(color.greenComponent) && color.blueComponent < 0.35
+            var start = 0
+            for x in 0...bitmap.pixelsWide {
+                if x < bitmap.pixelsWide, let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                   color.redComponent > 0.75, (0.5...0.75).contains(color.greenComponent), color.blueComponent < 0.4 {
+                    continue
+                }
+                if CGFloat(x - start) > 80 * scale {
+                    // The button is `buttonHeight` tall; this is its lowest line.
+                    return CGPoint(x: CGFloat(start + x) / 2 / scale, y: CGFloat(y) / scale - CardMetrics.buttonHeight / 2)
+                }
+                start = x + 1
             }
-            guard CGFloat(amber.count) * 2 > 80 * scale, let first = amber.first, let last = amber.last else { continue }
-            // The button is `buttonHeight` tall; this is its lowest line.
-            return CGPoint(x: CGFloat(first + last) / 2 / scale, y: CGFloat(y) / scale - CardMetrics.buttonHeight / 2)
         }
         return nil
     }
