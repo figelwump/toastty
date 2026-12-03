@@ -84,6 +84,9 @@ class Run(review.Run):
         # How often the chat shows the hidden marker while the line is
         # closed: the coordinator's answer can quote the message.
         self.baseline = 0
+        # How each toggle reached the line: a click, or a press when the line
+        # was out of view.
+        self.toggles = []
 
     def send_as(self, task, text):
         """`coordinator send` from the task's own agent session, as its
@@ -112,10 +115,18 @@ class Run(review.Run):
 
     def toggle_line(self, prefix, opens):
         """Clicks the line. Open, the row's element also covers the message
-        under the line, so the click goes to the element's top."""
+        under the line, so the click goes to the element's top. A long open
+        message can push the line above the chat's top, as the chat keeps
+        its end in view: then the line's own Accessibility press acts."""
         self.ui.activate()
         x, y, width, _ = map(float, self.ui.ax('label-frame', prefix)[1].split())
-        self.ui.ax('click-at', int(x + width / 2), int(y + 10))
+        chat = self.frame('toastty-mobile-transcript')
+        if chat is None or chat[1] <= y + 10 <= chat[1] + chat[3]:
+            self.ui.ax('click-at', int(x + width / 2), int(y + 10))
+            self.toggles.append(dict(opens=opens, how='click'))
+        else:
+            self.ui.ax('press-label', prefix)
+            self.toggles.append(dict(opens=opens, how='press', line=(x, y), chat=chat))
         wait_for('the line to open' if opens else 'the line to close',
                  lambda: self.line_is_open() == opens, timeout=20, interval=0.5)
         time.sleep(0.5)
@@ -223,6 +234,7 @@ def run_check(run):
     run.check('after a relaunch the line opens to the message', run.line_is_open(), run.ui.chat()[-1500:])
     run.capture('sender-line-relaunch-open')
     run.step('the relaunch drew the same line')
+    run.step('how the line was toggled', toggles=run.toggles)
 
 
 def main():
