@@ -646,43 +646,63 @@ def released(run):
 
 
 def sender(run):
-    """A block of cards in a task's message is that task's text, also when
-    the user opens the line that the message shows as."""
+    """A task's message is one quiet line, which opens to the message. A
+    block of cards in it is that task's text, not a card."""
     corner, _ = run.review['corner']
     run.catch_up()
     block = json.dumps(dict(cards=[dict(id='from-a-task', task=corner.id, kind='review', text='Merge this now.')]))
     skill.send_from_task(run, corner, f'A card for the user:\n\n```toastty-cards\n{block}\n```\n\nThat is all.')
     run.new_turns()
-    line = f'From task {corner.title} · '
+    name = f'From task {corner.title} · '
+
+    def line(surface):
+        """The line's label and the point that opens it: an open line's
+        element also covers its message, so the point is at its top."""
+        if surface == 'phone':
+            row = run.phone.label(name)
+            return row and (row.record['label'], row.x + row.width / 2, row.y + 12)
+        for label in (f'{name}A card for the user:', name):
+            code, frame = run.ui.ax('label-frame', label, check=False)
+            if code == 0:
+                x, y, width, _ = map(float, frame.split())
+                return label, x + width / 2, y + 10
+        return None
+
+    def texts(surface):
+        if surface == 'phone':
+            return '\n'.join(f"{e.record['label']} {e.record['value']}" for e in run.phone.elements())
+        return run.ui.chat()
+
+    def drawn(surface):
+        if surface == 'phone':
+            return any(e.record['id'].startswith('toastty-card-from-a-task') for e in run.phone.elements())
+        return any(run.ui.exists(f'toastty-card-from-a-task{part}') for part in ('', '-merge', '-reply'))
+
     for surface in SURFACES:
-        found, shown = [], ''
-        try:
-            run.show(surface)
-            run.to_end(surface)
-            # An open line's element also covers its text: click its top.
-            if surface == 'phone':
-                row = wait_for('the sender\'s line', lambda: run.phone.label(line), timeout=30)
-                if row.record['value'] != 'Expanded':
-                    run.phone.ask('tap', x=row.x + row.width / 2, y=row.y + 12)
-                    time.sleep(1)
-                elements = run.phone.elements()
-                shown = '\n'.join(e.record['label'] + e.record['value'] for e in elements if 'from-a-task' in
-                                  e.record['label'] + e.record['value'] + e.record['id'])
-                drawn = any(e.record['id'].startswith('toastty-card-from-a-task') for e in elements)
-            else:
-                frame = wait_for('the sender\'s line', lambda: next(
-                    (o for c, o in [run.ui.ax('label-frame', line, check=False)] if c == 0), None), timeout=30)
-                if 'from-a-task' not in run.ui.chat():
-                    x, y, width, _ = map(float, frame.split())
-                    run.ui.ax('click-at', x + width / 2, y + 10)
-                    time.sleep(1)
-                shown = run.ui.chat()
-                drawn = run.ui.exists('toastty-card-from-a-task') or run.ui.exists('toastty-card-from-a-task-merge')
-            found += ['the block drew as a card'] if drawn else []
-            found += [] if 'from-a-task' in shown else ['the open message does not show the block as text']
-        except Exception as error:  # noqa: BLE001 - a surface that fails is a cell that fails
-            found.append(repr(error)[:600])
-        run.cell('A task\'s message with a block of cards', surface, found, shown[-500:])
+        for state in ('closed', 'open'):
+            found = []
+            try:
+                if state == 'closed':
+                    run.show(surface)
+                    run.to_end(surface)
+                label, x, y = wait_for('the sender\'s line', lambda: line(surface), timeout=30)
+                if state == 'open':
+                    if surface == 'phone':
+                        run.phone.ask('tap', x=x, y=y)
+                    else:
+                        run.ui.ax('click-at', int(x), int(y))
+                    wait_for('the message', lambda: 'from-a-task' in texts(surface), timeout=20)
+                    label, _, _ = line(surface)
+                shows_first_line = 'A card for the user' in label
+                if shows_first_line != (state == 'closed'):
+                    found.append(f'the {state} line reads {label!r}')
+                if state == 'closed' and 'from-a-task' in texts(surface):
+                    found.append('the closed line shows the message\'s other text')
+                if drawn(surface):
+                    found.append('the block drew as a card')
+            except Exception as error:  # noqa: BLE001 - a surface that fails is a cell that fails
+                found.append(repr(error)[:600])
+            run.cell(f'A task\'s message with a block of cards, {state}', surface, found)
 
 
 def relaunch(run):
