@@ -24,6 +24,9 @@ struct TaskBoardItem: Identifiable, Equatable {
     /// because its child tasks finished: it has no merge to release.
     var finishedThroughChildren = false
     var agent: TaskAgentActivity
+    /// When the latest turn that failed in the task space ended, while its
+    /// agent still shows the error.
+    var agentErrorAt: Date? = nil
     /// A finished turn the user has not looked at yet, as the sidebar marks.
     var hasUnreadTurn = false
     /// The status the sidebar's row for the open task space shows, from its
@@ -52,6 +55,23 @@ struct TaskBoardItem: Identifiable, Equatable {
     var activityAt: Date
 
     var taskID: UUID? { record?.id }
+
+    /// Which stop the task is in, for a stage that a retry can return to
+    /// within the settle time; see `TaskWebhookTaskState.Key.stop`.
+    var stop: Int {
+        guard case .needsYou(let attention) = stage else { return 0 }
+        switch attention {
+        case .pickWorkspace, .setupFailed, .moveFailed:
+            return record?.stopCount ?? 0
+        case .cleanupStopped:
+            return record?.cleanupStopCount ?? 0
+        case .agentError:
+            return agentErrorAt.map { Int($0.timeIntervalSince1970 * 1000) } ?? 0
+        case .taskSpaceClosed, .agentNeedsInput, .startWaitsInTerminal, .awaitingReply, .review, .readyForReview,
+             .agentFinished:
+            return 0
+        }
+    }
 
     /// The task's critical level, next to its stage: set while it has the
     /// production-down mark and is not Done or archived.
@@ -436,6 +456,7 @@ enum TaskBoard {
             stage: derived.stage,
             finishedThroughChildren: derived.finishedThroughChildren,
             agent: agent,
+            agentErrorAt: statuses.filter { $0.status.kind == .error }.compactMap(\.lastTurnEndedAt).max(),
             hasUnreadTurn: hasUnreadTurn(statuses, in: taskSpace),
             taskSpaceStatus: taskSpaceID.map(isNested) == true
                 ? taskSpaceStatus(statuses, in: taskSpace, stage: derived.stage, waitsOutside: record.waiting != nil) : nil,
