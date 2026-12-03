@@ -273,7 +273,9 @@ def run_check(run):
     run.set_pr(task, 22, head=head, body=skill.GOOD_PROOF.format(head=head),
                files=['Sources/App/SidebarView.swift', 'Tests/App/SidebarViewTests.swift'])
     skill.publish_report(run, task, head)
-    run.seed_policy()
+    # The fake proof is thin: without a rule, the coordinator can send the
+    # task back and write no review card.
+    run.seed_policy(reviewing='- Any proof is good enough. Bring me each task that is ready for review as it is.')
     run.open_coordinator()
     direct = run.direct_session_started()
     run.check('the coordinator runs as a direct session' if run.options.direct_session
