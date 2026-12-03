@@ -49,7 +49,13 @@ extension CoordinatorController {
             _ = store.send(.exitFocusedPanelMode(workspaceID: location.workspaceID))
         case .dock:
             if store.window(id: location.windowID)?.scratchpadPreview == nil {
-                responderBeforeScratchpadPreview = Self.appWindow(location.windowID)?.firstResponder
+                let responder = Self.appWindow(location.windowID)?.firstResponder
+                if let editor = responder as? NSTextView, editor.isFieldEditor {
+                    // A text field edits through its window's one editor.
+                    responderBeforeScratchpadPreview = editor.delegate as? NSControl
+                } else {
+                    responderBeforeScratchpadPreview = responder
+                }
             }
             _ = store.send(.setScratchpadPreview(
                 windowID: location.windowID,
@@ -60,22 +66,24 @@ extension CoordinatorController {
     }
 
     /// Esc, the close button or a click beside the preview: the workspace is
-    /// as the user left it, and so is the keyboard.
-    func closeScratchpadPreview(windowID: UUID) {
-        guard let window = store.window(id: windowID), window.scratchpadPreview != nil else { return }
+    /// as the user left it, and so is the keyboard. Returns whether one
+    /// showed.
+    @discardableResult
+    func closeScratchpadPreview(windowID: UUID) -> Bool {
+        guard let window = store.window(id: windowID), window.scratchpadPreview != nil else { return false }
         _ = store.send(.setScratchpadPreview(windowID: windowID, preview: nil))
         let previous = responderBeforeScratchpadPreview
         responderBeforeScratchpadPreview = nil
-        guard let appWindow = Self.appWindow(windowID) else { return }
+        guard let appWindow = Self.appWindow(windowID) else { return true }
         // The user can have moved the keyboard to the dock's field since.
-        guard appWindow.firstResponder === appWindow || appWindow.firstResponder is FocusAwareWKWebView else { return }
-        if let view = previous as? NSView, view.window === appWindow, (view as? NSText)?.isFieldEditor != true,
-           appWindow.makeFirstResponder(view) {
-            return
+        guard appWindow.firstResponder === appWindow || appWindow.firstResponder is FocusAwareWKWebView else { return true }
+        if let view = previous as? NSView, view.window === appWindow, appWindow.makeFirstResponder(view) {
+            return true
         }
         if let workspaceID = window.selectedWorkspaceID {
             restoreWorkspaceKeyboard(workspaceID: workspaceID)
         }
+        return true
     }
 
     /// Open task in the preview: the task's space, with the Scratchpad
@@ -94,6 +102,11 @@ extension CoordinatorController {
         }
         if let panel = workspace.scratchpadPanel(documentID: preview.documentID),
            store.focusPanel(containing: panel.panelID) {
+            // Focusing a panel of the selected workspace leaves the Tasks
+            // view over it.
+            if let owner = store.state.workspaceSelection(containingWorkspaceID: workspaceID)?.windowID {
+                _ = store.send(.setTasksViewShown(windowID: owner, shown: false))
+            }
             // Focus mode gives the right panel no width, so it ends.
             if workspace.rightAuxPanelTabLocation(containingPanelID: panel.panelID) != nil {
                 _ = store.send(.exitFocusedPanelMode(workspaceID: workspaceID))

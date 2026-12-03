@@ -1220,7 +1220,7 @@ public struct AppReducer {
                 mainTab.rightAuxPanel.tabsByID[location.rightAuxTabID] = rightAuxTab
                 workspace.tabsByID[location.mainTabID] = mainTab
                 commitWorkspace(workspace, workspaceID: location.workspaceID, state: &state)
-                updateCoordinatorCopies(of: scratchpad, title: title, exceptPanelID: panelID, state: &state)
+                updateCoordinatorCopies(of: scratchpad, title: title, changedIn: location.workspaceID, state: &state)
                 return true
             }
 
@@ -1238,7 +1238,7 @@ public struct AppReducer {
                 tab.panels[panelID] = .web(webState)
             }
             commitWorkspace(workspace, workspaceID: location.workspaceID, state: &state)
-            updateCoordinatorCopies(of: scratchpad, title: title, exceptPanelID: panelID, state: &state)
+            updateCoordinatorCopies(of: scratchpad, title: title, changedIn: location.workspaceID, state: &state)
             return true
 
         case .recordDesktopNotification(let workspaceID, let panelID, _):
@@ -1513,31 +1513,43 @@ public struct AppReducer {
     }
 
     /// The coordinator's right panel can show a task's Scratchpad next to
-    /// the chat, as a tab of its own for the same document. The tab follows
-    /// the task's panel to each new revision, and keeps its own binding.
+    /// the chat, as a tab of its own for the same document. A new revision
+    /// or title of one shows in the other, and each keeps its own binding.
+    /// Copies in two other workspaces stay apart.
     private static func updateCoordinatorCopies(
         of scratchpad: ScratchpadState,
         title: String?,
-        exceptPanelID: UUID,
+        changedIn workspaceID: UUID,
         state: inout AppState
     ) {
-        guard var workspace = state.workspacesByID.values.first(where: \.isCoordinator) else { return }
-        var didMutate = false
-        for tab in workspace.orderedTabs {
-            for rightAuxTab in tab.rightAuxPanel.orderedTabs where rightAuxTab.panelID != exceptPanelID {
-                guard case .web(var webState) = rightAuxTab.panelState,
-                      let copy = webState.scratchpad, copy.documentID == scratchpad.documentID else { continue }
+        let changedInCoordinator = state.workspacesByID[workspaceID]?.isCoordinator == true
+        for var workspace in state.workspacesByID.values
+            where workspace.id != workspaceID && (changedInCoordinator || workspace.isCoordinator) {
+            var didMutate = false
+            func update(_ panelState: PanelState) -> PanelState? {
+                guard case .web(var webState) = panelState,
+                      let copy = webState.scratchpad, copy.documentID == scratchpad.documentID else { return nil }
                 let next = ScratchpadState(
                     documentID: copy.documentID, sessionLink: copy.sessionLink,
                     revision: scratchpad.revision, purpose: scratchpad.purpose
                 )
-                guard updateScratchpadWebPanelState(&webState, scratchpad: next, title: title) else { continue }
-                workspace.tabsByID[tab.id]?.rightAuxPanel.tabsByID[rightAuxTab.id]?.panelState = .web(webState)
+                guard updateScratchpadWebPanelState(&webState, scratchpad: next, title: title) else { return nil }
                 didMutate = true
+                return .web(webState)
             }
-        }
-        if didMutate {
-            commitWorkspace(workspace, workspaceID: workspace.id, state: &state)
+            for tab in workspace.orderedTabs {
+                for (panelID, panelState) in tab.panels {
+                    if let next = update(panelState) { workspace.tabsByID[tab.id]?.panels[panelID] = next }
+                }
+                for rightAuxTab in tab.rightAuxPanel.orderedTabs {
+                    if let next = update(rightAuxTab.panelState) {
+                        workspace.tabsByID[tab.id]?.rightAuxPanel.tabsByID[rightAuxTab.id]?.panelState = next
+                    }
+                }
+            }
+            if didMutate {
+                commitWorkspace(workspace, workspaceID: workspace.id, state: &state)
+            }
         }
     }
 

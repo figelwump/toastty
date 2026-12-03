@@ -948,19 +948,13 @@ final class DisplayShortcutInterceptor {
         return textView.isEditable
     }
 
-    @discardableResult
     private func closeScratchpadPreview(windowID: UUID) -> Bool {
-        guard store?.window(id: windowID)?.scratchpadPreview != nil,
-              let controller = sessionRuntimeStore.taskCoordinator?.coordinatorController else { return false }
-        controller.closeScratchpadPreview(windowID: windowID)
-        return true
+        sessionRuntimeStore.taskCoordinator?.coordinatorController?.closeScratchpadPreview(windowID: windowID) ?? false
     }
 
     private func closeFocusedPanel(preferredWindowID: UUID? = nil) -> Bool {
         guard let store else { return false }
         guard let preferredWindowID = preferredWindowID ?? appOwnedShortcutWindowID() else { return false }
-        // The preview is what the user sees: the panel under it stays.
-        if closeScratchpadPreview(windowID: preferredWindowID) { return true }
         let preferredWorkspaceID = store.commandSelection(preferredWindowID: preferredWindowID)?.workspace.id
         guard focusedPanelCommandController.closeFocusedPanel(
             in: preferredWorkspaceID,

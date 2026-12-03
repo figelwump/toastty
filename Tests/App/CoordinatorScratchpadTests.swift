@@ -139,6 +139,11 @@ struct CoordinatorScratchpadTests {
         try openTask()
         #expect(fixture.store.selectedWorkspaceID(in: windowID) == fixture.taskSpaceID)
 
+        // Also when the Tasks view covers that space.
+        #expect(fixture.store.send(.setTasksViewShown(windowID: windowID, shown: true)))
+        try openTask()
+        #expect(try fixture.window.showsTasksView == false)
+
         #expect(fixture.store.send(.closeWorkspace(workspaceID: fixture.taskSpaceID)))
         try openTask()
         #expect(try fixture.window.showsTasksView)
@@ -186,7 +191,8 @@ struct CoordinatorScratchpadTests {
         let terminal = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 20))
         let field = CoordinatorComposerTextView(frame: NSRect(x: 0, y: 40, width: 100, height: 20))
         let page = FocusAwareWKWebView(frame: NSRect(x: 0, y: 80, width: 100, height: 20), configuration: WKWebViewConfiguration())
-        let window = appWindow(windowID, terminal, field, page)
+        let address = NSTextField(frame: NSRect(x: 0, y: 120, width: 100, height: 20))
+        let window = appWindow(windowID, terminal, field, page, address)
         defer { window.close() }
 
         #expect(window.makeFirstResponder(terminal))
@@ -202,11 +208,31 @@ struct CoordinatorScratchpadTests {
         #expect(window.makeFirstResponder(field))
         fixture.controller.closeScratchpadPreview(windowID: windowID)
         #expect(window.firstResponder === field)
+
+        // A text field edits through the window's field editor.
+        #expect(window.makeFirstResponder(address))
+        #expect(fixture.controller.openTaskScratchpad(report, taskID: fixture.taskID, from: .dock))
+        #expect(window.makeFirstResponder(page))
+        fixture.controller.closeScratchpadPreview(windowID: windowID)
+        #expect(address.currentEditor() != nil)
+    }
+
+    /// Closing a preview must not leave its web view behind.
+    @Test func aScratchpadRuntimeEndsWithItsPreview() throws {
+        weak var runtime: ScratchpadPanelRuntime?
+        autoreleasepool {
+            let shown = ScratchpadPanelRuntime(
+                panelID: UUID(), documentStore: ScratchpadDocumentStore(directoryURL: FileManager.default.temporaryDirectory),
+                metadataDidChange: { _, _, _ in }, interactionDidRequestFocus: { _ in }
+            )
+            runtime = shown
+        }
+        #expect(runtime == nil)
     }
 
     /// Esc closes the preview wherever the keyboard is, unless a text field
     /// needs the key. Without a preview, the app leaves Esc alone.
-    @Test func escapeAndCommandWCloseThePreview() throws {
+    @Test func escapeAndClosePanelCloseThePreview() throws {
         let fixture = try Fixture()
         defer { fixture.tearDown() }
         let report = try fixture.publish("Verification report")
@@ -234,10 +260,16 @@ struct CoordinatorScratchpadTests {
         #expect(interceptor.handle(.closeScratchpadPreview(windowID: windowID), appOwnedWindowID: windowID))
         #expect(try fixture.window.scratchpadPreview == nil)
 
-        // Command-W closes the preview, not the panel under it.
+        // Close Panel, from Command-W or a menu, closes the preview and not
+        // the panel under it.
+        let commands = FocusedPanelCommandController(
+            store: fixture.store, runtimeRegistry: fixture.chat.conversations.terminalRuntimeRegistry,
+            slotFocusRestoreCoordinator: SlotFocusRestoreCoordinator()
+        )
+        commands.closePreviewOverWorkspace = { [controller = fixture.controller] _ in controller.closeScratchpadPreview(windowID: windowID) }
         let workspaces = fixture.store.state.workspacesByID
         #expect(fixture.controller.openTaskScratchpad(report, taskID: fixture.taskID, from: .dock))
-        #expect(interceptor.handle(.closePanel, appOwnedWindowID: windowID))
+        #expect(commands.closeFocusedPanel(in: fixture.store.selectedWorkspaceID(in: windowID), confirmationPolicy: .interactive) == .closed)
         #expect(try fixture.window.scratchpadPreview == nil)
         #expect(fixture.store.state.workspacesByID == workspaces)
     }

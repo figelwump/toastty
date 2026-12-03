@@ -98,14 +98,16 @@ struct ScratchpadPreviewView: View {
 private struct ScratchpadPreviewPage: View {
     let preview: ScratchpadPreview
     /// `nil` while no panel of the task shows the document, such as after
-    /// its space closed: the page then stays as it is.
+    /// its space closed.
     let revision: Int?
+    let documents: ScratchpadDocumentStore
     @StateObject private var runtime: ScratchpadPanelRuntime
     @State private var shownRevision: Int
 
     init(preview: ScratchpadPreview, revision: Int?, documents: ScratchpadDocumentStore) {
         self.preview = preview
         self.revision = revision
+        self.documents = documents
         _shownRevision = State(initialValue: revision ?? 0)
         _runtime = StateObject(wrappedValue: ScratchpadPanelRuntime(
             panelID: UUID(),
@@ -129,7 +131,8 @@ private struct ScratchpadPreviewPage: View {
             isActivePanel: true
         )
         .onChange(of: revision) { _, revision in
-            if let revision { shownRevision = revision }
+            // The space can close in the same update as the last revision.
+            shownRevision = revision ?? (try? documents.load(documentID: preview.documentID))?.revision ?? shownRevision
         }
     }
 }

@@ -1597,6 +1597,11 @@ struct ToasttyApp: App {
             // the chat's composer, and Show Terminal gives it back.
             coordinatorController.connectKeyboard(to: terminalRuntimeRegistry)
             coordinatorController.scratchpadDocuments = webPanelRuntimeRegistry.scratchpadDocumentStore
+            focusedPanelCommandController.closePreviewOverWorkspace = { [weak coordinatorController, weak store] workspaceID in
+                guard let windowID = store?.state.workspaceSelection(containingWorkspaceID: workspaceID)?.windowID,
+                      store?.selectedWorkspaceID(in: windowID) == workspaceID else { return false }
+                return coordinatorController?.closeScratchpadPreview(windowID: windowID) ?? false
+            }
         }
         // The quick entry Agent picker offers the models the iPhone's
         // start-session screen offers.

@@ -103,5 +103,14 @@ struct TaskScratchpadTests {
         // The task's session stays bound to the task's own panel.
         #expect(state.workspacesByID[workspaceIDs[1]]?.scratchpadPanel(documentID: document)?.scratchpad.sessionLink == nil)
         #expect(shown(third.id)?.revision == 1)
+
+        // The user edits the details on the coordinator's tab.
+        let copy = try #require(state.workspacesByID[workspaceIDs[1]]?.scratchpadPanel(documentID: document)).panelID
+        #expect(AppReducer.reduce(action: .updateScratchpadPanelState(
+            panelID: copy, scratchpad: ScratchpadState(documentID: document, revision: 3), title: "Report of the dot"
+        ), state: &state))
+        #expect(shown(workspaceIDs[0])?.revision == 3)
+        #expect(shown(workspaceIDs[0])?.title == "Report of the dot")
+        #expect(state.workspacesByID[workspaceIDs[0]]?.scratchpadPanel(documentID: document)?.scratchpad.sessionLink == link)
     }
 }

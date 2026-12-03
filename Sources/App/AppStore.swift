@@ -494,6 +494,7 @@ final class AppStore: ObservableObject {
         preferredWindowID: UUID?
     ) -> FocusedBrowserPanelCommandSelection? {
         guard let selection = commandSelection(preferredWindowID: preferredWindowID),
+              selection.window.workspaceIsCovered == false,
               let focusedPanel = Self.focusedCommandPanel(in: selection.workspace),
               case .web(let webState) = focusedPanel.panelState,
               webState.definition == .browser else {
@@ -511,6 +512,7 @@ final class AppStore: ObservableObject {
         preferredWindowID: UUID?
     ) -> FocusedLocalDocumentPanelCommandSelection? {
         guard let selection = commandSelection(preferredWindowID: preferredWindowID),
+              selection.window.workspaceIsCovered == false,
               let focusedPanel = Self.focusedCommandPanel(in: selection.workspace),
               case .web(let webState) = focusedPanel.panelState,
               webState.definition == .localDocument else {
