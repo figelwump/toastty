@@ -37,6 +37,7 @@ struct CoordinatorCutOffTurnTests {
                 scopedWorkspaceIDs: nil,
                 messagesInTurn: [
                     .init(id: macID.uuidString, messageID: "uuid-phone", text: "From the phone", byUser: true),
+                    .init(id: "phone-file", messageID: "uuid-file", text: "Names the upload", byUser: true),
                 ]
             )
         ).save(to: try #require(fixture.workspaceFileURL))
@@ -46,12 +47,24 @@ struct CoordinatorCutOffTurnTests {
             queued: [],
             paused: [.init(
                 id: macID.uuidString, text: "From the Mac", typingWasInterrupted: true, attachmentFolders: [macID.uuidString]
-            )]
+            )],
+            deviceQueued: [.init(id: "phone-file", text: "With a file", files: [.init(path: notes.path, name: "photo.txt")])]
         ).save(to: try #require(fixture.queueFileURL))
 
         fixture.relaunch()
         fixture.controller.recoverDirectTurnForTesting(resumes: true)
-        #expect(fixture.controller.pausedEntries.map(\.text) == ["From the phone", "From the Mac"])
+        #expect(fixture.controller.pausedEntries.map(\.originalID) == [macID.uuidString, "phone-file", nil])
+        #expect(fixture.controller.pausedEntries.map(\.text).first == "From the phone")
+        #expect(fixture.controller.pausedEntries.map(\.text).last == "From the Mac")
+
+        // The phone's message with a file names the copy that it owns.
+        let withFile = fixture.controller.pausedEntries[1]
+        let phoneCopy = URL(filePath: try #require(CoordinatorMessageHeader.attachedFiles(in: withFile.text)?.paths.first))
+        #expect(phoneCopy.lastPathComponent == "photo.txt")
+        let phoneFolder = try #require(fixture.controller.attachments.folderName(of: phoneCopy))
+        #expect(withFile.attachmentFolders == [phoneFolder])
+        _ = try fixture.controller.removeQueuedEntry(id: withFile.id, discardingAttachments: true)
+        #expect(FileManager.default.fileExists(atPath: phoneCopy.path) == false)
 
         let phones = try #require(fixture.controller.pausedEntries.first)
         #expect(try fixture.controller.removeQueuedEntry(id: phones.id, discardingAttachments: true) == phones)

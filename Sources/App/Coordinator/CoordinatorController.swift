@@ -2464,7 +2464,10 @@ final class CoordinatorController: ObservableObject {
             let earlier = paused.firstIndex(where: { Self.isPausedCopy($0, of: message) }).map { paused.remove(at: $0) }
             front.append(QueuedEntry(
                 id: recoveredID,
-                text: message.text,
+                // The text names the files in the folders that the entry
+                // owns: for a device's message, the copies and not the
+                // uploads.
+                text: earlier?.text ?? message.text,
                 byUser: message.byUser,
                 typingWasInterrupted: notTaken == false,
                 quitBeforeTaken: notTaken,
