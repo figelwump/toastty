@@ -1301,10 +1301,11 @@ you when it is not sure, and creates the task.
   (`task create --file`), which copies them again. Toastty removes a
   message's copies when you remove the waiting message, and otherwise 7 days
   after it made them, once no waiting message owns or names them. Remove
-  deletes only the folders that the message owns: its own, and the folder
-  of each file that it kept from an Edit. A list of files that you paste or
-  that `coordinator send` brings never makes Remove delete another
-  message's copies. A copy's name keeps only letters, digits, `.`, `_`
+  deletes only the folders that the message owns: the one that Toastty made
+  for its files, and the folder of each file that it kept from an Edit. A
+  list of files that you paste or that `coordinator send` brings never
+  makes Remove delete another message's copies, and neither does the ID
+  that a paired device gives its message. A copy's name keeps only letters, digits, `.`, `_`
   and `-`.
 - **Nothing is lost.** Toastty saves your message in
   `~/.toastty/coordinator-queue.json` until the coordinator's prompt takes

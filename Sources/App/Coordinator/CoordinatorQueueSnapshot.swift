@@ -31,7 +31,8 @@ struct CoordinatorQueueSnapshot: Codable, Equatable {
         var originalID: String?
 
         /// What the entry owns: an entry from an older file owns only its
-        /// own folder. Its text never adds one.
+        /// own folder. Only this Mac made the IDs in such a file. Its text
+        /// never adds one.
         var ownedAttachmentFolders: [String] {
             attachmentFolders ?? [id]
         }
