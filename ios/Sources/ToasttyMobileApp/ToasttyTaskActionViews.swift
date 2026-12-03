@@ -211,6 +211,8 @@ extension View {
 /// and pull request again.
 struct ToasttyCoordinatorMessageCardsModifier: ViewModifier {
     let controller: HomeScreenController
+    /// Shows one of the task's Scratchpads over the chat.
+    let openScratchpad: @MainActor (RemoteTaskScratchpad, RemoteTaskSummary) -> Void
     @Environment(\.toasttyTaskActionRunner) private var runner
 
     func body(content: Content) -> some View {
@@ -228,7 +230,8 @@ struct ToasttyCoordinatorMessageCardsModifier: ViewModifier {
                 answer: { [runner] request in
                     guard let runner else { return "Not sent. Toastty could not reach your Mac." }
                     return await runner.answer(request)
-                }
+                },
+                openScratchpad: openScratchpad
             )
         ))
     }
@@ -890,10 +893,11 @@ struct ToasttyTaskArchiveSheet: View {
 /// shows a block of cards as its text.
 struct ToasttyOptionalCoordinatorCards: ViewModifier {
     let controller: HomeScreenController?
+    let openScratchpad: @MainActor (RemoteTaskScratchpad, RemoteTaskSummary) -> Void
 
     func body(content: Content) -> some View {
         if let controller {
-            content.modifier(ToasttyCoordinatorMessageCardsModifier(controller: controller))
+            content.modifier(ToasttyCoordinatorMessageCardsModifier(controller: controller, openScratchpad: openScratchpad))
         } else {
             content
         }

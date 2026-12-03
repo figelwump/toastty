@@ -2243,6 +2243,13 @@ final class RemoteAccessService: ObservableObject {
             return .init(title: reference, source: .file(reference: reference, recordedCWD: summary.cwd,
                                                         openPaths: paths, format: nil,
                                                         isTranscriptLinked: isLinked))
+        case .taskScratchpad(let taskID, let documentID):
+            // The task's record grants the document: the phone names one of
+            // the Scratchpads that the Mac lists for the task, and no other.
+            guard let scratchpad = taskBoard?.coordinator?.records.record(id: taskID)?.scratchpads?
+                .first(where: { $0.documentID == documentID }) else { throw RemotePreviewError.missing }
+            return .init(title: scratchpad.title, source: .scratchpad(documentID: documentID, revision: nil,
+                                                                      storeDirectory: previewScratchpadDirectory))
         }
     }
 

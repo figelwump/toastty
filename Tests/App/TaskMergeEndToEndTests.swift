@@ -897,6 +897,18 @@ struct TaskMergeEndToEndTests: AutomationSocketServerTestSupport {
             await scenario.waitUntil("the merge is recorded") { scenario.record?.mergedAt != nil }
             #expect(scenario.store.state.workspacesByID[scenario.taskSpaceID]?.doneAt != nil)
 
+            // After a relaunch, the cleanup also waits until the saved agent
+            // started: messages can wait for its prompt.
+            scenario.sessionRuntimeStore.startSession(
+                sessionID: "agent", agent: .claude, panelID: scenario.taskPanelID, windowID: scenario.windowID,
+                workspaceID: scenario.taskSpaceID, codexStatusTrackingSource: .externallyReported,
+                cwd: scenario.worktree, repoRoot: scenario.worktree, launchReason: .restore, isStartingRestore: true, at: Date()
+            )
+            try await Task.sleep(for: .milliseconds(700))
+            #expect(scenario.store.state.workspacesByID[scenario.taskSpaceID] != nil)
+            #expect(scenario.isHeld == false)
+            scenario.sessionRuntimeStore.noteManagedLaunchCommandSubmitted(sessionID: "agent", shellWasAtPrompt: false, at: Date())
+
             scenario.reportAgent(.ready)
             if cleanupHold > 0 {
                 await scenario.waitUntil("the cleanup is held") { scenario.isHeld }

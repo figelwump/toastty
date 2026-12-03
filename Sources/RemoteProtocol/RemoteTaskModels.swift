@@ -206,6 +206,23 @@ public struct RemoteTaskRelease: Codable, Equatable, Sendable {
     }
 }
 
+/// One of a task's Scratchpads, such as its verification report. A client
+/// reads it with `RemotePreviewTarget.taskScratchpad`, also after the
+/// task's space closed.
+public struct RemoteTaskScratchpad: Codable, Equatable, Sendable, Identifiable {
+    /// A summary holds at most this many: the newest.
+    public static let maximumCount = 20
+
+    public var id: UUID { documentID }
+    public var documentID: UUID
+    public var title: String
+
+    public init(documentID: UUID, title: String) {
+        self.documentID = documentID
+        self.title = RemoteTaskSummary.bounded(title)
+    }
+}
+
 public enum RemoteTaskPullRequestState: String, Codable, Equatable, Sendable {
     case open
     case draft
@@ -347,6 +364,9 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
     /// that answered them (`RemoteTaskQuestionAnswer`). Empty from older
     /// hosts.
     public var questionAnswers: [RemoteTaskQuestionAnswer]
+    /// The task's Scratchpads, the newest first, for the shortcuts on the
+    /// coordinator's cards. Empty from older hosts.
+    public var scratchpads: [RemoteTaskScratchpad]
 
     public init(
         id: UUID,
@@ -375,7 +395,8 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
         attention: RemoteTaskAttention? = nil,
         release: RemoteTaskRelease? = nil,
         question: RemoteTaskQuestion? = nil,
-        questionAnswers: [RemoteTaskQuestionAnswer] = []
+        questionAnswers: [RemoteTaskQuestionAnswer] = [],
+        scratchpads: [RemoteTaskScratchpad] = []
     ) {
         self.id = id
         self.hasRecord = hasRecord
@@ -406,6 +427,7 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
         self.release = release
         self.question = question
         self.questionAnswers = Array(questionAnswers.suffix(RemoteTaskQuestionAnswer.maximumCount))
+        self.scratchpads = Array(scratchpads.prefix(RemoteTaskScratchpad.maximumCount))
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -415,6 +437,7 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
         case attention
         case release
         case question, questionAnswers
+        case scratchpads
     }
 
     public init(from decoder: any Decoder) throws {
@@ -448,6 +471,7 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
         release = try? container.decodeIfPresent(RemoteTaskRelease.self, forKey: .release)
         question = (try? container.decodeIfPresent(RemoteTaskQuestion.self, forKey: .question)) ?? nil
         questionAnswers = (try? container.decodeIfPresent([RemoteTaskQuestionAnswer].self, forKey: .questionAnswers)) ?? []
+        scratchpads = (try? container.decodeIfPresent([RemoteTaskScratchpad].self, forKey: .scratchpads)) ?? []
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -479,6 +503,7 @@ public struct RemoteTaskSummary: Codable, Equatable, Sendable, Identifiable {
         try container.encodeIfPresent(release, forKey: .release)
         try container.encodeIfPresent(question, forKey: .question)
         if questionAnswers.isEmpty == false { try container.encode(questionAnswers, forKey: .questionAnswers) }
+        if scratchpads.isEmpty == false { try container.encode(scratchpads, forKey: .scratchpads) }
     }
 
     /// What the task does now, in the words a critical row and bar use;

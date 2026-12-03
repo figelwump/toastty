@@ -51,6 +51,7 @@ struct RemotePreviewProtocolTests {
         for target: RemotePreviewTarget in [
             .panel(workspaceID: UUID(), panelID: UUID()),
             .conversationFile(conversationID: .init(), fileReference: "docs/plan.md#L12"),
+            .taskScratchpad(taskID: UUID(), documentID: UUID()),
         ] {
             let request = RemotePreviewRequest(target: target)
             #expect(

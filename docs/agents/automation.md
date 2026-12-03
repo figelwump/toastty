@@ -887,13 +887,18 @@ the task (see [Review cards](../tasks.md#review-cards)) whose text is up to
 four bulleted lines with the skill's bold labels, and then, through the
 real UI with `ax-drive.swift`, that the chat draws the card without the
 block's data and without Open PR and shows each labeled line without Show
-all; Reply quotes the message; the card's task
+all; the card's shortcut opens the task's Scratchpad in the coordinator's
+right panel, and from the dock as a preview that follows a new revision,
+keeps keys from the terminal under it, closes on Escape with the workspace as
+it was, and whose Open task selects the Scratchpad in the task's space; Reply
+quotes the message; the card's task
 chip opens the task's space with the chat in the dock; Merge PR in the dock
 sends the task's agent the merge request and the card shows the merge under
 way; the merged pull request closes the card to one line; a second task,
 ready for review with no pull request, comes as a card with Complete Task,
-whose alert's default button marks the task Done and closes the card; and a
-relaunch draws the same closed cards. It
+whose alert's default button marks the task Done and closes the card; a third
+task's card keeps its Scratchpad after the task's space closes; and a
+relaunch draws the same cards. It
 writes `result.json`, the app log, Claude's transcripts and the task agent's
 events under `remote-coordinator-review-card-check` (or `…-direct`) in the
 run's artifacts. A build that can capture its window outside automation mode

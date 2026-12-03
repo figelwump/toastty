@@ -69,6 +69,17 @@ struct TaskLifecyclePresentationTests {
         #expect(activity(task, statuses: [status(.ready, at: requestedAt.addingTimeInterval(30))]) == nil)
         #expect(activity(task, agent: .needsInput, statuses: [status(.needsApproval, at: requestedAt.addingTimeInterval(5))]) == nil)
         #expect(activity(task, agent: .none) == nil)
+        // A restored agent that has not reported yet is idle since its start:
+        // only a merge accepted after that still waits for it.
+        func starting(at date: Date) -> WorkspaceSessionStatus {
+            var status = self.status(.idle, at: date)
+            status.isStartingRestore = true
+            status.startedAt = date
+            status.statusUpdatedAt = nil
+            return status
+        }
+        #expect(activity(task, agent: .starting, statuses: [starting(at: requestedAt.addingTimeInterval(30))]) == nil)
+        #expect(activity(task, agent: .starting, statuses: [starting(at: requestedAt.addingTimeInterval(-5))]) == .checking)
         // Nothing to check once there is no acceptance, or GitHub merged it.
         #expect(activity(record(mergeRequested: false), agent: .working) == nil)
         #expect(activity(task, agent: .working, pullRequest: TaskPullRequestState(state: .merged)) == nil)

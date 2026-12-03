@@ -1567,6 +1567,12 @@ the linked chat. Back returns to the Scratchpad, then to the workspace.
 These links follow the exact live session association on the Mac. Standalone
 Scratchpads and ended sessions do not gain inferred links to other sessions.
 
+A card in the coordinator's chat shows its task's Scratchpads (see
+[Scratchpads on a card](tasks.md#card-scratchpads)). A tap opens one in a
+sheet over the chat, also after the task's space closed. The phone names the
+task and the Scratchpad, and the Mac reads it only while the task's record
+lists it, with the same limits as a Scratchpad panel.
+
 Recency combines the desktop's recent panel activity with saved file
 modification times. The desktop retains a limited history, so older panels
 may have no known time; those appear after dated panels without an age label.

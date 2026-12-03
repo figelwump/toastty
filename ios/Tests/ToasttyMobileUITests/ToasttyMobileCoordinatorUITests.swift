@@ -1624,6 +1624,51 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["toastty-mobile-coordinator-title"].waitForExistence(timeout: 5))
     }
 
+    // MARK: - Shortcuts to a task's Scratchpads
+
+    /// A card shows its task's Scratchpads by title: the newest three, then
+    /// "+1 more", which shows the rest in place. A tap shows the Scratchpad
+    /// in a sheet over the chat. One that the Mac no longer has says so.
+    func testReviewCardShowsItsTasksScratchpadsInASheet() {
+        let app = launch(coordinator: "quiet", environment: ["TOASTTY_MOBILE_FIXTURE_COORDINATOR_CARDS": "1"])
+        app.tabBars.buttons["Coordinator"].tap()
+        let report = app.buttons["toastty-card-review-36-scratchpad-0"]
+        XCTAssertTrue(report.waitForExistence(timeout: 5))
+        XCTAssertTrue(scrollIntoUncoveredTranscript(report, in: app))
+        XCTAssertEqual(report.label, "Open Scratchpad: Verification report")
+        XCTAssertTrue(app.buttons["toastty-card-review-36-scratchpad-2"].exists)
+        XCTAssertFalse(app.buttons["toastty-card-review-36-scratchpad-3"].exists)
+        // A card whose task has none shows no shortcut.
+        XCTAssertFalse(app.buttons["toastty-card-review-hero-scratchpad-0"].exists)
+        attachScreenshot(named: "coordinator-card-scratchpads", of: app)
+
+        report.tap()
+        let close = app.buttons["toastty-preview-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Verification report"].exists)
+        // The page's own text, not only its empty web view.
+        let counter = app.webViews.buttons["Tap to count"]
+        XCTAssertTrue(counter.waitForExistence(timeout: 15))
+        counter.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Count: 1"].waitForExistence(timeout: 5))
+        attachScreenshot(named: "coordinator-card-scratchpad-sheet", of: app)
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+
+        let more = app.buttons["toastty-card-review-36-scratchpads-more"]
+        XCTAssertTrue(scrollIntoUncoveredTranscript(more, in: app))
+        XCTAssertEqual(more.label, "Show 1 more")
+        more.tap()
+        let removed = app.buttons["toastty-card-review-36-scratchpad-3"]
+        XCTAssertTrue(removed.waitForExistence(timeout: 5))
+        XCTAssertFalse(more.exists)
+        XCTAssertTrue(scrollIntoUncoveredTranscript(removed, in: app))
+        attachScreenshot(named: "coordinator-card-scratchpads-all", of: app)
+        removed.tap()
+        XCTAssertTrue(app.staticTexts["This content is no longer available on your Mac."].waitForExistence(timeout: 5))
+        attachScreenshot(named: "coordinator-card-scratchpad-removed", of: app)
+    }
+
     // MARK: - Stopped and released cards, notes, and the count
 
     /// The coordinator's notes draw as one line each, in one box, and open
@@ -1651,6 +1696,8 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertEqual(tags.label, "Tags: v0.10.1, ios-v0.1.0")
         XCTAssertFalse(app.buttons["toastty-card-released-0101-merge"].exists)
         XCTAssertTrue(app.buttons["toastty-card-released-0101-reply"].exists)
+        // Its task's space is closed; its Scratchpad still shows.
+        XCTAssertEqual(app.buttons["toastty-card-released-0101-scratchpad-0"].label, "Open Scratchpad: Release checks")
         attachScreenshot(named: "coordinator-released-card-and-count", of: app)
 
         // The count shows the oldest card that waits: the failed setup.
@@ -1674,6 +1721,7 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertTrue(scrollIntoUncoveredTranscript(terminalReply, in: app))
         XCTAssertEqual(app.staticTexts["toastty-card-stopped-terminal-stop-reason"].label, "Waits for your input")
         XCTAssertFalse(app.buttons["toastty-card-stopped-terminal-terminal"].exists, "The phone has no terminal to show")
+        XCTAssertFalse(app.buttons["toastty-card-stopped-terminal-scratchpad-0"].exists, "A stopped card shows no Scratchpads")
         XCTAssertEqual(app.staticTexts["toastty-card-stopped-terminal-hint"].label, "Answer in the task's terminal on your Mac.")
         attachScreenshot(named: "coordinator-stopped-cards", of: app)
 

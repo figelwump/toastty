@@ -171,6 +171,8 @@ final class ToasttyOfferSelections {
 
     /// The open cards that show all of their text.
     var cardsShowingAll: Set<CardKey> = []
+    /// The cards that show all of their task's Scratchpads.
+    var cardsShowingAllShortcuts: Set<CardKey> = []
     /// The one-line cards, closed cards and notes, that show the
     /// coordinator's text.
     var closedCardsShowingNote: Set<CardKey> = []

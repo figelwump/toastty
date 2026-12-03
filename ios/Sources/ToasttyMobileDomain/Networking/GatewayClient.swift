@@ -741,7 +741,7 @@ public struct GatewayClient: GatewayClientProtocol, Sendable {
     public func preview(_ target: RemotePreviewTarget) async throws -> RemotePreviewContent {
         let hello = try await hello()
         let capability: RemoteGatewayCapability = switch target {
-        case .panel: .workspacePanelPreview
+        case .panel, .taskScratchpad: .workspacePanelPreview
         case .conversationFile: .localFilePreview
         }
         guard hello.capabilities.contains(capability) else {

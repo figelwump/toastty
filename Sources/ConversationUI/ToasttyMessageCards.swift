@@ -26,15 +26,20 @@ public struct ToasttyMessageCardActions: Sendable {
     /// session that stopped. `nil` opens the task's space, as a click on
     /// its chip does.
     public var showTerminal: (@MainActor (_ task: RemoteTaskSummary) -> Void)?
+    /// Opens one of the task's Scratchpads for reading, without leaving the
+    /// chat. `nil` shows no shortcuts to them.
+    public var openScratchpad: (@MainActor (_ scratchpad: RemoteTaskScratchpad, _ task: RemoteTaskSummary) -> Void)?
 
     public init(
         run: @escaping @MainActor (_ item: RemoteTaskActionItem, _ task: RemoteTaskSummary) -> Void,
         answer: @escaping @MainActor (_ answer: ToasttyQuestionCardAnswerRequest) async -> String? = { _ in nil },
-        showTerminal: (@MainActor (_ task: RemoteTaskSummary) -> Void)? = nil
+        showTerminal: (@MainActor (_ task: RemoteTaskSummary) -> Void)? = nil,
+        openScratchpad: (@MainActor (_ scratchpad: RemoteTaskScratchpad, _ task: RemoteTaskSummary) -> Void)? = nil
     ) {
         self.run = run
         self.answer = answer
         self.showTerminal = showTerminal
+        self.openScratchpad = openScratchpad
     }
 }
 
@@ -973,6 +978,7 @@ private struct ToasttyReviewCardView: View {
             details
         } content: {
             ToasttyMessageCardText(cardID: card.id, text: card.text, showsAll: showsAll, toggle: toggleShowsAll, tone: tone)
+            ToasttyMessageCardShortcuts(card: card, task: review.task, row: row)
             ToasttyMessageCardButtons(card: card, row: row, copiesMessage: copiesMessage, hasPrimary: review.buttonTitle != nil) {
                 if let title = review.buttonTitle {
                     // One button for the merge before and while it runs, so
@@ -1114,6 +1120,7 @@ private struct ToasttyReleasedCardView: View {
             }
         } content: {
             ToasttyMessageCardText(cardID: card.id, text: card.text, showsAll: showsAll, toggle: toggleShowsAll, tone: tone)
+            ToasttyMessageCardShortcuts(card: card, task: released.task, row: row)
             ToasttyMessageCardButtons(card: card, row: row, copiesMessage: copiesMessage, hasPrimary: false) {
                 EmptyView()
             }

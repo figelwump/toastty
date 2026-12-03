@@ -127,7 +127,8 @@ struct ToasttyFinishedTasks: Equatable {
             activityAt: .distantPast,
             release: task.release,
             // A question card keeps "You answered" after the task space closes.
-            questionAnswers: task.questionAnswers ?? []
+            questionAnswers: task.questionAnswers ?? [],
+            scratchpads: task.scratchpads ?? []
         )
     }
 }
