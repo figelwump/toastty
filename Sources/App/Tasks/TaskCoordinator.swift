@@ -127,6 +127,15 @@ struct TaskSessionInfo: Equatable {
     /// Toastty started. A turn starts when the prompt is submitted, so text
     /// typed before this time is not in the prompt any more.
     var latestTurnStartedAt: Date? = nil
+    var repoRoot: String? = nil
+    var startedAt: Date? = nil
+
+    var scratchpadLink: ScratchpadSessionLink {
+        ScratchpadSessionLink(
+            sessionID: sessionID, agent: agent, sourcePanelID: panelID, sourceWorkspaceID: workspaceID,
+            repoRoot: repoRoot, cwd: cwd, displayTitle: title, startedAt: startedAt
+        )
+    }
 }
 
 /// What Toastty sees at a task agent's prompt, apart from the status that
@@ -376,6 +385,7 @@ final class TaskCoordinator: ObservableObject {
 
     let records: TaskRecordStore
     let store: AppStore
+    let scratchpadDocumentStore: ScratchpadDocumentStore?
     weak var launcher: (any TaskAgentLaunching)?
     let configLoader: () throws -> TasksConfig
     private let attachmentsDirectoryURL: URL
@@ -505,6 +515,7 @@ final class TaskCoordinator: ObservableObject {
     init(
         records: TaskRecordStore,
         store: AppStore,
+        scratchpadDocumentStore: ScratchpadDocumentStore? = nil,
         launcher: (any TaskAgentLaunching)?,
         configLoader: @escaping () throws -> TasksConfig,
         attachmentsDirectoryURL: URL,
@@ -522,6 +533,7 @@ final class TaskCoordinator: ObservableObject {
     ) {
         self.records = records
         self.store = store
+        self.scratchpadDocumentStore = scratchpadDocumentStore
         self.launcher = launcher
         self.configLoader = configLoader
         self.attachmentsDirectoryURL = attachmentsDirectoryURL

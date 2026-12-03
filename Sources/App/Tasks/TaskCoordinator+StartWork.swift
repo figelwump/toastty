@@ -376,6 +376,23 @@ extension TaskCoordinator {
 
         // 9. The old session.
         guard isCurrent(job, taskID: taskID), let record = records.record(id: taskID) else { return }
+        let liveSource = currentSource(taskID: taskID, job: job, sessions: sessions)
+        // Only carry Scratchpads inside this task's own space. Starting a
+        // task from another workspace must not take that workspace's panels.
+        if target.workspaceID == record.taskSpaceWorkspaceID, let scratchpadDocumentStore {
+            do {
+                try store.moveTaskScratchpads(
+                    workspaceID: target.workspaceID,
+                    sourceSessionID: liveSource?.sessionID ?? record.startWork?.source?.sessionID ?? source.sessionID,
+                    sourcePanelID: source.panelID,
+                    targetLink: liveWorktreeSession(target, source: source, sessions: sessions)?.scratchpadLink,
+                    documentStore: scratchpadDocumentStore
+                )
+            } catch {
+                fail(job, taskID: taskID, reason: "Toastty could not move the task's Scratchpads: \(error.localizedDescription). The previous tab stays open. Retry to finish the handoff.")
+                return
+            }
+        }
         let outcome: TaskOperation.SourceOutcome
         if let existing = record.operation.sourceOutcome {
             outcome = existing
@@ -383,12 +400,13 @@ extension TaskCoordinator {
             outcome = .kept(reason: "\(agent.displayName) sessions cannot be forked, so the conversation stays in this session.")
         } else {
             outcome = closeSource(
-                currentSource(taskID: taskID, job: job, sessions: sessions),
+                liveSource,
                 source: source,
                 requestedAt: record.startWork?.requestedAt ?? .distantPast,
                 sessions: sessions
             )
         }
+        flushLayout()
         startWorkAttempts[taskID] = nil
         startWorkTasks[taskID] = nil
         saveOrDefer(taskID: taskID) {
