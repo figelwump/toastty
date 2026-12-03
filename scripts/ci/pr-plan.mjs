@@ -28,7 +28,7 @@ function checksFor(path) {
   // The native iOS suite stays manual, including for iOS-only changes.
   if (inAny('ios')) return [];
   if (inAny('workers/push', 'workers/diagnostics', '.github/workflows/push-worker.yml')) return ['worker'];
-  if (inAny('linux', 'scripts/linux', 'scripts/ci/setup-linux.sh')) return ['linux'];
+  if (inAny('linux', 'scripts/linux', 'scripts/ci/setup-linux.sh', 'scripts/ci/keys/release-key-swift-6.x.asc')) return ['linux'];
   if (inAny('Project.swift', 'Workspace.swift', 'Tuist', 'scripts/dev', 'scripts/ghostty',
     'scripts/ci/build-macos-ghostty.sh', 'docs/ghostty-integration.md', 'Tests/BuildConfig')) return ['macos'];
   // Source-only changes run the web tests, which enforce bundle sync. The

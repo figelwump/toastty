@@ -42,9 +42,13 @@ trap 'rm -rf -- "$swift_download"' EXIT
 mkdir -m 700 "$swift_download/gnupg"
 curl -fsSL --retry 3 "$swift_url" -o "$swift_download/swift.tar.gz"
 curl -fsSL --retry 3 "$swift_url.sig" -o "$swift_download/swift.tar.gz.sig"
-curl -fsSL --retry 3 https://www.swift.org/keys/release-key-swift-6.x.asc -o "$swift_download/key.asc"
+# Source: https://www.swift.org/keys/active/ (the single Swift 6.x release key).
+# To rotate, download only the new release key and check its primary fingerprint
+# with gpg --show-keys --with-fingerprint against Swift's published fingerprint.
+# Update the checked-in key and its pin together, then verify a signed CI install.
+swift_release_key="$(dirname -- "${BASH_SOURCE[0]}")/keys/release-key-swift-6.x.asc"
 swift_release_fingerprint=52BB7E3DE28A71BE22EC05FFEF80A866B47A981F
-gpg --batch --homedir "$swift_download/gnupg" --import "$swift_download/key.asc"
+gpg --batch --homedir "$swift_download/gnupg" --import "$swift_release_key"
 gpg --batch --homedir "$swift_download/gnupg" --status-fd 1 \
   --verify "$swift_download/swift.tar.gz.sig" "$swift_download/swift.tar.gz" \
   | awk -v pinned="$swift_release_fingerprint" '$2 == "VALIDSIG" && ($3 == pinned || $NF == pinned) { valid=1 } END { exit !valid }'
