@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.request
 import uuid
 
 HERE = Path(__file__).resolve().parent
@@ -199,6 +200,14 @@ class Phone:
         if self.simulator:
             for action in ('shutdown', 'delete'):
                 subprocess.run(['xcrun', 'simctl', action, self.simulator], check=False, capture_output=True, timeout=120)
+
+    def call(self, method, path, body=None):
+        """A request with the phone's own credential, beside the app."""
+        request = urllib.request.Request(self.origin + path, method=method, data=None if body is None else json.dumps(body).encode())
+        request.add_header('Authorization', f'Bearer {self.device.token}')
+        request.add_header('Content-Type', 'application/json')
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.loads(response.read() or b'null')
 
     # MARK: Commands
 

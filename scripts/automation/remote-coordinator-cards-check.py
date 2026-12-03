@@ -344,6 +344,18 @@ def shortcuts(run):
     run.look('Review, four Scratchpads', card, has=('scratchpad-0', 'scratchpad-1', 'scratchpad-2', 'scratchpads-more'),
              lacks=('scratchpad-3',))
     run.open_shortcut('Review, a Scratchpad opens', card, 0, 'Three places for the dot', 'zz-places')
+    # The phone names a Scratchpad; only the task's record grants it.
+    tasks = {t['id'].upper(): t for t in run.phone.call('GET', '/api/sessions')['snapshot']['taskBoard']['tasks']}
+    dot, api = (tasks[run.review[name][0].id.upper()] for name in ('dot', 'api'))
+
+    def preview(task, scratchpad):
+        target = dict(taskScratchpad=dict(taskID=task['id'], documentID=scratchpad['documentID']))
+        return run.phone.call('POST', '/api/preview.get', dict(protocolVersion='1.0', target=target))
+
+    own, other = preview(dot, dot['scratchpads'][0]), preview(dot, api['scratchpads'][0])
+    run.check('the Mac gives the phone a task\'s own Scratchpad', 'zz-places' in json.dumps(own), json.dumps(own)[:600])
+    run.check('the Mac refuses a Scratchpad that the named task does not have', other.get('error') == 'missing'
+              and not other.get('content'), json.dumps(other)[:600])
     for surface in SURFACES:
         more = f'toastty-card-{card["id"]}-scratchpads-more'
         run.show(surface)
