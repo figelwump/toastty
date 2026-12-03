@@ -24,6 +24,8 @@ finish-args:
   - --share=network
   - --socket=wayland
   - --socket=fallback-x11
+  # Needed when the user starts coordinator dictation.
+  - --socket=pulseaudio
   - --device=dri
   # Shells and agent CLIs run on the host: Ghostty starts them through
   # flatpak-spawn --host (the HostCommand portal) when it runs in a Flatpak.

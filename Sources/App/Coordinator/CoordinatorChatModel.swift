@@ -120,6 +120,7 @@ final class CoordinatorChatModel: ObservableObject {
     /// The composer's text. It is kept here so that it survives a switch to
     /// the terminal and back.
     @Published var draft = ""
+    let dictation = CoordinatorDictation()
     /// The coordinator's message that the composer's message answers, set
     /// by Reply on that message. It is kept with the text.
     @Published private(set) var replyTarget: CoordinatorReplyTarget?
@@ -303,8 +304,11 @@ final class CoordinatorChatModel: ObservableObject {
         // The draft's own copies go with the app. Files that a waiting
         // message holds are the controller's.
         NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
-            .sink { [weak attachmentDraft] _ in
-                MainActor.assumeIsolated { attachmentDraft?.removeStagingDirectoryNow() }
+            .sink { [weak self, weak attachmentDraft] _ in
+                MainActor.assumeIsolated {
+                    self?.dictation.cancel()
+                    attachmentDraft?.removeStagingDirectoryNow()
+                }
             }
             .store(in: &cancellables)
         // What waits, and why, changes the tail of the chat and the notice.
@@ -334,6 +338,7 @@ final class CoordinatorChatModel: ObservableObject {
     /// screen.
     func show(panelID: UUID, host: Host = .panel) {
         if viewers.isEmpty { placesNewMessagesLine = true }
+        if activeHost != host || viewers[host] != panelID { dictation.cancel() }
         viewers[host] = panelID
         activeHost = host
         subscribe(to: panelID)
@@ -353,6 +358,7 @@ final class CoordinatorChatModel: ObservableObject {
         guard viewers[host] == panelID else { return }
         viewers[host] = nil
         if activeHost == host {
+            dictation.cancel()
             activeHost = viewers.keys.first
         }
         if let activeHost, let shownPanelID = viewers[activeHost] {
@@ -368,6 +374,7 @@ final class CoordinatorChatModel: ObservableObject {
     /// the messages that wait for their echo: the next `show` reads on from
     /// here.
     func hide() {
+        dictation.cancel()
         viewers.removeAll()
         activeHost = nil
         placesNewMessagesLine = true
@@ -990,12 +997,18 @@ final class CoordinatorChatModel: ObservableObject {
 
     // MARK: - The composer's actions
 
-    /// The composer has text or files, and no file is still being copied.
+    /// The composer has a complete draft, including any text being dictated.
     var canSend: Bool {
         isSendingFiles == false
+            && dictation.isBusy == false
             && attachmentDraft.pendingCount == 0
             && (draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
                 || attachmentDraft.attachments.isEmpty == false)
+    }
+
+    func appendDictation(_ transcript: String) {
+        draft = CoordinatorDictation.appending(transcript, to: draft)
+        if isAppActive() { requestComposerFocus() }
     }
 
     /// A turn runs that Stop can end.
@@ -1378,6 +1391,7 @@ final class CoordinatorChatModel: ObservableObject {
     /// Toastty became the active app or stopped being it. Leaving it for
     /// another app leaves the chat; coming back places the line again.
     func appActivityChanged() {
+        if !isAppActive(), dictation.phase == .recording { dictation.cancel() }
         guard isReading else {
             placesNewMessagesLine = true
             return

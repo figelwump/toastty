@@ -8,7 +8,7 @@ import SwiftUI
 /// The composer for a message to the coordinator: the coordinator's message
 /// that it replies to, a row of attached files,
 /// a ＋ menu that attaches files or photos or mentions a task, a text field
-/// that grows with its text, and one button that sends, or stops the
+/// that grows with its text, a mic toggle, and one button that sends or stops the
 /// running turn. While a turn runs, a chip beside the button says whether
 /// Send steers the turn or queues the message. Typing `@` lists the tasks
 /// to mention; a mentioned task is a chip in the field and its link in the
@@ -20,6 +20,9 @@ struct CoordinatorComposerView: View {
     @Binding var text: String
     /// The files attached to the message.
     @ObservedObject var attachments: DraftAttachments
+    @ObservedObject var dictation: CoordinatorDictation
+    var dictationAvailable = true
+    var onDictation: @MainActor (String) -> Void = { _ in }
     /// The coordinator's message that this message replies to.
     var reply: CoordinatorReplyTarget?
     /// ✕ on the reply, or Escape in an empty field.
@@ -54,6 +57,7 @@ struct CoordinatorComposerView: View {
     var mentionCandidates: [CoordinatorMentionCandidate] = []
 
     @State private var isPhotosPickerPresented = false
+    @State private var isDictationSettingsPresented = false
     @StateObject private var mentionPicker = CoordinatorMentionPicker()
     @State private var photoSelection: [PhotosPickerItem] = []
 
@@ -65,7 +69,7 @@ struct CoordinatorComposerView: View {
 
     /// A file that is still being copied holds the message back.
     private var canSend: Bool {
-        hasMessage && isEditable && attachments.pendingCount == 0
+        hasMessage && isEditable && !dictation.isBusy && attachments.pendingCount == 0
     }
 
     var body: some View {
@@ -75,6 +79,9 @@ struct CoordinatorComposerView: View {
             }
             if attachments.isEmpty == false {
                 tray
+            }
+            if dictationAvailable {
+                dictationStatus
             }
             // The buttons are as tall as one line of the field, so they line
             // up with the field's last line at every text size.
@@ -91,6 +98,10 @@ struct CoordinatorComposerView: View {
                     onSubmit: { if canSend { onSend() } },
                     onQueue: { if canSend { onQueue() } },
                     onCancel: {
+                        if dictationAvailable && dictation.isBusy {
+                            dictation.cancel()
+                            return true
+                        }
                         guard reply != nil, text.isEmpty, isEditable else { return false }
                         onCancelReply()
                         return true
@@ -104,6 +115,7 @@ struct CoordinatorComposerView: View {
                 )
 
                 HStack(spacing: 6) {
+                    dictationButton
                     // Stop while a turn runs and the field is empty. With text
                     // or a file in the field the button sends, with the chip
                     // beside it.
@@ -167,6 +179,9 @@ struct CoordinatorComposerView: View {
             attachments.attachPhotos(items)
             photoSelection = []
         }
+        .onChange(of: dictationAvailable) { _, isAvailable in
+            if !isAvailable { isDictationSettingsPresented = false }
+        }
     }
 
     static let trayHeight: CGFloat = 74
@@ -174,6 +189,90 @@ struct CoordinatorComposerView: View {
     /// The height of the field with one line of text.
     private var rowHeight: CGFloat {
         CoordinatorComposerTextEditor.singleLineHeight(fontSize: fontSize)
+    }
+
+    private var dictationButton: some View {
+        let recording = dictation.phase == .recording
+        let inactive = dictation.phase == .requestingPermission || dictation.phase == .transcribing
+        let label = recording ? "Stop recording and transcribe" : "Start dictation"
+        let tint = recording ? ToastyTheme.sessionErrorText : ToastyTheme.accent
+        return Button {
+            if dictation.toggle(onTranscript: onDictation) == .needsKey {
+                isDictationSettingsPresented = true
+            }
+        } label: {
+            Image(systemName: recording ? "stop.fill" : "mic")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: CoordinatorComposerTextEditor.buttonSize, height: CoordinatorComposerTextEditor.buttonSize)
+                .background(Circle().fill(tint.opacity(0.14)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .opacity(inactive || !isEditable ? 0.45 : 1)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("coordinator.chat.dictation")
+        .help(label)
+        .contextMenu {
+            Button("Dictation Settings…") { isDictationSettingsPresented = true }
+                .disabled(dictation.isBusy)
+        }
+        .popover(isPresented: $isDictationSettingsPresented, arrowEdge: .top) {
+            CoordinatorDictationKeySettings(dictation: dictation) { isDictationSettingsPresented = false }
+        }
+        .disabled(!dictationAvailable || !isEditable || inactive)
+    }
+
+    @ViewBuilder
+    private var dictationStatus: some View {
+        if dictation.isBusy {
+            HStack(spacing: 6) {
+                if dictation.phase == .recording {
+                    Circle().fill(ToastyTheme.sessionErrorText)
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
+                }
+                Text(dictationStatusText)
+                Spacer(minLength: 0)
+                Button {
+                    dictation.cancel()
+                } label: {
+                    Image(systemName: "xmark")
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Cancel dictation")
+                .help("Cancel dictation")
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(ToastyTheme.inactiveText)
+            .padding(.leading, 8)
+            .accessibilityIdentifier("coordinator.chat.dictation.status")
+        } else if let error = dictation.error {
+            HStack(spacing: 8) {
+                Text(error.localizedDescription)
+                    .fixedSize(horizontal: false, vertical: true)
+                if error == .keyRejected {
+                    Button("API Key…") { isDictationSettingsPresented = true }
+                        .buttonStyle(.link)
+                        .fixedSize()
+                }
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(ToastyTheme.inactiveText)
+            .padding(.horizontal, 8)
+            .accessibilityIdentifier("coordinator.chat.dictation.error")
+        }
+    }
+
+    private var dictationStatusText: String {
+        switch dictation.phase {
+        case .idle: ""
+        case .requestingPermission: "Allow microphone access…"
+        case .recording: "Recording"
+        case .transcribing: "Transcribing…"
+        }
     }
 
     /// The coordinator's message that this message replies to: who and

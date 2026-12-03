@@ -206,6 +206,9 @@ struct CoordinatorChatView: View {
             CoordinatorComposerView(
                 text: $model.draft,
                 attachments: model.attachmentDraft,
+                dictation: model.dictation,
+                dictationAvailable: isOnScreen,
+                onDictation: { [weak model] in model?.appendDictation($0) },
                 reply: model.replyTarget,
                 onCancelReply: { model.cancelReply() },
                 // The dock is narrow: its hint leaves out the shortcut.

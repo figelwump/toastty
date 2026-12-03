@@ -87,7 +87,7 @@ final class CoordinatorComposerSnapshotTests: XCTestCase {
         }
     }
 
-    /// The ＋ button, the send button and the field's last line share one
+    /// The ＋, mic, send button and the field's last line share one
     /// center line at the smallest, the default and the largest text size,
     /// with one line and with several.
     func testButtonsLineUpWithTheLastLineAtEachTextSize() throws {
@@ -98,6 +98,7 @@ final class CoordinatorComposerSnapshotTests: XCTestCase {
                 let image = try render("composer-align-\(name)-\(scale)", draft: empty, text: text, width: 520, fontSize: fontSize)
                 let centers = try Self.rowCenters(in: image, width: 520)
                 XCTAssertEqual(centers.plus, centers.text, accuracy: 1, "＋ and text, \(name) at \(scale)×")
+                XCTAssertEqual(centers.mic, centers.text, accuracy: 1, "Mic and text, \(name) at \(scale)×")
                 XCTAssertEqual(centers.send, centers.text, accuracy: 1, "Send and text, \(name) at \(scale)×")
             }
         }
@@ -106,7 +107,9 @@ final class CoordinatorComposerSnapshotTests: XCTestCase {
     /// The vertical centers, in points, of the ＋ glyph, the first letter of
     /// the field's last line, and the send button, found by their pixels.
     /// The composer sits 16 points inside the image; see `render`.
-    private static func rowCenters(in image: NSBitmapImageRep, width: CGFloat) throws -> (plus: CGFloat, text: CGFloat, send: CGFloat) {
+    private static func rowCenters(in image: NSBitmapImageRep, width: CGFloat) throws -> (
+        plus: CGFloat, text: CGFloat, mic: CGFloat, send: CGFloat
+    ) {
         let scale = CGFloat(image.pixelsWide) / width
         func px(_ points: CGFloat) -> Int { Int((points * scale).rounded()) }
         let background = try XCTUnwrap(image.colorAt(x: px(width / 2), y: px(18))?.usingColorSpace(.sRGB))
@@ -128,9 +131,11 @@ final class CoordinatorComposerSnapshotTests: XCTestCase {
         let plus = try center(inkRows(px(22)..<px(46)))
         // Send: the last 24-point button before the composer's trailing edge.
         let send = try center(inkRows(px(width - 46)..<px(width - 22)))
+        // Mic: the 24-point button, with a 6-point gap before Send.
+        let mic = try center(inkRows(px(width - 76)..<px(width - 52)))
         // The text starts 6 points after ＋. Its last line is the last run of
         // rows with ink, and its first letter is the first run of columns.
-        let textColumns = px(52)..<px(width - 60)
+        let textColumns = px(52)..<px(width - 82)
         var lines: [[Int]] = []
         for y in inkRows(textColumns) {
             if let previous = lines.last?.last, y - previous <= 2 {
@@ -144,7 +149,7 @@ final class CoordinatorComposerSnapshotTests: XCTestCase {
         let firstInk = try XCTUnwrap(textColumns.first { x in lineRows.contains { isInk(x, $0) } })
         let afterGlyph = (firstInk..<textColumns.upperBound).first { x in lineRows.contains { isInk(x, $0) } == false } ?? textColumns.upperBound
         let text = try center(inkRows(firstInk..<afterGlyph, within: lineRows))
-        return (plus, text, send)
+        return (plus, text, mic, send)
     }
 
     /// Hosts the composer in a window, lets SwiftUI lay it out, and keeps
@@ -162,6 +167,7 @@ final class CoordinatorComposerSnapshotTests: XCTestCase {
         let composer = CoordinatorComposerView(
             text: .constant(text),
             attachments: draft,
+            dictation: CoordinatorDictation(),
             reply: reply,
             placeholder: "Message the coordinator…  ⌥Space from anywhere",
             canStop: false,

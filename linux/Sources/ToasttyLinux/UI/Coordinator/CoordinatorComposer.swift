@@ -24,6 +24,12 @@ final class CoordinatorComposer: CoordinatorComposerField {
     private let deliveryChip: WidgetPtr
     private let sendButton: WidgetPtr
     private let plusButton: WidgetPtr
+    private let dictationButton: WidgetPtr
+    private let dictationSettings: CoordinatorDictationPopover
+    private let dictationStatus: WidgetPtr
+    private let dictationLabel: WidgetPtr
+    private let dictationCancel: WidgetPtr
+    private var renderedDictationPhase: CoordinatorDictation.Phase?
     private weak var model: CoordinatorChatModel?
     private let host: CoordinatorChatModel.Host
     private var isSyncing = false
@@ -37,6 +43,7 @@ final class CoordinatorComposer: CoordinatorComposerField {
     }
     private let mentions: CoordinatorMentionPopover
     var onShowTerminal: (() -> Void)?
+    var isDictationSetupVisible: Bool { dictationSettings.isVisible }
 
     init(host: CoordinatorChatModel.Host, mentionCandidates: @escaping () -> [CoordinatorMentionCandidate]) {
         self.host = host
@@ -58,6 +65,18 @@ final class CoordinatorComposer: CoordinatorComposerField {
         gtk_flow_box_set_max_children_per_line(cast(attachmentsBox), 6)
         Gtk.setVisible(attachmentsBox, false)
         Gtk.append(root, attachmentsBox)
+
+        dictationStatus = Gtk.hbox(spacing: 6, classes: ["caption"])
+        dictationLabel = Gtk.label("", classes: ["dim-label"], ellipsize: false)
+        gtk_label_set_wrap(cast(dictationLabel), 1)
+        gtk_widget_set_hexpand(dictationLabel, 1)
+        dictationCancel = Gtk.iconButton("window-close-symbolic", tooltip: "Cancel dictation", classes: ["flat", "circular"])
+        Gtk.setName(dictationStatus, "coordinator.chat.dictation.status")
+        Gtk.setName(dictationCancel, "coordinator.chat.dictation.cancel")
+        Gtk.append(dictationStatus, dictationLabel)
+        Gtk.append(dictationStatus, dictationCancel)
+        Gtk.setVisible(dictationStatus, false)
+        Gtk.append(root, dictationStatus)
 
         let row = Gtk.hbox(spacing: 6, classes: ["composer-row"])
         plusButton = gtk_menu_button_new()!
@@ -103,6 +122,14 @@ final class CoordinatorComposer: CoordinatorComposerField {
         Gtk.setVisible(deliveryChip, false)
         Gtk.append(row, deliveryChip)
 
+        dictationButton = Gtk.iconButton(
+            "audio-input-microphone-symbolic", tooltip: "Start dictation", classes: ["flat", "circular"]
+        )
+        Gtk.setName(dictationButton, "coordinator.chat.dictation")
+        gtk_widget_set_valign(dictationButton, GTK_ALIGN_END)
+        Gtk.append(row, dictationButton)
+        dictationSettings = CoordinatorDictationPopover(anchor: dictationButton)
+
         sendButton = Gtk.button("Send", classes: ["suggested-action", "composer-send"])
         gtk_widget_set_valign(sendButton, GTK_ALIGN_END)
         Gtk.setName(sendButton, "coordinator.chat.send")
@@ -112,6 +139,9 @@ final class CoordinatorComposer: CoordinatorComposerField {
         mentions = CoordinatorMentionPopover(anchor: field, candidates: mentionCandidates)
 
         Signal.connect(cancelReply, "clicked") { [weak self] in self?.model?.cancelReply() }
+        Signal.connect(dictationButton, "clicked") { [weak self] in self?.toggleDictation() }
+        Signal.connect(dictationCancel, "clicked") { [weak self] in self?.model?.dictation.cancel() }
+        Signal.connect(root, "unmap") { [weak self] in self?.dictationSettings.close() }
         Signal.connect(sendButton, "clicked") { [weak self] in self?.sendOrStop(queueing: false) }
         Signal.connect(buffer, "changed") { [weak self] in self?.textChanged() }
         installMenus()
@@ -126,6 +156,7 @@ final class CoordinatorComposer: CoordinatorComposerField {
 
     func teardown() {
         mentions.teardown()
+        dictationSettings.teardown()
     }
 
     // MARK: - Render
@@ -172,7 +203,8 @@ final class CoordinatorComposer: CoordinatorComposerField {
             Gtk.setVisible(deliveryChip, false)
         }
 
-        let showsStop = model.canStop && model.canSend == false
+        renderDictation(model)
+        let showsStop = !model.dictation.isBusy && model.canStop && model.canSend == false
         if showsStop {
             gtk_button_set_label(cast(sendButton), "Stop")
             gtk_widget_set_tooltip_text(sendButton, "Stop the running turn")
@@ -194,6 +226,29 @@ final class CoordinatorComposer: CoordinatorComposerField {
                 gtk_widget_grab_focus(self.textView)
             }
         }
+    }
+
+    private func renderDictation(_ model: CoordinatorChatModel) {
+        let phase = model.dictation.phase
+        let recording = phase == .recording
+        if renderedDictationPhase != phase {
+            renderedDictationPhase = phase
+            gtk_button_set_icon_name(cast(dictationButton), recording ? "media-playback-stop-symbolic" : "audio-input-microphone-symbolic")
+            gtk_widget_set_tooltip_text(dictationButton, recording ? "Stop recording and transcribe" : "Start dictation")
+            Gtk.setClass(dictationButton, "flat", !recording)
+            Gtk.setClass(dictationButton, "destructive-action", recording)
+        }
+        let available = !model.isSendingFiles && (phase == .idle || recording)
+        gtk_widget_set_sensitive(dictationButton, available.gboolean)
+        let status: String? = switch phase {
+        case .idle: model.dictation.error?.localizedDescription
+        case .requestingPermission: "Starting microphone…"
+        case .recording: "Recording"
+        case .transcribing: "Transcribing…"
+        }
+        Gtk.setVisible(dictationStatus, status != nil)
+        Gtk.setVisible(dictationCancel, model.dictation.isBusy)
+        if let status { Gtk.setLabel(dictationLabel, status) }
     }
 
     private func rebuildAttachments(_ model: CoordinatorChatModel) {
@@ -242,12 +297,24 @@ final class CoordinatorComposer: CoordinatorComposerField {
     // MARK: - Actions
 
     private func sendOrStop(queueing: Bool) {
-        guard let model else { return }
+        guard let model, !model.dictation.isBusy else { return }
         if model.canSend {
             model.send(queueing: queueing)
         } else if model.canStop {
             model.stop()
         }
+    }
+
+    private func toggleDictation() {
+        guard let model, !model.isSendingFiles else { return }
+        if model.dictation.toggle(onTranscript: { [weak model] in model?.appendDictation($0) }) == .needsKey {
+            showDictationSettings()
+        }
+    }
+
+    private func showDictationSettings() {
+        guard let model, !model.dictation.isBusy else { return }
+        dictationSettings.show(for: model.dictation)
     }
 
     private func installMenus() {
@@ -260,6 +327,7 @@ final class CoordinatorComposer: CoordinatorComposerField {
         }
         add("files") { [weak self] in self?.model?.chooseFiles() }
         add("mention") { [weak self] in self?.beginMention() }
+        add("dictation-settings") { [weak self] in self?.showDictationSettings() }
         add("steer") { [weak self] in self?.model?.queueSelected = false }
         add("queue") { [weak self] in self?.model?.queueSelected = true }
         gtk_widget_insert_action_group(root, "composer", cast(group))
@@ -268,6 +336,7 @@ final class CoordinatorComposer: CoordinatorComposerField {
         let plus = g_menu_new()!
         g_menu_append(plus, "Files…", "composer.files")
         g_menu_append(plus, "Mention a Task…", "composer.mention")
+        g_menu_append(plus, "Dictation Settings…", "composer.dictation-settings")
         gtk_menu_button_set_menu_model(cast(plusButton), cast(plus))
         g_object_unref(UnsafeMutableRawPointer(plus))
 
@@ -294,6 +363,10 @@ final class CoordinatorComposer: CoordinatorComposerField {
                 self.sendOrStop(queueing: control)
                 return true
             case GDK_KEY_Escape:
+                if model.dictation.isBusy {
+                    model.dictation.cancel()
+                    return true
+                }
                 if model.draft.isEmpty, model.replyTarget != nil {
                     model.cancelReply()
                     return true

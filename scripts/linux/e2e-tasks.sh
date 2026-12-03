@@ -499,6 +499,13 @@ expect coordinatorRunning=true coordinatorCover=chat
 $SCROLL_CHECKS
 screenshot $WORK/coordinator-full.png
 expect coordinatorChatFits=true
+coordinator dictation
+terminal-wait-state 4000 coordinatorDictationSetup=true
+expect coordinatorDictationSetup=true coordinatorComposerEmpty=true
+screenshot $WORK/coordinator-dictation-setup.png
+coordinator cancel-dictation-setup
+terminal-wait-state 4000 coordinatorDictationSetup=false
+expect coordinatorDictationSetup=false coordinatorComposerEmpty=true
 coordinator reply
 wait 300
 expect coordinatorReplying=true coordinatorChatFits=true coordinatorReplyBar=Replying_to_the_coordinator_· coordinatorReplyBarTimeOK=true
@@ -534,7 +541,7 @@ kill -9 $APID 2>/dev/null; wait $APID; CRC=$?
 check "the coordinator script passes (chat cover, scrolling with a viewer, reply, send, Terminal/Chat, dock)" "[ $CRC = 0 ] && ! grep -q 'FAIL' $WORK/app-coordinator.log"
 grep -B 4 '\[automation\] FAIL' $WORK/app-coordinator.log | head -22
 echo "coordinator chat minimum width after the reply: $(json $WORK/coordinator-chat-state.json 'r.get("coordinatorChatMinWidth")' 2>/dev/null) px"
-for shot in coordinator-full coordinator-replying coordinator-reply-sent coordinator-dock; do
+for shot in coordinator-full coordinator-dictation-setup coordinator-replying coordinator-reply-sent coordinator-dock; do
   [ -s $WORK/$shot.png ] && mkdir -p $REPO/artifacts/manual/linux-tasks && cp $WORK/$shot.png $REPO/artifacts/manual/linux-tasks/$shot.png
 done
 pkill -f "$WORK/bin/claude" 2>/dev/null; rm -f $SOCK
