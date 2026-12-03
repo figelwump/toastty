@@ -4136,10 +4136,8 @@ struct PanelCardView: View {
     }
 
     private var isWebPanelOnScreen: Bool {
-        guard isWorkspaceSelected, isTabSelected,
-              let selection = store.state.workspaceSelection(containingWorkspaceID: workspaceID),
-              !selection.window.showsTasksView else { return false }
-        return chromeContext == .rightAuxPanel || selection.workspace.selectedTab?.rightAuxPanelMaximized != true
+        isWorkspaceSelected && isTabSelected &&
+            webPanelRuntimeRegistry.isPanelOnScreen(panelID, in: workspaceID)
     }
 
     var body: some View {

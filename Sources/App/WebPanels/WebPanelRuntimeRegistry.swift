@@ -108,6 +108,15 @@ final class WebPanelRuntimeRegistry: ObservableObject {
         browserRuntimeByPanelID[panelID]
     }
 
+    /// SwiftUI can reevaluate a mounted card before it receives new
+    /// selection props. Confirm visibility against the committed model
+    /// so that a card cannot recreate a page the registry just released.
+    func isPanelOnScreen(_ panelID: UUID, in workspaceID: UUID) -> Bool {
+        guard let state = store?.state,
+              let selection = state.workspaceSelection(containingWorkspaceID: workspaceID) else { return false }
+        return Self.isPanelOnScreen(panelID, selection: selection, state: state)
+    }
+
     func localDocumentRuntime(for panelID: UUID, forAutomation: Bool = false) -> LocalDocumentPanelRuntime {
         if let runtime = localDocumentRuntimeByPanelID[panelID] {
             return runtime
@@ -419,11 +428,15 @@ private extension WebPanelRuntimeRegistry {
     func pageWasCreated(panelID: UUID, forAutomation: Bool) {
         if forAutomation, let state = store?.state,
            let selection = state.workspaceSelection(containingPanelID: panelID),
-           (state.selectedWorkspaceID(in: selection.windowID) != selection.workspaceID ||
-            !Self.visiblePanelIDs(in: selection.workspace, window: selection.window).contains(panelID)) {
+           !Self.isPanelOnScreen(panelID, selection: selection, state: state) {
             offscreenAutomationPanelIDs.insert(panelID)
         }
         schedulePageReconciliation()
+    }
+
+    static func isPanelOnScreen(_ panelID: UUID, selection: WindowWorkspaceSelection, state: AppState) -> Bool {
+        state.selectedWorkspaceID(in: selection.windowID) == selection.workspaceID &&
+            visiblePanelIDs(in: selection.workspace, window: selection.window).contains(panelID)
     }
 
     func schedulePageReconciliation() {
