@@ -54,7 +54,8 @@ extension AttributedString {
             // Escape a leading block marker so the paragraph parser keeps it.
             let escaped = Self.escapingLeadingBlockMarker(String(content))
             var builder = InlineRunBuilder()
-            builder.visit(Document(parsing: escaped))
+            // Inline excerpts preserve literal punctuation, as on Darwin.
+            builder.visit(Document(parsing: escaped, options: .disableSmartOpts))
             result.append(builder.result)
         }
         self = result
@@ -80,8 +81,13 @@ extension AttributedString {
             return hashes.count <= 6 && isBlank(line.dropFirst(hashes.count).first) ? "\\" + line : line
         case "-", "+", "*":
             return isBlank(second) ? "\\" + line : line
-        case "`", "~":
-            return line.hasPrefix(String(repeating: first, count: 3)) ? "\\" + line : line
+        case "`":
+            let delimiterCount = line.prefix { $0 == "`" }.count
+            // A backtick in the info string disqualifies a fence opener.
+            // In particular, a leading triple-backtick code span is inline.
+            return delimiterCount >= 3 && !line.dropFirst(delimiterCount).contains("`") ? "\\" + line : line
+        case "~":
+            return line.hasPrefix("~~~") ? "\\" + line : line
         default:
             let digits = line.prefix { $0.isNumber }
             if digits.isEmpty == false, digits.count <= 9,
