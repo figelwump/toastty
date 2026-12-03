@@ -133,7 +133,14 @@ extension TaskCoordinator {
     /// sidebar's menu, and the Tasks view. With the agent route, the
     /// task's agent gets the merge prompt and decides; `nil` takes the
     /// route from tasks.toml.
-    func requestMerge(taskID: UUID, route requestedRoute: TaskMergeRoute? = nil) throws {
+    ///
+    /// `onStart` runs once, when this merge starts: the task's agent has the
+    /// merge prompt, or the pull request script took a direct merge. It can
+    /// be long after the call, and it never runs for a merge that is
+    /// refused, cancelled or not delivered.
+    func requestMerge(
+        taskID: UUID, route requestedRoute: TaskMergeRoute? = nil, onStart: @escaping @MainActor () -> Void = {}
+    ) throws {
         guard let record = records.record(id: taskID) else {
             throw TaskError("No task has ID \(taskID.uuidString).")
         }
@@ -143,7 +150,13 @@ extension TaskCoordinator {
         let mode = workspaceConfig?.merge ?? config?.defaults.merge ?? .agent
         let route = requestedRoute ?? (mode == .direct ? .direct : .agent)
         if route == .direct {
-            _ = try startMerge(record, target: target, expectedHead: nil)
+            let answer = try startMerge(record, target: target, expectedHead: nil).answer
+            Task {
+                switch await answer.value {
+                case .merged, .waitingForChecks: onStart()
+                case .stopped, .replaced: break
+                }
+            }
             return
         }
         let mergeSkill = workspaceConfig?.mergeSkill ?? config?.defaults.mergeSkill
@@ -165,7 +178,7 @@ extension TaskCoordinator {
         }
         mergeDeliveryTasks.removeValue(forKey: taskID)?.cancel()
         do {
-            try deliverMergePrompt(prompt, taskID: taskID, target: target, requestedAt: requestedAt)
+            try deliverMergePrompt(prompt, taskID: taskID, target: target, requestedAt: requestedAt, onStart: onStart)
         } catch {
             try? saveMergeState(taskID: taskID) { $0.mergeRequestedAt = nil }
             throw error
@@ -864,13 +877,16 @@ extension TaskCoordinator {
 
     /// Sends the merge prompt when the task's agent has an open prompt, or
     /// starts an agent for it when none runs.
-    private func deliverMergePrompt(_ prompt: MergePrompt, taskID: UUID, target: MergeTarget, requestedAt: Date) throws {
+    private func deliverMergePrompt(
+        _ prompt: MergePrompt, taskID: UUID, target: MergeTarget, requestedAt: Date, onStart: @escaping @MainActor () -> Void
+    ) throws {
         guard let record = records.record(id: taskID) else { return }
         if let session = liveAgentSession(of: record) {
             if let turnEnd = automaticPromptTurnEnd(for: session) {
                 try submitTaskMessage(
                     prompt.text(for: session, launcher: launcher), to: session, for: record, automaticPromptTurnEnd: turnEnd
                 )
+                onStart()
                 return
             }
             let timeout = mergePromptTurnTimeout
@@ -895,6 +911,7 @@ extension TaskCoordinator {
                             prompt.text(for: current, launcher: self.launcher),
                             to: current, for: record, automaticPromptTurnEnd: turnEnd
                         )
+                        onStart()
                     } catch {
                         self.mergePromptFailed(taskID: taskID, reason: error.localizedDescription)
                     }
@@ -906,12 +923,14 @@ extension TaskCoordinator {
             }
             return
         }
-        try launchMergeAgent(prompt: prompt, record: record, target: target, requestedAt: requestedAt)
+        try launchMergeAgent(prompt: prompt, record: record, target: target, requestedAt: requestedAt, onStart: onStart)
     }
 
     /// Starts the task's agent in a new terminal tab in its checkout, with
     /// the merge prompt as its first message.
-    private func launchMergeAgent(prompt: MergePrompt, record: TaskRecord, target: MergeTarget, requestedAt: Date) throws {
+    private func launchMergeAgent(
+        prompt: MergePrompt, record: TaskRecord, target: MergeTarget, requestedAt: Date, onStart: @escaping @MainActor () -> Void
+    ) throws {
         guard let launcher else {
             throw TaskError("The agent launcher is not available.")
         }
@@ -952,6 +971,8 @@ extension TaskCoordinator {
                     )
                 }
                 self.mergeDeliveryTasks[taskID] = nil
+                // Not after a Cancel Merge that came too late for the launch.
+                if self.records.record(id: taskID)?.mergeRequestedAt == requestedAt { onStart() }
             } catch {
                 self.mergeDeliveryTasks[taskID] = nil
                 if error is CancellationError { return }
