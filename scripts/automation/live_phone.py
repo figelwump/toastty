@@ -27,6 +27,8 @@ WORKTREE = HERE.parents[1]
 DRIVER = 'ToasttyMobileLiveDriverUITests'
 PHONE_NAME = 'Check iPhone'
 SIMULATOR_NAME = 'Toastty Live Phone'
+# The button over the messages that a chat did not load yet.
+EARLIER = 'Load earlier activity'
 SIMULATOR_TEMPLATE = os.environ.get('TOASTTY_IOS_SIMULATOR_TEMPLATE_NAME', 'Toastty Remote Template')
 
 PROXY = r'''
@@ -374,8 +376,18 @@ class Phone:
                     self.tap_element(jump)
                     time.sleep(1)
                     continue
+                earlier = self.label(EARLIER, elements)
+                if earlier and earlier.y > top:
+                    # The chat loaded only its newest messages.
+                    self.tap_element(earlier)
+                    time.sleep(2)
+                    seen = None if seen is None else []
+                    continue
                 if now == seen:
+                    if direction == 'up':
+                        return None  # The chat's top.
                     direction = 'up'
+                    now = []
                 seen, last = now, None
                 step = (bottom - top) * (0.75 if direction == 'down' else -0.75)
             # At the left margin, where no control lies over the chat.

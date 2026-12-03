@@ -74,6 +74,7 @@ require, wait_for, cards_in = skill.require, skill.wait_for, review.cards_in
 card_for, ask_as_task = stopped.card_for, question.ask_as_task
 SURFACES = ('full', 'dock', 'phone')
 TRANSCRIPT = 'toastty-mobile-transcript'
+EARLIER = live_phone.EARLIER
 
 PAGE = '''<!doctype html><html><head><title>{title}</title></head><body style="font-family: -apple-system; padding: 24px">
 <h1>{title}</h1><p>{words}</p></body></html>'''
@@ -145,10 +146,11 @@ class Run(stopped.Run):
 
     def bring(self, identifier):
         """Scrolls the Mac's chat until the element's top shows. An element
-        that is not drawn is first looked for at the chat's end."""
+        that is not drawn is first looked for at the chat's end, then up,
+        also in the messages that the chat did not load yet."""
         if self.frame(identifier) is None:
             self.to_end('full')
-        for _ in range(18):
+        for _ in range(60):
             chat, element = self.frame(TRANSCRIPT), self.frame(identifier)
             if not chat:
                 return False
@@ -160,8 +162,12 @@ class Run(stopped.Run):
                     return True
                 move = top - max(12, (room - element[3]) / 2)
                 lines = max(-25, min(25, round(-move / 12))) or (1 if move < 0 else -1)
+            elif self.ui.has_label(EARLIER):
+                self.ui.ax('press-label', EARLIER, check=False)
+                time.sleep(2)
+                continue
             else:
-                lines = 12
+                lines = 25
             before = element
             self.ui.ax('scroll-at', x, y, lines)
             time.sleep(0.35)
