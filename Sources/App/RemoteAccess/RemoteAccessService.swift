@@ -2468,7 +2468,11 @@ final class RemoteAccessService: ObservableObject {
             controller.deviceNoticeChanges
         )
         .sink { [weak self] in
-            guard let self, self.isEnabled else { return }
+            guard let self else { return }
+            // Still the queue before the change: a message that it sends,
+            // or gives to the chat's field, leaves its files 7 days more.
+            self.attachmentStore.renew(self.uploadsNamedByCoordinatorMessages())
+            guard self.isEnabled else { return }
             self.scheduleSessionListBroadcast()
         }
     }

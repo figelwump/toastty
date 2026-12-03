@@ -405,16 +405,18 @@ struct CoordinatorCutOffTurnTests {
         let untaken = try await sendFromPhone("untaken")
         _ = try await sendFromPhone("finished")
         let staleEpoch = try #require(usedEpoch)
-        /// More than 7 days pass, and the phone uploads another file, which
-        /// removes the old uploads. The Mac refuses that message, because
-        /// its prompt is gone, and deletes its file.
-        func removeOldUploads() async throws {
+        func passSevenDays() throws {
             for upload in try uploads() {
                 try FileManager.default.setAttributes(
                     [.modificationDate: Date().addingTimeInterval(-RemoteMessageAttachmentStore.retention - 60)],
                     ofItemAtPath: uploadsFolder.appendingPathComponent(upload).path
                 )
             }
+        }
+        /// The phone uploads another file, which removes the old uploads.
+        /// The Mac refuses that message, because its prompt is gone, and
+        /// deletes its file.
+        func removeOldUploads() async throws {
             guard case .rejected = try await send(UUID().uuidString, epoch: staleEpoch) else {
                 Issue.record("Expected the Mac to refuse the message")
                 return
@@ -429,19 +431,26 @@ struct CoordinatorCutOffTurnTests {
         ])
         fixture.relaunch()
         conversations.service.installCoordinatorQueue(from: fixture.controller)
+        try passSevenDays()
         try await removeOldUploads()
         #expect(try uploads() == [cutOff.upload, untaken.upload])
 
         fixture.controller.recoverDirectTurnForTesting(resumes: true)
         #expect(fixture.controller.cutOffMessage?.text == cutOff.text)
         #expect(fixture.controller.pausedEntries.map(\.text) == [untaken.text])
+        try passSevenDays()
         try await removeOldUploads()
         #expect(try uploads() == [cutOff.upload, untaken.upload])
 
-        // No message waits any more.
+        // No message waits any more. The files stay 7 days more: the user
+        // can have the message in the chat's field, to edit it.
+        try passSevenDays()
         fixture.controller.dismissCutOffMessage()
         let waiting = try #require(fixture.controller.pausedEntries.first)
-        _ = try fixture.controller.removeQueuedEntry(id: waiting.id, discardingAttachments: true)
+        _ = try fixture.controller.removeQueuedEntry(id: waiting.id)
+        try await removeOldUploads()
+        #expect(try uploads() == [cutOff.upload, untaken.upload])
+        try passSevenDays()
         try await removeOldUploads()
         #expect(try uploads().isEmpty)
     }

@@ -84,9 +84,20 @@ public actor RemoteMessageAttachmentStore {
     /// files must stay for who reads them now, such as the agent that got
     /// the message. `retention` starts again at `date`.
     public func release(_ staged: Staged, at date: Date = Date()) {
-        guard queuedUploads.remove(staged.directory.lastPathComponent) != nil,
-              isOwnedDirectory(staged.directory) else { return }
-        try? FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: staged.directory.path)
+        let upload = staged.directory.lastPathComponent
+        guard queuedUploads.remove(upload) != nil else { return }
+        renew([upload], at: date)
+    }
+
+    /// `retention` starts again at `date` for these uploads, by folder name.
+    /// Not on the actor: a caller whose message stops naming an upload
+    /// renews it in the same step, so no sweep comes between the two.
+    public nonisolated func renew(_ uploads: Set<String>, at date: Date = Date()) {
+        for upload in uploads where UUID(uuidString: upload) != nil {
+            let directory = root.appendingPathComponent(upload, isDirectory: true)
+            guard isOwnedDirectory(directory) else { continue }
+            try? FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: directory.path)
+        }
     }
 
     public func discard(_ staged: Staged) {
@@ -111,14 +122,13 @@ public actor RemoteMessageAttachmentStore {
         guard isOwnedDirectory(root), chmod(root.path, 0o700) == 0 else { throw StorageError.unavailable }
     }
 
-    private func isOwnedDirectory(_ url: URL) -> Bool {
+    private nonisolated func isOwnedDirectory(_ url: URL) -> Bool {
         var info = stat()
         return lstat(url.path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFDIR && info.st_uid == getuid()
     }
 
     /// Removes the uploads older than `retention`. An upload that a waiting
-    /// message names stays, and its time starts again: the message can be
-    /// sent before the next sweep, and its agent then reads the files.
+    /// message names stays at any age.
     private func sweepAndMeasure(keeping otherWaiting: Set<String>, at date: Date) throws -> Int {
         let waiting = queuedUploads.union(otherWaiting)
         var total = 0
@@ -126,9 +136,8 @@ public actor RemoteMessageAttachmentStore {
             guard UUID(uuidString: directory.lastPathComponent) != nil, isOwnedDirectory(directory) else { continue }
             var info = stat()
             guard lstat(directory.path, &info) == 0 else { throw StorageError.unavailable }
-            if waiting.contains(directory.lastPathComponent) {
-                try? FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: directory.path)
-            } else if date.timeIntervalSince1970 - Double(info.st_mtimespec.tv_sec) > Self.retention {
+            if waiting.contains(directory.lastPathComponent) == false,
+               date.timeIntervalSince1970 - Double(info.st_mtimespec.tv_sec) > Self.retention {
                 // Foundation removes symlinks themselves; it does not traverse
                 // their targets. Only generated direct-child directories qualify.
                 try FileManager.default.removeItem(at: directory)
