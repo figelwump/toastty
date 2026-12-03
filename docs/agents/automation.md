@@ -564,8 +564,18 @@ It checks, in this order:
   sign-in that works, the coordinator starts by itself, goes on with the
   saved conversation and takes a message. The script's `auth login` is a
   stand-in: the real one needs a person at a browser.
-- Continue in Terminal, the way back after it, and Sign In are Claude
-  Code's only: with `--agent codex` the check skips them.
+- Sign In with `--agent codex`: the profile's command becomes a stand-in
+  that runs the real Codex with an empty Codex home, so it has no sign-in,
+  and that answers `login` for the check. The start fails for no sign-in,
+  the phone's queue reads the reason with no conversation to resume, and the
+  notice has Sign In, which types `codex login`. After the sign-in the
+  stand-in relays the real Codex, and the coordinator goes on with the saved
+  conversation. The stand-in then answers one turn with the lines of Codex
+  0.172.0 for a sign-in that it cannot refresh: the session ends, the Mac's
+  notice has Sign In and no Resume, the phone's Resume changes nothing, and
+  a second sign-in goes on with the same conversation.
+- Continue in Terminal and the way back after it are Claude Code's only:
+  with `--agent codex` the check skips them.
 - Streamed text: the app runs once more, in automation mode, with a new
   coordinator whose chat is on screen. The chat shows a long answer while
   Claude writes it, in three draws or more, and the answer's row takes the
@@ -606,12 +616,14 @@ example `--gui-session --part continue_in_terminal --part
 back_to_a_direct_session`. A part can need the state that the part before
 it leaves.
 
-For a Codex coordinator, run the same check with `--agent codex` and without
-`--gui-session` (Codex's sign-in is a file, readable over SSH):
+For a Codex coordinator, run the same check with `--agent codex`. Codex's
+sign-in is a file, readable over SSH, but the Sign In part presses controls
+in the real window, so keep `--gui-session`: it serves those presses from
+the SSH side, which Accessibility trusts.
 
 ```bash
 sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
-  --validation-command 'python3 scripts/automation/remote-coordinator-direct-session-check.py --agent codex'
+  --validation-command 'python3 scripts/automation/remote-coordinator-direct-session-check.py --agent codex --gui-session'
 ```
 
 It covers

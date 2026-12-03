@@ -1849,8 +1849,8 @@ defaults write com.GiantThings.toastty toastty.coordinator.codexDirectSession -b
 `TOASTTY_COORDINATOR_CODEX_DIRECT_SESSION=1` in the app's environment does
 the same for one run, and `0` forces the terminal. To go back, turn the
 setting off and relaunch Toastty: the same conversation then resumes in the
-terminal (`codex resume`). [Continue in Terminal](#continue-in-terminal) and
-[Sign In](#sign-in) are for Claude Code only.
+terminal (`codex resume`). [Continue in Terminal](#continue-in-terminal) is
+for Claude Code only. [Sign In](#sign-in) works for Codex too; see below.
 
 What Codex does as Claude does:
 
@@ -1896,6 +1896,17 @@ with the reason when one does not hold:
 
 Codex names its conversation and its rollout file in its own answer, so
 the start needs no hook.
+
+When check 1 fails because Codex has no ChatGPT plan sign-in, uses an API
+key, or cannot read the sign-in that it saved, the notice has
+[Sign In](#sign-in), as for Claude Code. Sign In types `codex login` in the
+coordinator's terminal, with the command of your `codex` profile; finish the
+sign-in in the browser. When Codex cannot refresh its sign-in while the
+session runs, for example after `codex logout` or a sign-out elsewhere, it
+refuses the turn. Toastty then stops the process, and the notice has Sign
+In in place of Resume. The start after the sign-in goes on with the same
+conversation. A paired iPhone shows the reason with no Resume, as for
+Claude Code: the sign-in runs on the Mac.
 
 The launch is the one that a terminal launch types, moved to what the
 app-server takes: configuration values (`-c`), `--enable` and `--disable`
