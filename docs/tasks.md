@@ -935,7 +935,9 @@ with your policy.
   it about once a minute, so after a relaunch it can be up to a minute early.
 - **Checks.** `checks` is `pending`, `failing` or `passing`, and `null` when
   the commit has no checks. One failed check reports `failing` while others
-  still run. `mergeStateStatus` is GitHub's value, such as `CLEAN`, `BLOCKED`
+  still run. A check run that has stayed queued for more than an hour without
+  starting, such as a job whose runner never comes, does not count as
+  pending. `mergeStateStatus` is GitHub's value, such as `CLEAN`, `BLOCKED`
   or `BEHIND`, and `UNKNOWN` while GitHub works it out after a push. Toastty asks GitHub at the times that [Stages](#stages) lists,
   so `checksPendingSince` is when Toastty first saw the checks pending for the
   head commit: they can have started up to two minutes earlier, or longer
@@ -3278,7 +3280,11 @@ merge from the button's arrow menu or with `Option+Shift+M`.
    reason and the agent reports it.
 3. Toastty merges at exactly that commit with GitHub's merge API. If checks
    still run, the task shows "Waiting for checks" and Toastty merges when they
-   pass. It never turns on auto-merge, so commits pushed later are not merged.
+   pass. A check that has stayed queued for more than an hour without starting,
+   such as a fork's copy of an upstream workflow for a runner that only the
+   upstream has, does not hold the merge. GitHub still holds the merge for a
+   check that the target branch requires.
+   It never turns on auto-merge, so commits pushed later are not merged.
    The pull request may target a feature branch while that branch's own pull
    request stays open. Explicit merge prerequisites still apply. A child that
    carries unmerged parent work into another branch must wait for that work

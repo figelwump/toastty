@@ -1477,6 +1477,23 @@ struct TaskBoardTests {
         await answer("UNKNOWN", checks: "[\(running)]")
         #expect(cache.state(for: link)?.mergeBlocker == .checksFailing)
 
+        // A check run queued for over an hour without starting, such as a
+        // fork's copy of an upstream workflow whose runner never comes, no
+        // longer counts as running. GitHub still blocks a required one.
+        let queuedNow = #"{"__typename":"CheckRun","status":"QUEUED","startedAt":"1970-01-01T00:00:00Z"}"#
+        let queuedLong = #"{"__typename":"CheckRun","status":"QUEUED","startedAt":"1969-12-31T22:00:00Z"}"#
+        await answer("UNSTABLE", checks: "[\(passed),\(queuedNow)]")
+        #expect(cache.state(for: link)?.mergeBlocker == .checksRunning)
+        await answer("UNSTABLE", checks: "[\(passed),\(queuedLong)]")
+        #expect(cache.state(for: link)?.mergeability?.checks == .passing)
+        #expect(cache.state(for: link)?.mergeBlocker == nil)
+        await answer("BLOCKED", checks: "[\(passed),\(queuedLong)]")
+        #expect(cache.state(for: link)?.mergeBlocker == .blocked)
+        // gh writes a missing start time as Go's zero time: its age is unknown.
+        let queuedNoTime = #"{"__typename":"CheckRun","status":"QUEUED","startedAt":"0001-01-01T00:00:00Z"}"#
+        await answer("UNSTABLE", checks: "[\(passed),\(queuedNoTime)]")
+        #expect(cache.state(for: link)?.mergeBlocker == .checksRunning)
+
         await answer("CLEAN", review: "APPROVED", checks: "[\(passed)]")
         #expect(cache.state(for: link)?.mergeBlocker == nil)
         // A value this build does not know reads as unknown, so it keeps
