@@ -541,7 +541,10 @@ def note(run):
         elif surface == 'full':
             run.bring(f'{prefix}-toggle')
             run.click(f'{prefix}-toggle')
-    run.look('Note, opened', card, has=('note', 'task'), surfaces=('full', 'phone'))
+    for surface in ('full', 'phone'):
+        run.show(surface)
+        shown = run.phone.texts(f'{prefix}-toggle') if surface == 'phone' else run.texts(f'{prefix}-toggle')
+        run.cell('Note, opened', surface, [] if 'Hide' in shown else [f'the line is not open: {shown!r}'], shown)
     run.run_cli('task', 'mark-done', created[0]['taskID'])
     run.note = card
 
