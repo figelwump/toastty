@@ -219,13 +219,13 @@ struct CoordinatorDictationTests {
 struct OpenAIDictationClientTests {
     @Test func transportCollectsAJSONReplyAndRejectsOversizedOrUnauthorizedReplies() async throws {
         let clip = Data([1, 2, 3])
-        let stub: [AnyClass] = [DictationReplyStub.self]
-        #expect(try await OpenAIDictationClient.transcribe(clip, key: "test-key", protocolClasses: stub) == "A draft.")
+        let session = OpenAIDictationClient.makeSession(protocolClasses: [DictationReplyStub.self])
+        #expect(try await OpenAIDictationClient.transcribe(clip, key: "test-key", session: session) == "A draft.")
         await #expect(throws: CoordinatorDictationError.keyRejected) {
-            try await OpenAIDictationClient.transcribe(clip, key: "stub-unauthorized", protocolClasses: stub)
+            try await OpenAIDictationClient.transcribe(clip, key: "stub-unauthorized", session: session)
         }
         await #expect(throws: CoordinatorDictationError.serviceUnavailable) {
-            try await OpenAIDictationClient.transcribe(clip, key: "stub-oversized", protocolClasses: stub)
+            try await OpenAIDictationClient.transcribe(clip, key: "stub-oversized", session: session)
         }
     }
 

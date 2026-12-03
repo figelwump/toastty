@@ -1,4 +1,5 @@
 import Foundation
+import FoundationNetworking
 import Glibc
 import Testing
 @testable import ToasttyAppLogic
@@ -48,4 +49,46 @@ struct LinuxDictationTests {
         #expect(try store.read() == nil)
         #expect(FileManager.default.fileExists(atPath: target.path))
     }
+
+    /// One session serves every request: Linux Foundation crashed when a
+    /// per-request session was freed while libcurl still held its connection.
+    @Test func oneSessionServesRepeatedRequestsAndKeepsEachReplySeparate() async throws {
+        let session = OpenAIDictationClient.makeSession(protocolClasses: [LinuxDictationReplyStub.self])
+        let clip = Data([1, 2, 3])
+        for _ in 0..<3 {
+            #expect(try await OpenAIDictationClient.transcribe(clip, key: "test-key", format: .wav, session: session) == "A draft.")
+            await #expect(throws: CoordinatorDictationError.rateLimited) {
+                try await OpenAIDictationClient.transcribe(clip, key: "stub-rate-limited", format: .wav, session: session)
+            }
+            await #expect(throws: CoordinatorDictationError.serviceUnavailable) {
+                try await OpenAIDictationClient.transcribe(clip, key: "stub-oversized", format: .wav, session: session)
+            }
+        }
+        async let first = OpenAIDictationClient.transcribe(clip, key: "test-key", format: .wav, session: session)
+        async let second = OpenAIDictationClient.transcribe(clip, key: "test-key", format: .wav, session: session)
+        #expect(try await [first, second] == ["A draft.", "A draft."])
+        #expect(OpenAIDictationClient.session === OpenAIDictationClient.session)
+    }
+}
+
+private final class LinuxDictationReplyStub: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let key = request.value(forHTTPHeaderField: "Authorization")
+        let status = key == "Bearer stub-rate-limited" ? 429 : 200
+        let response = HTTPURLResponse(
+            url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if key == "Bearer stub-oversized" {
+            client?.urlProtocol(self, didLoad: Data(count: 65 * 1024))
+        } else {
+            client?.urlProtocol(self, didLoad: Data(#"{"text":"A draft."}"#.utf8))
+        }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }

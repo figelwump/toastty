@@ -45,11 +45,12 @@ enum OpenAIDictationClient {
         var mimeType: String { self == .m4a ? "audio/mp4" : "audio/wav" }
     }
 
-    static func transcribe(
-        _ clip: Data, key: String, format: Format = .m4a, protocolClasses: [AnyClass]? = nil
-    ) async throws -> String {
-        let request = try request(for: clip, key: key, format: format)
-        let receiver = ReplyReceiver()
+    /// One session for the life of the process. Linux Foundation crashes when
+    /// it frees a session whose libcurl handle still holds a connection, as a
+    /// per-request session did after OpenAI kept the connection open.
+    static let session = makeSession()
+
+    static func makeSession(protocolClasses: [AnyClass]? = nil) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.httpCookieStorage = nil
@@ -57,9 +58,17 @@ enum OpenAIDictationClient {
         config.timeoutIntervalForRequest = 45
         config.timeoutIntervalForResource = 90
         if let protocolClasses { config.protocolClasses = protocolClasses }
-        let session = URLSession(configuration: config, delegate: receiver, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
+        return URLSession(configuration: config, delegate: ReplyRouter(), delegateQueue: nil)
+    }
+
+    static func transcribe(
+        _ clip: Data, key: String, format: Format = .m4a, session: URLSession = OpenAIDictationClient.session
+    ) async throws -> String {
+        let request = try request(for: clip, key: key, format: format)
+        guard let router = session.delegate as? ReplyRouter else { throw CoordinatorDictationError.serviceUnavailable }
+        let receiver = ReplyReceiver()
         let task = session.dataTask(with: request)
+        router.register(receiver, for: task)
         let data = try await withTaskCancellationHandler {
             try await receiver.receive(task)
         } onCancel: {
@@ -120,9 +129,53 @@ enum OpenAIDictationClient {
         return text
     }
 
-    /// One request per delegate. URLSession serializes the response callbacks;
-    /// the lock protects the handoff to/from the async caller.
-    private final class ReplyReceiver: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    /// The session's delegate. It hands each task's callbacks to that
+    /// request's receiver and refuses redirects for every request.
+    private final class ReplyRouter: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private var receivers: [Int: ReplyReceiver] = [:]
+
+        func register(_ receiver: ReplyReceiver, for task: URLSessionTask) {
+            lock.withLock { receivers[task.taskIdentifier] = receiver }
+        }
+
+        private func receiver(for task: URLSessionTask, removing: Bool = false) -> ReplyReceiver? {
+            lock.withLock {
+                removing ? receivers.removeValue(forKey: task.taskIdentifier) : receivers[task.taskIdentifier]
+            }
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            dataTask: URLSessionDataTask,
+            didReceive response: URLResponse,
+            completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
+        ) {
+            completionHandler(receiver(for: dataTask)?.accept(response) == true ? .allow : .cancel)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+            if receiver(for: dataTask)?.append(chunk) != true { dataTask.cancel() }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+            receiver(for: task, removing: true)?.complete(error)
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping @Sendable (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+    }
+
+    /// One request's reply. URLSession serializes a task's callbacks; the lock
+    /// protects the handoff to and from the async caller.
+    private final class ReplyReceiver: @unchecked Sendable {
         private let lock = NSLock()
         private var waiter: CheckedContinuation<Data, any Error>?
         private var completed: Result<Data, any Error>?
@@ -144,60 +197,47 @@ enum OpenAIDictationClient {
             }
         }
 
-        func urlSession(
-            _ session: URLSession,
-            dataTask: URLSessionDataTask,
-            didReceive response: URLResponse,
-            completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
-        ) {
+        func accept(_ response: URLResponse) -> Bool {
             do {
                 guard let http = response as? HTTPURLResponse, http.url == OpenAIDictationClient.endpoint else {
                     throw CoordinatorDictationError.serviceUnavailable
                 }
                 try OpenAIDictationClient.checkStatus(http.statusCode)
-                completionHandler(.allow)
+                return true
             } catch {
-                failure = error as? CoordinatorDictationError ?? .serviceUnavailable
-                completionHandler(.cancel)
+                lock.withLock { failure = error as? CoordinatorDictationError ?? .serviceUnavailable }
+                return false
             }
         }
 
-        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
-            guard failure == nil else { return }
-            guard chunk.count <= OpenAIDictationClient.maximumResponseBytes - data.count else {
-                failure = .serviceUnavailable
-                dataTask.cancel()
-                return
+        func append(_ chunk: Data) -> Bool {
+            lock.withLock {
+                guard failure == nil else { return false }
+                guard chunk.count <= OpenAIDictationClient.maximumResponseBytes - data.count else {
+                    failure = .serviceUnavailable
+                    return false
+                }
+                data.append(chunk)
+                return true
             }
-            data.append(chunk)
         }
 
-        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-            let result: Result<Data, any Error>
-            if let failure {
-                result = .failure(failure)
-            } else if error != nil {
-                result = .failure(CoordinatorDictationError.unreachable)
-            } else {
-                result = .success(data)
-            }
-            let waiter = lock.withLock {
+        func complete(_ error: (any Error)?) {
+            let (waiter, result) = lock.withLock { () -> (CheckedContinuation<Data, any Error>?, Result<Data, any Error>) in
+                let result: Result<Data, any Error>
+                if let failure {
+                    result = .failure(failure)
+                } else if error != nil {
+                    result = .failure(CoordinatorDictationError.unreachable)
+                } else {
+                    result = .success(data)
+                }
                 completed = result
                 let waiter = self.waiter
                 self.waiter = nil
-                return waiter
+                return (waiter, result)
             }
             waiter?.resume(with: result)
-        }
-
-        func urlSession(
-            _ session: URLSession,
-            task: URLSessionTask,
-            willPerformHTTPRedirection response: HTTPURLResponse,
-            newRequest request: URLRequest,
-            completionHandler: @escaping @Sendable (URLRequest?) -> Void
-        ) {
-            completionHandler(nil)
         }
     }
 }
