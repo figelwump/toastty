@@ -106,14 +106,14 @@ final class ToasttyMobileWaitingCardsUITests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(summary.label, "3 cards wait for you")
         XCTAssertEqual(summary.frame.height, 40, accuracy: 1)
-        XCTAssertFalse(lock.exists)
+        XCTAssertFalse(lock.isHittable)
         XCTAssertTrue(wait { self.isAtTheChatsEnd(app) }, "\(String(describing: scrollMetrics(in: app)))")
         attachScreenshot(named: "waiting-cards-keyboard", of: app)
 
         // The line gives the rows back their room.
         summary.tap()
-        XCTAssertTrue(lock.waitForExistence(timeout: 5))
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(wait { lock.isHittable && summary.exists == false })
         XCTAssertTrue(wait { abs(self.height(app) - height) <= 1 })
         XCTAssertTrue(wait { self.isAtTheChatsEnd(app) }, "\(String(describing: scrollMetrics(in: app)))")
 
@@ -121,13 +121,14 @@ final class ToasttyMobileWaitingCardsUITests: XCTestCase {
         lock.tap()
         let card = app.descendants(matching: .any)["toastty-waiting-card-open"]
         XCTAssertTrue(card.waitForExistence(timeout: 3))
-        app.buttons["toastty-card-lock-reply"].firstMatch.tap()
+        let reply = card.buttons["toastty-card-lock-reply"]
+        reply.tap()
         XCTAssertTrue(summary.waitForExistence(timeout: 5))
-        XCTAssertFalse(card.exists)
+        XCTAssertFalse(reply.isHittable)
         XCTAssertTrue(app.descendants(matching: .any)["toastty-mobile-composer-reply"].exists)
         attachScreenshot(named: "waiting-cards-reply", of: app)
         summary.tap()
-        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertTrue(wait { reply.isHittable })
     }
 
     /// One card is one line as it is: it stays, and opens as the keyboard goes.
@@ -137,7 +138,8 @@ final class ToasttyMobileWaitingCardsUITests: XCTestCase {
         XCTAssertTrue(lock.waitForExistence(timeout: 5))
         app.textViews["toastty-mobile-composer-input"].tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-        XCTAssertTrue(wait { lock.isHittable && abs(lock.frame.height - 40) <= 1 })
+        XCTAssertTrue(wait { lock.isHittable && lock.frame.maxY < app.keyboards.firstMatch.frame.minY })
+        XCTAssertFalse(app.buttons["toastty-waiting-cards-summary"].exists)
         lock.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.descendants(matching: .any)["toastty-waiting-card-open"].waitForExistence(timeout: 5))
@@ -221,7 +223,7 @@ final class ToasttyMobileWaitingCardsUITests: XCTestCase {
         expectStill("the keyboard came")
         attachScreenshot(named: "waiting-cards-reader-keyboard", of: app)
         summary.tap()
-        XCTAssertTrue(lock.waitForExistence(timeout: 5))
+        XCTAssertTrue(wait { lock.isHittable })
         expectStill("the keyboard went")
     }
 
