@@ -122,6 +122,7 @@ public actor ConnectionCoordinator {
     private enum ConversationCatchUpStrategy {
         case initial
         case forward
+        case reopen
         case resnapshot
     }
 
@@ -434,7 +435,11 @@ public actor ConnectionCoordinator {
 
     /// Returns the actor that owns one conversation projection and schedules a
     /// subscribe-before-REST catch-up once the shared socket is established.
-    public func openConversation(_ conversationID: RemoteConversationID) async -> ConversationRuntime {
+    public func openConversation(
+        _ conversationID: RemoteConversationID,
+        history: ConversationRuntime.History? = nil
+    ) async -> ConversationRuntime {
+        let history = reopenHistory(history, for: conversationID)
         let runtime: ConversationRuntime
         if let existing = conversationRuntimes[conversationID] {
             runtime = existing
@@ -442,7 +447,7 @@ public actor ConnectionCoordinator {
             runtime = retained
             conversationRuntimes[conversationID] = runtime
         } else {
-            runtime = ConversationRuntime(conversationID: conversationID)
+            runtime = ConversationRuntime(conversationID: conversationID, history: history)
             conversationRuntimes[conversationID] = runtime
         }
         activeConversationIDs.insert(conversationID)
@@ -451,11 +456,24 @@ public actor ConnectionCoordinator {
             await startConversationCatchUp(
                 conversationID: conversationID,
                 generation: state.connectionGeneration,
-                strategy: .initial
+                strategy: history == nil ? .initial : .reopen
             )
         }
         await publishComposerAuthority(for: conversationID, runtime: runtime)
         return runtime
+    }
+
+    private func reopenHistory(
+        _ history: ConversationRuntime.History?,
+        for conversationID: RemoteConversationID
+    ) -> ConversationRuntime.History? {
+        guard let history, history.conversationID == conversationID else { return nil }
+        guard let snapshot = authoritativeSessionSnapshot else { return history }
+        guard snapshot.projectionRunID == history.cursor.projectionRunID,
+              snapshot.conversations.contains(where: {
+                  $0.conversationID == conversationID && $0.projectionGeneration == history.cursor.projectionGeneration
+              }) else { return nil }
+        return history
     }
 
     public func closeConversation(_ conversationID: RemoteConversationID) async {
@@ -467,7 +485,7 @@ public actor ConnectionCoordinator {
         guard let runtime = conversationRuntimes.removeValue(forKey: conversationID) else {
             return
         }
-        _ = await runtime.suspend(connectionGeneration: state.connectionGeneration)
+        _ = await runtime.suspend(connectionGeneration: state.connectionGeneration, endingVisit: true)
         await runtime.invalidateComposerAuthority(.conversationNotOpen)
         await pruneFinishedSendState(conversationID: conversationID, runtime: runtime)
         let compactedRequestIDs = await runtime.sendReconciliation.compactForInactiveRuntime()
@@ -1382,7 +1400,7 @@ public actor ConnectionCoordinator {
 
         guard isCurrentCatchUp(runtime: runtime, conversationID: conversationID, generation: generation, catchUpID: catchUpID) else { return }
 
-        let usesTail = strategy != .forward
+        let usesTail = strategy != .forward && strategy != .reopen
             && activeCapabilities.contains(.conversationBackwardPaging)
         if usesTail {
             conversationCatchUpTasks[conversationID] = Task { [weak self] in
@@ -1404,7 +1422,8 @@ public actor ConnectionCoordinator {
                     generation: generation,
                     catchUpID: catchUpID,
                     initialCursor: initialCursor,
-                    startedAsResnapshot: resnapshot
+                    startedAsResnapshot: resnapshot,
+                    useTailForResnapshot: strategy == .reopen
                 )
             }
         }
@@ -1416,7 +1435,8 @@ public actor ConnectionCoordinator {
         generation: UInt64,
         catchUpID: UInt64,
         initialCursor: ConversationEventCursor?,
-        startedAsResnapshot: Bool
+        startedAsResnapshot: Bool,
+        useTailForResnapshot: Bool = false
     ) async {
         var cursor = initialCursor
         var isResnapshot = startedAsResnapshot
@@ -1460,22 +1480,20 @@ public actor ConnectionCoordinator {
                         guard isResnapshot == false else { return }
                         isResnapshot = true
                         cursor = nil
-                        _ = await runtime.beginCatchUp(
-                            connectionGeneration: generation,
-                            resnapshot: true,
-                            catchUpID: catchUpID
-                        )
+                        guard await prepareForwardResnapshot(
+                            runtime, conversationID: conversationID, generation: generation, catchUpID: catchUpID,
+                            useTail: useTailForResnapshot
+                        ) else { return }
                     }
 
                 case .resnapshotRequired:
                     guard isResnapshot == false else { return }
                     isResnapshot = true
                     cursor = nil
-                    _ = await runtime.beginCatchUp(
-                        connectionGeneration: generation,
-                        resnapshot: true,
-                        catchUpID: catchUpID
-                    )
+                    guard await prepareForwardResnapshot(
+                        runtime, conversationID: conversationID, generation: generation, catchUpID: catchUpID,
+                        useTail: useTailForResnapshot
+                    ) else { return }
 
                 case .conversationNotFound:
                     if await completeLegacyEmptyConversationIfKnown(
@@ -1502,6 +1520,26 @@ public actor ConnectionCoordinator {
             let failure = (error as? GatewayFailure) ?? .network(reason: .other)
             await failCurrentAttempt(failure, generation: generation)
         }
+    }
+
+    /// Legacy hosts rebuild by paging forward. With backward paging, a
+    /// rejected warm cursor takes the same bounded newest page as a cold open.
+    private func prepareForwardResnapshot(
+        _ runtime: ConversationRuntime,
+        conversationID: RemoteConversationID,
+        generation: UInt64,
+        catchUpID: UInt64,
+        useTail: Bool
+    ) async -> Bool {
+        guard await runtime.beginCatchUp(
+            connectionGeneration: generation, resnapshot: true, catchUpID: catchUpID
+        ) else { return false }
+        guard useTail, activeCapabilities.contains(.conversationBackwardPaging) else { return true }
+        await runConversationTailCatchUp(
+            runtime: runtime, conversationID: conversationID, generation: generation,
+            catchUpID: catchUpID, startedAsResnapshot: true
+        )
+        return false
     }
 
     private func runConversationTailCatchUp(

@@ -83,6 +83,16 @@ struct ToasttyConversationScreen: View {
     /// the chat shows none. The transcript's last row observes its text.
     let liveMessage: ToasttyLiveMessage?
     let transcriptHandoff: ToasttyTranscriptHandoff?
+    let returnViewport: ToasttyTranscriptViewport?
+    let onTranscriptViewportChange: ((ToasttyTranscriptViewport) -> Void)?
+    let isScreenConversation: Bool
+    let transcriptResnapshotCount: UInt64
+
+    private struct TranscriptIdentity: Hashable {
+        let hasPresentation: Bool
+        let isOnScreen: Bool
+        let resnapshotCount: UInt64
+    }
     let onCoordinatorOverlayChanged: (Bool) -> Void
 
     init(
@@ -123,6 +133,10 @@ struct ToasttyConversationScreen: View {
         retryConnection: @escaping () async -> Void = {},
         liveMessage: ToasttyLiveMessage? = nil,
         transcriptHandoff: ToasttyTranscriptHandoff? = nil,
+        returnViewport: ToasttyTranscriptViewport? = nil,
+        onTranscriptViewportChange: ((ToasttyTranscriptViewport) -> Void)? = nil,
+        isScreenConversation: Bool = true,
+        transcriptResnapshotCount: UInt64 = 0,
         onCoordinatorOverlayChanged: @escaping (Bool) -> Void = { _ in }
     ) {
         self.conversationID = conversationID
@@ -159,6 +173,10 @@ struct ToasttyConversationScreen: View {
         self.retryConnection = retryConnection
         self.liveMessage = liveMessage
         self.transcriptHandoff = transcriptHandoff
+        self.returnViewport = returnViewport
+        self.onTranscriptViewportChange = onTranscriptViewportChange
+        self.isScreenConversation = isScreenConversation
+        self.transcriptResnapshotCount = transcriptResnapshotCount
         self.onCoordinatorOverlayChanged = onCoordinatorOverlayChanged
     }
 
@@ -232,7 +250,9 @@ struct ToasttyConversationScreen: View {
                     offers: isCoordinatorRoot ? offerCards : nil,
                     newMessages: newMessages,
                     liveMessage: isCoordinatorRoot ? liveMessage : nil,
-                    transcriptHandoff: isCoordinatorRoot ? transcriptHandoff : nil
+                    transcriptHandoff: isCoordinatorRoot ? transcriptHandoff : nil,
+                    returnViewport: returnViewport,
+                    onViewportChange: onTranscriptViewportChange
                 )
                 // The coordinator's cards draw from the tasks' records, in
                 // the scope of the task action presenter, which asks before
@@ -241,12 +261,14 @@ struct ToasttyConversationScreen: View {
                     controller: isCoordinatorRoot ? controller : nil,
                     openScratchpad: openTaskScratchpad
                 ))
-                // The phone has a transcript only while the conversation is
-                // open, and each opening loads it again; another tab, or a
-                // screen pushed over it, closes it. Each load gets a new
-                // transcript view, which opens where a chat opens. The old
-                // view kept the position of the emptied transcript: its top.
-                .id(presentation != nil)
+                // Reset the view for a new visit or a rebuilt journal. A
+                // warm visit starts from the saved viewport and keeps this
+                // identity when the live runtime takes over.
+                .id(TranscriptIdentity(
+                    hasPresentation: presentation != nil,
+                    isOnScreen: isScreenConversation,
+                    resnapshotCount: transcriptResnapshotCount
+                ))
                 // The tasks to mention, above the composer and over the
                 // chat. In the chat's safe area, so the list ends at the
                 // composer and does not move the chat.
