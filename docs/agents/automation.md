@@ -1450,7 +1450,7 @@ delivery. Normal developer generation still requires a configured relay; see
 Tuist manifest evaluation locally without changing the generated project or
 contacting a push service. It also runs in macOS CI and the full local gate.
 
-Agent-driven `xcodebuild test` runs use the mini:
+For agent-driven `xcodebuild test`, follow the [NoMac recipe](nomac-verification.md) first. For the Mac mini fallback, run:
 
 ```bash
 sv exec -- scripts/remote/test.sh -- ...

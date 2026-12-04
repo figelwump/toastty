@@ -27,9 +27,11 @@ Check the image's Xcode and Simulator runtimes before transferring source.
 4. On the disposable Mac, install `mise` and `jq` if the image lacks them. Use
    the Node and Tuist versions in the selected source. For the macOS suite,
    put a real `codex` CLI with the plugin commands on `PATH` so the two plugin
-   tests execute. The qualification used `@openai/codex@0.167.0`. Install it
-   in the guest's own directory without a provider sign-in. Record its version
-   and all test skips. Include `fish` when the check needs fish coverage.
+   tests execute. The qualification used the native executable from
+   `@openai/codex@0.167.0`. If you use the npm launcher, put the selected
+   executable `node` beside `codex` so it works with the tests' restricted
+   `PATH`. Set up the CLI in the guest without a provider sign-in. Record its
+   version and all test skips. Include `fish` when the check needs fish coverage.
 
 Extract the source into `$HOME/workspace/toastty-verify/source`, with the Debug
 framework and sidecar under its `Dependencies/`. Each bounded NoMac job can
@@ -66,8 +68,8 @@ export CODEX_BIN="$codex_bin" TEST_RUNNER_CODEX_BIN="$codex_bin"
 For a build only, set `TOASTTY_REMOTE_TEST_BUILD_ONLY=1`. For focused iOS
 tests, set `TOASTTY_REMOTE_TEST_PLATFORM=ios`, use a distinct label and run
 root, and supply the test target or class. Both modes can omit the Codex setup.
-The same wrapper generates the iOS
-graph, makes a run-owned iPhone Simulator, and cleans it up afterward. Encode
+The same wrapper generates the iOS graph, makes a run-owned iPhone Simulator,
+and cleans it up afterward. Encode
 each `xcodebuild` argument on its own line, for example:
 
 ```bash
