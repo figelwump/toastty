@@ -5,10 +5,11 @@ test.sh and validate.sh call this through toastty_try_nomac in run-support.sh.
 The inputs archive has the source, the remote controller and nomac-guest.sh,
 which installs the tools, runs the check and packs its evidence on that Mac.
 
-Exit status: 0 when the check ended and its evidence came back (its own
-result.json says whether it passed), 75 when NoMac gave no result, 130 when
-the caller stopped. The Mac is stopped in each case, and <out>/session.json
-records the session, its image and its cost.
+Exit status: 0 when the check ended and its evidence came back, 75 when
+something failed on the way, 130 when the caller stopped. <out>/result.json
+exists as soon as the check ended, so a later failure does not hide its result.
+The Mac is stopped in each case, and <out>/session.json records the session,
+its image and its cost.
 """
 
 import argparse
@@ -45,6 +46,21 @@ class CallerStopped(BaseException):
     pass
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib would send the key on to the new address."""
+
+    def redirect_request(self, *_):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
+def check_caller():
+    if os.getppid() != PARENT:
+        raise CallerStopped()
+
+
 def log(message):
     print("[nomac] " + message, flush=True)
 
@@ -56,11 +72,11 @@ def call(method, path, body=None, idempotency_key=None, stopping=False):
         headers["Idempotency-Key"] = idempotency_key
     data = None if body is None else json.dumps(body).encode()
     for attempt in range(7):
-        if not stopping and os.getppid() != PARENT:
-            raise CallerStopped()
+        if not stopping:
+            check_caller()
         try:
             request = urllib.request.Request(API + path, data, headers, method=method)
-            with urllib.request.urlopen(request, timeout=75) as response:
+            with OPENER.open(request, timeout=75) as response:
                 return json.load(response)
         except urllib.error.HTTPError as error:
             try:
@@ -121,7 +137,7 @@ class Mac:
         return self.run(["/bin/bash", "-l", GUEST_SCRIPT, action], timeout)
 
     def run(self, arguments, timeout=300):
-        """Runs a command on the Mac and returns its exit status and its output."""
+        """Runs a command on the Mac. Returns its exit status, output and error output."""
         job = call("POST", self.path + "/jobs?wait=50", {
             "argv": arguments, "timeout_seconds": timeout,
         }, idempotency_key=str(uuid.uuid4()))
@@ -132,7 +148,7 @@ class Mac:
                 raise NoResult("%s on the Mac ended as %s" % (arguments[-1], job.get("state")))
             job = call("GET", "%s/jobs/%s?wait=50" % (self.path, job["id"]))
             job = job.get("job", job)
-        return job["exit_code"], (job.get("stdout") or "") + (job.get("stderr") or "")
+        return job["exit_code"], job.get("stdout") or "", job.get("stderr") or ""
 
     def upload(self, local, remote):
         response = call("POST", self.path + "/links", {
@@ -167,12 +183,22 @@ class Mac:
 
 def transfer(url, option, local):
     """Moves one file. The URL grants access to it, so it stays off the command line."""
-    result = subprocess.run(
-        ["/usr/bin/curl", "--silent", "--show-error", "--fail", "--location", "--proto", "=https", "--proto-redir", "=https",
+    curl = subprocess.Popen(
+        ["/usr/bin/curl", "--silent", "--fail", "--location", "--proto", "=https", "--proto-redir", "=https",
          "--retry", "3", "--connect-timeout", "15", "--max-time", "1200", option, str(local), "--config", "-"],
-        input='url = "%s"\n' % url, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-    if result.returncode != 0:
-        raise NoResult("a file transfer failed with curl status %d" % result.returncode)
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+    try:
+        # A JSON string is also a quoted curl value, so the URL stays one value.
+        curl.stdin.write("url = %s\n" % json.dumps(url))
+        curl.stdin.close()
+        while curl.poll() is None:
+            check_caller()
+            time.sleep(0.5)
+    finally:
+        curl.kill()
+        curl.wait()
+    if curl.returncode != 0:
+        raise NoResult("a file transfer failed with curl status %d" % curl.returncode)
 
 
 def run_check(mac, inputs, out, time_limit):
@@ -181,29 +207,29 @@ def run_check(mac, inputs, out, time_limit):
     log("%s is ready: macOS %s, Xcode %s" % (mac.session["id"], mac.image.get("macos"), mac.image.get("xcode")))
     archive = GUEST + "/inputs.tar.gz"
     mac.upload(inputs, archive)
-    inputs.unlink()
-    status, output = mac.run(["/usr/bin/tar", "-xzf", archive, "-C", GUEST])
+    status, output, errors = mac.run(["/usr/bin/tar", "-xzf", archive, "-C", GUEST])
     if status == 0:
-        status, output = mac.guest("setup", timeout=1200)
+        status, output, errors = mac.guest("setup", timeout=1200)
     if status != 0:
-        (out / "setup.log").write_text(output)
+        (out / "setup.log").write_text(output + errors)
         raise NoResult("the tools could not be set up on the Mac; see %s" % (out / "setup.log"))
     mac.guest("start")
     log("Check started after %d s" % (time.monotonic() - started))
     deadline = time.monotonic() + time_limit + 600
     reported = time.monotonic()
     while True:
-        status, output = mac.guest("wait", timeout=90)
+        status, output, _ = mac.guest("wait", timeout=90)
         if status == 0:
+            (out / "result.json").write_text(output)
             break
         if time.monotonic() > deadline:
             raise NoResult("the check did not end in %d minutes" % ((time_limit + 600) // 60))
         if time.monotonic() - reported > 120:
             reported = time.monotonic()
             log("%d min: %s" % ((time.monotonic() - started) // 60, output.strip()[-160:]))
-    status, output = mac.guest("evidence", timeout=900)
+    status, output, errors = mac.guest("evidence", timeout=900)
     if status != 0:
-        raise NoResult("the evidence could not be packed on the Mac: " + output.strip()[-200:])
+        raise NoResult("the evidence could not be packed on the Mac: " + errors.strip()[-200:])
     archive = out / "evidence.tar.gz"
     mac.download(GUEST + "/evidence.tar.gz", archive)
     digest = hashlib.sha256()
@@ -242,6 +268,7 @@ def main():
     finally:
         for number in SIGNALS:
             signal.signal(number, signal.SIG_IGN)
+        options.inputs.unlink()
         if mac.session:
             try:
                 mac.stop()
@@ -254,7 +281,7 @@ def main():
         record["failure"] = failure
         (options.out / "session.json").write_text(json.dumps(record, indent=2) + "\n")
     if failure:
-        log("No result: " + failure)
+        log("Stopped early: " + failure)
     return status
 
 

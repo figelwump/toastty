@@ -981,14 +981,19 @@ run_remote_custom_mode() {
 
   TUIST_TOASTTY_DISABLE_PUSH=1 ./scripts/dev/bootstrap-worktree.sh >/dev/null
 
-  xcodebuild \
+  if ! xcodebuild \
     -workspace toastty.xcworkspace \
     -scheme ToasttyApp \
     -configuration Debug \
     -jobs 4 \
     -destination "platform=macOS,arch=${arch}" \
     -derivedDataPath "$derived_path" \
-    build >/dev/null
+    build >"$remote_run_root/build.log" 2>&1; then
+    tail -n 40 "$remote_run_root/build.log" >&2
+    write_result_json "$remote_run_root/result.json" remote remote fail "" "$started_at" "$(timestamp_utc)" \
+      "$remote_run_root" "" "The app build failed; see build.log"
+    return 1
+  fi
 
   if [[ "${TOASTTY_REMOTE_DESKTOP_AFTER_BUILD:-0}" == 1 ]]; then
     /usr/bin/python3 "$remote_run_root/controller/scripts/remote/admission.py" acquire-desktop \

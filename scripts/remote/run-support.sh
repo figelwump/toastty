@@ -487,8 +487,8 @@ toastty_stage_nomac_inputs() {
   mkdir -p "$staging/inputs/src" "$staging/inputs/run/controller" || return 1
   source_identity="$(toastty_source_identity)" || return 1
   git -C "$ROOT_DIR" archive "$source_identity" | tar -x -C "$staging/inputs/src" || return 1
-  (cd "$ROOT_DIR" && tar -cf - scripts/remote scripts/automation/runtime-ownership.sh) \
-    | tar -x -C "$staging/inputs/run/controller" || return 1
+  (cd "$ROOT_DIR" && git ls-files -z --cached --others --exclude-standard scripts/remote scripts/automation/runtime-ownership.sh \
+    | tar --null -T - -cf -) | tar -x -C "$staging/inputs/run/controller" || return 1
   if [[ -n "$ghostty" ]]; then
     [[ -f "$ROOT_DIR/Dependencies/GhosttyKit.$ghostty.xcframework/Info.plist" ]] || {
       TOASTTY_FALLBACK_REASON="this worktree has no Dependencies/GhosttyKit.$ghostty.xcframework to send"
@@ -550,21 +550,25 @@ toastty_run_on_nomac() {
     --inputs "$staging/inputs.tar.gz" --out "$out" --time-limit "$time_limit" &
   wait "$!" || status=$?
   rm -rf "$staging"
-  if [[ "$status" != 0 ]]; then
-    [[ "$status" != 130 ]] || exit 130
-    TOASTTY_FALLBACK_REASON="$(jq -r '.failure // empty' "$out/session.json" 2>/dev/null)"
-    TOASTTY_FALLBACK_REASON="${TOASTTY_FALLBACK_REASON:-nomac.py stopped with status $status}"
-    return 75
-  fi
-  if ! jq -e '.status == "pass" or .status == "fail"' "$out/evidence/result.json" >/dev/null 2>&1; then
-    TOASTTY_FALLBACK_REASON="$(jq -r '.failureSummary // empty' "$out/evidence/result.json" 2>/dev/null)"
+  [[ "$status" != 130 ]] || exit 130
+  if ! jq -e '.status == "pass" or .status == "fail"' "$out/result.json" >/dev/null 2>&1; then
+    TOASTTY_FALLBACK_REASON="$(jq -r '.failureSummary // empty' "$out/result.json" 2>/dev/null)"
+    [[ -n "$TOASTTY_FALLBACK_REASON" ]] || TOASTTY_FALLBACK_REASON="$(jq -r '.failure // empty' "$out/session.json" 2>/dev/null)"
     TOASTTY_FALLBACK_REASON="${TOASTTY_FALLBACK_REASON:-the check left no result on the NoMac Mac}"
     return 75
   fi
   mkdir -p "$destination" || return 1
-  (shopt -s dotglob && mv "$out/evidence"/* "$destination/") && rmdir "$out/evidence" || return 1
-  jq '.executionTarget = "nomac"' "$destination/result.json" >"$destination/result.json.tmp" \
-    && mv "$destination/result.json.tmp" "$destination/result.json" || return 1
-  tail -n 25 "$destination/session.log"
+  if [[ "$status" == 0 ]]; then
+    # A link from that Mac must not lead this wrapper's own writes elsewhere.
+    find "$out/evidence" -maxdepth 1 -type l -delete
+    rm -f "$out/evidence/result.json"
+    (shopt -s dotglob && mv "$out/evidence"/* "$destination/") && rmdir "$out/evidence" || return 1
+    tail -n 25 "$destination/session.log"
+  fi
+  jq '.executionTarget = "nomac"' "$out/result.json" >"$destination/result.json" && rm "$out/result.json" || return 1
+  if [[ "$status" != 0 ]]; then
+    toastty_record_infrastructure_failure "$destination/result.json" \
+      "The check ended on NoMac, but its evidence did not come back: $(jq -r '.failure // empty' "$out/session.json")"
+  fi
   jq -e '.status == "pass"' "$destination/result.json" >/dev/null
 }

@@ -42,7 +42,10 @@ case "${1:-}" in
     ;;
   wait)
     for _ in $(seq 1 40); do
-      [[ ! -f "$ROOT/check-exit" ]] || exit 0
+      if [[ -f "$ROOT/check-exit" ]]; then
+        cat "$ROOT/run/result.json" 2>/dev/null || true
+        exit 0
+      fi
       sleep 1
     done
     tail -n 1 "$ROOT/run/session.log"
