@@ -125,8 +125,11 @@ Ask for every permission before the pull request is ready, and keep the pull
 request a draft while your permission question is open: the user then never
 has a review and a permission request for the same work at the same time. Do
 not ask permission for something that Merge already does, such as merging the
-pull request or removing its worktree and branch. An outage recovery request
-does not wait for the pull request's state, and does not change it.
+pull request or removing its worktree and branch. For a step that can only run
+after the merge, such as a deployment, do not ask now: name it under
+`Remaining after merge` (step 5), and ask when the step is due. An outage
+recovery request does not wait for the pull request's state, and does not
+change it.
 
 For website release verification that only reads
 installed-version receipts and checks Recovery HTTPS status, use
