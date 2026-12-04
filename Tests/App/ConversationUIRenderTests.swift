@@ -717,6 +717,91 @@ final class ConversationUIRenderTests: XCTestCase {
         }
     }
 
+    /// The user chooses in the coordinator's full view, opens the task to
+    /// look at its mockup, and sends in the dock. Each place has its own
+    /// transcript, and the dock's sends the user's choice, not the
+    /// coordinator's suggestion.
+    func testAChoiceMadeInOneTranscriptIsSentFromTheNext() throws {
+        guard #available(macOS 15.0, *) else {
+            throw XCTSkip("The shared transcript uses scroll APIs from macOS 15.")
+        }
+        final class Sent { var answers: [[String]] = [] }
+        let sent = Sent()
+        let selections = ToasttyOfferSelections()
+        let cards = ToasttyMessageCards(
+            tasks: Self.questionCardTasks(), canActOnTasks: true,
+            actions: ToasttyMessageCardActions(run: { _, _ in }, answer: { request in
+                sent.answers.append(request.answers.map(\.choice))
+                return nil
+            })
+        )
+        // The full view's transcript, whose height leaves room for the card.
+        let size = CGSize(width: 620, height: 700)
+        func transcript(generation: UInt64) -> (NSHostingView<some View>, NSWindow) {
+            let rows = [Self.row(1, .assistantMessage(text: Self.questionCardsMessage, phase: .final), generation: generation)]
+            let (view, window) = Self.host(
+                ToasttyTranscriptView(
+                    state: ToasttyConversationPresentationState(
+                        rows: rows, phase: .live, revision: .initial, historyTruncated: false
+                    ),
+                    isSubmitting: false, readAcknowledgementEpoch: nil, jumpToLiveEdgeRequest: .constant(0),
+                    canAcknowledgeRead: false, options: Self.coordinatorOptions, offerSelections: selections
+                )
+                .toasttyMessageCards(cards),
+                size: size
+            )
+            // A click reaches SwiftUI only in a window that is on screen. Off
+            // the visible screen, so the real pointer never moves over it.
+            window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+            window.makeKeyAndOrderFront(nil)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+            return (view, window)
+        }
+        let (fullView, fullWindow) = transcript(generation: 1)
+        let send = try XCTUnwrap(Self.lowestAmberButton(in: Self.snapshot(fullView), size: size), "No Send answers")
+        // The card's last row of choices, "C: double-click the resize edge",
+        // is above the side question and Send answers.
+        let choice = CGPoint(x: size.width / 2, y: send.y - 68)
+        try click(choice, in: fullView, window: fullWindow, size: size)
+        try keep(Self.snapshot(fullView), name: "conversation-ui-macos-question-card-chosen")
+        XCTAssertEqual(Array(selections.questionChoices.values), [2], "The click chooses C")
+        fullWindow.close()
+
+        // While no view shows the chat, Toastty can drop what it read. It
+        // reads the conversation again for the dock, with new rows.
+        let (dock, dockWindow) = transcript(generation: 2)
+        defer { dockWindow.close() }
+        try keep(Self.snapshot(dock), name: "conversation-ui-macos-question-card-next-transcript")
+        try click(send, in: dock, window: dockWindow, size: size)
+        let deadline = Date().addingTimeInterval(2)
+        while sent.answers.isEmpty, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        XCTAssertEqual(sent.answers, [["C: double-click the resize edge", "No"]])
+    }
+
+    /// The middle of the lowest amber button, from the top left: a card's
+    /// main button. Amber text, such as the count of waiting cards, has no
+    /// solid line of the button's width.
+    private static func lowestAmberButton(in bitmap: NSBitmapImageRep, size: CGSize) -> CGPoint? {
+        let scale = CGFloat(bitmap.pixelsWide) / size.width
+        for y in stride(from: bitmap.pixelsHigh - 1, through: 0, by: -1) {
+            var start = 0
+            for x in 0...bitmap.pixelsWide {
+                if x < bitmap.pixelsWide, let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                   color.redComponent > 0.75, (0.5...0.75).contains(color.greenComponent), color.blueComponent < 0.4 {
+                    continue
+                }
+                if CGFloat(x - start) > 80 * scale {
+                    // The button is `buttonHeight` tall; this is its lowest line.
+                    return CGPoint(x: CGFloat(start + x) / 2 / scale, y: CGFloat(y) / scale - CardMetrics.buttonHeight / 2)
+                }
+                start = x + 1
+            }
+        }
+        return nil
+    }
+
     /// The line of an answered card: the answer that the agent took, and
     /// where it was given, as the Mac and as an iPhone name it.
     func testAnAnsweredCardsLineNamesTheAnswerAndThePlace() {
@@ -2070,12 +2155,13 @@ final class ConversationUIRenderTests: XCTestCase {
     private static func row(
         _ sequence: UInt64,
         _ content: ToasttyTranscriptRow.Content,
-        at timestamp: Date = Date()
+        at timestamp: Date = Date(),
+        generation: UInt64 = 1
     ) -> ToasttyTranscriptRow {
         ToasttyTranscriptRow(
             id: ToasttyTranscriptRowID(
                 projectionRunID: projectionRunID,
-                projectionGeneration: 1,
+                projectionGeneration: generation,
                 conversationID: conversationID,
                 sequence: sequence
             ),

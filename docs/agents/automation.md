@@ -964,6 +964,31 @@ transcripts under `remote-coordinator-sender-line-check` in the run's
 artifacts, and PNG frames under `frames/` when the build can capture its
 window.
 
+### Coordinator cards on every surface, with a paired iPhone
+
+```bash
+sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-cards-check.py --gui-session'
+sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-cards-check.py --gui-session --direct-session'
+```
+
+This check mutates one disposable Toastty instance on the dedicated
+validation Mac, with a throwaway runtime home and user home, as the review
+card check above does, and uses the same real Claude coordinator, fake task
+agents and fake `gh`. It needs the remote Mac's screen unlocked, and takes
+about an hour. `--only <section> …` runs some sections; most need `reviews`.
+
+It makes the tasks' events for every kind of card, waits for the coordinator
+to write the card, and looks at it in the Mac's full view, in the dock and on
+an iPhone that is paired with that Mac. The iPhone app runs in a simulator of
+its own (`scripts/automation/live_phone.py`): the check changes the iOS
+sources of the run's disposable worktree, so that the app takes a seeded
+device credential and a UI test follows the check's commands. None of that
+ships. `result.json`, under `remote-coordinator-cards-check` (or `…-direct`)
+in the run's artifacts, has one cell for each card state and surface; `frames/`
+has the phone's screens, and the Mac's when the build can capture its window.
+
 ### Coordinator question card
 
 ```bash

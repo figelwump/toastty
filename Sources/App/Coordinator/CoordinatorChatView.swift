@@ -538,6 +538,7 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
                 send: { model.sendOfferAnswers($0, offeredAt: $1) },
                 ask: { model.ask(about: $0, offeredAt: $1) }
             )),
+            offerSelections: model.cardSelections,
             newMessages: newMessages,
             liveMessage: liveMessage
         )

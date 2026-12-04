@@ -150,9 +150,13 @@ extension EnvironmentValues {
 /// The choices that the user made on offer cards and did not send yet, and
 /// the cards and folds that are open, also of the coordinator's other
 /// cards. The transcript holds one, so the choices stay while a card's row
-/// is off screen.
+/// is off screen. A host that shows one chat in several places, one after
+/// the other, gives its own to each transcript, so that the choices stay
+/// when the user goes from one place to the other.
 @MainActor @Observable
-final class ToasttyOfferSelections {
+public final class ToasttyOfferSelections {
+    public init() {}
+
     struct Key: Hashable {
         var rowID: ToasttyTranscriptRowID
         var offerID: String
@@ -177,13 +181,15 @@ final class ToasttyOfferSelections {
     /// coordinator's text.
     var closedCardsShowingNote: Set<CardKey> = []
 
-    /// One question of a coordinator's question card. The task's question
-    /// ID is part of it: two blocks of one message can give two cards the
-    /// same ID.
+    /// One question of a coordinator's question card, and the choices that
+    /// it offers. It names the task's question and not the card's row: a
+    /// chat that no view showed is read again when one opens, with new rows,
+    /// and the choice must not fall back to the coordinator's suggestion.
     struct QuestionKey: Hashable {
-        var card: CardKey
+        var cardID: String
         var requestID: UUID
         var question: Int
+        var choices: [String]
     }
 
     /// The choices that the user picked on question cards and did not send
@@ -193,7 +199,7 @@ final class ToasttyOfferSelections {
 
     /// One question card: the card and the task's question that it answers.
     struct QuestionCardKey: Hashable {
-        var card: CardKey
+        var cardID: String
         var requestID: UUID
     }
 

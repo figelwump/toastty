@@ -23,10 +23,11 @@ chat's own Accessibility tree that:
   of the kind `question` that names the task's question ID;
 - the chat draws the card with the task's own question, the choices, Send
   answers and Reply, in the full view and in the dock;
-- a choice that is not the suggested one, and Send answers in the dock,
-  send the answer straight to the task: its agent gets one message whose
-  first line is Toastty's card-answer line, acts on it as the user's answer
-  and gives the chosen name, without asking again;
+- a choice that is not the suggested one, made in the full view, stays while
+  no view shows the chat, and Send answers in the dock sends it straight to
+  the task: its agent gets one message whose first line is Toastty's
+  card-answer line, acts on it as the user's answer and gives the chosen
+  name, without asking again;
 - a second task, whose agent asks permission with `--approval`, gets the
   approval card above the message field, next to the open question card,
   and no question card; the approval card's Reply quotes the task and its
@@ -315,26 +316,40 @@ def run_check(run):
     run.step('the approval card shows above the field with Reply', approvalID=approval_request.get('approvalID'),
              excerpt=excerpt)
 
-    # 4. The chip opens the task's space, with the chat in the dock, which
+    # 4. The user chooses Butter, which the task did not recommend, in the
+    # full view. Then no view shows the chat, and with no paired device
+    # Toastty drops what it read of the conversation. The dock reads it again
+    # and keeps the choice.
+    first = questions[0].get('choices', [])
+    butter = next((i for i, c in enumerate(first) if 'Butter' in c), None)
+    require(butter is not None, f'No Butter among the choices: {first}')
+    run.press(f'{prefix}-q0-c{butter}')
+    run.capture('chosen')
+    other = run.workspaces[0]['workspaceID']
+    run.select_workspace(other)
+    if ui.exists('coordinator.dock'):
+        run.press('titlebar.toggle.coordinator-dock')
+    wait_for('no view of the chat', lambda: not ui.exists('toastty-mobile-transcript'), timeout=20)
+    time.sleep(3)
+    run.show_in_dock(other)
+    wait_for('the card in the dock', lambda: ui.exists(f'{prefix}-send'), timeout=60)
+    run.capture('the-choice-after-the-chat-was-closed')
+
+    # The chip opens the task's space, with the chat in the dock, which
     # draws the open card.
-    run.click(f'{prefix}-task')
+    run.press(f'{prefix}-task')
     wait_for('the task\'s space', lambda: run.selected_workspace() == task.space, timeout=20)
     wait_for('the chat in the dock', lambda: ui.exists('coordinator.dock'), timeout=20)
     wait_for('the card in the dock', lambda: ui.exists(f'{prefix}-send'), timeout=30)
     run.capture('question-card-dock')
     run.step('the dock draws the question card')
 
-    # 5. Choose Butter, which the task did not recommend, and Send answers.
-    first = questions[0].get('choices', [])
-    butter = next((i for i, c in enumerate(first) if 'Butter' in c), None)
-    require(butter is not None, f'No Butter among the choices: {first}')
-    run.click(f'{prefix}-q0-c{butter}')
+    # 5. Send answers sends the choice that the user made in the full view.
     for index, question in enumerate(questions[1:], start=1):
         # Any later question keeps the coordinator's suggestion, or takes its
         # first choice.
         if question.get('suggested') not in (question.get('choices') or []):
             run.click(f'{prefix}-q{index}-c0')
-    run.capture('chosen')
     run.click(f'{prefix}-send')
     answered = run.wait_task(task, 'the card\'s answer',
                              lambda t: next((a for a in t.get('questionAnswers') or []
