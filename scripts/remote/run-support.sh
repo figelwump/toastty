@@ -521,7 +521,8 @@ toastty_stage_nomac_inputs() {
       shift 2
     done
   } >"$staging/inputs/environment.sh" || return 1
-  COPYFILE_DISABLE=1 tar -czf "$staging/inputs.tar.gz" --options gzip:compression-level=1 -C "$staging/inputs" . || return 1
+  # Use gzip directly to set the compression level with BSD and GNU tar.
+  COPYFILE_DISABLE=1 tar -cf - -C "$staging/inputs" . | gzip -1 >"$staging/inputs.tar.gz" || return 1
   rm -rf "$staging/inputs"
 }
 

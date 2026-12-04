@@ -530,6 +530,7 @@ final class TerminalRuntimeRegistry: ObservableObject {
         let livePanelIDs = liveTerminalPanelIDs(in: state)
         launchedProfiledPanelIDs = launchedProfiledPanelIDs.intersection(livePanelIDs)
         restoredTerminalPanelIDsAwaitingLaunch = restoredTerminalPanelIDsAwaitingLaunch.intersection(livePanelIDs)
+        #if TOASTTY_HAS_GHOSTTY_KIT
         if !queuedBackgroundRestorePanelIDs.isEmpty {
             queuedBackgroundRestorePanelIDs.removeAll { !livePanelIDs.contains($0) }
             let coordinatorPanelID = state.coordinator?.panelID
@@ -541,6 +542,7 @@ final class TerminalRuntimeRegistry: ObservableObject {
                 }
             }
         }
+        #endif
         uncertainRestoredManagedLaunchPanelIDs.formIntersection(livePanelIDs)
         restoreNoticeQueuedAtByPanelID = restoreNoticeQueuedAtByPanelID.filter { livePanelIDs.contains($0.key) }
         for (panelID, launch) in restoredManagedLaunchesByPanelID where livePanelIDs.contains(panelID) == false {
