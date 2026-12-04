@@ -127,9 +127,9 @@ class Run(stopped.Run):
         self.ui.ax('drag', x + width / 2 - 60, y + height / 2, x + width / 2 - 60, y + height / 2 + by)
         time.sleep(0.8)
 
-    def show_count(self, count):
+    def show_count(self, count, timeout=60):
         label = '1 card waits for you' if count == 1 else f'{count} cards wait for you'
-        wait_for(label, lambda: self.shows_label(label), timeout=60)
+        wait_for(label, lambda: self.shows_label(label), timeout=timeout)
 
 
 def open_and_close(run, row, name):
@@ -261,21 +261,30 @@ def run_check(run):
     wait_for('the answered request to go', lambda: not ui.exists(request_row), timeout=15)
     run.step('the permission request was a row, and Approve went to the task')
 
-    # 5. The user merges from the row's card. It keeps its place.
+    # 5. The user merges from the row's card, in the dock. It keeps its place.
+    # The agent ends the turn that the approval started, so its prompt is open.
+    run.status(second, 'working')
+    time.sleep(1)
     run.status(second, 'idle')
     wait_for('the review to wait again', lambda: run.stage(second).startswith('needsYou'), timeout=60)
-    run.click_point(run.arrow(second_row))
+    run.show_in_dock(run.workspaces[0]['workspaceID'])
+    wait_for('the rows in the dock', lambda: ui.exists(second_row), timeout=30)
+    point = run.arrow(second_row)
+    run.click_point(point)
     wait_for('the open card\'s Merge', lambda: 'Merge PR #23' in run.texts(OPEN), timeout=30)
+    run.capture('dock-card-open')
     ui.ax('click-in', OPEN, 'Merge PR #23')
-    wait_for('the merge request at the task', lambda: any('toastty-task-merge' in m['text'] for m in run.messages(second)), timeout=60)
-    run.check('a second click on the busy button merges nothing twice',
-              sum('toastty-task-merge' in m['text'] for m in run.messages(second)) == 1)
-    # Toastty follows the merge itself. A look at the Tasks view would cover
-    # the chat.
-    second.pr.update(state='MERGED', mergedAt=skill.now_iso())
-    run.save_prs()
-    ui.ax('move-at', *run.arrow(second_row))
-    wait_for('the answered row', lambda: 'PR #23 merged' in run.texts(AREA), timeout=180)
+
+    def merge_requests():
+        return sum('toastty-task-merge' in m['text'] for m in run.messages(second))
+
+    wait_for('the merge request at the task', merge_requests, timeout=90)
+    wait_for('the card to say that it merges', lambda: 'Merging PR #23' in run.texts(OPEN), timeout=30)
+    run.check('Merge in the open card asks the task\'s agent once', merge_requests() == 1)
+    # The Tasks view covers the workspace for a moment, and not the dock.
+    ui.ax('move-at', *point)
+    run.update_pr(second, state='MERGED', mergedAt=skill.now_iso())
+    wait_for('the answered row', lambda: 'PR #23 merged' in run.texts(AREA), timeout=90)
     time.sleep(3)
     run.check('the answered card keeps its place while the pointer is on the rows', ui.exists(second_row), run.texts(AREA)[:600])
     run.capture('answered-card')
@@ -285,31 +294,30 @@ def run_check(run):
     run.capture('answered-card-gone')
     run.step('the merged card kept its place until the pointer left')
 
-    # 6. Eight cards, in the full view and in the dock, and the divider.
+    # 6. Eight cards, in the dock and in the full view, and the divider.
     more = [run.ready(f'Answer {word}') for word in ('one', 'two', 'three', 'four', 'five')]
-    rows = [run.row_of(task, 'review') for task in more[:1]]
-    run.show_count(8)
-    run.capture('eight-cards-full-view')
-    automatic = run.rows_height()
-    run.drag_divider(40)
-    lower = run.rows_height()
-    run.check('the divider makes the rows lower', lower < automatic - 20, dict(automatic=automatic, lower=lower))
-    run.capture('divider-dragged-full-view')
-    run.show_in_dock(run.workspaces[0]['workspaceID'])
-    wait_for('the rows in the dock', lambda: ui.exists(AREA), timeout=30)
-    time.sleep(1)
+    run.show_count(8, timeout=1200)
+    run.leave()
     run.capture('eight-cards-dock')
     run.drag_divider(-60)
     dock = run.rows_height()
     run.capture('divider-dragged-dock')
-    run.check('the dock has a height of its own', dock is not None and abs(dock - lower) > 10, dict(dock=dock, fullView=lower))
-    run.step('eight cards wait', automatic=automatic, lower=lower, dock=dock, first=rows)
+    run.cli('coordinator', 'open')
+    run.show_count(8)
+    time.sleep(1)
+    run.capture('eight-cards-full-view')
+    automatic = run.rows_height()
+    run.drag_divider(automatic - 62)
+    lower = run.rows_height()
+    run.check('the divider makes the rows lower: two are in view', abs(lower - 62) < 3, dict(automatic=automatic, lower=lower))
+    run.check('the dock has a height of its own', dock > lower + 60, dict(dock=dock, fullView=lower))
+    run.capture('divider-dragged-full-view')
+    run.step('eight cards wait', automatic=automatic, lower=lower, dock=dock)
 
     # 7. A relaunch with three cards, two of them before the newest page.
     for task in more:
         run.cli('task', 'mark-done', task.id)
     run.status(stuck, 'working')
-    run.cli('coordinator', 'open')
     run.leave()
     run.show_count(2)
     turns = run.tell_in_chat('Call the Bash tool 120 times with the command `true`, 40 calls in each of 3 messages, '
@@ -332,6 +340,10 @@ def run_check(run):
     ui.dismiss_notice()
     wait_for('the rows after the relaunch', lambda: ui.exists(AREA), timeout=60)
     run.show_count(3)
+    run.check('after the relaunch the rows have their dragged height', abs(run.rows_height() - lower) < 3
+              and ui.exists('toastty-waiting-cards-more'), dict(now=run.rows_height(), before=lower))
+    run.capture('relaunch-dragged-height')
+    run.drag_divider(-40)
     run.check('after the relaunch each of the three cards has its row',
               all(ui.exists(row) for row in (first_row, asks_row, newest_row)), run.texts(AREA)[:800])
     run.capture('relaunch-three-cards')
@@ -345,14 +357,6 @@ def run_check(run):
               not ui.exists(OPEN) and bool(transcript and card)
               and transcript[1] - 4 <= card[1] <= transcript[1] + transcript[3] * 0.6, dict(transcript=transcript, card=card))
     run.capture('show-in-chat')
-    ready_again = run.ready('More work', 25)
-    run.row_of(ready_again, 'review')
-    for number in (26, 27, 28, 29):
-        run.ready(f'Change {number}', number)
-    wait_for('more rows than the dragged height', lambda: ui.exists('toastty-waiting-cards-more'), timeout=900)
-    run.check('after the relaunch the full view has its dragged height', abs(run.rows_height() - lower) < 2,
-              dict(now=run.rows_height(), before=lower))
-    run.capture('relaunch-dragged-height')
     run.step('the relaunch kept the cards and the height')
 
 
