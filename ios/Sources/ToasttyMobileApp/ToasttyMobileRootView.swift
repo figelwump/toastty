@@ -179,7 +179,7 @@ struct ToasttyMobileRootView: View {
 #endif
     }
 
-    var body: some View {
+    private var sessionContent: some View {
         Group {
             // The loading branch must stay a single view identity across the
             // restoring → connecting handoff so its animations run
@@ -249,6 +249,10 @@ struct ToasttyMobileRootView: View {
         .sensoryFeedback(trigger: sessionController.state) { old, new in
             ToasttyHapticFeedback.pairingCompleted(from: old, to: new)
         }
+    }
+
+    var body: some View {
+        sessionContent
         .task {
             sessionController.installDiagnosticRecordHandler { record in
                 ToasttyDiagnosticLogger.record(record.event, recordedAt: record.recordedAt,
