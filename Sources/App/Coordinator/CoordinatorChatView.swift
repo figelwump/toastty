@@ -111,7 +111,7 @@ struct CoordinatorChatView: View {
             },
             closeScratchpads: { [controller] taskID in controller.closeTaskScratchpads(taskID: taskID) }
         ))
-        .toasttySharedCardSelections()
+        .environment(model.cardSelections)
         .environment(\.conversationTextScale, model.textScale)
         .environment(\.openURL, linkOpener.action)
         .environment(\.showQuestionTerminal, showQuestionTerminal)

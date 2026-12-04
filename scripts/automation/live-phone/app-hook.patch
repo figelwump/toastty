@@ -1,0 +1,68 @@
+diff --git a/ios/Sources/ToasttyMobileApp/ToasttyMobileAppConfiguration.swift b/ios/Sources/ToasttyMobileApp/ToasttyMobileAppConfiguration.swift
+index 3d1c59c0f..ba5892bb7 100644
+--- a/ios/Sources/ToasttyMobileApp/ToasttyMobileAppConfiguration.swift
++++ b/ios/Sources/ToasttyMobileApp/ToasttyMobileAppConfiguration.swift
+@@ -258,6 +258,22 @@ struct ToasttyMobileAppConfiguration: Equatable, Sendable {
+             }
+             return controller
+         }
++#endif
++#if DEBUG
++        // PROBE ONLY: a seeded credential for the live pairing probe.
++        if let probe = Self.probeCredential {
++            return AppSessionController(
++                runtimeMode: runtimeMode,
++                credentialVault: FixtureAppCredentialVault(initialCredential: probe),
++                pairingClient: NativePairingClient(),
++                scanner: LivePairingCodeScanner(),
++                deviceName: { "Probe iPhone" },
++                initialSnapshot: initialSnapshot,
++                initialConnectionState: initialConnectionState,
++                pushController: nil,
++                backgroundExecution: UIApplicationBackgroundExecutionHolder()
++            )
++        }
+ #endif
+         let vault = MobileCredentialVault()
+         let push = ToasttyPushController(configuration: pushConfiguration, vault: vault, bridge: pushBridge)
+@@ -275,6 +291,21 @@ struct ToasttyMobileAppConfiguration: Equatable, Sendable {
+     }
+ 
+ #if DEBUG
++    private static var probeCredential: StoredMobileCredential? {
++        guard let encoded = ProcessInfo.processInfo.environment["TOASTTY_MOBILE_PROBE_CREDENTIAL"],
++              let data = Data(base64Encoded: encoded),
++              let fields = try? JSONSerialization.jsonObject(with: data) as? [String: String],
++              let gateway = fields["gatewayURL"].flatMap(URL.init(string:)),
++              let deviceID = fields["deviceID"].flatMap(UUID.init(uuidString:)),
++              let token = fields["token"] else { return nil }
++        return try? StoredMobileCredential(
++            gatewayURL: gateway,
++            device: RemoteGatewayDeviceSummary(id: deviceID, name: fields["deviceName"] ?? "Probe iPhone", scopes: [.read, .send]),
++            credentialCreatedAt: Date(timeIntervalSince1970: 1_786_406_400),
++            bearerToken: token
++        )
++    }
++
+     private static var fixtureCredential: StoredMobileCredential {
+         try! StoredMobileCredential(
+             gatewayURL: URL(string: "https://fixture-mac.example.ts.net")!,
+diff --git a/ios/Sources/ToasttyMobileDomain/Pairing/PairingInputParser.swift b/ios/Sources/ToasttyMobileDomain/Pairing/PairingInputParser.swift
+index ebf41a82b..45a5ead99 100644
+--- a/ios/Sources/ToasttyMobileDomain/Pairing/PairingInputParser.swift
++++ b/ios/Sources/ToasttyMobileDomain/Pairing/PairingInputParser.swift
+@@ -92,6 +92,14 @@ public struct PairingInputParser: Sendable {
+               !trimmed.contains("%") else {
+             throw PairingInputError.invalidGateway
+         }
++#if DEBUG
++        // PROBE ONLY: a loopback gateway for the live pairing probe.
++        if ProcessInfo.processInfo.environment["TOASTTY_MOBILE_PROBE_CREDENTIAL"] != nil,
++           let loopback = URLComponents(string: trimmed), loopback.scheme == "http", loopback.host == "127.0.0.1",
++           let url = loopback.url {
++            return url
++        }
++#endif
+         let candidate = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
+         guard let components = URLComponents(string: candidate),
+               components.scheme?.lowercased() == "https",
