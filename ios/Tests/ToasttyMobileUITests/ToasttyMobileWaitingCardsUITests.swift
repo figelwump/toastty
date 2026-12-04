@@ -38,7 +38,8 @@ final class ToasttyMobileWaitingCardsUITests: XCTestCase {
                         row("lock", in: app).frame.maxY - row("setup", in: app).frame.minY, 3 * 41 - 1, accuracy: 1
                     )
                 }
-                XCTAssertEqual(app.staticTexts["toastty-waiting-cards-more"].exists, count == 8)
+                // Four rows fit; the others need a scroll.
+                if count == 8 { XCTAssertEqual(height(app), 14 + 12 + 4 * 41, accuracy: 1) }
                 XCTAssertTrue(isAtTheChatsEnd(app))
             }
             attachScreenshot(named: "waiting-cards-\(count)", of: app)
