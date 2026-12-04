@@ -310,6 +310,10 @@ def run_check(run):
     run.drag_divider(automatic - 62)
     lower = run.rows_height()
     run.check('the divider makes the rows lower: two are in view', abs(lower - 62) < 3, dict(automatic=automatic, lower=lower))
+    run.click_point(run.arrow(first_row))
+    run.check('the lowest rows stay in view: the oldest card opens from its place', 'Fix the unread dot' in run.texts(OPEN),
+              run.texts(AREA)[:800])
+    run.click_point(run.arrow(first_row))
     run.check('the dock has a height of its own', dock > lower + 60, dict(dock=dock, fullView=lower))
     run.capture('divider-dragged-full-view')
     run.step('eight cards wait', automatic=automatic, lower=lower, dock=dock)
@@ -341,7 +345,7 @@ def run_check(run):
     wait_for('the rows after the relaunch', lambda: ui.exists(AREA), timeout=60)
     run.show_count(3)
     run.check('after the relaunch the rows have their dragged height', abs(run.rows_height() - lower) < 3
-              and ui.exists('toastty-waiting-cards-more'), dict(now=run.rows_height(), before=lower))
+              and '1 more' in run.texts(AREA), dict(now=run.rows_height(), before=lower, texts=run.texts(AREA)[:300]))
     run.capture('relaunch-dragged-height')
     run.drag_divider(-40)
     run.check('after the relaunch each of the three cards has its row',
