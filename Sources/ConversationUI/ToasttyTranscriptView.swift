@@ -37,6 +37,7 @@ public struct ToasttyTranscriptView: View {
     /// row. `nil` draws none. The transcript reads only whether it has one:
     /// the row that draws the text observes the text.
     let liveMessage: ToasttyLiveMessage?
+    private let onViewportChange: ((ToasttyTranscriptViewport) -> Void)?
     @Binding private var jumpToLiveEdgeRequest: UInt64
 
     @State private var toolBatchDisclosure = ToasttyToolBatchDisclosureState()
@@ -57,6 +58,8 @@ public struct ToasttyTranscriptView: View {
     @State private var handoffTarget: TranscriptHandoffTarget?
     @State private var handoffFrames: [ToasttyTranscriptBlockID: CGRect] = [:]
     @State private var handoffBoundaryID: ToasttyTranscriptRowID?
+    @State private var waitingForReturnCatchUp: Bool
+    @State private var viewportObservation = TranscriptViewportObservation()
     @State private var scrollCoordinator = TranscriptScrollCoordinator()
     @State private var messageHover = ToasttyMessageHoverState()
     @State private var offerSelections = ToasttyOfferSelections()
@@ -96,7 +99,9 @@ public struct ToasttyTranscriptView: View {
         offers: ToasttyOfferCards? = nil,
         newMessages: ToasttyNewMessagesMarker? = nil,
         liveMessage: ToasttyLiveMessage? = nil,
-        transcriptHandoff: ToasttyTranscriptHandoff? = nil
+        transcriptHandoff: ToasttyTranscriptHandoff? = nil,
+        returnViewport: ToasttyTranscriptViewport? = nil,
+        onViewportChange: ((ToasttyTranscriptViewport) -> Void)? = nil
     ) {
         self.state = state
         self.isSubmitting = isSubmitting
@@ -116,9 +121,12 @@ public struct ToasttyTranscriptView: View {
         self.offers = offers
         self.newMessages = newMessages
         self.liveMessage = liveMessage
-        let opensAtSavedLiveEdge = transcriptHandoff == .liveEdge && state.phase == .live && !state.rows.isEmpty
+        self.onViewportChange = onViewportChange
+        let handoff = returnViewport?.position ?? transcriptHandoff
+        let canRestorePosition = returnViewport != nil || state.phase == .live
+        let opensAtSavedLiveEdge = handoff == .liveEdge && canRestorePosition && !state.rows.isEmpty
         let target: TranscriptHandoffTarget?
-        if case .reading(let anchors) = transcriptHandoff, state.phase == .live {
+        if case .reading(let anchors) = handoff, canRestorePosition {
             // The Coordinator starts with its work folded. An anchor in
             // folded work cannot position the visible transcript.
             let foldedBlocks = options.foldsRunningWork ? Set(state.turns.flatMap(\.workBlockIDs)) : []
@@ -129,19 +137,23 @@ public struct ToasttyTranscriptView: View {
             target = nil
         }
         var entryPosition = TranscriptEntryScrollPosition(status: readAcknowledgementEpoch)
-        if target != nil { entryPosition.cancelForInteraction() }
+        let returnOffset = opensAtSavedLiveEdge ? nil : returnViewport?.contentOffset
+        let restoresReading = target != nil || returnOffset != nil
+        if restoresReading { entryPosition.cancelForInteraction() }
         _entryScrollPosition = State(initialValue: entryPosition)
         _isOpeningAtSavedLiveEdge = State(initialValue: opensAtSavedLiveEdge)
         _handoffTarget = State(initialValue: target)
-        _usesHandoffScrollPosition = State(initialValue: target != nil)
-        _handoffScrollPosition = State(initialValue: target.map {
+        _usesHandoffScrollPosition = State(initialValue: restoresReading)
+        let initialOffset = state.blocks.count <= Self.eagerLayoutBlockLimit ? returnOffset : nil
+        _handoffScrollPosition = State(initialValue: initialOffset.map { ScrollPosition(y: $0) } ?? target.map {
             ScrollPosition(id: ToasttyConversationScrollTarget.transcript($0.firstBlockID), anchor: .top)
-        } ?? ScrollPosition())
-        _handoffBoundaryID = State(initialValue: target != nil || opensAtSavedLiveEdge ? state.rows.last?.id : nil)
-        _scrollInteractionCount = State(initialValue: target == nil ? 0 : 1)
+        } ?? returnOffset.map { ScrollPosition(y: $0) } ?? ScrollPosition())
+        _handoffBoundaryID = State(initialValue: restoresReading || opensAtSavedLiveEdge ? state.rows.last?.id : nil)
+        _waitingForReturnCatchUp = State(initialValue: returnViewport != nil && state.phase != .live)
+        _scrollInteractionCount = State(initialValue: restoresReading ? 1 : 0)
         let normallyFollows = readAcknowledgementEpoch?.activity != .ready
             || state.phase == .loading || state.phase == .resyncing
-        _followsLiveEdge = State(initialValue: target == nil && (opensAtSavedLiveEdge || normallyFollows))
+        _followsLiveEdge = State(initialValue: !restoresReading && (opensAtSavedLiveEdge || normallyFollows))
         _jumpToLiveEdgeRequest = jumpToLiveEdgeRequest
     }
 
@@ -230,6 +242,10 @@ public struct ToasttyTranscriptView: View {
                     #if DEBUG && os(iOS)
                     fixtureScrollTrace.record(new, hasSendItems: !state.sendItems.isEmpty)
                     #endif
+                    if onViewportChange != nil {
+                        viewportObservation.metrics = new
+                        reportViewport()
+                    }
                     let hadMeasuredScrollGeometry = hasMeasuredScrollGeometry
                     let atLiveEdge = new.isNearLiveEdge
                     let reachedPhysicalLiveEdge = new.hasReachedPhysicalLiveEdge
@@ -520,6 +536,12 @@ public struct ToasttyTranscriptView: View {
                     guard let handoffTarget else { return }
                     await restoreHandoff(handoffTarget, using: proxy)
                 }
+                .onChange(of: state.phase) { _, phase in
+                    if waitingForReturnCatchUp, phase == .live {
+                        handoffBoundaryID = state.rows.last?.id
+                        waitingForReturnCatchUp = false
+                    }
+                }
                 .onChange(of: liveEdgeVisibilityKey, initial: true) { _, key in
                     guard key.isEligible else { return }
                     onVisibleLiveEdge()
@@ -535,7 +557,10 @@ public struct ToasttyTranscriptView: View {
             .environment(\.toasttyRevealRow, ToasttyRevealRowAction { blockID, card in
                 revealBlock(blockID, card: card, using: proxy)
             })
-            .onAppear { isVisible = true }
+            .onAppear {
+                isVisible = true
+                reportViewport()
+            }
             .onDisappear { isVisible = false }
             .onChange(of: toolBatchActivity, initial: true) { _, activity in
                 toolBatchDisclosure.reconcile(activity: activity, revision: state.revision)
@@ -591,6 +616,10 @@ public struct ToasttyTranscriptView: View {
                 displayItemView(item, workingLine: workingLine)
                     .modifier(TranscriptHandoffMeasurement(
                         blockID: handoffMeasurementID(for: item.id), frames: $handoffFrames
+                    ))
+                    .modifier(TranscriptViewportMeasurement(
+                        rowID: onViewportChange == nil ? nil : item.firstRowID,
+                        itemID: item.id, observation: viewportObservation, onChange: reportViewport
                     ))
             }
             .background(alignment: .bottom) {
@@ -1233,7 +1262,7 @@ public struct ToasttyTranscriptView: View {
     /// follows the live edge or has not scrolled this transcript yet. A
     /// reader who scrolled into the history stays there.
     private func revealNewMessages(using proxy: ScrollViewProxy) async {
-        guard let firstRowID = newMessages?.firstRowID,
+        guard !waitingForReturnCatchUp, let firstRowID = newMessages?.firstRowID,
               isInHandoffPage(firstRowID) == false,
               handoffTarget == nil,
               followsLiveEdge || scrollInteractionCount == 0
@@ -1362,6 +1391,14 @@ public struct ToasttyTranscriptView: View {
         }
     }
 
+    private func reportViewport() {
+        guard let onViewportChange, isVisible, handoffTarget == nil,
+              !state.rows.isEmpty, let viewport = viewportObservation.position(),
+              viewport != viewportObservation.lastReported else { return }
+        viewportObservation.lastReported = viewport
+        onViewportChange(viewport)
+    }
+
     private func handoffMeasurementID(for itemID: ToasttyConversationScrollTarget) -> ToasttyTranscriptBlockID? {
         guard case .transcript(let blockID) = itemID, let handoffTarget,
               blockID == handoffTarget.firstBlockID || blockID == handoffTarget.lastBlockID
@@ -1402,6 +1439,7 @@ public struct ToasttyTranscriptView: View {
             }
         }
         handoffTarget = nil
+        reportViewport()
     }
 
     private var toolBatchActivity: [ToasttyToolBatchActivity] {
@@ -1457,6 +1495,47 @@ private struct TranscriptHandoffPositionBinding: ViewModifier {
     func body(content: Content) -> some View {
         if enabled {
             content.scrollPosition($position)
+        } else {
+            content
+        }
+    }
+}
+
+@MainActor
+private final class TranscriptViewportObservation {
+    var metrics: TranscriptScrollMetrics?
+    var frames: [ToasttyConversationScrollTarget: (ToasttyTranscriptRowID, CGRect)] = [:]
+    var lastReported: ToasttyTranscriptViewport?
+
+    func position() -> ToasttyTranscriptViewport? {
+        guard let metrics else { return nil }
+        let top = metrics.visibleMaxY - metrics.visibleHeight
+        if metrics.hasReachedPhysicalLiveEdge {
+            return ToasttyTranscriptViewport(position: .liveEdge, contentOffset: top)
+        }
+        let anchors = frames.values
+            .filter { $0.1.maxY > top && $0.1.minY < metrics.visibleMaxY }
+            .sorted { $0.1.minY < $1.1.minY }
+            .map { ToasttyTranscriptHandoff.Anchor(rowID: $0.0, offsetFromViewportTop: $0.1.minY - top) }
+        return ToasttyTranscriptViewport(position: .reading(anchors), contentOffset: top)
+    }
+}
+
+private struct TranscriptViewportMeasurement: ViewModifier {
+    let rowID: ToasttyTranscriptRowID?
+    let itemID: ToasttyConversationScrollTarget
+    let observation: TranscriptViewportObservation
+    let onChange: () -> Void
+
+    func body(content: Content) -> some View {
+        if let rowID {
+            content.onGeometryChange(for: CGRect.self) {
+                $0.frame(in: .named(TranscriptHandoffSpace.content))
+            } action: { frame in
+                observation.frames[itemID] = (rowID, frame)
+                onChange()
+            }
+            .onDisappear { observation.frames[itemID] = nil }
         } else {
             content
         }

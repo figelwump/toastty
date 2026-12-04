@@ -163,6 +163,10 @@ final class LiveConversationController {
     /// exists: it closes when another screen covers it.
     private var isSceneActive = true
     private var isCoveredBySavedPage = false
+    @ObservationIgnored private(set) var reopenHistory: ConversationRuntime.History?
+    @ObservationIgnored var transcriptViewport: ToasttyTranscriptViewport?
+    @ObservationIgnored var returnConnectionGeneration: UInt64?
+
     private(set) var pageConfirmedAt: Date?
     private(set) var resnapshotCount: UInt64 = 0
     var hasRequestedResnapshot: Bool {
@@ -728,6 +732,7 @@ final class LiveConversationController {
             return
         }
 
+        reopenHistory = state.reopenHistory
         pageConfirmedAt = state.pageConfirmedAt
         resnapshotCount = state.resnapshotCount
         let contentChanged = !hasConsumedState || state.events != events
@@ -943,6 +948,7 @@ final class LiveConversationController {
         case .catchingUp:
             phase = events.isEmpty ? .loading : .resynchronizing(reason: nil)
         case .live:
+            returnConnectionGeneration = nil
             phase = .live
         case .resnapshotRequired(let reason):
             phase = .resynchronizing(reason: reason)
