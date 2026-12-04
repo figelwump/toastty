@@ -2193,6 +2193,7 @@ final class CoordinatorChatFixture {
         agent: AgentKind = .codex,
         initialUserMessages: [String] = [],
         chatDefaults: UserDefaults? = nil,
+        tasks: [TaskRecord]? = nil,
         sendConfirmationTimeout: Duration = .seconds(10),
         terminalRuntimeRegistry: TerminalRuntimeRegistry = TerminalRuntimeRegistry()
     ) throws {
@@ -2201,6 +2202,7 @@ final class CoordinatorChatFixture {
             inCoordinatorWorkspace: true,
             agent: agent,
             initialTranscript: try Self.userMessagesTranscript(initialUserMessages),
+            tasks: tasks,
             sendConfirmationTimeout: sendConfirmationTimeout,
             terminalRuntimeRegistry: terminalRuntimeRegistry
         )
@@ -2360,6 +2362,17 @@ final class CoordinatorChatFixture {
             #"{"type":"message","role":"assistant","content":[{"type":"output_text","text":\#(escaped)}]}"#,
             type: "response_item"
         )
+    }
+
+    /// The agent's transcript becomes another file with this message alone:
+    /// Toastty reads it again from the start.
+    func replaceTranscript(agentMessage text: String) throws {
+        let escaped = String(decoding: try JSONEncoder().encode(text), as: UTF8.self)
+        second += 1
+        try Self.line(
+            #"{"type":"message","role":"assistant","content":[{"type":"output_text","text":\#(escaped)}]}"#,
+            second: second, type: "response_item"
+        ).write(to: URL(filePath: conversations.resumeRecord.sessionFilePath), options: .atomic)
     }
 
     func report(_ kind: SessionStatusKind) {

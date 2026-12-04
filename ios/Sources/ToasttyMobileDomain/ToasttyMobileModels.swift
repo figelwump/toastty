@@ -585,6 +585,10 @@ public struct MobileWorkspace: Identifiable, Equatable, Sendable {
     /// own queue (`RemoteCoordinatorQueue.revision`). Absent from an older
     /// Mac, whose waiting messages this phone shows as before.
     public let coordinatorQueueRevision: String?
+    /// On the coordinator's workspace, the revision of the coordinator's
+    /// messages with cards that can still wait for the user
+    /// (`RemoteCoordinatorCardMessages.revision`). Absent from an older Mac.
+    public let coordinatorCardMessagesRevision: String?
 
     public init(
         id: UUID,
@@ -601,7 +605,8 @@ public struct MobileWorkspace: Identifiable, Equatable, Sendable {
         coordinatorConversationID: UUID? = nil,
         coordinatorChatRead: RemoteCoordinatorChatReadPoint? = nil,
         coordinatorQuietDigestsRevision: String? = nil,
-        coordinatorQueueRevision: String? = nil
+        coordinatorQueueRevision: String? = nil,
+        coordinatorCardMessagesRevision: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -618,6 +623,7 @@ public struct MobileWorkspace: Identifiable, Equatable, Sendable {
         self.coordinatorChatRead = coordinatorChatRead
         self.coordinatorQuietDigestsRevision = coordinatorQuietDigestsRevision
         self.coordinatorQueueRevision = coordinatorQueueRevision
+        self.coordinatorCardMessagesRevision = coordinatorCardMessagesRevision
     }
 
     public var sortedConversations: [MobileConversation] {
@@ -642,7 +648,8 @@ public struct MobileWorkspace: Identifiable, Equatable, Sendable {
             coordinatorConversationID: coordinatorConversationID,
             coordinatorChatRead: coordinatorChatRead,
             coordinatorQuietDigestsRevision: coordinatorQuietDigestsRevision,
-            coordinatorQueueRevision: coordinatorQueueRevision
+            coordinatorQueueRevision: coordinatorQueueRevision,
+            coordinatorCardMessagesRevision: coordinatorCardMessagesRevision
         )
     }
 
@@ -662,7 +669,8 @@ public struct MobileWorkspace: Identifiable, Equatable, Sendable {
             coordinatorConversationID: coordinatorConversationID,
             coordinatorChatRead: coordinatorChatRead,
             coordinatorQuietDigestsRevision: coordinatorQuietDigestsRevision,
-            coordinatorQueueRevision: coordinatorQueueRevision
+            coordinatorQueueRevision: coordinatorQueueRevision,
+            coordinatorCardMessagesRevision: coordinatorCardMessagesRevision
         )
     }
 }

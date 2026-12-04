@@ -15,7 +15,9 @@ import XCTest
 /// because the transcript loads only its newest page; a list that is empty
 /// while Toastty reads a long conversation again; Show in chat for a card in
 /// a page that is not loaded; a height that does not survive a relaunch, or
-/// that the dock and the full view share.
+/// that the dock and the full view share; a paired device that reads a part of
+/// the list, cards that wait for nothing, or an old list after the
+/// conversation starts again.
 @Suite(.serialized)
 struct CoordinatorWaitingCardsTests {
     private static func cardMessage(_ name: String) -> String {
@@ -89,6 +91,144 @@ struct CoordinatorWaitingCardsTests {
         fixture.chat.setWaitingCardsHeight(nil, host: .dock)
         fixture.relaunch()
         #expect(fixture.chat.waitingCardsHeights == [.panel: 240])
+    }
+
+    /// A paired device reads the messages whose cards can still wait, with
+    /// the revision that the coordinator's workspace names.
+    @MainActor
+    @Test func aPairedDeviceReadsTheMessagesWhoseCardsCanStillWait() async throws {
+        func task(_ title: String) -> TaskRecord {
+            TaskRecord(
+                createdAt: Date(), text: title, title: title, slug: title.lowercased(), source: .cli,
+                resolved: TaskFields(agent: "codex"), setup: .started
+            )
+        }
+        let waits = task("Waits"), ends = task("Ends")
+        func message(_ name: String, _ task: UUID, _ kind: String = "review") -> String {
+            """
+            \(name).
+
+            ```toastty-cards
+            {"cards": [{"id": "\(name)", "task": "\(task.uuidString)", "kind": "\(kind)", "text": "Words."}]}
+            ```
+            """
+        }
+        let fixture = try CoordinatorChatFixture(pairsNativeDevice: true, tasks: [waits, ends])
+        defer { fixture.tearDown() }
+        let conversations = fixture.conversations
+        conversations.enableGateway()
+        func named() -> String? {
+            conversations.service.facadeSessionList(at: .now).workspaces.first(where: \.isCoordinator)?.coordinatorCardMessagesRevision
+        }
+        func names(_ messages: RemoteCoordinatorCardMessages?) -> [String] {
+            (messages?.messages ?? []).map { String($0.text.prefix { $0 != "." }) }
+        }
+        func waitForMessages(_ expected: [String]) async throws -> RemoteCoordinatorCardMessages {
+            try await fixture.waitFor("the messages \(expected)") {
+                let messages = conversations.service.currentCoordinatorCardMessages()
+                return names(messages) == expected ? messages : nil
+            }
+        }
+
+        try fixture.startTurn(1, userText: "What waits?")
+        try fixture.recordAgentMessage(message("one", waits.id))
+        // A note asks nothing, and the Mac does not know the other task.
+        try fixture.recordAgentMessage(message("note", waits.id, "note"))
+        try fixture.recordAgentMessage(message("gone", UUID()))
+        try fixture.recordAgentMessage("No cards.")
+        try fixture.recordAgentMessage(message("two", ends.id, "stopped"))
+        let first = try await waitForMessages(["one", "two"])
+        #expect(named() == first.revision)
+
+        // The device reads the same list, and a message is the event of its
+        // sequence in the conversation that the device reads.
+        let read = try conversations.gatewayCoordinatorCardMessages(credential: conversations.nativeCredential)
+        #expect(read.status == 200)
+        #expect(read.messages?.revision == first.revision)
+        #expect(names(read.messages) == ["one", "two"])
+        #expect(try conversations.gatewayCoordinatorCardMessages(credential: nil).status == 401)
+        let events = try #require(conversations.service.coordinatorConversationEvents(first.conversationID))
+        let event = try #require(events.first { $0.sequence == first.messages[1].sequence })
+        #expect(event.timestamp == first.messages[1].timestamp)
+        guard case .assistantMessage(let payload) = event.payload else {
+            Issue.record("The sequence names another event")
+            return
+        }
+        #expect(payload.text == first.messages[1].text)
+
+        // A new card reaches the devices at once, also with the chat closed.
+        let sent = conversations.server.broadcasts.count
+        try fixture.recordAgentMessage(message("three", waits.id))
+        let second = try await waitForMessages(["one", "two", "three"])
+        #expect(second.revision != first.revision)
+        try await fixture.waitUntil("a session list with the new revision") {
+            conversations.server.broadcasts.dropFirst(sent).contains { message in
+                guard case .sessionList(let snapshot) = message else { return false }
+                return snapshot.workspaces.first(where: \.isCoordinator)?.coordinatorCardMessagesRevision == second.revision
+            }
+        }
+
+        // A finished task's cards wait for nothing.
+        try #require(conversations.taskBoard?.coordinator).records.save(id: ends.id) { $0.doneAt = Date() }
+        let third = try await waitForMessages(["one", "three"])
+        #expect(named() == third.revision)
+        #expect(Set([first.revision, second.revision, third.revision]).count == 3)
+
+        // The conversation starts again: other sequences, so another list.
+        try fixture.replaceTranscript(agentMessage: message("again", waits.id))
+        let again = try await waitForMessages(["again"])
+        #expect(again.projectionGeneration > third.projectionGeneration)
+        #expect(named() == again.revision)
+    }
+
+    /// A direct session reports its messages itself. They reach the devices
+    /// as a terminal agent's do.
+    @MainActor
+    @Test func aDirectSessionsCardsReachAPairedDevice() async throws {
+        let task = TaskRecord(
+            createdAt: Date(), text: "Waits", title: "Waits", slug: "waits", source: .cli,
+            resolved: TaskFields(agent: "claude"), setup: .started
+        )
+        let fixture = try CoordinatorChatFixture(pairsNativeDevice: true, agent: .claude, tasks: [task])
+        defer { fixture.tearDown() }
+        let conversations = fixture.conversations
+        conversations.enableGateway()
+        conversations.sessionRuntimeStore.markDirectSession(sessionID: conversations.sessionID)
+        let session = DirectSessionStandIn(
+            panelID: fixture.panelID, sessionID: conversations.sessionID, service: conversations.service
+        )
+        conversations.service.attachDirectSession(session)
+        try await fixture.waitUntil("an empty list") { conversations.service.currentCoordinatorCardMessages()?.messages.isEmpty == true }
+
+        let text = "One.\n\n```toastty-cards\n[{\"id\": \"one\", \"task\": \"\(task.id.uuidString)\", \"kind\": \"review\"}]\n```"
+        let content = try #require(String(data: JSONEncoder().encode(text), encoding: .utf8))
+        session.agentWrites(#"{"type":"assistant","uuid":"a1","message":{"id":"api-1","model":"claude-haiku","stop_reason":"end_turn","content":[{"type":"text","text":\#(content)}]}}"#)
+        let messages = try await fixture.waitFor("the direct session's card") {
+            conversations.service.currentCoordinatorCardMessages().flatMap { $0.messages.isEmpty ? nil : $0 }
+        }
+        #expect(messages.messages.map(\.text) == [text])
+        #expect(try conversations.gatewayCoordinatorCardMessages(credential: conversations.nativeCredential).messages?.revision == messages.revision)
+    }
+}
+
+extension LocalConversationFixture {
+    /// Reads the coordinator's messages with cards through the gateway's own
+    /// request handler, as a device would.
+    func gatewayCoordinatorCardMessages(
+        credential: String?
+    ) throws -> (status: Int, messages: RemoteCoordinatorCardMessages?) {
+        var headers = ["tailscale-user-login": "owner@example.com"]
+        if let credential { headers["authorization"] = "Bearer \(credential)" }
+        let http = RemoteGatewayHTTPRequest(
+            method: "GET", path: RemoteCoordinatorCardMessagesPolicy.path, headers: headers, body: Data()
+        )
+        guard case .respond(let response) = gatewayHandler.handle(http, at: .now) else {
+            throw LocalConversationFixtureError.unexpectedGatewayOutcome
+        }
+        return (
+            response.status,
+            try? ConversationEventCoding.makeDecoder().decode(RemoteCoordinatorCardMessages.self, from: response.body)
+        )
     }
 }
 

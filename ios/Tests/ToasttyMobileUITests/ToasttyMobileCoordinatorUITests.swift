@@ -1036,16 +1036,12 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
     /// enough for the largest text size.
     private func scrollIntoUncoveredTranscript(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
         let jump = app.buttons["toastty-mobile-transcript-jump-latest"]
-        // The count of the coordinator's cards that wait floats over the
-        // transcript's bottom too.
-        let waitingCards = app.buttons["toastty-waiting-cards"]
         for _ in 0..<60 {
             let navigationBar = app.navigationBars.firstMatch
             let top = navigationBar.exists ? navigationBar.frame.maxY : app.frame.minY
             let bottom = composerTop(in: app)
             let frame = element.frame
-            let covered = (jump.exists && jump.frame.intersects(frame))
-                || (waitingCards.exists && waitingCards.frame.intersects(frame))
+            let covered = jump.exists && jump.frame.intersects(frame)
             if element.exists, frame.minY >= top, frame.maxY <= bottom, covered == false, element.isHittable {
                 return true
             }
@@ -1669,16 +1665,15 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         attachScreenshot(named: "coordinator-card-scratchpad-removed", of: app)
     }
 
-    // MARK: - Stopped and released cards, notes, and the count
+    // MARK: - Stopped and released cards, and notes
 
     /// The coordinator's notes draw as one line each, in one box, and open
     /// to their text. Its stopped cards draw from why their tasks stop, with
     /// the task's own button: Retry, which runs the task's retry and closes
     /// the card, and Clean Up, whose failure shows. A stop that only the
     /// Mac's terminal answers has no button on the phone. The released card
-    /// shows the release's tags. The count over the transcript's bottom
-    /// counts the cards that wait, and shows the oldest.
-    func testStoppedAndReleasedCardsNotesAndTheCountOfCardsThatWait() {
+    /// shows the release's tags. Each stop has a row above the message field.
+    func testStoppedAndReleasedCardsAndNotes() {
         let app = launch(coordinator: "quiet", environment: ["TOASTTY_MOBILE_FIXTURE_COORDINATOR_STOPPED_CARDS": "1"])
         app.tabBars.buttons["Coordinator"].tap()
         XCTAssertTrue(app.staticTexts["toastty-mobile-coordinator-title"].waitForExistence(timeout: 5))
@@ -1686,9 +1681,9 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
 
         // Three stopped cards wait: a failed setup, a stopped cleanup and an
         // agent at its terminal. Notes and the release do not wait.
-        let count = app.buttons["toastty-waiting-cards"]
-        XCTAssertTrue(count.waitForExistence(timeout: 5))
-        XCTAssertEqual(count.label, "3 cards wait for you")
+        let rows = app.descendants(matching: .any)["toastty-waiting-cards"]
+        XCTAssertTrue(rows.waitForExistence(timeout: 5))
+        XCTAssertEqual(rows.label, "3 cards wait for you")
 
         // The released card, last, shows the release's tags.
         let tags = app.staticTexts["toastty-card-released-0101-tags"]
@@ -1698,19 +1693,10 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertTrue(app.buttons["toastty-card-released-0101-reply"].exists)
         // Its task's space is closed; its Scratchpad still shows.
         XCTAssertEqual(app.buttons["toastty-card-released-0101-scratchpad-0"].label, "Open Scratchpad: Release checks")
-        attachScreenshot(named: "coordinator-released-card-and-count", of: app)
-
-        // The count shows the oldest card that waits: the failed setup.
-        count.tap()
-        let retry = app.buttons["toastty-card-stopped-setup-retry"]
-        XCTAssertTrue(retry.waitForExistence(timeout: 5))
-        let navigationBar = app.navigationBars.firstMatch
-        let top = navigationBar.exists ? navigationBar.frame.maxY : app.frame.minY
-        let card = app.descendants(matching: .any)["toastty-card-stopped-setup"]
-        XCTAssertTrue(card.frame.minY >= top - 1 && card.frame.minY < top + (composerTop(in: app) - top) / 2, "\(card.frame)")
-        attachScreenshot(named: "coordinator-count-shows-the-oldest-card", of: app)
+        attachScreenshot(named: "coordinator-released-card", of: app)
 
         // The stopped cards: why, and the task's own button.
+        let retry = app.buttons["toastty-card-stopped-setup-retry"]
         XCTAssertTrue(scrollIntoUncoveredTranscript(retry, in: app))
         XCTAssertEqual(retry.label, "Retry Setup")
         XCTAssertEqual(app.staticTexts["toastty-card-stopped-setup-stop-reason"].label, "Setup failed")
@@ -1740,14 +1726,14 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         attachScreenshot(named: "coordinator-note-rows", of: app)
 
         // Retry runs the task's retry: the task starts again, its card
-        // closes, and the count drops.
+        // closes, and its row goes.
         XCTAssertTrue(scrollIntoUncoveredTranscript(retry, in: app))
         retry.tap()
         let resolved = app.staticTexts["toastty-card-stopped-setup-closed"]
         XCTAssertTrue(resolved.waitForExistence(timeout: 5))
         XCTAssertEqual(resolved.label, "Resolved")
         XCTAssertFalse(retry.exists)
-        XCTAssertTrue(waitForLabel("2 cards wait for you", of: count))
+        XCTAssertTrue(waitForLabel("2 cards wait for you", of: rows))
         XCTAssertTrue(scrollIntoUncoveredTranscript(resolved, in: app))
         attachScreenshot(named: "coordinator-stopped-card-resolved", of: app)
 
@@ -2093,6 +2079,7 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
     /// whichever shows highest.
     private func composerTop(in app: XCUIApplication) -> CGFloat {
         let parts = [
+            app.descendants(matching: .any)["toastty-waiting-cards"],
             app.descendants(matching: .any)["toastty-mobile-composer-reply"],
             app.staticTexts["Update Toastty on your Mac to attach files."],
             app.descendants(matching: .any)["toastty-mobile-composer-input"],

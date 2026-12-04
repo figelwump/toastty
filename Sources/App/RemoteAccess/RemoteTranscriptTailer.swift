@@ -43,6 +43,8 @@ final class RemoteTranscriptTailer {
     private(set) var verifiedPage: CoordinatorTranscriptPage?
     private var task: Task<Void, Never>?
     private(set) var isReadingInitialContent = true
+    /// The file is read to its end. False also while it cannot be read.
+    private(set) var hasReadInitialContent = false
 
     init(
         conversationID: RemoteConversationID,
@@ -82,6 +84,7 @@ final class RemoteTranscriptTailer {
             case .initialReadComplete, .initialReadUnavailable:
                 self.verifiedPage = nil
                 self.isReadingInitialContent = false
+                if case .initialReadComplete = event { self.hasReadInitialContent = true }
             case .observations, .fileReplaced, .verifiedPageAvailable:
                 break
             }

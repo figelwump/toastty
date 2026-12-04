@@ -22,22 +22,44 @@ public struct ToasttyCardMessage: Equatable, Sendable, Identifiable {
     /// cards. It parses the message.
     @MainActor
     public init?(event: ConversationEvent, projectionRunID: RemoteProjectionRunID, projectionGeneration: UInt64) {
-        guard case .assistantMessage(let payload) = event.payload,
-              payload.text.contains(CoordinatorMessageCardGroup.fenceMarker) else { return nil }
-        let cards = ToasttyMarkdownText.blocks(payload.text).flatMap { block -> [CoordinatorMessageCard] in
+        guard case .assistantMessage(let payload) = event.payload else { return nil }
+        self.init(
+            rowID: ToasttyTranscriptRowID(
+                projectionRunID: projectionRunID.rawValue,
+                projectionGeneration: projectionGeneration,
+                conversationID: event.conversationID.rawValue,
+                sequence: event.sequence
+            ),
+            timestamp: event.timestamp,
+            text: payload.text
+        )
+    }
+
+    /// An agent's message, or `nil` for one without a valid block of cards.
+    /// It parses the message.
+    @MainActor
+    public init?(rowID: ToasttyTranscriptRowID, timestamp: Date, text: String) {
+        guard text.contains(CoordinatorMessageCardGroup.fenceMarker) else { return nil }
+        let cards = ToasttyMarkdownText.blocks(text).flatMap { block -> [CoordinatorMessageCard] in
             if case .cards(let group) = block.style { return group.cards }
             return []
         }
         guard cards.isEmpty == false else { return nil }
-        rowID = ToasttyTranscriptRowID(
-            projectionRunID: projectionRunID.rawValue,
-            projectionGeneration: projectionGeneration,
-            conversationID: event.conversationID.rawValue,
-            sequence: event.sequence
-        )
-        timestamp = event.timestamp
-        text = payload.text
+        self.rowID = rowID
+        self.timestamp = timestamp
+        self.text = text
         self.cards = cards
+    }
+
+    /// `listed` and `loaded` as one list, oldest first: the host's list of
+    /// the conversation's messages with cards, and those in the messages that
+    /// the transcript has. The transcript can have a message before the list
+    /// does.
+    public static func merging(listed: [Self], loaded: [Self]) -> [Self] {
+        guard listed.isEmpty == false else { return loaded }
+        let loadedIDs = Set(loaded.map(\.rowID))
+        return (listed.filter { loadedIDs.contains($0.rowID) == false } + loaded)
+            .sorted { $0.timestamp < $1.timestamp }
     }
 
     /// The tasks of the cards that can ask the user for something, for a

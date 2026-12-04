@@ -63,7 +63,8 @@ enum CoordinatorMessageCardHost {
         )
     }
 
-    private static func isFinished(_ item: TaskBoardItem) -> Bool {
+    /// No card of a finished task waits for the user.
+    static func isFinished(_ item: TaskBoardItem) -> Bool {
         switch item.stage.group {
         case .toShip, .done, .archived: true
         default: false
