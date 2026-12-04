@@ -121,6 +121,13 @@ EOF
 toastty task needs-reply --approval --question "$(cat "$question_file")"
 ```
 
+Ask for every permission before the pull request is ready, and keep the pull
+request a draft while your permission question is open: the user then never
+has a review and a permission request for the same work at the same time. Do
+not ask permission for something that Merge already does, such as merging the
+pull request or removing its worktree and branch. An outage recovery request
+does not wait for the pull request's state, and does not change it.
+
 For website release verification that only reads
 installed-version receipts and checks Recovery HTTPS status, use
 `toastty task needs-reply --fleet-version <version> --fleet-targets <id,id>`.
@@ -272,8 +279,10 @@ Commit only the changes for this task.
 
 In a repository that uses pull requests, push the task's branch and open or
 update its pull request on the base the worktree started from, unless the user
-limited publication. Keep it a draft while required checks run, and mark it
-ready when they pass. Readiness does not authorize a merge.
+limited publication. Keep it a draft while required checks run or a permission
+question is open (see [Who speaks to you](#who-speaks-to-you)), and mark it
+ready when the checks pass and the question is answered. Readiness does not
+authorize a merge.
 
 Toastty reads pull requests only from GitHub, through `gh`. Before you publish
 the first time, check whether the remote you push to is on `github.com`.
