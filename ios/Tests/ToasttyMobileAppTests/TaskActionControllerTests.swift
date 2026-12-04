@@ -210,9 +210,50 @@ final class TaskActionControllerTests: XCTestCase {
         XCTAssertEqual(cardMergeStarts(controller), [])
     }
 
+    /// A task that the user completes leaves the board before the phone has
+    /// read it as finished. Its card keeps the task for that moment, so its
+    /// row can say how it ended.
+    func testACardKeepsItsTaskWhileThePhoneReadsThatItFinished() throws {
+        let controller = liveController()
+        let taskID = ToasttyMobileFixture.completeTaskID
+        func home(_ revision: String, without removed: UUID? = nil) throws -> MobileHomeSnapshot {
+            let home = ToasttyMobileFixture.taskHome
+            var board = try XCTUnwrap(home.taskBoard?.source)
+            board.finishedTasksRevision = revision
+            board.tasks.removeAll { $0.id == removed }
+            return MobileHomeSnapshot(hostName: home.hostName, workspaces: home.workspaces, taskBoard: MobileTaskBoard(board))
+        }
+        controller.finishedTasks = ToasttyFinishedTasks(RemoteFinishedTasks(revision: "one", tasks: []))
+        present(try home("one"), in: controller)
+        XCTAssertTrue(controller.tasksLeavingBoard.isEmpty)
+        present(try home("two", without: taskID), in: controller)
+        XCTAssertEqual(cardTasks(controller)[taskID]?.group, .needsYou)
+        present(try home("two", without: taskID), in: controller)
+        XCTAssertEqual(cardTasks(controller)[taskID]?.group, .needsYou)
+
+        controller.finishedTasks = ToasttyFinishedTasks(RemoteFinishedTasks(revision: "two", tasks: [RemoteFinishedTask(
+            id: taskID, title: "Website hero refresh", group: .done, stageTitle: "Done", stageReason: "marked done", statusLine: "Done"
+        )]))
+        XCTAssertEqual(cardTasks(controller)[taskID]?.group, .done)
+
+        // Another task finishes while the answer for the first is on its way:
+        // that answer takes only the first one's place.
+        let second = ToasttyMobileFixture.reviewTaskID
+        present(try home("three", without: second), in: controller)
+        controller.finishedTasks = ToasttyFinishedTasks(RemoteFinishedTasks(revision: "two-again", tasks: []))
+        XCTAssertEqual(cardTasks(controller)[second]?.group, .needsYou)
+        controller.finishedTasks = ToasttyFinishedTasks(RemoteFinishedTasks(revision: "three", tasks: []))
+        XCTAssertNil(cardTasks(controller)[second])
+        present(try home("three"), in: controller)
+
+        // A deleted task changes no finished task: its card loses it at once.
+        present(try home("three", without: second), in: controller)
+        XCTAssertNil(cardTasks(controller)[second])
+    }
+
     private func cardTasks(_ controller: HomeScreenController) -> [UUID: RemoteTaskSummary] {
         ToasttyCoordinatorMessageCardsModifier.tasks(
-            board: controller.snapshot.taskBoard, finished: controller.finishedTasks,
+            board: controller.snapshot.taskBoard, finished: controller.finishedTasks, leaving: controller.tasksLeavingBoard,
             startedMerges: Set(controller.startedMerges.keys)
         )
     }

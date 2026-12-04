@@ -1149,6 +1149,139 @@ final class LiveSessionsControllerTests: XCTestCase {
         XCTAssertNil(chips().taskID(for: CoordinatorTaskLink.url(taskID: doneID)))
     }
 
+    /// The coordinator's messages with cards are read when the coordinator's
+    /// workspace names a revision that the phone does not have. An older Mac
+    /// names none. A Mac that reads the coordinator's transcript, as after its
+    /// relaunch, names none for a moment: the phone keeps its list.
+    func testTheCoordinatorsCardMessagesAreReadForANewRevision() async throws {
+        let runtime = LiveRuntimeSpy()
+        let workspaceID = UUID(), conversation = RemoteConversationID()
+        func messages(_ revision: String, run: RemoteProjectionRunID, _ sequences: [UInt64]) -> RemoteCoordinatorCardMessages {
+            RemoteCoordinatorCardMessages(
+                revision: revision, conversationID: conversation, projectionRunID: run, projectionGeneration: 1,
+                messages: sequences.map { sequence in
+                    RemoteCoordinatorCardMessage(
+                        sequence: sequence, timestamp: Date(timeIntervalSince1970: TimeInterval(sequence)),
+                        text: "```toastty-cards\n[{\"id\": \"card-\(sequence)\", \"task\": \"\(UUID().uuidString)\", \"kind\": \"review\"}]\n```"
+                    )
+                }
+            )
+        }
+        let run = RemoteProjectionRunID(), relaunched = RemoteProjectionRunID()
+        let first = messages("cards-1", run: run, [3, 8])
+        let second = messages("cards-2", run: relaunched, [2, 5, 9])
+        await runtime.scriptCardMessages([
+            .success(first), .failure(.network(reason: .timedOut)), .success(second),
+        ])
+        let home = HomeScreenController(
+            runtimeMode: .live(gatewayURL: URL(string: "https://toastty.test.ts.net")!),
+            snapshot: MobileHomeSnapshot(hostName: "toastty.test.ts.net", workspaces: []),
+            connectionState: .offline
+        )
+        let subject = LiveSessionsController(runtime: runtime, hostName: "toastty.test.ts.net", homeController: home)
+        await subject.updateDeviceScopes([.read])
+        subject.consumeCoordinatorState(ConnectionCoordinator.State(connectionGeneration: 7, phase: .live, capabilities: [.tasks]))
+        func announce(_ revision: String?) {
+            var list = snapshot(titles: ["Alpha"])
+            list.tasks = RemoteTaskBoard()
+            list.workspaces = [RemoteWorkspaceSummary(
+                id: workspaceID, title: "Coordinator", panels: [], isCoordinator: true, coordinatorCardMessagesRevision: revision
+            )]
+            subject.consumeSessionsState(SessionsRuntime.State(connectionGeneration: 7, snapshot: list, phase: .live))
+        }
+        func waitForRevision(_ revision: String?) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            while home.coordinatorCardMessages.revision != revision, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(home.coordinatorCardMessages.revision, revision)
+        }
+        func sequences(in id: UUID) -> [UInt64] { home.coordinatorCardMessages.messages(in: id).map(\.rowID.sequence) }
+
+        announce(nil)
+        try await Task.sleep(for: .milliseconds(100))
+        let readsByAnOlderMac = await runtime.cardMessageReadCount()
+        XCTAssertEqual(readsByAnOlderMac, 0)
+
+        announce(first.revision)
+        try await waitForRevision(first.revision)
+        XCTAssertEqual(sequences(in: conversation.rawValue), [3, 8])
+        XCTAssertEqual(home.coordinatorCardMessages.messages(in: conversation.rawValue).first?.rowID.projectionRunID, run.rawValue)
+        XCTAssertEqual(sequences(in: UUID()), [], "The coordinator started a new conversation")
+        announce(first.revision)
+        try await Task.sleep(for: .milliseconds(100))
+        let readsForTheFirstRevision = await runtime.cardMessageReadCount()
+        XCTAssertEqual(readsForTheFirstRevision, 1)
+
+        // The Mac relaunched: no revision while it reads the transcript, then
+        // one for another projection. A read that fails is tried again.
+        announce(nil)
+        XCTAssertEqual(sequences(in: conversation.rawValue), [3, 8])
+        announce(second.revision)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(home.coordinatorCardMessages.revision, first.revision)
+        announce(second.revision)
+        try await waitForRevision(second.revision)
+        XCTAssertEqual(sequences(in: conversation.rawValue), [2, 5, 9])
+        XCTAssertEqual(home.coordinatorCardMessages.messages(in: conversation.rawValue).first?.rowID.projectionRunID, relaunched.rawValue)
+
+        // An unpaired phone keeps none.
+        subject.stopObserving()
+        XCTAssertNil(home.coordinatorCardMessages.revision)
+        XCTAssertEqual(sequences(in: conversation.rawValue), [])
+    }
+
+    /// A task that finishes leaves the board, and its messages leave the list
+    /// of cards. The list waits for the Mac's finished tasks, so that the
+    /// card's row can say how the task ended.
+    func testTheCardListWaitsUntilThePhoneKnowsHowATaskEnded() async throws {
+        let runtime = LiveRuntimeSpy()
+        let task = RemoteTaskSummary(
+            id: UUID(), title: "Page cache", group: .needsYou, statusLine: "", stageTitle: "", stageReason: "",
+            activityAt: Date(timeIntervalSince1970: 0)
+        )
+        let conversation = RemoteConversationID()
+        func list(_ revision: String) -> RemoteCoordinatorCardMessages {
+            RemoteCoordinatorCardMessages(
+                revision: revision, conversationID: conversation, projectionRunID: RemoteProjectionRunID(), projectionGeneration: 1, messages: []
+            )
+        }
+        await runtime.scriptFinishedTasks([
+            .success(RemoteFinishedTasks(revision: "finished-1", tasks: [])), .failure(.network(reason: .timedOut)),
+            .success(RemoteFinishedTasks(revision: "finished-2", tasks: [])),
+        ])
+        await runtime.scriptCardMessages([.success(list("cards-1")), .success(list("cards-2"))])
+        let home = HomeScreenController(
+            runtimeMode: .live(gatewayURL: URL(string: "https://toastty.test.ts.net")!),
+            snapshot: MobileHomeSnapshot(hostName: "toastty.test.ts.net", workspaces: []),
+            connectionState: .offline
+        )
+        let subject = LiveSessionsController(runtime: runtime, hostName: "toastty.test.ts.net", homeController: home)
+        await subject.updateDeviceScopes([.read])
+        subject.consumeCoordinatorState(ConnectionCoordinator.State(connectionGeneration: 7, phase: .live, capabilities: [.tasks]))
+        func announce(_ tasks: [RemoteTaskSummary], finished: String, cards: String) async throws {
+            var sessions = snapshot(titles: ["Alpha"])
+            sessions.tasks = RemoteTaskBoard(tasks: tasks, finishedTasksRevision: finished)
+            sessions.workspaces = [RemoteWorkspaceSummary(
+                id: UUID(), title: "Coordinator", panels: [], isCoordinator: true, coordinatorCardMessagesRevision: cards
+            )]
+            subject.consumeSessionsState(SessionsRuntime.State(connectionGeneration: 7, snapshot: sessions, phase: .live))
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        try await announce([task], finished: "finished-1", cards: "cards-1")
+        XCTAssertEqual(home.coordinatorCardMessages.revision, "cards-1")
+        // The task finished. The list answers, and the finished tasks do not.
+        try await announce([], finished: "finished-2", cards: "cards-2")
+        let reads = await runtime.cardMessageReadCount()
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(home.coordinatorCardMessages.revision, "cards-1")
+        XCTAssertNotNil(home.tasksLeavingBoard[task.id])
+        try await announce([], finished: "finished-2", cards: "cards-2")
+        XCTAssertEqual(home.finishedTasks.revision, "finished-2")
+        XCTAssertEqual(home.coordinatorCardMessages.revision, "cards-2")
+        XCTAssertTrue(home.tasksLeavingBoard.isEmpty)
+    }
+
     /// The Mac's queue also carries what its chat says about a direct
     /// session after a quit. The chat shows the cut-off turn's notice, and
     /// Send Again and Dismiss name that notice to the Mac. When the agent
@@ -2152,6 +2285,23 @@ private actor LiveRuntimeSpy: LiveConnectionRuntime {
     }
 
     func finishedTaskReadCount() -> Int { finishedTaskReads }
+
+    private var cardMessageAnswers: [Result<RemoteCoordinatorCardMessages, GatewayFailure>] = []
+    private var cardMessageReads = 0
+
+    /// What each read of the coordinator's messages with cards answers, in
+    /// turn.
+    func scriptCardMessages(_ answers: [Result<RemoteCoordinatorCardMessages, GatewayFailure>]) {
+        cardMessageAnswers = answers
+    }
+
+    func coordinatorCardMessages() async throws -> RemoteCoordinatorCardMessages? {
+        cardMessageReads += 1
+        guard cardMessageAnswers.isEmpty == false else { throw GatewayFailure.invalidResponse }
+        return try cardMessageAnswers.removeFirst().get()
+    }
+
+    func cardMessageReadCount() -> Int { cardMessageReads }
 
     private var coordinatorQueueAnswers: [RemoteCoordinatorQueue] = []
     private var coordinatorQueueReads = 0

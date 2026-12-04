@@ -95,32 +95,6 @@ public struct ToasttyMessageCards: Equatable, Sendable {
               case .cards(let group)? = ToasttyMarkdownText.blocks(text).last?.style else { return nil }
         return group
     }
-
-    /// The cards in `blocks` that still ask the user for something, as
-    /// their tasks' records are now: the count above the message field.
-    /// Cards of one task and one kind show the same state, so they count
-    /// once. The oldest is the first of them in the transcript. `nil` when
-    /// none waits.
-    func waitingCards(in blocks: [ToasttyTranscriptCardBlock]) -> ToasttyWaitingCards? {
-        struct Key: Hashable {
-            var taskID: UUID
-            var kind: String
-        }
-        var keys: Set<Key> = []
-        var oldest: (blockID: ToasttyTranscriptBlockID, cardID: String)?
-        for block in blocks {
-            for card in block.group.cards {
-                let presentation = ToasttyMessageCardPresentation.make(
-                    card, task: tasks[card.taskID], canActOnTasks: canActOnTasks
-                )
-                guard presentation.isWaiting else { continue }
-                keys.insert(Key(taskID: card.taskID, kind: card.kindName))
-                if oldest == nil { oldest = (block.blockID, card.id) }
-            }
-        }
-        guard let oldest else { return nil }
-        return ToasttyWaitingCards(count: keys.count, oldestBlockID: oldest.blockID, oldestCardID: oldest.cardID)
-    }
 }
 
 /// The message's own Copy and Reply, which the last card holds when the
@@ -200,8 +174,8 @@ enum ToasttyMessageCardPresentation: Equatable {
         }
     }
 
-    /// The card still asks the user for something: the count above the
-    /// message field counts it.
+    /// The card still asks the user for something: it has a row above the
+    /// message field.
     var isWaiting: Bool {
         switch self {
         case .review, .stopped: true
@@ -217,24 +191,6 @@ enum ToasttyMessageCardPresentation: Equatable {
         case .note, .closed: true
         case .review, .stopped, .released, .question, .plain: false
         }
-    }
-}
-
-/// How many of the coordinator's cards still ask the user for something,
-/// and where the oldest of them is.
-struct ToasttyWaitingCards: Equatable {
-    var count: Int
-    var oldestBlockID: ToasttyTranscriptBlockID
-    var oldestCardID: String
-
-    /// Where the transcript scrolls to show the oldest card.
-    var oldestScrollID: ToasttyMessageCardScrollID {
-        ToasttyMessageCardScrollID(rowID: oldestBlockID.rowID, cardID: oldestCardID)
-    }
-
-    /// "2 cards wait for you".
-    var title: String {
-        count == 1 ? "1 card waits for you" : "\(count) cards wait for you"
     }
 }
 
@@ -870,6 +826,7 @@ struct ToasttyMessageCardFrame<Details: View, Content: View, Buttons: View>: Vie
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollIndicators(.automatic)
+            .scrollBounceBehavior(.basedOnSize)
             VStack(alignment: .leading, spacing: 10) {
                 buttons
             }
@@ -1459,70 +1416,6 @@ private struct ToasttyPlainCardView: View {
         .overlay {
             RoundedRectangle(cornerRadius: ConversationDesignTokens.cardCornerRadius, style: .continuous)
                 .stroke(ConversationDesignTokens.border, lineWidth: 1)
-        }
-    }
-}
-
-// MARK: - The count of cards that wait
-
-/// "2 cards wait for you ↑" over the bottom of the transcript, just above
-/// the message field: the coordinator's cards that still ask the user for
-/// something. A click shows the oldest. It shows only in a chat that draws
-/// cards, and only while one waits.
-struct ToasttyWaitingCardsPill: View {
-    let transcript: ToasttyPreparedTranscript
-    @Environment(\.toasttyMessageCards) private var cards
-    @Environment(\.toasttyRevealRow) private var reveal
-
-    var body: some View {
-        if let cards, let reveal, let waiting = cards.waitingCards(in: transcript.cardBlocks) {
-            Button {
-                reveal.revealBlock(waiting.oldestBlockID, waiting.oldestScrollID)
-            } label: {
-                HStack(spacing: 5) {
-                    Text(waiting.title)
-                    Image(systemName: "arrow.up")
-                        .conversationFont(.caption2, weight: .bold)
-                        .accessibilityHidden(true)
-                }
-                .conversationFont(.caption, weight: .semibold)
-                .foregroundStyle(ConversationDesignTokens.amberText)
-                .padding(.horizontal, 11)
-                .frame(height: Self.height)
-                // The amber tint on an opaque base: the pill floats over
-                // the transcript.
-                .background(ConversationDesignTokens.amber.opacity(0.1), in: Capsule())
-                .background(ConversationDesignTokens.raisedSurface, in: Capsule())
-                .overlay(Capsule().stroke(ConversationDesignTokens.amber.opacity(0.3), lineWidth: 1))
-                .shadow(color: .black.opacity(0.35), radius: 5, y: 2)
-                .contentShape(Capsule())
-            }
-            .conversationPlainButtonOnMac()
-            .help("Show the oldest card that waits for you")
-            .accessibilityLabel(waiting.title)
-            .accessibilityHint("Shows the oldest of them")
-            .accessibilityIdentifier("toastty-waiting-cards")
-        }
-    }
-
-    #if os(macOS)
-    static let height: CGFloat = 24
-    #else
-    static let height: CGFloat = 30
-    #endif
-}
-
-/// Room at the end of the transcript for the count of cards that wait, so
-/// that it does not cover the last message at the live edge.
-struct ToasttyWaitingCardsRoom: View {
-    let transcript: ToasttyPreparedTranscript
-    @Environment(\.toasttyMessageCards) private var cards
-
-    var body: some View {
-        if let cards, cards.waitingCards(in: transcript.cardBlocks) != nil {
-            Color.clear
-                .frame(height: ToasttyWaitingCardsPill.height + 8)
-                .accessibilityHidden(true)
         }
     }
 }

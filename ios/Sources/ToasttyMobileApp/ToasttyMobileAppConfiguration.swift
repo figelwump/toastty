@@ -119,7 +119,8 @@ struct ToasttyMobileAppConfiguration: Equatable, Sendable {
     var initialSnapshot: MobileHomeSnapshot {
 #if DEBUG
         if entryLoadFixture != nil { return ToasttyConversationFixture.entryLoadHome() }
-        if let coordinatorFixture, let base = fixtureSnapshot {
+        if let coordinatorFixture, let home = fixtureSnapshot {
+            let base = ToasttyMobileFixture.withWaitingCards(ToasttyConversationFixture.waitingCards.count, in: home)
             let status: RemoteSessionPresentationStatus? = switch coordinatorFixture {
             case "working": .working
             case "unread": .ready

@@ -1042,7 +1042,7 @@ Opening the app from a link, notification, or shared draft opens that destinatio
   last card's corner.
   The Mac shares the state of the pull request's checks with the task;
   an older Mac does not, and the card then shows no checks.
-- **Stopped and released cards, notes, and the count of cards that wait.**
+- **Stopped and released cards, and notes.**
   As in the Mac's chat (see
   [Stopped cards, released cards and notes](tasks.md#stopped-and-released-cards)).
   Retry and Clean Up run as in the task's menu; Archive opens the archive
@@ -1051,6 +1051,15 @@ Opening the app from a link, notification, or shared draft opens that destinatio
   for an agent error, that the error is in that terminal). The Mac shares why a task needs you (`attention`) and a release
   task's tags (`release`) with each task; with an older Mac, a stopped card
   shows as one line and a released card as a plain box.
+- <a id="waiting-cards"></a>**Cards that wait for you.** Each of the
+  coordinator's cards that waits is one row above the message field, as on the
+  Mac (see [Cards that wait for you](tasks.md#waiting-cards)), also when the
+  phone has not loaded its message. A tap on the row opens the card above it,
+  and a tap on the same place closes it. An answered card stays for a moment.
+  While the keyboard is up, the rows are one line that says how many cards
+  wait; a tap on it shows the rows. Drag the bar above the rows for more or
+  less; the phone keeps that height for itself. A task's permission request
+  has no row here: answer it on the Mac.
 - **Question cards.** A task's question shows as a card, as in the
   Mac's chat (see [Question cards](tasks.md#question-cards)). A card without
   choices has **Reply**, for an answer in your own words. Otherwise, tap a row
@@ -1233,6 +1242,27 @@ before `doneAt` omits it, and the phone shows that Mac's finished tasks in the
 mention list only for a search; a `doneAt` the phone cannot read reads as
 none and keeps the task. When a Mac first sends `doneAt`, the revision changes
 once, so each phone reads the list once more.
+
+A card of the coordinator can wait for longer than the part of the chat that a
+phone loads, so the Mac shares the messages with cards that can still wait: an
+agent's message with a review, stopped or question card for a task that is
+neither merged, done nor archived, the newest 200. The session snapshot carries
+only `coordinatorCardMessagesRevision` on the coordinator's workspace: the first
+16 hex digits of the SHA-256 of the conversation's ID, the projection's run and
+generation, and the messages' sequences, one per line. A device reads the
+messages with `GET /api/coordinator.card_messages`, which needs native Bearer
+authentication and read scope, as showing the chat does, and answers
+`protocolVersion`, `revision`, `conversationID`, `projectionRunID`,
+`projectionGeneration` and `messages`, oldest first, each with `sequence`,
+`timestamp` and `text`. A message is the event of that sequence in the same
+projection, so **Show in chat** can load and scroll to it. The message says only
+what the coordinator wrote: whether a card waits, and its buttons, come from the
+task board. The phone adds the cards of the messages that it has loaded, which
+can be newer than the list. The Mac names no revision while it reads the
+coordinator's transcript, as after its relaunch, and answers `404` to a read
+then: the phone keeps the list that it has. No capability advertises the route.
+With an older Mac, which names no revision, the rows show the cards of the
+loaded messages. An older phone ignores the field.
 
 The coordinator has two queues. Its conversation's send queue holds what a
 device's chat queued and is part of `inputControl`, at most 5 messages. The
