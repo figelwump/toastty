@@ -95,32 +95,6 @@ public struct ToasttyMessageCards: Equatable, Sendable {
               case .cards(let group)? = ToasttyMarkdownText.blocks(text).last?.style else { return nil }
         return group
     }
-
-    /// The cards in `blocks` that still ask the user for something, as
-    /// their tasks' records are now: the count above the message field.
-    /// Cards of one task and one kind show the same state, so they count
-    /// once. The oldest is the first of them in the transcript. `nil` when
-    /// none waits.
-    func waitingCards(in blocks: [ToasttyTranscriptCardBlock]) -> ToasttyWaitingCards? {
-        struct Key: Hashable {
-            var taskID: UUID
-            var kind: String
-        }
-        var keys: Set<Key> = []
-        var oldest: (blockID: ToasttyTranscriptBlockID, cardID: String)?
-        for block in blocks {
-            for card in block.group.cards {
-                let presentation = ToasttyMessageCardPresentation.make(
-                    card, task: tasks[card.taskID], canActOnTasks: canActOnTasks
-                )
-                guard presentation.isWaiting else { continue }
-                keys.insert(Key(taskID: card.taskID, kind: card.kindName))
-                if oldest == nil { oldest = (block.blockID, card.id) }
-            }
-        }
-        guard let oldest else { return nil }
-        return ToasttyWaitingCards(count: keys.count, oldestBlockID: oldest.blockID, oldestCardID: oldest.cardID)
-    }
 }
 
 /// The message's own Copy and Reply, which the last card holds when the
@@ -200,8 +174,8 @@ enum ToasttyMessageCardPresentation: Equatable {
         }
     }
 
-    /// The card still asks the user for something: the count above the
-    /// message field counts it.
+    /// The card still asks the user for something: it has a row above the
+    /// message field.
     var isWaiting: Bool {
         switch self {
         case .review, .stopped: true
@@ -217,24 +191,6 @@ enum ToasttyMessageCardPresentation: Equatable {
         case .note, .closed: true
         case .review, .stopped, .released, .question, .plain: false
         }
-    }
-}
-
-/// How many of the coordinator's cards still ask the user for something,
-/// and where the oldest of them is.
-struct ToasttyWaitingCards: Equatable {
-    var count: Int
-    var oldestBlockID: ToasttyTranscriptBlockID
-    var oldestCardID: String
-
-    /// Where the transcript scrolls to show the oldest card.
-    var oldestScrollID: ToasttyMessageCardScrollID {
-        ToasttyMessageCardScrollID(rowID: oldestBlockID.rowID, cardID: oldestCardID)
-    }
-
-    /// "2 cards wait for you".
-    var title: String {
-        count == 1 ? "1 card waits for you" : "\(count) cards wait for you"
     }
 }
 
@@ -674,6 +630,7 @@ struct ToasttyMessageCardView: View {
     var endButtons: ToasttyMessageCardEndButtons?
     @Environment(ToasttyOfferSelections.self) private var sharedSelections: ToasttyOfferSelections?
     @Environment(\.toasttyMessageReply) private var messageReply
+    @Environment(\.toasttyOpenedCard) private var opened
     @State private var ownSelections = ToasttyOfferSelections()
 
     private var selections: ToasttyOfferSelections { sharedSelections ?? ownSelections }
@@ -738,6 +695,17 @@ struct ToasttyMessageCardView: View {
                 EmptyView()
             }
         }
+        .overlay {
+            // The chat scrolled to this card.
+            if selections.markedCard == key, opened == nil {
+                RoundedRectangle(cornerRadius: ConversationDesignTokens.cardCornerRadius + 1.5, style: .continuous)
+                    .stroke(ConversationDesignTokens.amber.opacity(0.75), lineWidth: 3)
+                    .padding(-1.5)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                    .accessibilityHidden(true)
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("toastty-card-\(card.id)")
     }
@@ -785,8 +753,10 @@ enum CardMetrics {
 // MARK: - A card with a band
 
 /// A card's frame: a band in the kind's color with the kind's badge and
-/// label, the task's chip and `details`, and under it the neutral body.
-struct ToasttyMessageCardFrame<Details: View, Content: View>: View {
+/// label, the task's chip and `details`, and under it the neutral body with
+/// the buttons at its end. A card that its row opened above the message field
+/// (`toasttyOpenedCard`) has no outline, and only its text scrolls.
+struct ToasttyMessageCardFrame<Details: View, Content: View, Buttons: View>: View {
     let card: CoordinatorMessageCard
     let task: RemoteTaskSummary
     let tone: ToasttyMessageCardTone
@@ -796,6 +766,8 @@ struct ToasttyMessageCardFrame<Details: View, Content: View>: View {
     let label: String
     let details: Details
     let content: Content
+    let buttons: Buttons
+    @Environment(\.toasttyOpenedCard) private var opened
 
     init(
         card: CoordinatorMessageCard,
@@ -804,7 +776,8 @@ struct ToasttyMessageCardFrame<Details: View, Content: View>: View {
         symbol: String,
         label: String,
         @ViewBuilder details: () -> Details,
-        @ViewBuilder content: () -> Content
+        @ViewBuilder content: () -> Content,
+        @ViewBuilder buttons: () -> Buttons
     ) {
         self.card = card
         self.task = task
@@ -813,25 +786,56 @@ struct ToasttyMessageCardFrame<Details: View, Content: View>: View {
         self.label = label
         self.details = details()
         self.content = content()
+        self.buttons = buttons()
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            band
-            VStack(alignment: .leading, spacing: 10) {
-                content
+        if let opened {
+            openedCard(opened)
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                band
+                VStack(alignment: .leading, spacing: 10) {
+                    content
+                    buttons
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 11)
+                .padding(.bottom, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 11)
-            .padding(.bottom, 12)
+            .background(ConversationDesignTokens.raisedSurface)
+            .clipShape(RoundedRectangle(cornerRadius: ConversationDesignTokens.cardCornerRadius, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: ConversationDesignTokens.cardCornerRadius, style: .continuous)
+                    .stroke(tone.outline, lineWidth: 1)
+            }
+        }
+    }
+
+    private func openedCard(_ opened: ToasttyOpenedCard) -> some View {
+        ToasttyCappedColumnLayout(maximumHeight: opened.maximumHeight, flexibleIndex: 1) {
+            band
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 10) {
+                    content
+                }
+                .padding(.horizontal, ToasttyWaitingCardMetrics.sidePadding)
+                .padding(.top, 11)
+                .padding(.bottom, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollIndicators(.automatic)
+            .scrollBounceBehavior(.basedOnSize)
+            VStack(alignment: .leading, spacing: 10) {
+                buttons
+            }
+            .padding(.horizontal, ToasttyWaitingCardMetrics.sidePadding)
+            .padding(.top, 4)
+            .padding(.bottom, 11)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(ConversationDesignTokens.raisedSurface)
-        .clipShape(RoundedRectangle(cornerRadius: ConversationDesignTokens.cardCornerRadius, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: ConversationDesignTokens.cardCornerRadius, style: .continuous)
-                .stroke(tone.outline, lineWidth: 1)
-        }
     }
 
     private var band: some View {
@@ -857,7 +861,7 @@ struct ToasttyMessageCardFrame<Details: View, Content: View>: View {
                 detailColumn
             }
         }
-        .padding(.horizontal, 11)
+        .padding(.horizontal, opened == nil ? 11 : ToasttyWaitingCardMetrics.sidePadding)
         .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(tone.bandSurface)
@@ -917,6 +921,7 @@ struct ToasttyMessageCardButtons<Primary: View>: View {
     let hasPrimary: Bool
     let primary: Primary
     @Environment(\.toasttyMessageReply) private var messageReply
+    @Environment(\.toasttyOpenedCard) private var opened
 
     init(
         card: CoordinatorMessageCard, row: ToasttyOfferRow, copiesMessage: Bool, hasPrimary: Bool,
@@ -930,13 +935,16 @@ struct ToasttyMessageCardButtons<Primary: View>: View {
     }
 
     var body: some View {
-        if hasPrimary || messageReply != nil || copiesMessage {
+        if hasPrimary || messageReply != nil || copiesMessage || opened != nil {
             HStack(alignment: .bottom, spacing: 8) {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) { buttonRow }
                     VStack(alignment: .leading, spacing: 6) { buttonRow }
                 }
                 Spacer(minLength: 0)
+                if let showInChat = opened?.showInChat {
+                    ToasttyShowCardInChatButton(cardID: card.id, action: showInChat)
+                }
                 if copiesMessage {
                     ToasttyMessageCopyButton(text: row.text, rowID: row.rowID, alignment: .trailing)
                         .frame(height: CardMetrics.buttonHeight)
@@ -947,6 +955,15 @@ struct ToasttyMessageCardButtons<Primary: View>: View {
 
     @ViewBuilder
     private var buttonRow: some View {
+        if let ending = opened?.ending {
+            ToasttyAnsweredCardBadge(text: ending)
+        } else {
+            answerButtons
+        }
+    }
+
+    @ViewBuilder
+    private var answerButtons: some View {
         if hasPrimary {
             primary
         }
@@ -979,6 +996,7 @@ private struct ToasttyReviewCardView: View {
         } content: {
             ToasttyMessageCardText(cardID: card.id, text: card.text, showsAll: showsAll, toggle: toggleShowsAll, tone: tone)
             ToasttyMessageCardShortcuts(card: card, task: review.task, row: row)
+        } buttons: {
             ToasttyMessageCardButtons(card: card, row: row, copiesMessage: copiesMessage, hasPrimary: review.buttonTitle != nil) {
                 if let title = review.buttonTitle {
                     // One button for the merge before and while it runs, so
@@ -1057,6 +1075,7 @@ private struct ToasttyStoppedCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("toastty-card-\(card.id)-hint")
             }
+        } buttons: {
             ToasttyMessageCardButtons(
                 card: card, row: row, copiesMessage: copiesMessage,
                 hasPrimary: stopped.action != nil || stopped.showsTerminal
@@ -1121,6 +1140,7 @@ private struct ToasttyReleasedCardView: View {
         } content: {
             ToasttyMessageCardText(cardID: card.id, text: card.text, showsAll: showsAll, toggle: toggleShowsAll, tone: tone)
             ToasttyMessageCardShortcuts(card: card, task: released.task, row: row)
+        } buttons: {
             ToasttyMessageCardButtons(card: card, row: row, copiesMessage: copiesMessage, hasPrimary: false) {
                 EmptyView()
             }
@@ -1391,70 +1411,6 @@ private struct ToasttyPlainCardView: View {
         .overlay {
             RoundedRectangle(cornerRadius: ConversationDesignTokens.cardCornerRadius, style: .continuous)
                 .stroke(ConversationDesignTokens.border, lineWidth: 1)
-        }
-    }
-}
-
-// MARK: - The count of cards that wait
-
-/// "2 cards wait for you ↑" over the bottom of the transcript, just above
-/// the message field: the coordinator's cards that still ask the user for
-/// something. A click shows the oldest. It shows only in a chat that draws
-/// cards, and only while one waits.
-struct ToasttyWaitingCardsPill: View {
-    let transcript: ToasttyPreparedTranscript
-    @Environment(\.toasttyMessageCards) private var cards
-    @Environment(\.toasttyRevealRow) private var reveal
-
-    var body: some View {
-        if let cards, let reveal, let waiting = cards.waitingCards(in: transcript.cardBlocks) {
-            Button {
-                reveal.revealBlock(waiting.oldestBlockID, waiting.oldestScrollID)
-            } label: {
-                HStack(spacing: 5) {
-                    Text(waiting.title)
-                    Image(systemName: "arrow.up")
-                        .conversationFont(.caption2, weight: .bold)
-                        .accessibilityHidden(true)
-                }
-                .conversationFont(.caption, weight: .semibold)
-                .foregroundStyle(ConversationDesignTokens.amberText)
-                .padding(.horizontal, 11)
-                .frame(height: Self.height)
-                // The amber tint on an opaque base: the pill floats over
-                // the transcript.
-                .background(ConversationDesignTokens.amber.opacity(0.1), in: Capsule())
-                .background(ConversationDesignTokens.raisedSurface, in: Capsule())
-                .overlay(Capsule().stroke(ConversationDesignTokens.amber.opacity(0.3), lineWidth: 1))
-                .shadow(color: .black.opacity(0.35), radius: 5, y: 2)
-                .contentShape(Capsule())
-            }
-            .conversationPlainButtonOnMac()
-            .help("Show the oldest card that waits for you")
-            .accessibilityLabel(waiting.title)
-            .accessibilityHint("Shows the oldest of them")
-            .accessibilityIdentifier("toastty-waiting-cards")
-        }
-    }
-
-    #if os(macOS)
-    static let height: CGFloat = 24
-    #else
-    static let height: CGFloat = 30
-    #endif
-}
-
-/// Room at the end of the transcript for the count of cards that wait, so
-/// that it does not cover the last message at the live edge.
-struct ToasttyWaitingCardsRoom: View {
-    let transcript: ToasttyPreparedTranscript
-    @Environment(\.toasttyMessageCards) private var cards
-
-    var body: some View {
-        if let cards, cards.waitingCards(in: transcript.cardBlocks) != nil {
-            Color.clear
-                .frame(height: ToasttyWaitingCardsPill.height + 8)
-                .accessibilityHidden(true)
         }
     }
 }

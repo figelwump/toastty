@@ -1801,6 +1801,14 @@ def ask_checked(run, task, *arguments):
     return question_id
 
 
+def open_request(ax, task):
+    """Opens the card of the task's permission request from its row above the
+    chat's message field."""
+    row = f'toastty-waiting-row-request-{task.id.upper()}'
+    wait_for('the permission request\'s row', lambda: ax('frame', row).returncode == 0, timeout=30)
+    ax('press', row)
+
+
 def checked_task_answer(run):
     """Use the real Coordinator chat card to answer a task without asking its agent to relay."""
     task = run.create_task('Inspect a release receipt')
@@ -1821,6 +1829,7 @@ def checked_task_answer(run):
         run.cli('coordinator', 'open')
         ax('activate')
         button = 'coordinator.task-approval.approve'
+        open_request(ax, task)
         wait_for('Approve in Coordinator chat', lambda: ax('frame', button).returncode == 0, timeout=30)
         frame = ax('frame', 'coordinator.task-approval')
         if frame.returncode == 0:
@@ -2824,6 +2833,7 @@ def signed_task_answer(run):
             run.cli('coordinator', 'open')
             ax('activate')
             button = 'coordinator.task-approval.allow-bot'
+            open_request(ax, task)
             wait_for('the bot menu on the fleet approval card', lambda: ax('frame', button).returncode == 0, timeout=30)
             frame = ax('frame', 'coordinator.task-approval')
             if frame.returncode == 0:

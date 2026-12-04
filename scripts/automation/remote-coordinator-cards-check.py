@@ -156,7 +156,7 @@ class Run(stopped.Run):
                 return False
             x, y = chat[0] + chat[2] / 2, chat[1] + chat[3] / 2
             if element:
-                room = chat[3] - 90  # The count of waiting cards covers the end.
+                room = chat[3] - 90  # Jump to latest can cover the end.
                 top = element[1] - chat[1]
                 if -4 <= top and top + min(element[3], room - 20) <= room:
                     return True

@@ -219,6 +219,7 @@ struct ToasttyCoordinatorMessageCardsModifier: ViewModifier {
         content.toasttyMessageCards(ToasttyMessageCards(
             tasks: Self.tasks(
                 board: controller.snapshot.taskBoard, finished: controller.finishedTasks,
+                leaving: controller.tasksLeavingBoard,
                 startedMerges: Set(controller.startedMerges.keys)
             ),
             canActOnTasks: runner != nil && controller.canActOnTasks,
@@ -240,9 +241,10 @@ struct ToasttyCoordinatorMessageCardsModifier: ViewModifier {
     /// task space is still open is on both, and the board has its actions.
     /// A merge that the user just started on this phone shows at once.
     static func tasks(
-        board: MobileTaskBoard?, finished: ToasttyFinishedTasks, startedMerges: Set<UUID> = []
+        board: MobileTaskBoard?, finished: ToasttyFinishedTasks, leaving: [UUID: RemoteTaskSummary] = [:],
+        startedMerges: Set<UUID> = []
     ) -> [UUID: RemoteTaskSummary] {
-        var tasks = finished.summariesByID
+        var tasks = leaving.merging(finished.summariesByID) { _, finished in finished }
         for task in board?.tasks ?? [] where task.hasRecord {
             tasks[task.id] = task
             if startedMerges.contains(task.id) { tasks[task.id]?.mergeControl?.isMergeStarting = true }
@@ -889,15 +891,22 @@ struct ToasttyTaskArchiveSheet: View {
     }
 }
 
-/// The coordinator's cards in the coordinator's chat only. Any other chat
-/// shows a block of cards as its text.
+/// The coordinator's cards, and the rows of those that wait, in the
+/// coordinator's chat only. Any other chat shows a block of cards as its text.
 struct ToasttyOptionalCoordinatorCards: ViewModifier {
     let controller: HomeScreenController?
     let openScratchpad: @MainActor (RemoteTaskScratchpad, RemoteTaskSummary) -> Void
+    let waitingCards: ToasttyCoordinatorWaitingCards
+    /// What the user chose on the cards and did not send yet. The chat and
+    /// the rows share it.
+    @State private var cardSelections = ToasttyOfferSelections()
 
     func body(content: Content) -> some View {
         if let controller {
-            content.modifier(ToasttyCoordinatorMessageCardsModifier(controller: controller, openScratchpad: openScratchpad))
+            content
+                .modifier(waitingCards)
+                .modifier(ToasttyCoordinatorMessageCardsModifier(controller: controller, openScratchpad: openScratchpad))
+                .environment(cardSelections)
         } else {
             content
         }

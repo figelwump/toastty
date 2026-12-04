@@ -68,6 +68,13 @@ extension MobileHomeSnapshot {
         coordinator?.coordinatorQueueRevision
     }
 
+    /// The revision of the coordinator's messages with cards that can still
+    /// wait for the user, as the Mac last sent it. `nil` from an older Mac,
+    /// and while the Mac reads the coordinator's transcript.
+    public var coordinatorCardMessagesRevision: String? {
+        coordinator?.coordinatorCardMessagesRevision
+    }
+
     /// The coordinator's mark, or `nil` when the phone has no Coordinator
     /// tab.
     public var coordinatorMark: MobileCoordinatorMark? {

@@ -927,8 +927,9 @@ composer. The check proves that the coordinator brings them as a `stopped`,
 a `review` and a `note` card (see
 [Stopped cards, released cards and notes](../tasks.md#stopped-and-released-cards)),
 and then, through the real UI with `ax-drive.swift`, that the stopped card
-says why and offers Show Terminal and no task action; the count says that two
-cards wait and its click shows the oldest; the note is one line that opens
+says why and offers Show Terminal and no task action; the rows above the
+message field say that two cards wait, and Show in chat in the stopped card's
+row scrolls to it; the note is one line that opens
 and stays after its task is done; Show Terminal opens the task's space with
 the chat in the dock; the task's start closes the stopped card to
 "Resolved" and the count to one; a relaunch draws the same; and the ready
@@ -937,6 +938,29 @@ the app log, Claude's transcripts and the task agents' events under
 `remote-coordinator-stopped-card-check` (or `…-direct`) in the run's
 artifacts, and PNG frames under `frames/` when the build can capture its
 window.
+
+### Coordinator chat: the rows of cards that wait
+
+```bash
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-waiting-cards-check.py --gui-session'
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-waiting-cards-check.py --gui-session --direct-session'
+```
+
+This check mutates one disposable Toastty instance on the dedicated
+validation Mac, as the stopped card check above does. It needs the remote
+Mac's screen unlocked, and takes about 25 minutes. With real clicks and drags
+it proves the rows above the message field (see
+[Cards that wait for you](../tasks.md#waiting-cards)): none, one, three and
+eight cards; the arrow that opens and closes a card at the same point, while
+the field keeps the keyboard; a card that arrives while one is open; a
+permission request above its task's review; an answered card that keeps its
+place until the pointer leaves; a question's choice that the user makes in the
+full view and sends from the dock's row; the divider in both places; and a
+relaunch that keeps the heights and lists cards from before the newest 200
+events. It writes the same evidence under
+`remote-coordinator-waiting-cards-check` (or `…-direct`).
 
 ### Coordinator chat: a sender's message as one line
 

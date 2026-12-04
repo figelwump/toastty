@@ -30,9 +30,6 @@ public struct ToasttyTranscriptView: View {
     let replyToMessage: (@MainActor (ToasttyMessageReplyRequest) -> Void)?
     /// Set by a chat that answers the coordinator's offers.
     let offers: ToasttyOfferCards?
-    /// What the reader chose and opened on the cards, when the host keeps
-    /// it. `nil` keeps it as long as this transcript shows.
-    let sharedOfferSelections: ToasttyOfferSelections?
     /// Where the messages that the reader has not seen start, or `nil` to
     /// draw no line.
     let newMessages: ToasttyNewMessagesMarker?
@@ -40,8 +37,12 @@ public struct ToasttyTranscriptView: View {
     /// row. `nil` draws none. The transcript reads only whether it has one:
     /// the row that draws the text observes the text.
     let liveMessage: ToasttyLiveMessage?
+    /// A card that the transcript scrolls to when the request changes.
+    let cardReveal: ToasttyCardReveal?
     private let onViewportChange: ((ToasttyTranscriptViewport) -> Void)?
     @Binding private var jumpToLiveEdgeRequest: UInt64
+    /// Set by a host that also draws the cards outside the transcript.
+    @Environment(ToasttyOfferSelections.self) private var sharedSelections: ToasttyOfferSelections?
 
     @State private var toolBatchDisclosure = ToasttyToolBatchDisclosureState()
     @State private var turnFold = ToasttyTurnFoldState()
@@ -100,9 +101,9 @@ public struct ToasttyTranscriptView: View {
         options: ToasttyTranscriptOptions = ToasttyTranscriptOptions(),
         replyToMessage: (@MainActor (ToasttyMessageReplyRequest) -> Void)? = nil,
         offers: ToasttyOfferCards? = nil,
-        offerSelections: ToasttyOfferSelections? = nil,
         newMessages: ToasttyNewMessagesMarker? = nil,
         liveMessage: ToasttyLiveMessage? = nil,
+        cardReveal: ToasttyCardReveal? = nil,
         transcriptHandoff: ToasttyTranscriptHandoff? = nil,
         returnViewport: ToasttyTranscriptViewport? = nil,
         onViewportChange: ((ToasttyTranscriptViewport) -> Void)? = nil
@@ -123,9 +124,9 @@ public struct ToasttyTranscriptView: View {
         self.options = options
         self.replyToMessage = replyToMessage
         self.offers = offers
-        sharedOfferSelections = offerSelections
         self.newMessages = newMessages
         self.liveMessage = liveMessage
+        self.cardReveal = cardReveal
         self.onViewportChange = onViewportChange
         let handoff = returnViewport?.position ?? transcriptHandoff
         let canRestorePosition = returnViewport != nil || state.phase == .live
@@ -353,13 +354,6 @@ public struct ToasttyTranscriptView: View {
                         return blockID
                     }
                 }
-                // The coordinator's cards that wait for the user, over the
-                // transcript's bottom, so the chat's size does not change.
-                // It moves up while Jump to latest shows under it.
-                .overlay(alignment: .bottom) {
-                    ToasttyWaitingCardsPill(transcript: state.preparedTranscript)
-                        .padding(.bottom, showsJumpToLatest ? 56 : 14)
-                }
                 .overlay(alignment: .bottomTrailing) {
                     if showsJumpToLatest {
                         Button {
@@ -541,6 +535,12 @@ public struct ToasttyTranscriptView: View {
                     guard let handoffTarget else { return }
                     await restoreHandoff(handoffTarget, using: proxy)
                 }
+                .onChange(of: cardReveal) { _, reveal in
+                    guard let reveal else { return }
+                    // After this pass: the rows that the host loaded for the
+                    // card, and the scroll that they ask for, come first.
+                    DispatchQueue.main.async { revealCard(reveal, using: proxy) }
+                }
                 .onChange(of: state.phase) { _, phase in
                     if waitingForReturnCatchUp, phase == .live {
                         handoffBoundaryID = state.rows.last?.id
@@ -558,9 +558,9 @@ public struct ToasttyTranscriptView: View {
             .environment(\.toasttyMessageReply, replyToMessage.map(ToasttyMessageReplyAction.init))
             .environment(\.toasttyOfferCards, offers)
             .environment(\.toasttyDrawsOfferCards, offers != nil)
-            .environment(sharedOfferSelections ?? offerSelections)
-            .environment(\.toasttyRevealRow, ToasttyRevealRowAction { blockID, card in
-                revealBlock(blockID, card: card, using: proxy)
+            .environment(sharedSelections ?? offerSelections)
+            .environment(\.toasttyRevealRow, ToasttyRevealRowAction { rowID in
+                revealBlock(ToasttyTranscriptBlockID(rowID: rowID), using: proxy)
             })
             .onAppear {
                 isVisible = true
@@ -700,10 +700,6 @@ public struct ToasttyTranscriptView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 44)
         }
-
-        // Room for the count of the coordinator's cards that wait, which
-        // floats over the transcript's bottom.
-        ToasttyWaitingCardsRoom(transcript: state.preparedTranscript)
 
         // The preceding 12-point stack spacing plus this target's height
         // preserve the original 14-point bottom inset while making that inset
@@ -1358,6 +1354,17 @@ public struct ToasttyTranscriptView: View {
         } else {
             move()
         }
+    }
+
+    /// Scrolls to one of the coordinator's cards and marks it for a moment.
+    private func revealCard(_ reveal: ToasttyCardReveal, using proxy: ScrollViewProxy) {
+        guard let block = state.preparedTranscript.cardBlocks.first(where: { block in
+            block.blockID.rowID == reveal.rowID && block.group.cards.contains { $0.id == reveal.cardID }
+        }) else { return }
+        revealBlock(
+            block.blockID, card: ToasttyMessageCardScrollID(rowID: reveal.rowID, cardID: reveal.cardID), using: proxy
+        )
+        (sharedSelections ?? offerSelections).mark(.init(rowID: reveal.rowID, cardID: reveal.cardID))
     }
 
     /// How long the transcript's own move to a row's top may take to land,

@@ -491,6 +491,50 @@ struct RemoteConversationProjectionStoreTests {
         #expect(store.conversationSnapshot(for: Self.conversationID, at: Self.startDate) == nil)
     }
 
+    /// The coordinator's cards can wait for longer than the Mac keeps the
+    /// events around them.
+    @Test func messagesWithCardsOutliveTheEventsThatTheStoreKeeps() {
+        let store = RemoteConversationProjectionStore(eventRetentionLimit: 3, fingerprintRetentionLimit: 4)
+        store.registerConversation(
+            Self.conversationID,
+            descriptor: .init(provider: .claude, title: "Coordinator"),
+            bindingID: Self.bindingID,
+            at: Self.startDate
+        )
+        func say(_ text: String, _ index: Int) {
+            store.ingest([ProviderTranscriptObservation(
+                timestamp: Self.startDate.addingTimeInterval(Double(index)),
+                fingerprint: "message-\(index)",
+                payload: .transcript(.assistantMessage(ConversationAssistantMessagePayload(text: text, phase: .final)))
+            )], for: Self.conversationID)
+        }
+        func texts() -> [String] {
+            store.cardMessages(for: Self.conversationID).map { event in
+                if case .assistantMessage(let payload) = event.payload { return payload.text }
+                return "another event"
+            }
+        }
+        let first = "One.\n\n```toastty-cards\n[]\n```"
+        let second = "Two.\n\n```toastty-cards\n[]\n```"
+        say(first, 0)
+        for index in 1 ..< 20 { say("No cards \(index)", index) }
+        say(second, 20)
+        #expect(texts() == [first, second])
+        #expect(store.cardMessages(for: Self.conversationID)[0].sequence < store.projectorState(for: Self.conversationID)!.firstAvailableSequence)
+
+        // A file that is read again gives the first message once more, and
+        // the store no longer knows its fingerprint.
+        say(first, 0)
+        #expect(texts() == [first, second])
+
+        store.forceResnapshot(for: Self.conversationID, bindingID: UUID(), at: Self.startDate)
+        #expect(texts().isEmpty)
+        say(second, 20)
+        #expect(texts() == [second])
+        store.removeConversation(Self.conversationID)
+        #expect(texts().isEmpty)
+    }
+
     @Test func boundedProjectionRequiresResnapshotForAgedOutCursor() {
         let store = RemoteConversationProjectionStore(
             eventRetentionLimit: 3,

@@ -150,9 +150,10 @@ extension EnvironmentValues {
 /// The choices that the user made on offer cards and did not send yet, and
 /// the cards and folds that are open, also of the coordinator's other
 /// cards. The transcript holds one, so the choices stay while a card's row
-/// is off screen. A host that shows one chat in several places, one after
-/// the other, gives its own to each transcript, so that the choices stay
-/// when the user goes from one place to the other.
+/// is off screen. A host that shows one chat's cards in several places, such
+/// as the transcript and the rows above the message field, puts its own in
+/// the environment of all of them, so that a choice made in one place is the
+/// choice in the next.
 @MainActor @Observable
 public final class ToasttyOfferSelections {
     public init() {}
@@ -180,6 +181,18 @@ public final class ToasttyOfferSelections {
     /// The one-line cards, closed cards and notes, that show the
     /// coordinator's text.
     var closedCardsShowingNote: Set<CardKey> = []
+
+    /// The card that the chat just scrolled to, for a moment.
+    private(set) var markedCard: CardKey?
+
+    func mark(_ card: CardKey) {
+        markedCard = card
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(650))
+            guard self?.markedCard == card else { return }
+            withAnimation(.easeOut(duration: 0.95)) { self?.markedCard = nil }
+        }
+    }
 
     /// One question of a coordinator's question card, and the choices that
     /// it offers. It names the task's question and not the card's row: a

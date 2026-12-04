@@ -57,7 +57,11 @@ protocol LocalConversationSubscription: AnyObject {
     var transcriptReadID: UUID? { get }
 
     /// Display only. Its cursors and input state belong to an earlier projection.
-    var verifiedInitialPage: ConversationEventPage? { get }
+    var verifiedInitialPage: CoordinatorTranscriptPage? { get }
+
+    /// The messages with the coordinator's cards in the whole conversation,
+    /// oldest first, also those whose events the Mac no longer keeps.
+    var cardMessages: [ConversationEvent] { get }
 
     /// Yields after the conversation changed: new events, a different
     /// summary (state, input availability, queue), or a restarted event

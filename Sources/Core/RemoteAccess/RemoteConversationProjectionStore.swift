@@ -38,9 +38,13 @@ public final class RemoteConversationProjectionStore {
     private var conversationOrder: [RemoteConversationID] = []
     private var nextGenerationByConversationID: [RemoteConversationID: UInt64] = [:]
     private var linkedFileReferencesByID: [RemoteConversationID: LinkedFileReferences] = [:]
+    private var cardMessagesByID: [RemoteConversationID: [ConversationEvent]] = [:]
     private let eventRetentionLimit: Int
     private let fingerprintRetentionLimit: Int
     private let linkedFileReferenceRetentionLimit: Int
+    /// The newest messages with cards that each conversation keeps: two weeks
+    /// of a busy coordinator.
+    static let cardMessageRetentionLimit = 1_000
 
     public init(
         runID: RemoteProjectionRunID = RemoteProjectionRunID(),
@@ -112,7 +116,35 @@ public final class RemoteConversationProjectionStore {
             emitted.append(contentsOf: projector.ingest(observation))
         }
         projectorsByID[conversationID] = projector
+        noteCardMessages(emitted, for: conversationID)
         return emitted
+    }
+
+    // MARK: - Messages with cards
+
+    /// The agent's messages with a block of the coordinator's cards
+    /// (`CoordinatorMessageCardGroup`), oldest first. They outlive event
+    /// trimming: a card can wait for the user for longer than the Mac keeps
+    /// the events around it.
+    public func cardMessages(for conversationID: RemoteConversationID) -> [ConversationEvent] {
+        cardMessagesByID[conversationID] ?? []
+    }
+
+    /// Whether `event` is an agent's message with a block of cards.
+    public static func hasCards(_ event: ConversationEvent) -> Bool {
+        guard case .assistantMessage(let payload) = event.payload else { return false }
+        return payload.text.contains(CoordinatorMessageCardGroup.fenceMarker)
+    }
+
+    private func noteCardMessages(_ emitted: [ConversationEvent], for conversationID: RemoteConversationID) {
+        let new = emitted.filter(Self.hasCards)
+        guard new.isEmpty == false else { return }
+        // A transcript file that is read again can give an old message once
+        // more, when the projector no longer knows its fingerprint.
+        let kept = cardMessagesByID[conversationID] ?? []
+        let knownIDs = Set(kept.map(\.eventID))
+        let messages = kept + new.filter { knownIDs.contains($0.eventID) == false }
+        cardMessagesByID[conversationID] = Array(messages.suffix(Self.cardMessageRetentionLimit))
     }
 
     // MARK: - Linked file references
@@ -314,8 +346,10 @@ public final class RemoteConversationProjectionStore {
         replacement.noteBinding(reason: .projectionRebuilt, bindingID: bindingID, at: date)
         projectorsByID[conversationID] = replacement
         // The caller re-ingests the provider file, which rebuilds the grants
-        // from the transcript the new generation actually contains.
+        // and the messages with cards from the transcript the new generation
+        // actually contains.
         linkedFileReferencesByID.removeValue(forKey: conversationID)
+        cardMessagesByID.removeValue(forKey: conversationID)
     }
 
     public func removeConversation(_ conversationID: RemoteConversationID) {
@@ -324,6 +358,7 @@ public final class RemoteConversationProjectionStore {
         }
         descriptorsByID.removeValue(forKey: conversationID)
         linkedFileReferencesByID.removeValue(forKey: conversationID)
+        cardMessagesByID.removeValue(forKey: conversationID)
         conversationOrder.removeAll { $0 == conversationID }
     }
 

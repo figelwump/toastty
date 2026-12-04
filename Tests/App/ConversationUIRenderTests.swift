@@ -474,7 +474,7 @@ final class ConversationUIRenderTests: XCTestCase {
         }
     }
 
-    // MARK: - Stopped and released cards, notes, and the count
+    // MARK: - Stopped and released cards, and notes
 
     private static let setupFailedTaskID = UUID(uuidString: "6A1C0A52-1F0E-4C55-9C3B-4B7E4B0D1A11")!
     private static let terminalTaskID = UUID(uuidString: "6A1C0A52-1F0E-4C55-9C3B-4B7E4B0D1A12")!
@@ -533,9 +533,8 @@ final class ConversationUIRenderTests: XCTestCase {
     }
 
     /// The coordinator's notes, stopped cards and released card draw from
-    /// the tasks' records, and the count over the transcript's bottom
-    /// counts the cards that wait. The images are the evidence at the full
-    /// view's and the dock's widths.
+    /// the tasks' records, and each card that waits has a row. The images are
+    /// the evidence at the full view's and the dock's widths.
     func testTheCoordinatorsStoppedAndReleasedCardsAndNotesDraw() throws {
         guard #available(macOS 15.0, *) else {
             throw XCTSkip("The shared transcript uses scroll APIs from macOS 15.")
@@ -551,7 +550,7 @@ final class ConversationUIRenderTests: XCTestCase {
         )
         // The review that can merge, the one with no pull request, the one
         // that GitHub holds, and the two stops.
-        XCTAssertEqual(cards.waitingCards(in: state.preparedTranscript.cardBlocks)?.count, 5)
+        XCTAssertEqual(cards.waitingRows(in: state.preparedTranscript.cardMessages).count, 5)
 
         // The stage colors of the sidebar: review, stopped, to ship, done.
         let chips = Self.stoppedCardTasks().mapValues { task in
@@ -675,9 +674,8 @@ final class ConversationUIRenderTests: XCTestCase {
         let tasks = Self.questionCardTasks()
         let cards = ToasttyMessageCards(tasks: tasks, canActOnTasks: true, actions: ToasttyMessageCardActions(run: { _, _ in }))
         // Only the open card waits; the closed lines above it do not count.
-        let waiting = cards.waitingCards(in: state.preparedTranscript.cardBlocks)
-        XCTAssertEqual(waiting?.count, 1)
-        XCTAssertEqual(waiting?.oldestCardID, "q-open")
+        let waiting = cards.waitingRows(in: state.preparedTranscript.cardMessages)
+        XCTAssertEqual(waiting.map(\.card?.card.id), ["q-open"])
         let chips = ConversationLinkPresenter.taskChips(tasks.mapValues { task in
             ConversationLinkChip(
                 markColor: task.group == .needsYou
@@ -718,16 +716,25 @@ final class ConversationUIRenderTests: XCTestCase {
     }
 
     /// The user chooses in the coordinator's full view, opens the task to
-    /// look at its mockup, and sends in the dock. Each place has its own
-    /// transcript, and the dock's sends the user's choice, not the
-    /// coordinator's suggestion.
-    func testAChoiceMadeInOneTranscriptIsSentFromTheNext() throws {
+    /// look at its mockup, and sends in the dock: from the card in the
+    /// message, or from the one that its row above the message field opens.
+    /// Each place draws its own card, and all of them send the user's choice,
+    /// not the coordinator's suggestion.
+    func testAChoiceMadeInTheFullViewIsSentFromTheDocksMessageAndFromItsRow() throws {
         guard #available(macOS 15.0, *) else {
             throw XCTSkip("The shared transcript uses scroll APIs from macOS 15.")
         }
+        for sendsFromRow in [false, true] {
+            try sendAChoiceMadeInTheFullView(fromRow: sendsFromRow)
+        }
+    }
+
+    @available(macOS 15.0, *)
+    private func sendAChoiceMadeInTheFullView(fromRow sendsFromRow: Bool) throws {
         final class Sent { var answers: [[String]] = [] }
         let sent = Sent()
         let selections = ToasttyOfferSelections()
+        let waiting = ToasttyWaitingCardRowsState()
         let cards = ToasttyMessageCards(
             tasks: Self.questionCardTasks(), canActOnTasks: true,
             actions: ToasttyMessageCardActions(run: { _, _ in }, answer: { request in
@@ -737,16 +744,34 @@ final class ConversationUIRenderTests: XCTestCase {
         )
         // The full view's transcript, whose height leaves room for the card.
         let size = CGSize(width: 620, height: 700)
-        func transcript(generation: UInt64) -> (NSHostingView<some View>, NSWindow) {
-            let rows = [Self.row(1, .assistantMessage(text: Self.questionCardsMessage, phase: .final), generation: generation)]
+        func chat(generation: UInt64, showsRows: Bool) throws -> (NSHostingView<some View>, NSWindow) {
+            let row = Self.row(1, .assistantMessage(text: Self.questionCardsMessage, phase: .final), generation: generation)
+            let message = try XCTUnwrap(ToasttyCardMessage(
+                event: ConversationEvent(
+                    conversationID: RemoteConversationID(rawValue: row.id.conversationID), sequence: 1, eventID: "event-1",
+                    timestamp: row.timestamp, provider: .claude,
+                    payload: .assistantMessage(ConversationAssistantMessagePayload(text: Self.questionCardsMessage, phase: .final))
+                ),
+                projectionRunID: RemoteProjectionRunID(rawValue: row.id.projectionRunID), projectionGeneration: generation
+            ))
             let (view, window) = Self.host(
-                ToasttyTranscriptView(
-                    state: ToasttyConversationPresentationState(
-                        rows: rows, phase: .live, revision: .initial, historyTruncated: false
-                    ),
-                    isSubmitting: false, readAcknowledgementEpoch: nil, jumpToLiveEdgeRequest: .constant(0),
-                    canAcknowledgeRead: false, options: Self.coordinatorOptions, offerSelections: selections
-                )
+                VStack(spacing: 0) {
+                    ToasttyTranscriptView(
+                        state: ToasttyConversationPresentationState(
+                            rows: [row], phase: .live, revision: .initial, historyTruncated: false
+                        ),
+                        isSubmitting: false, readAcknowledgementEpoch: nil, jumpToLiveEdgeRequest: .constant(0),
+                        canAcknowledgeRead: false, options: Self.coordinatorOptions
+                    )
+                    if showsRows {
+                        ToasttyWaitingCardRowsView(
+                            state: waiting, messages: [message], requests: [], requestEnding: { _ in nil },
+                            chatHeight: size.height, savedHeight: nil, saveHeight: { _ in }, maximumContentWidth: 620,
+                            showsQuestions: false, reply: { _ in }, showInChat: { _, _ in {} }, requestCard: { _ in EmptyView() }
+                        )
+                    }
+                }
+                .environment(selections)
                 .toasttyMessageCards(cards),
                 size: size
             )
@@ -757,8 +782,8 @@ final class ConversationUIRenderTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.4))
             return (view, window)
         }
-        let (fullView, fullWindow) = transcript(generation: 1)
-        let send = try XCTUnwrap(Self.lowestAmberButton(in: Self.snapshot(fullView), size: size), "No Send answers")
+        let (fullView, fullWindow) = try chat(generation: 1, showsRows: false)
+        var send = try XCTUnwrap(Self.lowestAmberButton(in: Self.snapshot(fullView), size: size), "No Send answers")
         // The card's last row of choices, "C: double-click the resize edge",
         // is above the side question and Send answers.
         let choice = CGPoint(x: size.width / 2, y: send.y - 68)
@@ -769,9 +794,17 @@ final class ConversationUIRenderTests: XCTestCase {
 
         // While no view shows the chat, Toastty can drop what it read. It
         // reads the conversation again for the dock, with new rows.
-        let (dock, dockWindow) = transcript(generation: 2)
+        let (dock, dockWindow) = try chat(generation: 2, showsRows: sendsFromRow)
         defer { dockWindow.close() }
-        try keep(Self.snapshot(dock), name: "conversation-ui-macos-question-card-next-transcript")
+        if sendsFromRow {
+            let row = try XCTUnwrap(waiting.rows.last)
+            // The arrow at the end of the lowest row.
+            try click(CGPoint(x: size.width - 19, y: size.height - 15), in: dock, window: dockWindow, size: size)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+            XCTAssertEqual(waiting.openID, row.id, "The arrow opens the question's card")
+            send = try XCTUnwrap(Self.lowestAmberButton(in: Self.snapshot(dock), size: size), "No Send answers in the row's card")
+        }
+        try keep(Self.snapshot(dock), name: "conversation-ui-macos-question-card-next-\(sendsFromRow ? "row" : "transcript")")
         try click(send, in: dock, window: dockWindow, size: size)
         let deadline = Date().addingTimeInterval(2)
         while sent.answers.isEmpty, Date() < deadline {

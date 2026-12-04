@@ -15,6 +15,7 @@ final class MobileTaskBoardTests: XCTestCase {
         // The revision of the coordinator's quiet wake turns, whose keys
         // the Mac serves apart (`coordinator-quiet-digests-response.json`).
         XCTAssertEqual(snapshot.presentation().coordinatorQuietDigestsRevision, "6ca155390421e7e6")
+        XCTAssertEqual(snapshot.presentation().coordinatorCardMessagesRevision, "38ef0aebc0785bae")
         // The revision of the Mac's finished tasks, which it serves apart
         // (`finished-tasks-response.json`); they are not on the board.
         XCTAssertEqual(board.finishedTasksRevision, "2f500e226d440323")

@@ -1230,9 +1230,10 @@ deploying or publishing, using
 A task asks every other question, also a yes or no about the work's
 direction, with `--question` alone, and the coordinator can show it as a
 question card (see [Question cards](#question-cards)).
-Use **Approve** or **Decline** on the approval card above the message field
-in the Mac Coordinator chat. The card has a thin amber edge, a shield and
-the word PERMISSION, so that it looks apart from a question card. **Reply**
+In the Mac Coordinator chat, the question is a row above the message field,
+among the [cards that wait for you](#waiting-cards). The row opens its card:
+use **Approve** or **Decline** there. The card has a thin amber edge, a shield
+and the word PERMISSION, so that it looks apart from a question card. **Reply**
 starts a message to the coordinator that quotes the task and its question,
 for an answer that is neither yes nor no.
 The card names the task that asks and shows the question as Markdown, so a
@@ -1539,9 +1540,6 @@ relaunch resumes does not show it.
   tells you something about a task, such as a merge or a new task, shows as
   one line with an icon from the task's stage; a click opens the
   coordinator's words. One-line cards next to each other share one box.
-  **N cards wait for you** over the bottom of the chat counts the review,
-  stopped and open question cards that still wait for you, once for each
-  task and kind; a click shows the oldest. It hides when none waits.
 - <a id="question-cards"></a>**Question cards.** When a task asks you to
   choose, such as "A, B or C?" or a yes or no that approves nothing, the
   coordinator can pass the question on as a card with an amber band. The
@@ -1579,6 +1577,23 @@ relaunch resumes does not show it.
   `plugins/toastty/skills/toastty-coordinator/SKILL.md` (Question cards).
   A paired iPhone shows the same cards and sends the answers through the
   Mac, which checks the task's question again.
+- <a id="waiting-cards"></a>**Cards that wait for you.** Every review, stopped
+  and open question card that still waits for you, and every task's permission
+  request, is one row above the message field, also when its message is far up
+  in the chat or Toastty started again since. A row names the task and the
+  card's state, such as "PR #506" or "A B C". The arrow at its end opens the
+  card above the row, and the same arrow in the same place closes it. One card
+  is open at a time. A row answers nothing itself: the card's own buttons do.
+  The card also stays at its own place in the chat, an answer to either one
+  closes both, and **Show in chat** scrolls there. A new card joins at the top,
+  a task's permission request stands above its review, and an answered card
+  keeps its place until the pointer leaves the rows. The rows take what they
+  need, up to 30% of the chat. Drag the bar above them for more or less, down
+  to one line that says how many cards wait; a double-click goes back to
+  automatic. Toastty keeps the height of the dock and of the full view apart.
+  With no card waiting there are no rows. A paired iPhone shows the same rows,
+  without the permission requests; see
+  [Remote access](remote-access.md#waiting-cards).
 - <a id="card-scratchpads"></a>**Scratchpads on a card.** A review card, an
   open question card and a released card show the task's Scratchpads by their
   titles, such as "Verification report": the newest first, three at most,

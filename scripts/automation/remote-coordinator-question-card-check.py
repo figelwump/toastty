@@ -300,6 +300,9 @@ def run_check(run):
     run.check('the coordinator writes no question card for an approval',
               not any(str(c.get('task', '')).upper() == approval.id.upper() and c.get('kind') == 'question'
                       for c in review.cards_in(said)), said[-1500:])
+    approval_row = f'toastty-waiting-row-request-{approval.id.upper()}'
+    wait_for('the approval\'s row above the field', lambda: ui.exists(approval_row), timeout=60)
+    ui.ax('press', approval_row)
     wait_for('the approval card', lambda: ui.exists('coordinator.task-approval.reply'), timeout=60)
     run.check('the approval card has Approve, Decline and Reply',
               all(ui.exists(f'coordinator.task-approval.{b}') for b in ('approve', 'decline', 'reply')))
@@ -313,7 +316,8 @@ def run_check(run):
     run.capture('approval-reply')
     run.click('coordinator.chat.reply.remove')
     wait_for('the reply bar to go', lambda: not ui.exists('coordinator.chat.reply'), timeout=15)
-    run.step('the approval card shows above the field with Reply', approvalID=approval_request.get('approvalID'),
+    ui.ax('press', approval_row)
+    run.step('the approval is a row above the field, which opens its card with Reply', approvalID=approval_request.get('approvalID'),
              excerpt=excerpt)
 
     # 4. The user chooses Butter, which the task did not recommend, in the

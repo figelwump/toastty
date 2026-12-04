@@ -5,8 +5,62 @@ import SwiftUI
 
 /// Approval questions belong to the task store and can be answered even
 /// when the Coordinator agent is busy or its permission check is blocked.
-struct CoordinatorTaskApprovalCards: View {
-    let items: [TaskBoardItem]
+/// Each one is a row above the chat's message field, among the coordinator's
+/// cards that wait (`ToasttyWaitingCardRowsView`).
+@MainActor
+enum CoordinatorTaskApprovals {
+    /// What waits for the user: an approval question, its answer until the
+    /// task's prompt takes it, an answer that may not have reached the task, or
+    /// a bot's access to answer.
+    static func requests(items: [TaskBoardItem], coordinator: TaskCoordinator, now: Date = Date()) -> [ToasttyWaitingRequest] {
+        items.compactMap { item in
+            guard let record = item.record else { return nil }
+            func request(_ id: UUID, _ detail: String, _ askedAt: Date, isAnswered: Bool = false) -> ToasttyWaitingRequest {
+                ToasttyWaitingRequest(
+                    id: id, taskID: record.id, title: record.title, detail: detail, askedAt: askedAt, isAnswered: isAnswered
+                )
+            }
+            let isFinished = coordinator.finishedReason(record) != nil
+            let answer = record.lastApprovalAnswer
+            if isFinished == false, let pending = record.pendingApprovalRequest, let questionID = pending.approvalID {
+                guard let answer, answer.questionID == questionID, answer.delivery != .cancelled else {
+                    return request(questionID, "Permission", pending.askedAt)
+                }
+                if answer.delivery == .queued {
+                    let decision = answer.decision == .approve ? "Approved" : "Declined"
+                    return request(questionID, "\(decision), not sent yet", pending.askedAt, isAnswered: true)
+                }
+            }
+            if let answer, answer.delivery == .sentUnconfirmed,
+               now.timeIntervalSince(answer.answeredAt) < TaskApprovalAnswer.questionLifetime {
+                return request(answer.questionID, "Not confirmed", answer.answeredAt)
+            }
+            if isFinished == false, let grant = record.fleetAnswerGrant {
+                return request(record.id, "Bot access", record.replyRequest?.askedAt ?? record.createdAt)
+            }
+            return nil
+        }
+    }
+
+    /// What became of a request that does not wait any more.
+    static func ending(of request: ToasttyWaitingRequest, record: TaskRecord?) -> String {
+        guard let answer = record?.lastApprovalAnswer, answer.questionID == request.id, answer.delivery != .cancelled else {
+            return "No longer waits"
+        }
+        return answer.decision == .approve ? "Approved" : "Declined"
+    }
+}
+
+/// The card that a request's row opens: a neutral card with a thin amber
+/// edge and a shield, the label PERMISSION, the task that asks as its chip,
+/// the question as Markdown, and one prominent action. It has no colored
+/// band, so it does not read as one of the coordinator's message cards, such
+/// as a question card.
+struct CoordinatorTaskApprovalCard: View {
+    /// The question that the row names. The card never shows, or answers, the
+    /// task's next one.
+    let requestID: UUID
+    let record: TaskRecord
     let coordinator: TaskCoordinator
     @ObservedObject var webhooks: TaskWebhookService
     @ObservedObject var sessionRuntimeStore: SessionRuntimeStore
@@ -14,50 +68,24 @@ struct CoordinatorTaskApprovalCards: View {
     /// coordinator, which passes them on. `nil` shows no Reply.
     var reply: ((TaskRecord, TaskReplyRequest) -> Void)?
     @Environment(\.conversationTextScale) private var textScale
-    @State private var selectedTaskID: UUID?
 
     var body: some View {
-        let now = Date()
-        let records = items.compactMap(\.record).filter { record in
-            if record.pendingApprovalRequest != nil || record.fleetAnswerGrant != nil {
-                return coordinator.finishedReason(record) == nil
-            }
-            return record.lastApprovalAnswer.map {
-                $0.delivery == .sentUnconfirmed
-                    && now.timeIntervalSince($0.answeredAt) < TaskApprovalAnswer.questionLifetime
-            } ?? false
-        }
-        if let index = records.firstIndex(where: { $0.id == selectedTaskID }) ?? records.indices.first {
-            let record = records[index]
-            let conversationStatus = record.pendingApprovalRequest.map {
+        Card(
+            requestID: requestID,
+            record: record,
+            coordinator: coordinator,
+            webhooks: webhooks,
+            conversationStatus: record.pendingApprovalRequest.map {
                 coordinator.approvalConversationStatus(of: record, for: $0)
-            } ?? .available
-            Card(
-                record: record,
-                position: records.count > 1 ? (index + 1, records.count) : nil,
-                step: { offset in
-                    selectedTaskID = records[(index + offset + records.count) % records.count].id
-                },
-                coordinator: coordinator,
-                webhooks: webhooks,
-                conversationStatus: conversationStatus,
-                reply: reply,
-                textScale: textScale
-            )
-            .id(record.id)
-        }
+            } ?? .available,
+            reply: reply,
+            textScale: textScale
+        )
     }
 
-    /// A neutral card with a thin amber edge and a shield: the label
-    /// PERMISSION, the task that asks as its chip, the question as
-    /// Markdown, and one prominent action. It has no colored band, so it
-    /// does not read as one of the coordinator's message cards, such as a
-    /// question card.
     private struct Card: View {
+        let requestID: UUID
         let record: TaskRecord
-        /// The card's place among the tasks that wait, when more than one does.
-        let position: (index: Int, count: Int)?
-        let step: (Int) -> Void
         let coordinator: TaskCoordinator
         let webhooks: TaskWebhookService
         let conversationStatus: TaskCoordinator.ApprovalConversationStatus
@@ -82,19 +110,17 @@ struct CoordinatorTaskApprovalCards: View {
             CoordinatorTaskLink.markdown(taskID: record.id, title: record.title)
         }
 
-        /// The answer that the card shows in place of its buttons: one to the
-        /// open question, or one whose delivery is still in doubt.
+        /// The answer that the card shows in place of its buttons: the one to
+        /// its question.
         private var shownAnswer: TaskApprovalAnswer? {
-            guard let answer = record.lastApprovalAnswer, answer.delivery != .cancelled else { return nil }
-            if let request = record.pendingApprovalRequest {
-                return answer.questionID == request.approvalID ? answer : nil
-            }
-            return answer.delivery == .sentUnconfirmed ? answer : nil
+            guard let answer = record.lastApprovalAnswer, answer.delivery != .cancelled,
+                  answer.questionID == requestID else { return nil }
+            return answer
         }
 
         private var openQuestion: (request: TaskReplyRequest, questionID: UUID)? {
             guard shownAnswer == nil, let request = record.pendingApprovalRequest,
-                  let questionID = request.approvalID else { return nil }
+                  let questionID = request.approvalID, questionID == requestID else { return nil }
             return (request, questionID)
         }
 
@@ -121,7 +147,6 @@ struct CoordinatorTaskApprovalCards: View {
                             ConversationMarkdownText(taskLink)
                         }
                         Spacer(minLength: 0)
-                        pager
                     }
                 }
                 if let grant = record.fleetAnswerGrant {
@@ -155,11 +180,6 @@ struct CoordinatorTaskApprovalCards: View {
                         .padding(.vertical, 10)
                 }
             }
-            .overlay {
-                RoundedRectangle(cornerRadius: ConversationDesignTokens.cardCornerRadius, style: .continuous)
-                    .stroke(ConversationDesignTokens.border)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: ConversationDesignTokens.cardCornerRadius, style: .continuous))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("coordinator.task-approval")
             .onChange(of: open?.questionID) {
@@ -193,14 +213,12 @@ struct CoordinatorTaskApprovalCards: View {
                 HStack(spacing: 8) {
                     kind
                     from.fixedSize()
-                    pager
                     Spacer(minLength: 6)
                     waiting
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
                         kind
-                        pager
                         Spacer(minLength: 6)
                         waiting
                     }
@@ -234,25 +252,6 @@ struct CoordinatorTaskApprovalCards: View {
                 .padding(.vertical, 3)
                 .background(ConversationDesignTokens.amber.opacity(0.12), in: Capsule())
                 .fixedSize()
-        }
-
-        /// Steps between the tasks that wait, when more than one does.
-        @ViewBuilder
-        private var pager: some View {
-            if let position {
-                HStack(spacing: 2) {
-                    Button { step(-1) } label: { Image(systemName: "chevron.left") }
-                        .accessibilityLabel("Previous task question")
-                    Text("\(position.index) of \(position.count)")
-                        .monospacedDigit()
-                    Button { step(1) } label: { Image(systemName: "chevron.right") }
-                        .accessibilityLabel("Next task question")
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 11 * textScale, weight: .semibold))
-                .foregroundStyle(ConversationDesignTokens.secondaryText)
-                .accessibilityIdentifier("coordinator.task-approval.pager")
-            }
         }
 
         /// The question as Markdown, so code spans and paragraphs read as

@@ -122,8 +122,9 @@ final class CoordinatorChatModel: ObservableObject {
     /// those in the conversation and those of the messages that wait.
     @Published private(set) var offerAnswers = ToasttyOfferAnswers()
     /// What the user chose and opened on the cards and did not send yet. The
-    /// full view and the dock share it, as they share the draft: a choice
-    /// made in one is what Send answers sends in the other.
+    /// full view and the dock share it, as they share the draft, and so do
+    /// the transcript and the rows above the field: a choice made in one is
+    /// what Send answers sends in the others.
     let cardSelections = ToasttyOfferSelections()
     /// The answers in the conversation alone, as of the last change of its
     /// events.
@@ -131,6 +132,16 @@ final class CoordinatorChatModel: ObservableObject {
     /// The tasks that the coordinator's cards in the conversation name. The
     /// chat reads only these tasks' records for the cards.
     @Published private(set) var cardTaskIDs: Set<UUID> = []
+    /// The messages with cards in the whole conversation, oldest first, for
+    /// the rows of cards that wait. See "The cards that wait".
+    @Published private(set) var cardMessages: [ToasttyCardMessage] = []
+    private var cardMessagesVersion: CardMessagesVersion?
+    /// A card that the transcript scrolls to.
+    @Published private(set) var cardReveal: ToasttyCardReveal?
+    /// How high the user made the rows of waiting cards in each view of the
+    /// chat. A view without one has the automatic height. Saved, so that it
+    /// survives a relaunch.
+    @Published private(set) var waitingCardsHeights: [Host: Double]
     /// The files attached to the composer's message, kept here with the
     /// text. Their changes are the model's changes.
     let attachmentDraft: DraftAttachments
@@ -290,6 +301,7 @@ final class CoordinatorChatModel: ObservableObject {
         self.activateApp = activateApp
         textScale = (defaults?.object(forKey: Self.textScaleDefaultsKey) as? Double)
             .map(Self.normalizedTextScale) ?? Self.defaultTextScale
+        waitingCardsHeights = Self.savedWaitingCardsHeights(in: defaults)
         let attachmentDraft = DraftAttachments(stagingDirectoryURL: attachmentStagingURL)
         self.attachmentDraft = attachmentDraft
         panelDropTarget = AttachmentDropTarget(attachments: attachmentDraft)
@@ -457,6 +469,7 @@ final class CoordinatorChatModel: ObservableObject {
                 events = []
                 loaded = nil
                 pendingSends.removeAll()
+                updateCardMessages([], runID: nil, generation: 0)
                 publishRows(revision: .rebuilt)
             } else {
                 publishMetadata()
@@ -472,12 +485,15 @@ final class CoordinatorChatModel: ObservableObject {
     }
 
     private func showVerifiedPage(from subscription: any LocalConversationSubscription) {
-        if let readID = subscription.transcriptReadID, let page = subscription.verifiedInitialPage,
+        if let readID = subscription.transcriptReadID, let verified = subscription.verifiedInitialPage,
+           case let page = verified.events,
            !page.events.isEmpty, page.conversationID == subscription.conversationID {
             guard previewReadID != readID else { return }
             previewReadID = readID
             events = []
             loaded = nil
+            updateCardMessages(verified.cardMessages, runID: page.projectionRunID, generation: page.projectionGeneration)
+            cardTaskIDs = ToasttyMessageCards.taskIDs(in: page.events)
             conversationOfferAnswers = ToasttyOfferAnswers(events: page.events)
             updateOfferAnswers()
             presentation = ToasttyConversationPresentationState(
@@ -488,6 +504,7 @@ final class CoordinatorChatModel: ObservableObject {
             previewReadID = nil
             events = []
             loaded = nil
+            updateCardMessages([], runID: nil, generation: 0)
             conversationOfferAnswers = ToasttyOfferAnswers()
             updateOfferAnswers()
             presentation = ToasttyConversationPresentationState(
@@ -577,6 +594,7 @@ final class CoordinatorChatModel: ObservableObject {
         }
         events = page.events
         loaded = LoadedPage(page)
+        updateCardMessages(from: subscription)
         reconcilePendingSends(with: page.events)
         // Replay can fill this page with history after a receipt arrived.
         // Keep the temporary row only if the host still waits for its echo.
@@ -613,30 +631,39 @@ final class CoordinatorChatModel: ObservableObject {
             return
         }
         events.append(contentsOf: appended)
+        updateCardMessages(from: subscription)
         reconcilePendingSends(with: appended)
         publishRows(revision: .appended)
     }
 
-    /// Reads the page before the oldest loaded event.
-    func loadOlder() {
+    /// Reads the page before the oldest loaded event, or every page back to
+    /// the event `sequence`.
+    func loadOlder(through sequence: UInt64? = nil) {
         guard let subscription, subscription.isReadingInitialTranscript == false,
               let loaded, let first = events.first else { return }
-        let cursor = ConversationEventBackwardCursor(
-            projectionRunID: loaded.projectionRunID,
-            projectionGeneration: loaded.projectionGeneration,
-            beforeSequence: first.sequence
-        )
-        guard case .page(let page) = subscription.events(before: cursor, limit: Self.pageSize) else {
-            refresh()
-            return
-        }
-        self.loaded?.firstAvailableSequence = page.firstAvailableSequence ?? loaded.firstAvailableSequence
-        guard page.events.isEmpty == false else {
+        var older: [ConversationEvent] = []
+        var firstSequence = first.sequence
+        repeat {
+            let cursor = ConversationEventBackwardCursor(
+                projectionRunID: loaded.projectionRunID,
+                projectionGeneration: loaded.projectionGeneration,
+                beforeSequence: firstSequence
+            )
+            guard case .page(let page) = subscription.events(before: cursor, limit: Self.pageSize) else {
+                refresh()
+                return
+            }
+            self.loaded?.firstAvailableSequence = page.firstAvailableSequence ?? loaded.firstAvailableSequence
+            guard let pageFirst = page.events.first else { break }
+            older.insert(contentsOf: page.events, at: 0)
+            firstSequence = pageFirst.sequence
+        } while sequence.map { firstSequence > $0 } ?? false
+        guard older.isEmpty == false else {
             publishMetadata()
             return
         }
         let anchor = presentation.rows.first?.id
-        events.insert(contentsOf: page.events, at: 0)
+        events.insert(contentsOf: older, at: 0)
         publishRows(revision: .prepended, prependAnchorID: anchor)
     }
 
@@ -1519,6 +1546,91 @@ final class CoordinatorChatModel: ObservableObject {
         let clamped = min(max(stepped, minimumTextScale), maximumTextScale)
         // One decimal, so that ten steps up and ten down end at 1 exactly.
         return (clamped * 10).rounded() / 10
+    }
+
+    // MARK: - The cards that wait
+
+    // The rows above the composer show every card of the conversation that
+    // waits for the user, also one in a message that the transcript has not
+    // loaded. Toastty keeps those messages apart from the conversation's
+    // events (`RemoteConversationProjectionStore.cardMessages`).
+
+    /// Names one list of messages with cards, so that each new event of the
+    /// conversation does not parse them again.
+    private struct CardMessagesVersion: Equatable {
+        var runID: RemoteProjectionRunID?
+        var generation: UInt64
+        var count: Int
+        var lastSequence: UInt64?
+    }
+
+    private func updateCardMessages(from subscription: any LocalConversationSubscription) {
+        guard let loaded else { return }
+        updateCardMessages(
+            subscription.cardMessages, runID: loaded.projectionRunID, generation: loaded.projectionGeneration
+        )
+    }
+
+    private func updateCardMessages(_ events: [ConversationEvent], runID: RemoteProjectionRunID?, generation: UInt64) {
+        let version = CardMessagesVersion(
+            runID: runID, generation: generation, count: events.count, lastSequence: events.last?.sequence
+        )
+        guard version != cardMessagesVersion else { return }
+        cardMessagesVersion = version
+        let messages = runID.map { runID in
+            events.compactMap { ToasttyCardMessage(event: $0, projectionRunID: runID, projectionGeneration: generation) }
+        } ?? []
+        if messages != cardMessages { cardMessages = messages }
+    }
+
+    /// Scrolls the transcript to a card of `message`, and reads the older
+    /// pages that it needs. `nil` for a message that the Mac no longer
+    /// keeps with its conversation.
+    func showInChat(_ message: ToasttyCardMessage, cardID: String) -> (@MainActor () -> Void)? {
+        guard canShow(message) else { return nil }
+        return { [weak self] in
+            guard let self, canShow(message) else { return }
+            if let first = events.first, message.rowID.sequence < first.sequence {
+                loadOlder(through: message.rowID.sequence)
+            }
+            cardReveal = ToasttyCardReveal(id: (cardReveal?.id ?? 0) + 1, rowID: message.rowID, cardID: cardID)
+        }
+    }
+
+    private func canShow(_ message: ToasttyCardMessage) -> Bool {
+        guard let loaded else { return false }
+        return message.rowID.projectionRunID == loaded.projectionRunID.rawValue
+            && message.rowID.projectionGeneration == loaded.projectionGeneration
+            && message.rowID.sequence >= loaded.firstAvailableSequence
+    }
+
+    static func waitingCardsHeightDefaultsKey(_ host: Host) -> String {
+        switch host {
+        case .panel: "toastty.coordinator.waitingCardsHeight.fullView"
+        case .dock: "toastty.coordinator.waitingCardsHeight.dock"
+        }
+    }
+
+    private static func savedWaitingCardsHeights(in defaults: UserDefaults?) -> [Host: Double] {
+        var heights: [Host: Double] = [:]
+        for host in [Host.panel, .dock] {
+            guard let height = defaults?.object(forKey: waitingCardsHeightDefaultsKey(host)) as? Double,
+                  height.isFinite, height > 0 else { continue }
+            heights[host] = height
+        }
+        return heights
+    }
+
+    /// The user dragged the rows' divider, or chose the automatic height
+    /// with a double-click (`nil`).
+    func setWaitingCardsHeight(_ height: Double?, host: Host) {
+        guard waitingCardsHeights[host] != height else { return }
+        waitingCardsHeights[host] = height
+        if let height {
+            defaults?.set(height, forKey: Self.waitingCardsHeightDefaultsKey(host))
+        } else {
+            defaults?.removeObject(forKey: Self.waitingCardsHeightDefaultsKey(host))
+        }
     }
 
     // MARK: - The keyboard

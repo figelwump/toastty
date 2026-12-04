@@ -281,7 +281,8 @@ public struct CompatibleSessionListSnapshot: Equatable, Sendable {
                 coordinatorConversationID: metadata[id]?.coordinatorConversationID?.rawValue,
                 coordinatorChatRead: metadata[id]?.coordinatorChatRead,
                 coordinatorQuietDigestsRevision: metadata[id]?.coordinatorQuietDigestsRevision,
-                coordinatorQueueRevision: metadata[id]?.coordinatorQueueRevision
+                coordinatorQueueRevision: metadata[id]?.coordinatorQueueRevision,
+                coordinatorCardMessagesRevision: metadata[id]?.coordinatorCardMessagesRevision
             )
         }.sorted {
             // A workspace known only from its sessions follows, by title.
