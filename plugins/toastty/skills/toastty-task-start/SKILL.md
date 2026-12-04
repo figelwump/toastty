@@ -282,9 +282,9 @@ Commit only the changes for this task.
 
 In a repository that uses pull requests, push the task's branch and open or
 update its pull request on the base the worktree started from, unless the user
-limited publication. Keep it a draft while required checks run or a permission
-question is open (see [Who speaks to you](#who-speaks-to-you)), and mark it
-ready when the checks pass and the question is answered. Readiness does not
+limited publication. Keep it a draft while required checks run or an open
+permission question holds it (see [Who speaks to you](#who-speaks-to-you)), and
+mark it ready when the work is complete and the checks pass. Readiness does not
 authorize a merge.
 
 Toastty reads pull requests only from GitHub, through `gh`. Before you publish
