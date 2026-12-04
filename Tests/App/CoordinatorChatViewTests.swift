@@ -787,7 +787,7 @@ final class CoordinatorChatViewTests: XCTestCase {
 
     /// Sends a mouse event at a point measured from the view's top leading
     /// corner.
-    static func send(_ type: NSEvent.EventType, at point: CGPoint, in view: NSView) throws {
+    static func send(_ type: NSEvent.EventType, at point: CGPoint, in view: NSView, clickCount: Int = 1) throws {
         let viewPoint = view.isFlipped ? point : CGPoint(x: point.x, y: view.bounds.height - point.y)
         let window = try XCTUnwrap(view.window)
         let event = try XCTUnwrap(NSEvent.mouseEvent(
@@ -798,7 +798,7 @@ final class CoordinatorChatViewTests: XCTestCase {
             windowNumber: window.windowNumber,
             context: nil,
             eventNumber: 0,
-            clickCount: type == .mouseMoved ? 0 : 1,
+            clickCount: type == .mouseMoved ? 0 : clickCount,
             pressure: type == .leftMouseDown ? 1 : 0
         ))
         // A moved event through the window does not reach SwiftUI's hover
