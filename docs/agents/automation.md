@@ -4,7 +4,7 @@ Use this reference when a task needs smoke automation, remote validation, shortc
 
 ## GitHub CI
 
-`.github/workflows/mobile-ios.yml` displays as **Toastty CI**. Hosted CI is mostly manual: one developer works on Toastty, and the task's own toastty-mini runs are the review check.
+`.github/workflows/mobile-ios.yml` displays as **Toastty CI**. Hosted CI is mostly manual. The task's own verification runs supply the evidence for review.
 
 - **On every PR**, Toastty CI runs only **CI workflow tests** (`npm test --prefix Tests/CI` on Linux, about a minute) and the **CI gate**. Branch protection on `main` requires the **CI gate** check, so this part must stay. A newer PR commit cancels that PR's older run.
 - **On manual dispatch**, it runs every job: **Script tests**, **Web panel tests**, **macOS contract tests**, and **iOS tests** in Debug and Release. Full dispatches have separate groups so they can retain evidence for their own source.
@@ -14,7 +14,7 @@ The **CI gate** requires the workflow tests on every run. On a PR it also requir
 
 The separate `.github/workflows/push-worker.yml` runs the push-worker checks and bundle dry runs only by manual dispatch (`gh workflow run push-worker.yml --ref <branch>`). For push-worker changes, run `npm run check` in `workers/push` locally or start the workflow. The `iOS TestFlight` archive/upload workflow is also manual-only.
 
-Because PRs run no test jobs, run the checks that match a change yourself: toastty-mini runs for native code (see `.agents/skills/toastty-verify/SKILL.md`), and these local Linux-portable checks for scripts and web panels:
+Run the required native checks through [Toastty Verify](../../.agents/skills/toastty-verify/SKILL.md) and the following local Linux-portable checks when a change touches scripts or web panels.
 
 - Script tests: `node --test ios/Tests/ScriptTests/native-device.test.mjs ios/Tests/ScriptTests/physical-device.test.mjs ios/Tests/ScriptTests/toastty-ios.test.mjs ios/Tests/ReleaseScriptTests/require-ios-ci.test.mjs ios/Tests/ReleaseScriptTests/select-ios-xcode.test.mjs Tests/RemoteScripts/*Tests.mjs`
 - Web panel tests: `npm ci --prefix <panel> && npm test --prefix <panel>` for `WebPanels/LocalDocumentApp` and `WebPanels/ScratchpadApp`.
@@ -27,12 +27,12 @@ Native implementation checks follow the remote workflows below and `.agents/skil
 
 GitHub jobs use disposable runners and no production host. Manual macOS jobs build/test the `ToasttyApp` scheme with `TUIST_DISABLE_GHOSTTY=1`; Release uses `CODE_SIGNING_ALLOWED=NO` and does not archive or publish. This arm64 Release compile check does not cover Intel compilation, signing, the embedded Ghostty runtime, or GUI smoke flows. Ghostty-backed pre-release validation still uses the existing remote workflows below with the required local artifact.
 
-## Remote worker capacity
+## Mac mini worker capacity
 
-Agent-driven native builds, macOS suites, focused iOS Simulator tests and GUI
-checks run on toastty-mini. The full iOS suite runs on hosted CI (see CI
-Coverage in `.agents/skills/toastty-verify/SKILL.md`). Cheap source checks and read-only inspection may run locally;
-remote failures never authorize local native execution.
+Start routine native verification on NoMac with the [NoMac recipe](nomac-verification.md).
+Use the Mac mini when the NoMac check cannot run or needs the prepared host.
+The queues and SSH wrappers below apply to the Mac mini. Local native execution
+needs explicit authorization for the specific run.
 
 The wrappers share two worker slots and one desktop reservation. macOS tests,
 smoke checks, custom validation commands and Computer Use need the desktop by
@@ -128,7 +128,7 @@ any deletion. More storage does not add CPU/RAM or independent GUI desktops.
 
 ## Remote Smoke Validation
 
-Agent-driven smoke validation runs on toastty-mini. Read the verification skill before the first check:
+Run smoke checks through the [NoMac recipe](nomac-verification.md) first. For the Mac mini fallback, run:
 
 ```bash
 sv exec -- scripts/remote/validate.sh --require-remote --smoke-test smoke-ui
@@ -1473,7 +1473,7 @@ delivery. Normal developer generation still requires a configured relay; see
 Tuist manifest evaluation locally without changing the generated project or
 contacting a push service. It also runs in macOS CI and the full local gate.
 
-Agent-driven `xcodebuild test` runs use the mini:
+For agent-driven `xcodebuild test`, follow the [NoMac recipe](nomac-verification.md) first. For the Mac mini fallback, run:
 
 ```bash
 sv exec -- scripts/remote/test.sh -- ...
@@ -1500,7 +1500,7 @@ node ios/scripts/toastty-ios.mjs generate
 node ios/scripts/toastty-ios.mjs test
 ```
 
-Each dispatcher command accepts `--dry-run`. For agent-driven focused testing (`-only-testing`), keep simulator work on toastty-mini. See CI Coverage in `.agents/skills/toastty-verify/SKILL.md` for when to run the full hosted suite.
+Each dispatcher command accepts `--dry-run`. For agent-driven focused testing (`-only-testing`), follow the host order in [Toastty Verify](../../.agents/skills/toastty-verify/SKILL.md). Its CI Coverage section defines when to run the full hosted suite.
 
 ```bash
 sv exec -- scripts/remote/test.sh \
