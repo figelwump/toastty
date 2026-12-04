@@ -1416,6 +1416,27 @@ struct TaskMergeEndToEndTests: AutomationSocketServerTestSupport {
         }
     }
 
+    /// A direct merge starts when the pull request script takes it: the
+    /// script refuses a worktree with an untracked file.
+    @Test
+    func aDirectMergeStartsOnlyWhenTheScriptTakesIt() async throws {
+        try await withScenario { scenario in
+            scenario.reportAgent(.ready)
+            var starts = 0
+            let notes = URL(filePath: scenario.worktree).appendingPathComponent("notes.txt")
+            try "notes".write(to: notes, atomically: true, encoding: .utf8)
+            try scenario.tasks.requestMerge(taskID: scenario.taskID, route: .direct) { starts += 1 }
+            await scenario.waitUntil("the merge is refused") { scenario.record?.mergeFailure != nil }
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(starts == 0)
+
+            try FileManager.default.removeItem(at: notes)
+            try scenario.tasks.requestMerge(taskID: scenario.taskID, route: .direct) { starts += 1 }
+            await scenario.waitUntil("the merge starts") { starts == 1 }
+            #expect(FileManager.default.fileExists(atPath: scenario.mergedMarker))
+        }
+    }
+
     /// An outside coordinator, such as Grok Bot, runs the CLI with no
     /// managed session. It cannot merge directly; request-merge hands the
     /// merge to the task's agent, also in a project with merge = "direct",
