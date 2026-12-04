@@ -21,7 +21,7 @@ that account's `~/.claude.json`; the check puts the offer's record back as it
 was. Each run costs two real turns, the second with about 230k input tokens.
 
 Run on the Mac mini:
-  sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \\
+  sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \\
     --validation-command 'python3 scripts/automation/remote-coordinator-compact-offer-check.py --gui-session'
 
 `--record-bytes` puts `pty-recorder.py` between the terminal and Claude and

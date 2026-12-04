@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exit an agent after its turn, and close its phone-started tab, in a disposable app.
 
-Run through scripts/remote/validate.sh --require-remote --validation-command
+Run through scripts/remote/validate.sh --host mini --validation-command
 'python3 scripts/automation/remote-session-exit-check.py [--provider fake|codex|claude] [--gui-session]'.
 
 Each run starts its own second instance of the wrapper's build, with a

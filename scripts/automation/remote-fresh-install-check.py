@@ -2,7 +2,7 @@
 """Create the first tasks on a fresh install, through the CLI, the real quick
 entry panel and the real Claude CLI as the coordinator.
 
-Run through scripts/remote/validate.sh --require-remote --validation-command
+Run through scripts/remote/validate.sh --host mini --validation-command
 'python3 scripts/automation/remote-fresh-install-check.py --gui-session'.
 The run uses subscription usage, takes about ten minutes, and needs the
 remote Mac's screen unlocked.
