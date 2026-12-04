@@ -324,6 +324,49 @@ for (const kind of ["test", "validate"]) {
   });
 }
 
+// A NoMac Mac that ends as FIXTURE_NOMAC says, in place of the real nomac.py.
+function withNoMac(context, outcome) {
+  put(join(context.repo, "scripts/remote/nomac.py"), `
+import json, os, pathlib, sys
+out = pathlib.Path(sys.argv[sys.argv.index("--out") + 1])
+outcome = os.environ["FIXTURE_NOMAC"]
+assert os.environ["NOMAC_API_KEY"] == "fixture-key"
+(out / "session.json").write_text(json.dumps({"failure": "no free Mac" if outcome == "unavailable" else None}))
+if outcome == "unavailable":
+    sys.exit(75)
+(out / "evidence").mkdir()
+(out / "evidence/session.log").write_text("nomac output\\n")
+(out / "evidence/result.json").write_text(json.dumps({"schemaVersion": 2, "status": outcome, "failureSummary": "generation failed"}))
+`);
+  put(join(context.repo, "Dependencies/GhosttyKit.Debug.xcframework/Info.plist"), "");
+  put(join(context.root, "ghostty/shell-integration/zsh/ghostty-integration"), "");
+  return context.run({ FIXTURE_NOMAC: outcome, NOMAC_API_KEY: "fixture-key", GHOSTTY_RESOURCES_DIR: join(context.root, "ghostty") });
+}
+
+for (const kind of ["test", "validate"]) {
+  for (const outcome of ["pass", "fail"]) {
+    test(`${kind}.sh keeps a ${outcome} result from NoMac and does not use the Mac mini`, (t) => {
+      const context = fixture(t, kind);
+      const result = withNoMac(context, outcome);
+      assert.equal(result.status, outcome === "pass" ? 0 : 1, `${result.stdout}\n${result.stderr}`);
+      const saved = JSON.parse(readFileSync(join(context.localArtifacts, "result.json"), "utf8"));
+      assert.equal(saved.status, outcome);
+      assert.equal(context.metadata().executionTarget, "nomac");
+      assert.ok(!existsSync(context.env.FIXTURE_TRANSPORT_LOG));
+    });
+  }
+  for (const [outcome, reason] of [["unavailable", "no free Mac"], ["setup_error", "generation failed"]]) {
+    test(`${kind}.sh uses the Mac mini when NoMac ends as ${outcome}`, (t) => {
+      const context = fixture(t, kind);
+      succeeds(withNoMac(context, outcome));
+      assert.ok(context.phases().includes("execute"));
+      assert.equal(context.metadata().status, "pass");
+      assert.equal(context.metadata().executionTarget, "remote");
+      assert.equal(context.metadata().fallbackReason, reason);
+    });
+  }
+}
+
 for (const [mode, rawResult] of [["malformed", '{"status":'], ["partial", '{"status":"pass"}']]) {
   test(`validate.sh retains raw evidence and fails when result.json is ${mode}`, (t) => {
     const context = fixture(t, "validate");

@@ -53,7 +53,7 @@ Run it only on the dedicated remote validation host:
 ```bash
 sv exec -- scripts/remote/validate.sh \
   --scope working-tree \
-  --require-remote \
+  --host mini \
   --run-label tailscale-serve-auth-forwarding \
   --validation-command './scripts/automation/tailscale-serve-auth-probe.mjs'
 ```

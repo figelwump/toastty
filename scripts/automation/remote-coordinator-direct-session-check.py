@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the coordinator's agent as a direct session, with the real CLI.
 
-Run through scripts/remote/validate.sh --require-remote --validation-command
+Run through scripts/remote/validate.sh --host mini --validation-command
 'python3 scripts/automation/remote-coordinator-direct-session-check.py --gui-session'
 for Claude Code, or with '--agent codex --gui-session' for Codex.
 

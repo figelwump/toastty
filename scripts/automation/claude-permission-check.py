@@ -20,7 +20,7 @@ On a remote host driven over SSH, the Claude login lives in the GUI session's
 keychain, which SSH processes cannot read. Pass --gui-session there: the
 check reruns itself through Terminal in that session and waits for it.
 
-    sv exec -- scripts/remote/validate.sh --require-remote --validation-command \\
+    sv exec -- scripts/remote/validate.sh --host mini --validation-command \\
       'python3 scripts/automation/claude-permission-check.py --gui-session'
 
 Checks: an approval-disabled device is refused; Allow once runs the command;

@@ -1,6 +1,6 @@
 ---
 name: toastty-verify
-description: Read before the first Toastty validation command after code, project, dependency, build, test, UI/runtime, menu, shortcut, automation, or agent-instruction changes. Choose remote native builds, tests, smoke, and Computer Use checks, with cheap source checks allowed locally.
+description: Read before the first Toastty validation command after code, project, dependency, build, test, UI/runtime, menu, shortcut, automation, or agent-instruction changes. Choose remote native builds, tests, smoke, and Computer Use checks, the Mac that runs them (NoMac first), with cheap source checks allowed locally.
 ---
 
 # Toastty Verify
@@ -9,7 +9,25 @@ description: Read before the first Toastty validation command after code, projec
 
 Use this as the Toastty verification decision layer. Keep detailed command semantics in `docs/agents/automation.md`; use this skill to choose the right validation path, run it with the project guardrails, and report what was actually verified.
 
-Read this skill before the first validation command. Agent-driven native builds, macOS test suites, focused iOS Simulator runs, and GUI checks must run on toastty-mini; the full iOS suite runs on hosted CI (see CI Coverage). Cheap source checks and read-only inspection may run locally. If the mini is unavailable, wait or report the blocked checks; do not fall back to the user's Mac. An explicit user request for a local run permits that run only.
+Read this skill before the first validation command. Agent-driven native builds, macOS test suites, focused iOS Simulator runs, and GUI checks run through the remote wrappers, which choose the Mac; the full iOS suite runs on hosted CI (see CI Coverage). Cheap source checks and read-only inspection may run locally.
+
+## Where Checks Run
+
+`scripts/remote/test.sh` and `scripts/remote/validate.sh` use the first of these Macs that gives a result:
+
+1. **A NoMac Mac:** a cloud Mac that one run starts and then discards. It is ready in seconds, and several runs do not wait for each other.
+2. **toastty-mini,** the shared Mac mini, when NoMac is not available or fails before the check gives a result: no key, credit or free Mac, or a failed start, transfer or setup.
+3. **The user's Mac,** only when the user says yes to that run. Test suites there disturb the user, and no wrapper uses it. If the first two Macs give no result, report the blocked checks and ask.
+
+A failed build, test or check is a result. Investigate it on the Mac where it ran, and do not change Macs to get a pass. `--host nomac` or `--host mini` keeps a run on one Mac, for example to reproduce a failure.
+
+Some checks need toastty-mini, because NoMac cannot run them yet:
+
+- Checks that use a signed-in Claude or Codex, such as the live coordinator checks: pass `--host mini`. A NoMac Mac has no sign-in. Never sign in to a provider there.
+- Live iPhone pairing and checks that need Tailscale: pass `--host mini`. `--live-gateway` selects it.
+- Computer Use and the release candidate check, which have their own scripts.
+
+In the report, name the Mac that ran each check, and say why an earlier one gave no result. `run-metadata.json` in the run's artifacts has both (`executionTarget`, `fallbackReason`); `nomac/session.json` has the NoMac image, with its Xcode, and the cost.
 
 ## Core Workflow
 
@@ -28,14 +46,14 @@ Read this skill before the first validation command. Agent-driven native builds,
 PR CI runs no tests for the change. On every PR, `Toastty CI` runs only the
 Linux CI workflow tests and the **CI gate** that branch protection requires;
 every test job runs only on manual dispatch. Your own checks are the
-verification: toastty-mini runs for native code (the macOS suite, and focused
+verification: remote runs for native code (the macOS suite, and focused
 iOS Simulator tests with `--platform ios`), and the local script and web-panel
 commands in `docs/agents/automation.md` when a change touches those files.
 For push-worker changes, run `npm run check` in `workers/push`. Use the full
-macOS suite on toastty-mini because the hosted Mac job builds without Ghostty.
+macOS suite of the remote wrapper because the hosted Mac job builds without Ghostty.
 
-The toastty-mini Xcode can differ from the pinned hosted Xcode in
-`.github/ios-xcode-version`, and the hosted one has rejected code that the
+The Xcode on NoMac and on toastty-mini can differ from the pinned hosted Xcode
+in `.github/ios-xcode-version`, and the hosted one has rejected code that the
 mini accepted. For changes to shared Swift or iOS code, say in the report
 which Xcode built it.
 
@@ -84,7 +102,7 @@ If the docs change alters build, release, automation, or validation behavior, al
 
 ### Build, Project, Or Dependency Changes
 
-After any code, project, dependency, or merge-related change, ensure the generated Xcode project is current and the app builds cleanly on toastty-mini before handoff. The remote wrapper bootstraps its disposable worktree.
+After any code, project, dependency, or merge-related change, ensure the generated Xcode project is current and the app builds cleanly through the remote wrapper before handoff. The remote wrapper bootstraps its disposable worktree.
 
 Use the remote macOS suite when the change is broad or touches generation/build settings:
 
@@ -95,12 +113,12 @@ sv exec -- scripts/remote/test.sh --scope working-tree
 Use narrower remote build/test checks only when the change scope is clearly narrow and the selected checks cover the risk. Set `ARCH=arm64` explicitly for agent/remote runs unless intentionally validating Rosetta; do not derive `ARCH` from `uname -m` inside `sv exec`. The full local gate, `./scripts/automation/check.sh`, is only for an explicit user request for that local run.
 
 For a build without tests, use `sv exec -- scripts/remote/test.sh --build-only --scope working-tree`.
-The wrapper gives that build a compute slot. Inspect `sv exec -- scripts/remote/status.sh`
-for active work and waits; do not create another polling script.
+On toastty-mini, the wrapper gives that build a compute slot. Inspect `sv exec -- scripts/remote/status.sh`
+for active work and waits there; do not create another polling script.
 
 ### After A Base Merge
 
-When a task merges its base branch into its branch, rebuild on toastty-mini
+When a task merges its base branch into its branch, rebuild through the remote wrapper
 and rerun the focused tests for the PR's changed areas. If a full run was required, repeat it when the
 merge conflicts in or changes files the PR also changes, or changes build,
 project, or dependency settings. A base that moved ahead without a conflict

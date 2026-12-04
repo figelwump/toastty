@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Shared by the local entry points. Keep this compatible with macOS Bash 3.2.
 
+# Only nomac.py gets the NoMac key: no SSH session, build or test does.
+TOASTTY_NOMAC_KEY="${NOMAC_API_KEY:-}"
+unset NOMAC_API_KEY
+TOASTTY_FALLBACK_REASON=""
+
 toastty_default_run_label() {
   printf '%s-%s-%s\n' "$1" "$(date -u +%Y%m%dT%H%M%SZ)" "$(uuidgen | tr -d '-' | tr '[:upper:]' '[:lower:]' | cut -c 1-16)"
 }
@@ -305,13 +310,14 @@ toastty_finish_run_metadata() {
     --argjson duration "$((now - TOASTTY_RUN_STARTED_SECONDS))" \
     --arg remoteRunRoot "${TOASTTY_METADATA_REMOTE_RUN_ROOT:-}" \
     --arg remoteWorktree "${TOASTTY_METADATA_REMOTE_WORKTREE:-}" \
+    --arg fallbackReason "$TOASTTY_FALLBACK_REASON" \
     --argjson allocated "${TOASTTY_METADATA_REMOTE_ALLOCATED:-false}" \
     --argjson removed "${TOASTTY_METADATA_REMOTE_REMOVED:-false}" \
     --argjson cachesRemoved "${TOASTTY_METADATA_REMOTE_CACHES_REMOVED:-false}" '
       $metadata + {exitCode: $exitCode, lastPhase: $lastPhase, durationSeconds: $duration,
         status: (if $exitCode == 0 then ($result.status // "pass") else "fail" end),
         executionTarget: ($result.executionTarget // (if $remoteRunRoot != "" then "remote" else null end)),
-        fallbackReason: ($result.fallbackReason // null),
+        fallbackReason: ($result.fallbackReason // (if $fallbackReason == "" then null else $fallbackReason end)),
         remoteRunRoot: (if $remoteRunRoot == "" then null else $remoteRunRoot end),
         remoteWorktree: (if $remoteWorktree == "" then null else $remoteWorktree end),
         remoteAllocationConfirmed: $allocated, remoteRemoved: $removed,
@@ -470,4 +476,95 @@ toastty_controller_identity() {
 
 toastty_detached_run_notice() {
   printf '[remote] %s runs detached on the remote host. If this command stops early, run it again from this worktree to reattach, or stop the run with: scripts/remote/cancel.sh %s\n' "$1" "$1" >&2
+}
+
+# Puts what a check needs on a NoMac Mac in one archive: the selected source
+# without ignored files, this controller and, for a macOS build, this worktree's
+# Ghostty artifact for the build configuration ($3: Debug, Release or empty).
+toastty_stage_nomac_inputs() {
+  local staging="$1" script="$2" ghostty="$3" source_identity resources other=Release
+  shift 3
+  mkdir -p "$staging/inputs/src" "$staging/inputs/run/controller" || return 1
+  source_identity="$(toastty_source_identity)" || return 1
+  git -C "$ROOT_DIR" archive "$source_identity" | tar -x -C "$staging/inputs/src" || return 1
+  (cd "$ROOT_DIR" && tar -cf - scripts/remote scripts/automation/runtime-ownership.sh) \
+    | tar -x -C "$staging/inputs/run/controller" || return 1
+  if [[ -n "$ghostty" ]]; then
+    [[ -f "$ROOT_DIR/Dependencies/GhosttyKit.$ghostty.xcframework/Info.plist" ]] || {
+      TOASTTY_FALLBACK_REASON="this worktree has no Dependencies/GhosttyKit.$ghostty.xcframework to send"
+      return 1
+    }
+    # The Ghostty that the artifacts came from has the matching shell resources.
+    resources="$(
+      source "$ROOT_DIR/scripts/automation/runtime-ownership.sh"
+      fallback="${GHOSTTY_RESOURCES_DIR:-}"
+      unset GHOSTTY_RESOURCES_DIR
+      toastty_export_local_ghostty_resources_dir "$ROOT_DIR"
+      printf '%s' "${GHOSTTY_RESOURCES_DIR:-$fallback}"
+    )"
+    [[ -f "$resources/shell-integration/zsh/ghostty-integration" ]] || {
+      TOASTTY_FALLBACK_REASON="no Ghostty shell resources on this Mac to send"
+      return 1
+    }
+    mkdir -p "$staging/inputs/src/Dependencies" "$staging/inputs/share" || return 1
+    cp -RL "$ROOT_DIR/Dependencies/GhosttyKit.$ghostty".* "$staging/inputs/src/Dependencies/" || return 1
+    # The project needs both variants to exist, but builds with one.
+    [[ "$ghostty" != Release ]] || other=Debug
+    ln -s "GhosttyKit.$ghostty.xcframework" "$staging/inputs/src/Dependencies/GhosttyKit.$other.xcframework" || return 1
+    cp -RL "$resources" "$staging/inputs/share/ghostty" || return 1
+    [[ ! -d "$resources/../terminfo" ]] || cp -RL "$resources/../terminfo" "$staging/inputs/share/terminfo" || return 1
+  fi
+  {
+    printf 'export %s=%q\n' TOASTTY_NOMAC_SCRIPT "$script" TOASTTY_NOMAC_FULL_ARTIFACTS "$FULL_ARTIFACTS"
+    while [[ $# -gt 0 ]]; do
+      printf 'export %s=%q\n' "$1" "$2"
+      shift 2
+    done
+  } >"$staging/inputs/environment.sh" || return 1
+  COPYFILE_DISABLE=1 tar -czf "$staging/inputs.tar.gz" --options gzip:compression-level=1 -C "$staging/inputs" . || return 1
+  rm -rf "$staging/inputs"
+}
+
+# Runs a check on a disposable NoMac Mac. The arguments after the first four
+# are the names and values of the check's own environment there.
+# Returns 0 when the check passed, 1 when it failed, and 75 when NoMac gave no
+# result; TOASTTY_FALLBACK_REASON then says why, and the caller uses the Mac
+# mini. A failed check is a result: it never moves to another Mac.
+toastty_run_on_nomac() {
+  local script="$1" destination="$2" ghostty="$3" time_limit="$4"
+  local out="$LOCAL_ARTIFACTS_DIR/nomac" staging status=0
+  shift 4
+  [[ -n "$TOASTTY_NOMAC_KEY" ]] || {
+    TOASTTY_FALLBACK_REASON="NOMAC_API_KEY is not set; use sv exec"
+    return 75
+  }
+  staging="$(mktemp -d)" && mkdir "$out" || return 75
+  if ! toastty_stage_nomac_inputs "$staging" "$script" "$ghostty" "$@"; then
+    rm -rf "$staging"
+    TOASTTY_FALLBACK_REASON="${TOASTTY_FALLBACK_REASON:-the inputs for the NoMac Mac could not be packed}"
+    return 75
+  fi
+  # In the background, so that this wrapper can stop at once. nomac.py then
+  # sees that its parent is gone, and stops the Mac.
+  NOMAC_API_KEY="$TOASTTY_NOMAC_KEY" /usr/bin/python3 -I "$ROOT_DIR/scripts/remote/nomac.py" \
+    --inputs "$staging/inputs.tar.gz" --out "$out" --time-limit "$time_limit" &
+  wait "$!" || status=$?
+  rm -rf "$staging"
+  if [[ "$status" != 0 ]]; then
+    [[ "$status" != 130 ]] || exit 130
+    TOASTTY_FALLBACK_REASON="$(jq -r '.failure // empty' "$out/session.json" 2>/dev/null)"
+    TOASTTY_FALLBACK_REASON="${TOASTTY_FALLBACK_REASON:-nomac.py stopped with status $status}"
+    return 75
+  fi
+  if ! jq -e '.status == "pass" or .status == "fail"' "$out/evidence/result.json" >/dev/null 2>&1; then
+    TOASTTY_FALLBACK_REASON="$(jq -r '.failureSummary // empty' "$out/evidence/result.json" 2>/dev/null)"
+    TOASTTY_FALLBACK_REASON="${TOASTTY_FALLBACK_REASON:-the check left no result on the NoMac Mac}"
+    return 75
+  fi
+  mkdir -p "$destination" || return 1
+  (shopt -s dotglob && mv "$out/evidence"/* "$destination/") && rmdir "$out/evidence" || return 1
+  jq '.executionTarget = "nomac"' "$destination/result.json" >"$destination/result.json.tmp" \
+    && mv "$destination/result.json.tmp" "$destination/result.json" || return 1
+  tail -n 25 "$destination/session.log"
+  jq -e '.status == "pass"' "$destination/result.json" >/dev/null
 }
