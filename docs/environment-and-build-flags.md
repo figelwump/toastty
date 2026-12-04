@@ -249,7 +249,8 @@ Shortcut-trace permissions note:
 
 | Variable | Default | Effect |
 |---|---|---|
-| `TOASTTY_REMOTE_GUI_HOST` | unset | SSH host for the dedicated remote GUI validation machine. Required when the run must execute remotely. |
+| `NOMAC_API_KEY` | unset | NoMac account key. With it, the run uses a disposable NoMac Mac first. `scripts/remote/test.sh` uses it too. |
+| `TOASTTY_REMOTE_GUI_HOST` | unset | SSH host for the dedicated remote GUI validation machine, which runs the check when NoMac gives no result. |
 | `TOASTTY_REMOTE_GUI_REPO_ROOT` | local Toastty repo path | Absolute Toastty repo path on the remote host. The wrapper creates disposable remote git worktrees from this repo. |
 | `TOASTTY_REMOTE_GUI_ROOT` | sibling `toastty-remote-gui` directory next to the remote repo root | Remote directory that holds disposable worktrees and run outputs. |
 | `RUN_LABEL` | timestamped `validate-*` value | Optional stable label for the remote validation run. Prefer `--run-label` for explicit CLI usage. |
@@ -260,10 +261,8 @@ CLI notes:
 - `--scope working-tree` syncs the current local working tree, including uncommitted changes, into a disposable remote worktree.
 - `--scope head` exports the current checked-out commit without uncommitted changes.
 - `--scope ref --ref <rev>` exports an explicit local git ref.
-- Remote smoke preflight checks SSH reachability, the remote repo root, and remote run-root writability once up front.
-- If remote preflight fails for a smoke run, the wrapper falls back to a local smoke run by default and records that in `artifacts/remote-gui/<run-label>/result.json`.
-- For `--scope head` or `--scope ref`, that local fallback runs from a temporary local worktree at the requested ref instead of the current working tree.
-- Pass `--require-remote` to fail instead of falling back when the remote path itself matters.
+- The wrapper uses a disposable NoMac Mac first, when `NOMAC_API_KEY` is set, and the remote validation host when NoMac gives no result. `--host nomac` or `--host mini` uses only one of them. There is no local fallback.
+- On the remote validation host, preflight checks SSH reachability, the remote repo root, and remote run-root writability once up front.
 - For remote smoke runs, the wrapper forwards supported behavior overrides such as `FIXTURE`, the relevant `TOASTTY_*_RESTORE_FRONT_APP` flag, `UNREAD_FIXTURE`, and shortcut-trace input overrides like `CLICK_X`, `CLICK_Y`, and the key-code env vars. Path-shaped env vars such as `SOCKET_PATH`, `DEV_RUN_ROOT`, `DERIVED_PATH`, and `TRACE_LOG_PATH` remain remote-owned.
 - Ghostty-required smoke tests such as `shortcut-trace` also sync the local `Dependencies/GhosttyKit*.xcframework` artifacts into the disposable remote worktree before the run. Make sure the local worktree has those artifacts installed first.
 - Remote SSH `shortcut-trace` runs skip the `Workspace > Close Panel` menu-equivalence subcheck because `System Events` menu dispatch is not reliable in that context; the trace still validates the action path and `Cmd+W` path.

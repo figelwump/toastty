@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the real coordinator through its job, one scenario at a time.
 
-Run through scripts/remote/validate.sh --require-remote --validation-command
+Run through scripts/remote/validate.sh --host mini --validation-command
 'python3 scripts/automation/remote-coordinator-skill-check.py --gui-session'.
 The coordinator is the real, authenticated Claude CLI, so the run uses
 subscription usage, and `--gui-session` reruns it through Terminal in the

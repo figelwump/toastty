@@ -29,10 +29,10 @@ GitHub jobs use disposable runners and no production host. Manual macOS jobs bui
 
 ## Mac mini worker capacity
 
-Start routine native verification on NoMac with the [NoMac recipe](nomac-verification.md).
-Use the Mac mini when the NoMac check cannot run or needs the prepared host.
-The queues and SSH wrappers below apply to the Mac mini. Local native execution
-needs explicit authorization for the specific run.
+The remote wrappers use [NoMac](nomac-verification.md) first, and the Mac mini
+when NoMac gives no result or the check needs the prepared host. The queues and
+SSH details below apply to the Mac mini. Local native execution needs explicit
+authorization for the specific run.
 
 The wrappers share two worker slots and one desktop reservation. macOS tests,
 smoke checks, custom validation commands and Computer Use need the desktop by
@@ -128,13 +128,13 @@ any deletion. More storage does not add CPU/RAM or independent GUI desktops.
 
 ## Remote Smoke Validation
 
-Run smoke checks through the [NoMac recipe](nomac-verification.md) first. For the Mac mini fallback, run:
+Run smoke checks through the remote wrapper, which chooses the Mac:
 
 ```bash
 sv exec -- scripts/remote/validate.sh --require-remote --smoke-test smoke-ui
 ```
 
-`validate.sh` requires remote execution and fails on remote setup or execution errors. `--require-remote` remains accepted for compatibility. It never falls back to a local app or build. Supported smoke tests are:
+`validate.sh` requires remote execution. `--require-remote` remains accepted for compatibility. It never falls back to a local app or build. Supported smoke tests are:
 
 - `smoke-ui`
 - `workspace-tabs`
@@ -282,9 +282,9 @@ does not cover the Mac sidebar menu or the iOS screens.
 Run the live input check against the provider whose input behavior changed:
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-queue-steer-check.py --provider claude --gui-session'
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-queue-steer-check.py --provider codex'
 ```
 
@@ -322,16 +322,16 @@ released and existing windows stay open. It uses a fixture in place of a
 provider login.
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope head \
+sv exec -- scripts/remote/validate.sh --host mini --scope head \
   --validation-command 'python3 scripts/automation/terminal-gui-session-self-test.py'
 ```
 
 ### Task send with steer
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-task-steer-check.py --provider claude --gui-session'
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-task-steer-check.py --provider codex'
 ```
 
@@ -369,7 +369,7 @@ transcript under the run's artifacts directory.
 ```bash
 sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-check.py'
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-check.py --provider claude --gui-session'
 ```
 
@@ -408,7 +408,7 @@ the run's artifacts directory.
 ```bash
 sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-wake-check.py'
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-wake-check.py --provider claude --gui-session'
 ```
 
@@ -459,7 +459,7 @@ event log and the final `task-webhook-outbox.json`.
 ### Coordinator direct session
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-direct-session-check.py --gui-session'
 ```
 
@@ -645,7 +645,7 @@ in the real window, so keep `--gui-session`: it serves those presses from
 the SSH side, which Accessibility trusts.
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-direct-session-check.py --agent codex --gui-session'
 ```
 
@@ -687,7 +687,7 @@ in the host's Codex sessions folder.
 ### Coordinator direct session: the Mac's permission card
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-permission-card-check.py --gui-session'
 ```
 
@@ -750,7 +750,7 @@ output ends in `-codex`.
 ```bash
 sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-prompt-reopen-check.py --scenario lost-send'
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-prompt-reopen-check.py --scenario failed-turn --gui-session'
 sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-prompt-reopen-check.py --scenario stalled-stop'
@@ -801,7 +801,7 @@ transcripts and the stub's request list (methods and paths).
 ### Coordinator chat
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-chat-check.py --gui-session'
 ```
 
@@ -844,7 +844,7 @@ and the check records that and continues.
 device, with Remote Access on from the start:
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-chat-check.py --gui-session --waiting-messages'
 ```
 
@@ -866,9 +866,9 @@ writes `remote-coordinator-chat-check-waiting-messages.json` and the app log.
 ### Coordinator review card
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-review-card-check.py --gui-session'
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-review-card-check.py --gui-session --direct-session'
 ```
 
@@ -909,9 +909,9 @@ also writes PNG frames under `frames/`.
 ### Coordinator stopped cards, notes and the count of cards that wait
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-stopped-card-check.py --gui-session'
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-stopped-card-check.py --gui-session --direct-session'
 ```
 
@@ -965,7 +965,7 @@ events. It writes the same evidence under
 ### Coordinator chat: a sender's message as one line
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-sender-line-check.py --gui-session'
 ```
 
@@ -1016,9 +1016,9 @@ has the phone's screens, and the Mac's when the build can capture its window.
 ### Coordinator question card
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-question-card-check.py --gui-session'
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-question-card-check.py --gui-session --direct-session'
 ```
 
@@ -1051,7 +1051,7 @@ artifacts.
 ### Coordinator composer attachments
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-attachments-check.py --gui-session'
 ```
 
@@ -1088,7 +1088,7 @@ with a consent prompt that stays on the shared screen.
 ### Coordinator first run
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-first-run-check.py --gui-session'
 ```
 
@@ -1150,7 +1150,7 @@ Claude CLI than the one on the `PATH`.
 ### Coordinator compact offer
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-compact-offer-check.py --gui-session'
 ```
 
@@ -1195,7 +1195,7 @@ the user's to answer.
 ### Launch failures
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-launch-failure-check.py --gui-session'
 ```
 
@@ -1218,7 +1218,7 @@ runs one scenario; the default is both.
 ### Coordinator skill
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-skill-check.py --gui-session'
 ```
 
@@ -1399,7 +1399,7 @@ hour with `--jobs 1`.
 ### Quick entry to the coordinator
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-quick-entry-check.py --gui-session'
 ```
 
@@ -1447,7 +1447,7 @@ records that and continues.
 ### Fresh install
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-fresh-install-check.py --gui-session'
 ```
 
@@ -1499,7 +1499,7 @@ delivery. Normal developer generation still requires a configured relay; see
 Tuist manifest evaluation locally without changing the generated project or
 contacting a push service. It also runs in macOS CI and the full local gate.
 
-For agent-driven `xcodebuild test`, follow the [NoMac recipe](nomac-verification.md) first. For the Mac mini fallback, run:
+For agent-driven `xcodebuild test`, run the remote wrapper, which chooses the Mac:
 
 ```bash
 sv exec -- scripts/remote/test.sh -- ...

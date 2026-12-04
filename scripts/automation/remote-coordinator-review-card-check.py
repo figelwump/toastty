@@ -2,7 +2,7 @@
 """Check the coordinator's review card through the real UI, with the real
 Claude CLI as the coordinator and its shipped instructions.
 
-Run through scripts/remote/validate.sh --require-remote --validation-command
+Run through scripts/remote/validate.sh --host mini --validation-command
 'python3 scripts/automation/remote-coordinator-review-card-check.py --gui-session'.
 Add --direct-session to run the coordinator's Claude Code as a direct
 session (TOASTTY_COORDINATOR_CLAUDE_DIRECT_SESSION=1) instead of in its
