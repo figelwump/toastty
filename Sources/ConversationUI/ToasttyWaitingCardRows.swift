@@ -193,8 +193,9 @@ struct ToasttyWaitingCardRow: Equatable, Identifiable {
     }
 
     /// What the user chooses from: "A B C", "Yes or No", "3 choices", or
-    /// "2 questions".
+    /// "2 questions". "Your words" for a question without choices.
     static func choices(of content: CoordinatorQuestionCardContent) -> String {
+        if content.takesOwnWords { return "Your words" }
         guard content.questions.count == 1, let question = content.questions.first else {
             return "\(content.questions.count) questions"
         }

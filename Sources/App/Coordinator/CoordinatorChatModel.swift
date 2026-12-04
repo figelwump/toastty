@@ -1206,7 +1206,7 @@ final class CoordinatorChatModel: ObservableObject {
         }
         replyTarget = CoordinatorReplyTarget(
             text: CoordinatorMessageHeader.quoteText(
-                CoordinatorMessageHeader.approvalQuote(taskID: taskID, title: title, question: question)
+                CoordinatorMessageHeader.taskQuestionQuote(taskID: taskID, title: title, question: question)
             ),
             time: nil
         )

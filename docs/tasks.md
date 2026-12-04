@@ -1572,7 +1572,9 @@ relaunch resumes does not show it.
   stays after a relaunch. A second click, or the same answer from the
   iPhone, sends nothing more. When Toastty refuses a click, such as on a
   card whose task asked again in the meantime, the card says why under its
-  buttons. An approval question keeps its approval card;
+  buttons. A question that you answer in your own words, such as with a name,
+  has a card without choices: **Reply** answers the coordinator, which sends
+  your words to the task. An approval question keeps its approval card;
   a question card for it shows as a plain box. The block's fields are in
   `plugins/toastty/skills/toastty-coordinator/SKILL.md` (Question cards).
   A paired iPhone shows the same cards and sends the answers through the
@@ -1581,9 +1583,9 @@ relaunch resumes does not show it.
   and open question card that still waits for you, and every task's permission
   request, is one row above the message field, also when its message is far up
   in the chat or Toastty started again since. A row names the task and the
-  card's state, such as "PR #506" or "A B C". The arrow at its end opens the
-  card above the row, and the same arrow in the same place closes it. One card
-  is open at a time. A row answers nothing itself: the card's own buttons do.
+  card's state, such as "PR #506", "A B C" or "Your words". The arrow at its
+  end opens the card above the row, and the same arrow in the same place closes
+  it. One card is open at a time. A row answers nothing itself: the card's own buttons do.
   The card also stays at its own place in the chat, an answer to either one
   closes both, and **Show in chat** scrolls there. A new card joins at the top,
   a task's permission request stands above its review, and an answered card

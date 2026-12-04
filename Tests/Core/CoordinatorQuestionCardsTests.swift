@@ -56,6 +56,18 @@ struct CoordinatorQuestionCardsTests {
         #expect(Self.question(#", "request": "\#(Self.requestID.uuidString)", "choices": ["Tasks", "Sessions"], "suggested": 1"#)?.questions.first?.suggested == nil)
     }
 
+    /// A card without choices asks for the user's own words. It still names
+    /// the question that it is for.
+    @Test func aCardWithoutChoicesAsksForTheUsersOwnWords() {
+        let request = #", "request": "\#(Self.requestID.uuidString)""#
+        for fields in [request, request + #", "choices": null, "questions": null"#] {
+            #expect(Self.question(fields) == CoordinatorQuestionCardContent(requestID: Self.requestID, questions: []), "\(fields)")
+            #expect(Self.question(fields)?.takesOwnWords == true)
+        }
+        #expect(Self.question("") == nil)
+        #expect(Self.question(request + #", "choices": ["A", "B"]"#)?.takesOwnWords == false)
+    }
+
     /// The task's letter or number for each choice draws in a column of
     /// its own only when every choice has a different short one.
     @Test func aChoicesKeyDrawsApartOnlyWhenEveryChoiceHasOne() {
@@ -82,7 +94,7 @@ struct CoordinatorQuestionCardsTests {
         for fields in [
             #", "choices": ["A", "B"]"#,
             #", "request": "q-7", "choices": ["A", "B"]"#,
-            request,
+            request + #", "choices": []"#,
             request + #", "choices": ["A"]"#,
             request + #", "choices": ["A", "B", "C", "D", "E", "F", "G"]"#,
             request + #", "choices": ["A", "A "]"#,
@@ -212,7 +224,7 @@ struct CoordinatorQuestionCardsTests {
         #expect(CoordinatorMessageHeader.kind(of: bracketed) == .cardAnswerSent(taskTitle: #"Fix [beta] \ build"#))
 
         // Reply on an approval card quotes the task and its question.
-        let quote = CoordinatorMessageHeader.approvalQuote(taskID: Self.taskID, title: "Remove old worktrees", question: "Remove `old-crash`?")
+        let quote = CoordinatorMessageHeader.taskQuestionQuote(taskID: Self.taskID, title: "Remove old worktrees", question: "Remove `old-crash`?")
         #expect(quote == "[Remove old worktrees](toastty://task/\(Self.taskID.uuidString)) asks: Remove `old-crash`?")
         #expect(CoordinatorMessageHeader.hasOtherHeader(note))
         #expect(CoordinatorMessageHeader.displayText(of: note) == note)

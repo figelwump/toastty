@@ -1051,9 +1051,10 @@ Opening the app from a link, notification, or shared draft opens that destinatio
   for an agent error, that the error is in that terminal). The Mac shares why a task needs you (`attention`) and a release
   task's tags (`release`) with each task; with an older Mac, a stopped card
   shows as one line and a released card as a plain box.
-- **Question cards.** A task's choice question shows as a card, as in the
-  Mac's chat (see [Question cards](tasks.md#question-cards)). Tap a row to
-  choose, then **Send answers**: the phone asks the Mac to run the task
+- **Question cards.** A task's question shows as a card, as in the
+  Mac's chat (see [Question cards](tasks.md#question-cards)). A card without
+  choices has **Reply**, for an answer in your own words. Otherwise, tap a row
+  to choose, then **Send answers**: the phone asks the Mac to run the task
   action `answer_question` with the question's ID, the card's ID and each
   answer's words, and the Mac checks that the task still waits for that
   question before it types the answer into the task. The phone does not ask

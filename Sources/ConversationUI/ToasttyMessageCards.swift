@@ -163,7 +163,7 @@ enum ToasttyMessageCardPresentation: Equatable {
     case released(ToasttyReleasedCard)
     /// A note that only tells: one line, which opens to the text.
     case note(ToasttyNoteRow)
-    /// A task's question with choices, open or answered.
+    /// A task's question, open or answered.
     case question(ToasttyQuestionCard)
     /// The card's ask is over: the pull request merged, the task is done
     /// or archived, or the task no longer stops. The card is one line, so
@@ -962,18 +962,21 @@ struct ToasttyMessageCardButtons<Primary: View>: View {
     /// Copy for the whole message, in the card's lower-right corner.
     let copiesMessage: Bool
     let hasPrimary: Bool
+    /// What Reply quotes. `nil` quotes the whole message.
+    let replyQuote: String?
     let primary: Primary
     @Environment(\.toasttyMessageReply) private var messageReply
     @Environment(\.toasttyOpenedCard) private var opened
 
     init(
         card: CoordinatorMessageCard, row: ToasttyOfferRow, copiesMessage: Bool, hasPrimary: Bool,
-        @ViewBuilder primary: () -> Primary
+        replyQuote: String? = nil, @ViewBuilder primary: () -> Primary
     ) {
         self.card = card
         self.row = row
         self.copiesMessage = copiesMessage
         self.hasPrimary = hasPrimary
+        self.replyQuote = replyQuote
         self.primary = primary()
     }
 
@@ -1012,7 +1015,9 @@ struct ToasttyMessageCardButtons<Primary: View>: View {
         }
         if let messageReply {
             ToasttyMessageCardButton(title: "Reply", systemImage: "arrowshape.turn.up.left", style: .secondary) {
-                messageReply.reply(ToasttyMessageReplyRequest(rowID: row.rowID, text: row.text, timestamp: row.timestamp))
+                messageReply.reply(
+                    ToasttyMessageReplyRequest(rowID: row.rowID, text: replyQuote ?? row.text, timestamp: row.timestamp)
+                )
             }
             .help("Reply to this message")
             .accessibilityIdentifier("toastty-card-\(card.id)-reply")

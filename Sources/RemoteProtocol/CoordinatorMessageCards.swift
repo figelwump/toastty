@@ -24,8 +24,9 @@ public struct CoordinatorMessageCard: Equatable, Sendable, Identifiable {
         /// Tells the user one thing about a task and asks nothing. It draws
         /// as one line.
         case note
-        /// A task's question that offers choices; the user's click answers
-        /// the task (`CoordinatorQuestionCards.swift`).
+        /// A task's question. The user's click on a choice answers the task,
+        /// or the user answers in their own words with Reply
+        /// (`CoordinatorQuestionCards.swift`).
         case question
     }
 
@@ -38,7 +39,7 @@ public struct CoordinatorMessageCard: Equatable, Sendable, Identifiable {
     /// The coordinator's words for the card, as Markdown. Empty when it
     /// wrote none.
     public var text: String
-    /// A `question` card's choices. `nil` for another kind, and for a
+    /// What a `question` card asks. `nil` for another kind, and for a
     /// question card whose fields break a rule: it draws without buttons.
     public var question: CoordinatorQuestionCardContent?
 

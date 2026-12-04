@@ -77,6 +77,13 @@ struct ToasttyQuestionCard: Equatable {
         return question.text
     }
 
+    /// What Reply quotes on a card without choices: the question itself. The
+    /// reply is the answer, and the message can hold several cards.
+    var replyQuote: String? {
+        guard content.takesOwnWords, let taskQuestion else { return nil }
+        return CoordinatorMessageHeader.taskQuestionQuote(taskID: task.id, title: task.title, question: taskQuestion)
+    }
+
     /// The closed line's words, such as "You answered A" or "You answered
     /// B, No". The task's title follows them on the line.
     var closedText: String {
@@ -127,7 +134,8 @@ extension ToasttyMessageCardTone {
 
 // MARK: - The card
 
-/// A question card: the open card with its choices, or one closed line.
+/// A question card: the open card with its choices, or with Reply alone for a
+/// question that the user answers in their own words; or one closed line.
 struct ToasttyQuestionCardView: View {
     let card: CoordinatorMessageCard
     let question: ToasttyQuestionCard
@@ -189,7 +197,10 @@ private struct ToasttyOpenQuestionCardView: View {
             }
             ToasttyMessageCardShortcuts(card: card, task: question.task, row: row)
         } buttons: {
-            ToasttyMessageCardButtons(card: card, row: row, copiesMessage: copiesMessage, hasPrimary: canAnswer) {
+            ToasttyMessageCardButtons(
+                card: card, row: row, copiesMessage: copiesMessage,
+                hasPrimary: canAnswer && question.content.takesOwnWords == false, replyQuote: question.replyQuote
+            ) {
                 sendButton
             }
             if let refusal = selections.questionRefusals[refusalKey] {

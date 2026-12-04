@@ -1043,8 +1043,10 @@ is not the suggested one and Send answers in the dock send the task's agent
 one message with Toastty's card-answer first line, which the agent acts on
 as the user's answer; that the card closes to "You answered …"; that the
 coordinator gets the `[Toastty] Card answer sent` note and neither passes the
-answer on nor asks again; and that a relaunch keeps the card closed. It
-writes `result.json`, the app log, both Claude transcripts and PNG frames
+answer on nor asks again; that a question with nothing to choose from gets a
+card with Reply alone, whose reply the coordinator sends to the task; and that
+a relaunch keeps the card closed. It writes `result.json`, the app log, both
+Claude transcripts and PNG frames
 under `remote-coordinator-question-card-check` (or `…-direct`) in the run's
 artifacts.
 

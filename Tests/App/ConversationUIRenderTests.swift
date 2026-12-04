@@ -815,6 +815,92 @@ final class ConversationUIRenderTests: XCTestCase {
         XCTAssertEqual(sent.answers, [["C: double-click the resize edge", "No"]])
     }
 
+    /// A question that the user answers in their own words: in the chat, and
+    /// from its row above the message field, at the mockup page's widths. The
+    /// card has Reply and nothing to send, and Reply quotes the question.
+    func testAQuestionInTheUsersOwnWordsHasReplyInTheChatAndInItsRowsCard() throws {
+        guard #available(macOS 15.0, *) else {
+            throw XCTSkip("The shared transcript uses scroll APIs from macOS 15.")
+        }
+        let request = UUID()
+        let task = RemoteTaskSummary(
+            id: UUID(), title: "Shared pages on the phone", group: .needsYou, mark: .question, statusLine: "Asks",
+            stageTitle: "Needs you", stageReason: "the agent asked a question", taskSpaceWorkspaceID: UUID(),
+            activityAt: Date(timeIntervalSince1970: 0),
+            question: RemoteTaskQuestion(id: request, text: "What should Home call the pages that other people shared with you?")
+        )
+        let text = """
+            [\(task.title)](toastty://task/\(task.id.uuidString)) needs a name from you.
+
+            ```toastty-cards
+            [{"id": "q-name", "task": "\(task.id.uuidString)", "kind": "question", "request": "\(request.uuidString)",
+              "text": "- **For you:** type a name. The task suggests “Shared with me”."}]
+            ```
+            """
+        let cards = ToasttyMessageCards(tasks: [task.id: task], canActOnTasks: true, actions: ToasttyMessageCardActions(run: { _, _ in }))
+        let chips = ConversationLinkPresenter.taskChips([task.id: ConversationLinkChip(
+            markColor: ConversationChipColor(red: 232 / 255, green: 166 / 255, blue: 53 / 255), title: task.title
+        )])
+        for (name, size) in [("dock", CGSize(width: 360, height: 720)), ("full-view", CGSize(width: 1180, height: 660))] {
+            let waiting = ToasttyWaitingCardRowsState()
+            var replies: [String] = []
+            let row = Self.row(1, .assistantMessage(text: text, phase: .final))
+            let message = try XCTUnwrap(ToasttyCardMessage(
+                event: ConversationEvent(
+                    conversationID: RemoteConversationID(rawValue: row.id.conversationID), sequence: 1, eventID: "event-1",
+                    timestamp: row.timestamp, provider: .claude,
+                    payload: .assistantMessage(ConversationAssistantMessagePayload(text: text, phase: .final))
+                ),
+                projectionRunID: RemoteProjectionRunID(rawValue: row.id.projectionRunID), projectionGeneration: 1
+            ))
+            let (view, window) = Self.host(
+                VStack(spacing: 0) {
+                    ToasttyTranscriptView(
+                        state: ToasttyConversationPresentationState(
+                            rows: [row], phase: .live, revision: .initial, historyTruncated: false
+                        ),
+                        isSubmitting: false, readAcknowledgementEpoch: nil, jumpToLiveEdgeRequest: .constant(0),
+                        canAcknowledgeRead: false, options: Self.coordinatorOptions, replyToMessage: { _ in }
+                    )
+                    ToasttyWaitingCardRowsView(
+                        state: waiting, messages: [message], requests: [], requestEnding: { _ in nil },
+                        chatHeight: size.height, savedHeight: nil, saveHeight: { _ in }, maximumContentWidth: 792,
+                        showsQuestions: size.width > 600, reply: { replies.append($0.text) }, showInChat: { _, _ in {} },
+                        requestCard: { _ in EmptyView() }
+                    )
+                }
+                .toasttyMessageCards(cards)
+                .environment(\.conversationLinkPresenter, chips),
+                size: size
+            )
+            defer { window.close() }
+            window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+            window.makeKeyAndOrderFront(nil)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+            let closed = try Self.snapshot(view)
+            try keep(closed, name: "conversation-ui-macos-own-words-question-\(name)")
+            XCTAssertNil(Self.lowestAmberButton(in: closed, size: size), "The card has nothing to send")
+
+            // The arrow at the end of the row, then Reply: the lowest button
+            // of the card, above the line that closes it.
+            let column = min(size.width, 792)
+            let left = (size.width - column) / 2
+            try click(CGPoint(x: left + column - 19, y: size.height - 15), in: view, window: window, size: size)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+            XCTAssertNotNil(waiting.openID, "The arrow opens the question's card")
+            let opened = try Self.snapshot(view)
+            try keep(opened, name: "conversation-ui-macos-own-words-question-\(name)-row")
+            XCTAssertNil(Self.lowestAmberButton(in: opened, size: size), "The row's card has nothing to send")
+            try click(
+                CGPoint(x: left + ToasttyWaitingCardMetrics.sidePadding + 30, y: size.height - 31 - 11 - CardMetrics.buttonHeight / 2),
+                in: view, window: window, size: size
+            )
+            XCTAssertEqual(replies, [CoordinatorMessageHeader.taskQuestionQuote(
+                taskID: task.id, title: task.title, question: try XCTUnwrap(task.question?.text)
+            )], "Reply quotes the card's question")
+        }
+    }
+
     /// The middle of the lowest amber button, from the top left: a card's
     /// main button. Amber text, such as the count of waiting cards, has no
     /// solid line of the button's width.
