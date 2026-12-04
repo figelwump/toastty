@@ -108,7 +108,8 @@ struct CoordinatorChatView: View {
                     title: "Unable to Open \u{201C}\(scratchpad.title)\u{201D}",
                     message: "Toastty no longer has this Scratchpad."
                 )
-            }
+            },
+            closeScratchpads: { [controller] taskID in controller.closeTaskScratchpads(taskID: taskID) }
         ))
         .toasttySharedCardSelections()
         .environment(\.conversationTextScale, model.textScale)

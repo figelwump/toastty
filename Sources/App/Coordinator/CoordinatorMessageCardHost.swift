@@ -27,7 +27,8 @@ enum CoordinatorMessageCardHost {
         sessionRuntimeStore: SessionRuntimeStore,
         openTaskSpace: @escaping @MainActor (UUID) -> Void,
         showTerminalPanel: @escaping @MainActor (UUID) -> Bool,
-        openScratchpad: @escaping @MainActor (_ scratchpad: RemoteTaskScratchpad, _ taskID: UUID) -> Void
+        openScratchpad: @escaping @MainActor (_ scratchpad: RemoteTaskScratchpad, _ taskID: UUID) -> Void,
+        closeScratchpads: @escaping @MainActor (_ taskID: UUID) -> Void
     ) -> ToasttyMessageCards {
         let context = projectionContext(board: board, store: store, sessionRuntimeStore: sessionRuntimeStore)
         var tasks: [UUID: RemoteTaskSummary] = [:]
@@ -45,7 +46,8 @@ enum CoordinatorMessageCardHost {
             actions: ToasttyMessageCardActions(
                 run: { [weak board, weak store, weak sessionRuntimeStore] item, shown in
                     guard let board, let store, let sessionRuntimeStore else { return }
-                    run(item, shown: shown, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore)
+                    run(item, shown: shown, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore,
+                        closeScratchpads: closeScratchpads)
                 },
                 answer: { [weak board] request in
                     guard let coordinator = board?.coordinator else { return "Not sent. Toastty could not reach the task." }
@@ -143,13 +145,16 @@ enum CoordinatorMessageCardHost {
     /// record, read again now, still offers that action for the pull
     /// request that the card showed. The card follows the record, so a
     /// refusal is rare: the record changed between the card's drawing and
-    /// the click.
+    /// the click. Once the task's merge starts, or the task is marked done,
+    /// the user is finished with its reports (`closeScratchpads`).
     static func run(
         _ item: RemoteTaskActionItem,
         shown: RemoteTaskSummary,
         board: TaskBoardStore,
         store: AppStore,
-        sessionRuntimeStore: SessionRuntimeStore
+        sessionRuntimeStore: SessionRuntimeStore,
+        confirmComplete: TaskActions.CompleteConfirmation = TaskActions.confirmComplete,
+        closeScratchpads: @escaping @MainActor (_ taskID: UUID) -> Void
     ) {
         let current = currentSummary(of: shown.id, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore)
         switch actionCheck(item, shown: shown, current: current) {
@@ -158,7 +163,7 @@ enum CoordinatorMessageCardHost {
                 "task_id": shown.id.uuidString,
                 "pull_request": shown.pullRequest.map { String($0.number) } ?? "none",
             ])
-            WorkspaceMergeController.live(store: store, sessionRuntimeStore: sessionRuntimeStore)
+            WorkspaceMergeController.live(store: store, sessionRuntimeStore: sessionRuntimeStore) { closeScratchpads(shown.id) }
                 .requestMerge(workspaceID: workspaceID, mode: store.workspaceMergeMode)
         case .complete(let taskID):
             guard let coordinator = board.coordinator else { return }
@@ -167,7 +172,15 @@ enum CoordinatorMessageCardHost {
             ])
             // As the top bar's Complete Task: it asks first.
             TaskActions.perform("Unable to Complete Task") {
-                try TaskActions.run(.markDone, taskID: taskID, coordinator: coordinator)
+                var confirmed = false
+                // Also when the task is done but its space could not close.
+                defer {
+                    if confirmed, coordinator.records.record(id: taskID)?.doneAt != nil { closeScratchpads(taskID) }
+                }
+                try TaskActions.run(.markDone, taskID: taskID, coordinator: coordinator) { record, check in
+                    confirmed = confirmComplete(record, check)
+                    return confirmed
+                }
             }
         case .stopped(let action, let taskID):
             guard let coordinator = board.coordinator else { return }

@@ -879,7 +879,7 @@ check below: the real, authenticated Claude CLI with the shipped
 instructions as the coordinator (subscription usage), a fake task agent and a
 fake `gh` that serves the task's pull request. `--direct-session` runs the
 coordinator's Claude Code as a direct session. It needs the remote Mac's
-screen unlocked, and takes about 10 minutes.
+screen unlocked, and takes about 15 minutes.
 
 A task with an open pull request and good proof goes to review. The check
 proves that the coordinator brings it with a valid `toastty-cards` block for
@@ -896,7 +896,9 @@ chip opens the task's space with the chat in the dock; Merge PR in the dock
 sends the task's agent the merge request and the card shows the merge under
 way; the merged pull request closes the card to one line; a second task,
 ready for review with no pull request, comes as a card with Complete Task,
-whose alert's default button marks the task Done and closes the card; a third
+whose alert's default button marks the task Done and closes the card; Merge PR
+and Complete Task close the task's open report, in the dock and in the full
+view, and leave another task's report and a cancelled one open; another
 task's card keeps its Scratchpad after the task's space closes; and a
 relaunch draws the same cards. It
 writes `result.json`, the app log, Claude's transcripts and the task agent's
