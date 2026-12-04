@@ -2,7 +2,7 @@
 """Send quick entry to the coordinator through the real UI, with the real
 Claude CLI as the coordinator.
 
-Run through scripts/remote/validate.sh --require-remote --validation-command
+Run through scripts/remote/validate.sh --host mini --validation-command
 'python3 scripts/automation/remote-coordinator-quick-entry-check.py --gui-session'.
 The run uses subscription usage and takes about 40 minutes. It needs the
 remote Mac's screen unlocked.

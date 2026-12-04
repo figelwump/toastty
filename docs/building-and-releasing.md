@@ -182,7 +182,7 @@ TOASTTY_REMOTE_GUI_HOST=mac-mini.local \
   --smoke-test smoke-ui \
   --scope working-tree
 
-# Require the remote host instead of falling back locally
+# Validate the current commit
 TOASTTY_REMOTE_GUI_HOST=mac-mini.local \
 ./scripts/remote/validate.sh \
   --smoke-test workspace-tabs \
@@ -221,7 +221,7 @@ TOASTTY_REMOTE_GUI_HOST=mac-mini.local \
   --validation-command 'peekaboo menu list --pid "$TOASTTY_PID" --json | tee "$TOASTTY_ARTIFACTS_DIR/peekaboo-menu.json"'
 ```
 
-`scripts/remote/test.sh` is the preferred remote path for XCTest runs that may present real AppKit windows or panels on the host machine. It creates a disposable remote worktree, runs `xcodebuild test` there, and copies logs plus the `.xcresult` bundle back into `artifacts/remote-tests/<run-label>/`. Unlike `validate.sh`, it does not fall back to a local run.
+`scripts/remote/test.sh` is the preferred remote path for XCTest runs that may present real AppKit windows or panels on the host machine. It creates a disposable remote worktree, runs `xcodebuild test` there, and copies logs plus the `.xcresult` bundle back into `artifacts/remote-tests/<run-label>/`. Neither wrapper falls back to a local run.
 
 ## Dev and test runs
 
@@ -528,7 +528,7 @@ scripts/website/capture-demo-screenshots.sh --build --out artifacts/website-capt
 On a Mac whose display is not Retina, such as the remote Mac mini, add `--hidpi-display 1600x1000`: the script adds a temporary 2x display for the run, so the captures are 2x. macOS makes that display the main display while it exists, so run it only while no other GUI check uses the Mac. On the mini, through the remote wrapper, which builds the app and holds the mini's desktop for the run:
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree --validation-command \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree --validation-command \
   'scripts/website/capture-demo-screenshots.sh --app "$TOASTTY_APP_BUNDLE" --hidpi-display 1600x1000 --out "$TOASTTY_ARTIFACTS_DIR/demo"'
 ```
 

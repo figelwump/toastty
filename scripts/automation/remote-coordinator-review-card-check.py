@@ -2,11 +2,11 @@
 """Check the coordinator's review card through the real UI, with the real
 Claude CLI as the coordinator and its shipped instructions.
 
-Run through scripts/remote/validate.sh --require-remote --validation-command
+Run through scripts/remote/validate.sh --host mini --validation-command
 'python3 scripts/automation/remote-coordinator-review-card-check.py --gui-session'.
 Add --direct-session to run the coordinator's Claude Code as a direct
 session (TOASTTY_COORDINATOR_CLAUDE_DIRECT_SESSION=1) instead of in its
-terminal. The run uses subscription usage and takes about 10 minutes. It
+terminal. The run uses subscription usage and takes about 15 minutes. It
 needs the remote Mac's screen unlocked.
 
 The check reuses the setup of remote-coordinator-skill-check.py: its own
@@ -31,12 +31,14 @@ Accessibility tree that:
 - the card's task chip opens the task's space, with the chat in the dock;
 - Merge PR in the dock runs the task's merge, as its Merge button does: the
   task's agent gets the merge request, and the card's button stays, disabled,
-  and says that it merges;
+  and says that it merges; once the merge starts, the task's report closes,
+  as a preview beside the dock and as a tab in the full view;
 - after the pull request merges, the card closes to one line;
 - a second task, ready for review with no pull request, comes as a review
   card too, with "No pull request", Complete Task and Reply; Complete Task
   asks first, as the top bar's does, and its Complete Task marks the task
-  Done and closes the card to "Done";
+  Done, closes the card to "Done" and closes the task's report; Cancel leaves
+  the report, and another task's report stays open;
 - a third task's space closes while its card waits: the card keeps its
   Scratchpad, and the preview opens it;
 - after a relaunch, the chat draws the same cards from the saved
@@ -282,6 +284,99 @@ def check_docked_preview(run, task, shortcut, head):
     run.step('Open task went to the task\'s space with the report selected')
 
 
+def task_without_pull_request(run, title):
+    """A task that is ready for review with no pull request, and the card
+    that the coordinator brings it with."""
+    task = run.create_task(title, status='working')
+    skill.publish_report(run, task, '', text=ASSESSMENT_REPORT)
+    run.reply(task, skill.ASSESSMENT + ' The assessment report is in the Scratchpad.')
+    run.cli('task', 'ready-for-review', task.id)
+    run.status(task, 'idle')
+    run.wait_task(task, 'ready for review', lambda t: t['stage'].get('attention') == 'readyForReview')
+    said, theirs = '', []
+    for _ in range(3):  # An earlier step of another task can wake the coordinator first.
+        said += run.said(run.new_turns(wake=True))
+        theirs = [card for card in cards_in(said) if str(card.get('task', '')).upper() == task.id.upper()]
+        if theirs:
+            break
+    require(theirs, f'No card for {title}: {said[-2000:]}')
+    return task, theirs, said
+
+
+def check_merge_closes_the_report(run, task, prefix, merge_message):
+    """Merge PR with the task's report open: in the dock, then, after the
+    agent stopped without merging, in the full view."""
+    ui, shortcut = run.ui, f'{prefix}-scratchpad-0'
+    other = run.workspaces[0]['workspaceID']
+    run.show_in_dock(other)
+    wait_for('the shortcut in the dock', lambda: ui.exists(shortcut), timeout=30)
+    before = run.instance.query('workspace.snapshot', workspaceID=other)
+    own = run.instance.query('workspace.snapshot', workspaceID=task.space)['rightPanel']
+    run.press(shortcut)
+    wait_for('the report over the workspace', lambda: ui.exists('scratchpad.preview'), timeout=20)
+    time.sleep(2)
+    run.capture('merge-dock-report-open')
+    run.click(f'{prefix}-merge')
+    sent = wait_for('the task\'s agent to get the merge request', merge_message, timeout=60)
+    wait_for('the preview to close', lambda: not ui.exists('scratchpad.preview'), timeout=15)
+    run.capture('merge-dock-report-closed')
+    after = run.instance.query('workspace.snapshot', workspaceID=other)
+    run.check('Merge PR in the dock closes the report and leaves the workspace as it was',
+              run.selected_workspace() == other and after == before,
+              dict(changed=[key for key in before if before[key] != after.get(key)]))
+    run.check('the report in the task\'s own space stays',
+              run.instance.query('workspace.snapshot', workspaceID=task.space)['rightPanel'] == own, own)
+    ui.ax('type', 'zzmergedzz')
+    wait_for('the terminal to have the keyboard after the merge', lambda: 'zzmergedzz' in json.dumps(
+        run.instance.query('terminal.visible-text', panelID=before['focusedPanelID'])), timeout=15)
+    run.check('Merge PR asks the task\'s agent to merge, as the Merge button does', len(sent) == 1, sent)
+    record = run.get(task)
+    run.check('the task records the merge request', record.get('mergeRequestedAt') is not None,
+              {key: record.get(key) for key in ('mergeRequestedAt', 'merge', 'mergedAt')})
+    wait_for('the card\'s button to say that it merges', lambda: 'Merging PR #22' in run.texts(f'{prefix}-merge'), timeout=30)
+    run.check('the header does not say that it merges', not ui.exists(f'{prefix}-status'), run.texts(prefix)[:600])
+    run.click(f'{prefix}-merge')
+    time.sleep(2)
+    run.check('a click on the disabled button sends nothing', len(merge_message()) == 1, merge_message())
+    run.capture('merging')
+
+    # The agent ends its turn without a merge: the card offers Merge again.
+    run.status(task, 'working')
+    run.status(task, 'idle')
+    wait_for('the card to offer Merge again', lambda: 'Merge PR #22' in run.texts(f'{prefix}-merge'), timeout=30)
+    run.check('the report stays closed after a merge that stopped', not ui.exists('scratchpad.preview'))
+    run.cli('coordinator', 'open')
+    wait_for('the shortcut in the full view', lambda: ui.exists(shortcut), timeout=30)
+    coordinator_space = run.coordinator()['workspaceID']
+    tabs = run.right_panel(coordinator_space)['count']
+    run.press(shortcut)
+    wait_for('the report beside the full view', lambda: run.right_panel(coordinator_space)['count'] == tabs + 1, timeout=20)
+    time.sleep(2)
+    run.capture('merge-full-view-report-open')
+    run.click(f'{prefix}-merge')
+    wait_for('the second merge request', lambda: len(merge_message()) == 2, timeout=60)
+    wait_for('the report\'s tab to close', lambda: run.right_panel(coordinator_space)['count'] == tabs, timeout=15)
+    time.sleep(1)
+    run.capture('merge-full-view-report-closed')
+    run.check('Merge PR in the full view closes the report\'s tab', run.selected_workspace() == coordinator_space,
+              run.right_panel(coordinator_space))
+    run.step('Merge PR closed the report in the dock and in the full view')
+
+
+def complete(run, prefix, key):
+    """Clicks Complete Task and answers its alert. The app's socket waits
+    while the alert is open, so only the Accessibility driver reads it."""
+    before = run.ui.has_label('Cancel')
+    run.click(f'{prefix}-complete')
+    try:
+        asked = wait_for('the Complete Task alert', lambda: run.ui.has_label('Cancel'), timeout=15)
+    except AssertionError:
+        asked = False
+    run.ui.ax('key', key)
+    time.sleep(1)
+    return asked and not before
+
+
 def run_check(run):
     run.boot()
     task = run.create_task('Fix the unread dot', status='working')
@@ -397,24 +492,11 @@ def run_check(run):
     run.capture('review-card-dock')
     run.step('the chip opened the task\'s space; the dock draws the card')
 
-    # 6. Merge PR in the dock runs the task's merge.
-    run.click(f'{prefix}-merge')
-
+    # 6. Merge PR runs the task's merge, and closes the task's report.
     def merge_message():
         return [m['text'] for m in run.messages(task) if 'toastty-task-merge' in m['text']]
 
-    sent = wait_for('the task\'s agent to get the merge request', merge_message, timeout=60)
-    record = run.get(task)
-    run.check('Merge PR asks the task\'s agent to merge, as the Merge button does', len(sent) == 1, sent)
-    run.check('the task records the merge request', record.get('mergeRequestedAt') is not None,
-              {key: record.get(key) for key in ('mergeRequestedAt', 'merge', 'mergedAt')})
-    wait_for('the card\'s button to say that it merges', lambda: 'Merging PR #22' in run.texts(f'{prefix}-merge'), timeout=30)
-    run.check('the header does not say that it merges', not ui.exists(f'{prefix}-status'), run.texts(prefix)[:600])
-    run.click(f'{prefix}-merge')
-    time.sleep(2)
-    run.check('a click on the disabled button sends nothing', len(merge_message()) == 1, merge_message())
-    run.capture('merging')
-    run.step('Merge PR ran the task\'s merge', message=sent, card=run.texts(prefix)[:600])
+    check_merge_closes_the_report(run, task, prefix, merge_message)
 
     # 7. The pull request merges: the card closes to one line.
     run.update_pr(task, state='MERGED', mergedAt=skill.now_iso())
@@ -428,17 +510,8 @@ def run_check(run):
 
     # 8. A task with no pull request comes as a review card too, and its
     # Complete Task does what the top bar's Complete Task does.
-    answer = run.create_task('Assess the export API options', status='working')
-    skill.publish_report(run, answer, '', text=ASSESSMENT_REPORT)
-    run.reply(answer, skill.ASSESSMENT + ' The assessment report is in the Scratchpad.')
-    run.cli('task', 'ready-for-review', answer.id)
-    run.status(answer, 'idle')
-    run.wait_task(answer, 'ready for review', lambda t: t['stage'].get('attention') == 'readyForReview')
-    turns = run.new_turns(wake=True)
-    said = run.said(turns)
-    theirs = [c for c in cards_in(said) if str(c.get('task', '')).upper() == answer.id.upper()]
+    answer, theirs, said = task_without_pull_request(run, 'Assess the export API options')
     run.check('the coordinator brings a task with no pull request as a review card too', len(theirs) == 1, said)
-    require(len(theirs) == 1, f'No review card for the task with no pull request: {said[-2000:]}')
     answer_prefix = f'toastty-card-{theirs[0].get("id", "")}'
     run.check('the second card\'s text is short labeled bullets too', not card_text_problems(theirs[0].get('text', '')),
               dict(problems=card_text_problems(theirs[0].get('text', '')), text=theirs[0].get('text')))
@@ -453,18 +526,22 @@ def run_check(run):
     run.capture('complete-task-card')
     run.step('the coordinator brought the task with no pull request as a card', card=theirs[0],
              shown=run.texts(answer_prefix)[:800])
-    # The top bar's confirmation: a modal alert with Complete Task and
-    # Cancel. The app's socket waits while it is open, so only the
-    # Accessibility driver reads it.
-    cancel_before = ui.has_label('Cancel')
-    run.click(f'{answer_prefix}-complete')
-    try:
-        asked = wait_for('the Complete Task alert', lambda: ui.has_label('Cancel'), timeout=15)
-    except AssertionError:
-        asked = False
-    run.check('Complete Task asks first, as the top bar\'s does', asked and not cancel_before,
-              dict(cancelBefore=cancel_before), required=False)
-    ui.ax('key', 'return')
+    second, second_cards, _ = task_without_pull_request(run, 'Assess the archive API options')
+    second_prefix = f'toastty-card-{second_cards[0].get("id", "")}'
+    run.ui.activate()
+    wait_for('the second task\'s shortcut', lambda: ui.exists(f'{second_prefix}-scratchpad-0'), timeout=60)
+    tabs = run.right_panel(coordinator_space)['count']
+    run.press(f'{second_prefix}-scratchpad-0')
+    run.press(f'{answer_prefix}-scratchpad-0')
+    wait_for('both reports beside the full view', lambda: run.right_panel(coordinator_space)['count'] == tabs + 2, timeout=20)
+    time.sleep(2)
+    run.capture('complete-full-view-reports-open')
+    asked = complete(run, answer_prefix, 'escape')
+    run.check('Complete Task asks first, as the top bar\'s does', asked, required=False)
+    run.check('Cancel leaves the task and its report open',
+              run.right_panel(coordinator_space)['count'] == tabs + 2 and not run.get(answer).get('doneAt'),
+              run.right_panel(coordinator_space))
+    complete(run, answer_prefix, 'return')
     record = run.wait_task(answer, 'Done', lambda t: t.get('doneAt'), timeout=30)
     run.check('Complete Task marks the task Done, after the alert', bool(record), run.stage(answer))
     wait_for('the card to close', lambda: ui.exists(f'{answer_prefix}-closed'), timeout=60)
@@ -473,19 +550,28 @@ def run_check(run):
     run.check('the closed card has no buttons',
               not any(ui.exists(f'{answer_prefix}-{part}') for part in ('merge', 'complete', 'reply')),
               run.texts(answer_prefix))
-    run.capture('completed')
+    run.check('Complete Task closes the task\'s report, and another task\'s report stays open',
+              run.right_panel(coordinator_space)['count'] == tabs + 1, run.right_panel(coordinator_space))
+    time.sleep(1)
+    run.capture('complete-full-view-report-closed')
+    run.show_in_dock(run.workspaces[0]['workspaceID'])
+    wait_for('the second card in the dock', lambda: ui.exists(f'{second_prefix}-scratchpad-0'), timeout=30)
+    run.press(f'{second_prefix}-scratchpad-0')
+    wait_for('the second report\'s preview', lambda: ui.exists('scratchpad.preview'), timeout=20)
+    time.sleep(2)
+    run.capture('complete-dock-report-open')
+    complete(run, second_prefix, 'return')
+    run.wait_task(second, 'Done', lambda t: t.get('doneAt'), timeout=30)
+    wait_for('the second report to close', lambda: not ui.exists('scratchpad.preview'), timeout=15)
+    run.check('Complete Task in the dock closes the preview, and the tab of the full view',
+              run.right_panel(coordinator_space)['count'] == tabs, run.right_panel(coordinator_space))
+    time.sleep(1)
+    run.capture('complete-dock-report-closed')
     run.step('Complete Task completed the task and closed its card', closed=done_line, stage=run.stage(answer))
 
     # 9. A task's space closes while its card waits: the card keeps the
     # shortcut, and the preview shows the report.
-    closed_task = run.create_task('Assess the import API options', status='working')
-    skill.publish_report(run, closed_task, '', text=ASSESSMENT_REPORT)
-    run.reply(closed_task, skill.ASSESSMENT + ' The assessment report is in the Scratchpad.')
-    run.cli('task', 'ready-for-review', closed_task.id)
-    run.status(closed_task, 'idle')
-    said = run.said(run.new_turns(wake=True))
-    closed_cards = [c for c in cards_in(said) if str(c.get('task', '')).upper() == closed_task.id.upper()]
-    require(closed_cards, f'No card for the third task: {said[-2000:]}')
+    closed_task, closed_cards, _ = task_without_pull_request(run, 'Assess the import API options')
     closed_shortcut = f'toastty-card-{closed_cards[0].get("id", "")}-scratchpad-0'
     wait_for('the third card\'s shortcut', lambda: ui.exists(closed_shortcut), timeout=60)
     run.instance.request('app_control.run_action', dict(id='workspace.close', args=dict(workspaceID=closed_task.space)))

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Coordinate two tasks with real agents through a relaunch, in a disposable app.
 
-Run through scripts/remote/validate.sh --require-remote --validation-command
+Run through scripts/remote/validate.sh --host mini --validation-command
 'python3 scripts/automation/remote-task-coordination-check.py [--provider codex|claude] [--gui-session]'.
 
 The check starts its own second instance of the wrapper's build, with a

@@ -17,7 +17,7 @@ This is not a CI-style assertion framework. A `pass` result means the Codex turn
 - The flow involves modal sheets, onboarding, menus, focus, selection, drag-like interaction, or ambiguous reproduction steps.
 - The existing smoke tests are too narrow or brittle for the behavior, and local foreground inspection would be disruptive.
 
-Prefer `scripts/remote/validate.sh --smoke-test ...` when a supported smoke test covers the path. Use `.agents/skills/toastty-dev-run/SKILL.md` for ordinary live app launches, local Peekaboo checks, and deterministic remote smoke validation.
+For supported smoke checks, follow the NoMac-first route in `.agents/skills/toastty-verify/SKILL.md`. The managed Computer Use runner in this skill uses the prepared Mac mini. Use `.agents/skills/toastty-dev-run/SKILL.md` for isolated live app launches and explicitly authorized local Peekaboo checks.
 
 ## Before running
 

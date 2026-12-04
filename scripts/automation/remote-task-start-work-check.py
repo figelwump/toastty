@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Move a task into its own git worktree with a real agent, in a disposable app.
 
-Run through scripts/remote/validate.sh --require-remote --validation-command
+Run through scripts/remote/validate.sh --host mini --validation-command
 'python3 scripts/automation/remote-task-start-work-check.py [--provider codex|claude] [--gui-session]'.
 
 The check starts its own second instance of the wrapper's build, with a

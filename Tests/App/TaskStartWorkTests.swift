@@ -32,6 +32,9 @@ struct TaskStartWorkTests {
         /// skills.
         var sessionIDsWithoutSkills: Set<String> = []
 
+        /// Whether a fresh agent reports its conversation at once.
+        var confirmsConversation = true
+
         func lacksShippedSkills(sessionID: String) -> Bool {
             sessionIDsWithoutSkills.contains(sessionID)
         }
@@ -87,7 +90,7 @@ struct TaskStartWorkTests {
                 cwd: cwd,
                 isActive: true,
                 isInTurn: true,
-                nativeConversationID: forkFromSessionID == nil ? "conversation-\(sessionID)" : nil,
+                nativeConversationID: forkFromSessionID == nil && confirmsConversation ? "conversation-\(sessionID)" : nil,
                 // The first prompt starts a turn.
                 latestTurnStartedAt: Date()
             )

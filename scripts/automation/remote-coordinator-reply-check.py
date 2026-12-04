@@ -2,7 +2,7 @@
 """Reply to one of the coordinator's messages in its chat, through the real
 UI, with the real Claude CLI as the coordinator.
 
-Run through scripts/remote/validate.sh --require-remote --validation-command
+Run through scripts/remote/validate.sh --host mini --validation-command
 'python3 scripts/automation/remote-coordinator-reply-check.py --gui-session'.
 The run uses subscription usage. It needs the remote Mac's screen unlocked.
 
