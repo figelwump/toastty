@@ -942,9 +942,9 @@ window.
 ### Coordinator chat: the rows of cards that wait
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-waiting-cards-check.py --gui-session'
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-waiting-cards-check.py --gui-session --direct-session'
 ```
 
