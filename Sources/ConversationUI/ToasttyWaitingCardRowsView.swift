@@ -181,6 +181,7 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
                 ToasttyRowsDividerDragArea(drag: dragDivider, doubleClick: useAutomaticHeight) { isHoveringDivider = $0 }
                     .accessibilityHidden(true)
             }
+            .pointerStyle(.rowResize)
             #else
             .onTapGesture(count: 2) { useAutomaticHeight() }
             .gesture(drag)

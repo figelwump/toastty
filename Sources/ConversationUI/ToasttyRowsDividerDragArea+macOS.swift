@@ -32,18 +32,12 @@ struct ToasttyRowsDividerDragArea: NSViewRepresentable {
             super.updateTrackingAreas()
             for area in trackingAreas where area.owner === self { removeTrackingArea(area) }
             addTrackingArea(NSTrackingArea(
-                rect: .zero, options: [.mouseEnteredAndExited, .cursorUpdate, .activeInActiveApp, .inVisibleRect], owner: self
+                rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self
             ))
         }
 
         override func mouseEntered(with _: NSEvent) { hover?(true) }
         override func mouseExited(with _: NSEvent) { hover?(false) }
-        override func cursorUpdate(with _: NSEvent) { NSCursor.resizeUpDown.set() }
-
-        override func resetCursorRects() {
-            addCursorRect(bounds, cursor: .resizeUpDown)
-        }
-
         override func mouseDown(with event: NSEvent) {
             isDragging = false
             start = event.clickCount == 2 ? nil : event.locationInWindow.y
