@@ -486,6 +486,9 @@ it can read; a tool permission request may require action on the Mac. Upload
 acceptance does not mean the agent has read or understood the files.
 
 The same prompt, permission, and duplicate checks apply to attachment sends.
+A message whose `clientRequestID` is the ID of a message that waits in the
+coordinator's own queue is rejected (`epoch_mismatch`): Toastty would take one
+for a repeat of the other. The phone app gives each message a new ID.
 A definite host rejection restores the attachment draft when it will not
 replace a newer draft. Dismissing a rejected send discards any saved attachment
 recovery for that send. For an uncertain delivery, inspect the conversation on

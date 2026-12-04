@@ -344,17 +344,26 @@ In a repository without pull requests, report the verified commit instead.
 
 For implementation work, publish one verification report in this task
 workspace's Scratchpad, as `toastty-scratchpad` describes. The user scans it
-to decide whether to accept the work, so keep it short and put each fact in
-one place. Use this order:
+to decide whether to accept the work, often after they forgot what the task
+was. Keep it short and put each fact in one place. Use this order:
 
-1. **Result.** One line: the outcome, the checked commit or version, and
-   where the checks ran, such as
-   `Passed: 9 of 9 checks on 80254a6, on the Mac mini.` Then one or two
-   sentences on what changed and, for a fix, the cause. The pull request
-   describes the change in full: do not repeat it.
-2. **Gaps and decisions.** The unresolved failures, coverage gaps,
-   decisions, and any material release or installation status that the
-   user must know, one line each. Leave this part out when there are none.
+1. **Summary,** which the user can understand without the chat or the pull
+   request:
+   - A title that names the problem or the feature in plain words.
+   - One result line: the outcome, the checked commit or version, and where
+     the checks ran, such as
+     `Passed: 9 of 9 checks on 80254a6, on the Mac mini.`
+   - **Problem**, **Cause** and **Fix**, each a labeled line of one or two
+     short sentences: what went wrong for the user, why, and what happens
+     now. For work that is not a fix, use **Request** and **Change**.
+   - **Not as asked**, only when the result differs from the request: what
+     differs, and why.
+2. **Not covered.** Only what can change the user's decision, one line of
+   about 12 words each: an unresolved failure, a decision for the user, an
+   important check that did not run, such as a try in the running app, or a
+   material release or installation status. Start a failure with **Failed:**
+   and a decision with **For you:**. Leave this part out when there are none.
+   All other gaps, and the reasons, go in the details.
 3. **Screenshots or video,** for a visual change. Give each a one-line
    caption that says what it proves. Look at each capture yourself, and
    confirm that it shows in the report.
@@ -362,15 +371,16 @@ one place. Use this order:
    behavior in a few words, the result, and the check's short name. The
    details give the exact command or user steps and the target for each
    short name. When a check ran on another commit, say so in its row. Each
-   material change and risk has a row or a line in the gaps.
-5. **Details,** in collapsed sections: commands or user steps, run labels,
-   artifact paths, long output, a comparison with the design, and failures
-   that you found and fixed during the work.
+   material change and risk has a row here or a line in the gaps.
+5. **Details,** in collapsed sections: the gaps with their reasons, commands
+   or user steps, run labels, artifact paths, long output, a comparison with
+   the design, and failures that you found and fixed during the work.
 
 Do not write narrative paragraphs or the history of the work. Keep the part
 above the collapsed sections to about one screen, and size the proof to the
-change. In the pull request's description, give the result line, the table
-of checks, and the gaps, and name the report: do not copy the whole report.
+change. In the pull request's description, give the result line, the table of
+checks, and the **Not as asked** and **Not covered** lines, and name the
+report: do not copy the whole report.
 
 After later changes, refresh the same report so it names the current
 commit.
