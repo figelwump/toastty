@@ -9,7 +9,27 @@ description: Read before the first Toastty validation command after code, projec
 
 Use this as the Toastty verification decision layer. Keep detailed command semantics in `docs/agents/automation.md`; use this skill to choose the right validation path, run it with the project guardrails, and report what was actually verified.
 
-Read this skill before the first validation command. Agent-driven native builds, macOS test suites, focused iOS Simulator runs, and GUI checks must run on toastty-mini; the full iOS suite runs on hosted CI (see CI Coverage). Cheap source checks and read-only inspection may run locally. If the mini is unavailable, wait or report the blocked checks; do not fall back to the user's Mac. An explicit user request for a local run permits that run only.
+Read this skill before the first validation command. Cheap source checks and
+read-only inspection may run locally. The required full iOS CI gate still runs
+on hosted CI (see CI Coverage).
+
+## Native Verification Hosts
+
+1. **NoMac first.** Use the `nomac` skill and the [Toastty recipe](../../../docs/agents/nomac-verification.md)
+   for routine native builds, the Ghostty-backed Mac suite, focused iOS Simulator
+   tests, smoke, and supported desktop checks. Use a fresh guest for the
+   selected source.
+2. **Mac mini fallback.** Run the same checks with the commands below if NoMac
+   is unavailable or the guest cannot complete them. Go directly to the prepared
+   Mac mini for signed-in provider checks, the live iPhone pairing network, or
+   the managed Computer Use runner when the guest lacks those prerequisites.
+3. **Local Mac fallback.** If the Mac mini also cannot complete the checks, use
+   the local commands only when the user explicitly authorizes the specific local
+   run. Otherwise keep the checks pending and report the blocker.
+
+Preserve the selected source and required coverage across hosts. Keep evidence
+from failed attempts, and trace a failing test before treating a later pass as
+verification.
 
 ## Core Workflow
 
@@ -20,7 +40,7 @@ Read this skill before the first validation command. Agent-driven native builds,
    - `ref --ref <rev>`: an explicit branch, tag, or commit.
 3. List the scenarios a user could hit for the changed behavior, not only the main path: state combinations, relaunch and restore, interruption and cancellation, failure and retry paths, concurrent or repeated actions, boundary inputs, and interaction with adjacent features such as other panels, sessions, or the iOS client. Add any "Scenarios to verify" from a second-opinion review.
 4. Choose checks from the decision tree below that together cover each scenario with a real impact. Prefer deterministic tests and smoke scripts; use live GUI checks or Computer Use for scenarios only the real surface shows. When a scenario fails, fix the root cause instead of adding guards.
-5. Run commands through `sv exec --` whenever the documented wrapper needs secret-backed or service-injected environment, especially remote GUI/test wrappers. Do not probe `TOASTTY_REMOTE_GUI_HOST` outside `sv exec`; the remote GUI/test environment is injected there.
+5. Use exact-key `sv exec --key NOMAC_API_KEY -- <client>` for the local NoMac API client. Use manifest-scoped `sv exec --` for the Mac mini wrappers. Do not probe `TOASTTY_REMOTE_GUI_HOST` outside `sv exec`.
 6. Report the result, and the scenarios that the checks covered and did not cover, in the short form that the user's instructions and `toastty-task-start` give. Put the exact command family, scope, execution target, any explicit local authorization, and artifact paths in the report's collapsed details.
 
 ## CI Coverage
@@ -28,16 +48,15 @@ Read this skill before the first validation command. Agent-driven native builds,
 PR CI runs no tests for the change. On every PR, `Toastty CI` runs only the
 Linux CI workflow tests and the **CI gate** that branch protection requires;
 every test job runs only on manual dispatch. Your own checks are the
-verification: toastty-mini runs for native code (the macOS suite, and focused
-iOS Simulator tests with `--platform ios`), and the local script and web-panel
-commands in `docs/agents/automation.md` when a change touches those files.
-For push-worker changes, run `npm run check` in `workers/push`. Use the full
-macOS suite on toastty-mini because the hosted Mac job builds without Ghostty.
+verification: native checks run in the host order above. Run the local script
+and web-panel commands in `docs/agents/automation.md` when a change touches
+those files. For push-worker changes, run `npm run check` in `workers/push`.
+The full macOS suite must use Ghostty. The hosted Mac job uses the fallback
+terminal.
 
-The toastty-mini Xcode can differ from the pinned hosted Xcode in
-`.github/ios-xcode-version`, and the hosted one has rejected code that the
-mini accepted. For changes to shared Swift or iOS code, say in the report
-which Xcode built it.
+The selected Mac's Xcode can differ from the pinned hosted Xcode in
+`.github/ios-xcode-version`. For changes to shared Swift or iOS code, report the
+Xcode version that built it.
 
 Run the full hosted workflow only in these cases:
 
@@ -84,9 +103,9 @@ If the docs change alters build, release, automation, or validation behavior, al
 
 ### Build, Project, Or Dependency Changes
 
-After any code, project, dependency, or merge-related change, ensure the generated Xcode project is current and the app builds cleanly on toastty-mini before handoff. The remote wrapper bootstraps its disposable worktree.
+After any code, project, dependency, or merge-related change, ensure the generated Xcode project is current and the app builds cleanly on the selected verification Mac before handoff. The target-side wrapper bootstraps its disposable checkout.
 
-Use the remote macOS suite when the change is broad or touches generation/build settings:
+Use the full Ghostty-backed macOS suite when the change is broad or touches generation or build settings. Follow the NoMac recipe first. The Mac mini fallback is:
 
 ```bash
 sv exec -- scripts/remote/test.sh --scope working-tree
@@ -94,13 +113,11 @@ sv exec -- scripts/remote/test.sh --scope working-tree
 
 Use narrower remote build/test checks only when the change scope is clearly narrow and the selected checks cover the risk. Set `ARCH=arm64` explicitly for agent/remote runs unless intentionally validating Rosetta; do not derive `ARCH` from `uname -m` inside `sv exec`. The full local gate, `./scripts/automation/check.sh`, is only for an explicit user request for that local run.
 
-For a build without tests, use `sv exec -- scripts/remote/test.sh --build-only --scope working-tree`.
-The wrapper gives that build a compute slot. Inspect `sv exec -- scripts/remote/status.sh`
-for active work and waits; do not create another polling script.
+For a build without tests, use the NoMac recipe's build-only mode. On the Mac mini, use `sv exec -- scripts/remote/test.sh --build-only --scope working-tree`. Inspect `sv exec -- scripts/remote/status.sh` for active Mac mini work and waits.
 
 ### After A Base Merge
 
-When a task merges its base branch into its branch, rebuild on toastty-mini
+When a task merges its base branch into its branch, rebuild on the selected verification Mac
 and rerun the focused tests for the PR's changed areas. If a full run was required, repeat it when the
 merge conflicts in or changes files the PR also changes, or changes build,
 project, or dependency settings. A base that moved ahead without a conflict
@@ -112,7 +129,7 @@ on the exact `main` commit even when an earlier branch run passed.
 
 ### Unit Or Integration Test Changes
 
-Run agent-driven `xcodebuild test` through the remote wrapper:
+With NoMac, use the recipe's test commands. The Mac mini fallback is:
 
 ```bash
 sv exec -- scripts/remote/test.sh --scope working-tree -- ...
@@ -127,7 +144,7 @@ Use local `xcodebuild test` only when the user explicitly requests that local ru
 Treat `ios/` as a separate Tuist graph from the root macOS project. Choose the tier that matches the change:
 
 - Baseline/dispatcher: cheap dispatcher source checks may run locally if they do not build a native app or start a simulator.
-- Agent-driven simulator: for focused tests, use `sv exec -- scripts/remote/test.sh --platform ios --scope working-tree -- -only-testing:<target>/<class>`. Run the full iOS suite on hosted CI (see CI Coverage). The remote wrapper generates the iOS graph before `xcodebuild`, resolves a compatible simulator when no destination was supplied, and copies the log, result JSON, and xcresult back under `artifacts/remote-tests/`.
+- Agent-driven simulator: use the NoMac recipe for focused tests. The Mac mini fallback is `sv exec -- scripts/remote/test.sh --platform ios --scope working-tree -- -only-testing:<target>/<class>`. The target-side wrapper generates the iOS graph and selects a compatible Simulator. Run the required full iOS suite on hosted CI (see CI Coverage).
 - User surface: use remote simulator screenshots or a live paired phone check. State explicitly whether evidence came from fixtures, an iOS Simulator, or a physical device.
 
 Changes to `Sources/RemoteProtocol/` or its fixtures must validate both graphs: root macOS generation/build/tests and the native iOS test tier. Do not treat a green iOS run as proof that the macOS host still compiles the shared contract.
@@ -143,7 +160,7 @@ run the live check against each changed provider's real CLI. Synthetic feeds
 do not verify provider transcript formats. See **Remote input control** in
 `docs/agents/automation.md` for commands and prerequisites.
 
-Start with remote smoke validation through the wrapper:
+Start with the NoMac recipe for the required smoke check. The Mac mini fallback is:
 
 ```bash
 sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree --smoke-test smoke-ui
@@ -157,7 +174,7 @@ Supported smoke tests:
 - `shortcut-hints`: visible shortcut hints or screenshot/state artifacts.
 - `shortcut-trace`: real AppKit keyboard shortcut tracing.
 
-Always pass `--require-remote` for agent-driven validation. A remote preflight or execution failure is a validation failure; wait or report the blocker instead of continuing locally.
+Always pass `--require-remote` to the Mac mini smoke controller. Follow the host order above if a remote attempt cannot complete.
 
 Use remote `shortcut-trace` or `shortcut-hints` when the change is about keyboard shortcuts, menu-advertised hints, screenshots, or state artifacts.
 
@@ -210,7 +227,7 @@ State:
 - What scope was validated: `working-tree`, `head`, or `ref`.
 - Which commands or skills ran, with execution targets and any explicit local authorization.
 - Whether generated project/build currency was validated when applicable.
-- Whether remote GUI/test environment was accessed only through `sv exec --`.
+- For NoMac, the session, image, Xcode version, queue time, charge, and cleanup result. When falling back, include the failed attempt and its evidence.
 - Whether a deeper user-perspective check was run, skipped as unnecessary, or blocked, with the reason.
 - What user-visible behaviors were covered.
 - What remains untested or blocked, with the reason.

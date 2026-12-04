@@ -71,14 +71,9 @@ final class GhosttyCopyRoutingTests: TerminalHostViewTestCase {
         clipboard-paste-protection = true
         clipboard-paste-bracketed-safe = false
         """.write(to: configFile, atomically: true, encoding: .utf8)
-        let savedConfigPath = ProcessInfo.processInfo.environment["TOASTTY_GHOSTTY_CONFIG_PATH"]
-        setenv("TOASTTY_GHOSTTY_CONFIG_PATH", configFile.path, 1)
-        XCTAssertTrue(manager.reloadConfiguration())
-        defer {
-            if let savedConfigPath { setenv("TOASTTY_GHOSTTY_CONFIG_PATH", savedConfigPath, 1) }
-            else { unsetenv("TOASTTY_GHOSTTY_CONFIG_PATH") }
-            _ = manager.reloadConfiguration()
-        }
+        // Ghostty borrows the process environment at initialization.
+        XCTAssertTrue(manager.reloadConfiguration(configFile: configFile))
+        defer { _ = manager.reloadConfiguration() }
         let quotedScript = "'" + script.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
         let created = try XCTUnwrap(manager.makeSurface(
             hostView: host, workingDirectory: directory.path, fontPoints: 12,
