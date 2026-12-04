@@ -87,6 +87,9 @@ struct ToasttyCoordinatorWaitingCards: ViewModifier {
                 // As the task bar's, the rows' text stops growing at the first
                 // accessibility size. A card grows in full at its own place.
                 .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                // The one line and the rows replace each other while the keyboard
+                // moves: what is new moves with the area, not ahead of it.
+                .geometryGroup()
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chatHeight = $0 }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
