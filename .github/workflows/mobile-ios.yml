@@ -1,11 +1,16 @@
 name: Toastty CI
 
-# Pull requests run only the Linux workflow tests and the CI gate, which branch
-# protection on main requires. The test jobs run only on manual dispatch:
+# Pull requests run the quick checks affected by their diff. Main runs the
+# full desktop gates. Manual dispatch also runs full iOS, script and web suites:
 #   gh workflow run mobile-ios.yml --ref <branch>
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 # New PR commits cancel superseded checks. Manual full validations keep distinct
 # groups so each requested source can finish and retain release evidence.
@@ -20,9 +25,21 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+    outputs:
+      macos: ${{ steps.plan.outputs.macos }}
+      linux: ${{ steps.plan.outputs.linux }}
+      scripts: ${{ steps.plan.outputs.scripts }}
+      web: ${{ steps.plan.outputs.web }}
+      worker: ${{ steps.plan.outputs.worker }}
+      worker_packages: ${{ steps.plan.outputs.worker_packages }}
+      macos_tests: ${{ steps.plan.outputs.macos_tests }}
+      linux_tests: ${{ steps.plan.outputs.linux_tests }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -33,6 +50,16 @@ jobs:
         run: |
           npm ci --prefix Tests/CI --no-audit --no-fund
           npm test --prefix Tests/CI
+
+      - name: Plan checks from the tested merge commit
+        id: plan
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          # The first parent is the exact base of the checked-out PR merge.
+          # Use both sides of renames and don't truncate large diffs.
+          git rev-parse --verify HEAD^2 >/dev/null
+          git diff --name-only --no-renames -z HEAD^1 HEAD -- | node scripts/ci/pr-plan.mjs >> "$GITHUB_OUTPUT"
 
   ios:
     name: iOS tests (${{ matrix.configuration }})
@@ -90,22 +117,30 @@ jobs:
           retention-days: 14
 
   macos:
-    name: macOS contract tests
+    name: macOS build, tests and smoke
     needs: workflow
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'pull_request' || needs.workflow.outputs.macos == 'true'
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 75
+    permissions:
+      contents: read
     env:
       ARCH: arm64
-      TUIST_DISABLE_GHOSTTY: 1
+      TUIST_TOASTTY_DISABLE_PUSH: 1
+      DERIVED_PATH: ${{ github.workspace }}/artifacts/ci-macos/Derived
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
+
+      - name: Select pinned Xcode
+        run: bash scripts/ci/select-ios-xcode.sh
 
       - name: Install pinned Tuist
         run: |
@@ -120,54 +155,256 @@ jobs:
         run: node --test Tests/BuildConfig/PushManifestTests.mjs
 
       - name: Test Mac release and device scripts
+        if: github.event_name != 'pull_request'
         run: node --test ios/Tests/ReleaseScriptTests/ios-testflight.test.mjs ios/Tests/ScriptTests/validate-device-build.test.mjs
 
-      - name: Generate macOS project
-        run: TUIST_TOASTTY_DISABLE_PUSH=1 ./scripts/dev/bootstrap-worktree.sh
+      - name: Restore pinned GhosttyKit
+        id: mac-ghostty-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            Dependencies/GhosttyKit.Debug.xcframework
+            Dependencies/GhosttyKit.Debug.metadata.env
+            artifacts/ci-macos/ghostty-share
+          key: macos-26-arm64-ghostty-${{ hashFiles('docs/ghostty-integration.md', 'scripts/ci/build-macos-ghostty.sh', 'scripts/ghostty/install-local-xcframework.sh', '.github/ios-xcode-version') }}
 
-      - name: Test macOS contract
+      - name: Build pinned GhosttyKit
+        if: steps.mac-ghostty-cache.outputs.cache-hit != 'true'
+        run: bash scripts/ci/build-macos-ghostty.sh
+
+      - name: Cache built GhosttyKit
+        if: steps.mac-ghostty-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            Dependencies/GhosttyKit.Debug.xcframework
+            Dependencies/GhosttyKit.Debug.metadata.env
+            artifacts/ci-macos/ghostty-share
+          key: ${{ steps.mac-ghostty-cache.outputs.cache-primary-key }}
+
+      - name: Generate macOS project
         run: |
+          ./scripts/dev/bootstrap-worktree.sh
+          grep -q TOASTTY_HAS_GHOSTTY_KIT toastty.xcodeproj/project.pbxproj
+
+      - name: Build macOS Debug and test bundles
+        id: debug-build
+        run: |
+          mkdir -p artifacts/ci-macos
           xcodebuild \
             -workspace toastty.xcworkspace \
             -scheme ToasttyApp \
             -configuration Debug \
             -destination 'platform=macOS,arch=arm64' \
-            -derivedDataPath artifacts/ci-macos/Derived \
-            -resultBundlePath artifacts/ci-macos/TestResults.xcresult \
-            ARCHS=arm64 \
-            ONLY_ACTIVE_ARCH=YES \
-            test
+            -derivedDataPath "$DERIVED_PATH" \
+            -resultBundlePath artifacts/ci-macos/DebugBuild.xcresult \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
+            build-for-testing
 
-      - name: Build unsigned macOS Release app
+      - name: Smoke test the macOS GUI
+        if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
+        env:
+          GHOSTTY_RESOURCES_DIR: ${{ github.workspace }}/artifacts/ci-macos/ghostty-share/ghostty
+          # A rebuild would replace the Debug app's XCTest plug-in.
+          TOASTTY_MACOS_SMOKE_PREBUILT: 1
+          TOASTTY_LOG_LEVEL: debug
+          TOASTTY_LOG_STDERR: 1
         run: |
+          test -s "$GHOSTTY_RESOURCES_DIR/shell-integration/zsh/ghostty-integration"
+          TERMINFO="$GHOSTTY_RESOURCES_DIR/../terminfo" /usr/bin/infocmp xterm-ghostty >/dev/null
+          result=0
+          for smoke in smoke-ui workspace-tabs-smoke workspace-scope-smoke shortcut-hints-smoke; do
+            echo "::group::$smoke"
+            if [[ "$smoke" == smoke-ui ]]; then
+              # Keep keyboard delivery and shell integration independent of
+              # the disposable runner's interactive shell and foreground app.
+              SHELL=/bin/zsh TOASTTY_SMOKE_RESTORE_FRONT_APP=0 \
+                RUN_ID="ci-$smoke" scripts/automation/"$smoke".sh || result=1
+            else
+              RUN_ID="ci-$smoke" scripts/automation/"$smoke".sh || result=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$result"
+
+      - name: Upload macOS smoke artifacts
+        if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/dev-runs/ci-*/artifacts/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Run macOS XCTest
+        if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
+        env:
+          QUICK_TESTS: ${{ github.event_name == 'pull_request' && needs.workflow.outputs.macos_tests == 'false' }}
+        run: |
+          set -o pipefail
+          selection=()
+          if [[ "$QUICK_TESTS" == true ]]; then
+            selection=(-only-testing:CoreStateTests -only-testing:ToasttyCLITests -only-testing:CodexReconciliationTests)
+          fi
           xcodebuild \
             -workspace toastty.xcworkspace \
             -scheme ToasttyApp \
+            -configuration Debug \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$DERIVED_PATH" \
+            -resultBundlePath artifacts/ci-macos/TestResults.xcresult \
+            -parallel-testing-enabled NO \
+            -retry-tests-on-failure -test-iterations 2 \
+            "${selection[@]}" \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
+            test-without-building 2>&1 | tee artifacts/ci-macos/xctest.log
+
+      - name: Report failed Mac test attempts
+        if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          import pathlib
+          import re
+
+          log = pathlib.Path('artifacts/ci-macos/xctest.log')
+          if not log.is_file():
+              raise SystemExit(0)
+          patterns = (r"^Test Case '([^']+)' failed \(", r"^✘ Test (.+?) (?:recorded an issue|failed after)")
+          names = set()
+          for line in log.open(encoding='utf-8', errors='replace'):
+              for pattern in patterns:
+                  match = re.match(pattern, line)
+                  if match:
+                      names.add(match[1])
+          if names:
+              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+                  summary.write('### Failed Mac test attempts\n\nTests can pass on a later retry.\n\n')
+                  for name in sorted(names):
+                      summary.write('- ' + name.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;') + '\n')
+          PYTHON
+
+      - name: Build unsigned macOS Release app
+        if: ${{ github.event_name != 'pull_request' && !cancelled() && steps.debug-build.outcome == 'success' }}
+        run: |
+          xcodebuild \
+            -workspace toastty.xcworkspace \
+            -scheme ToasttyApp-Release \
             -configuration Release \
             -destination 'platform=macOS,arch=arm64' \
-            -derivedDataPath artifacts/ci-macos/Derived \
+            -derivedDataPath "$DERIVED_PATH" \
             -resultBundlePath artifacts/ci-macos/ReleaseBuild.xcresult \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO \
             build
 
-      - name: Upload macOS test artifacts
+      - name: Upload macOS build and test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: macos-contract-tests-${{ github.run_id }}-${{ github.run_attempt }}
+          name: macos-tests-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts/ci-macos/*.xcresult
+          if-no-files-found: warn
+          retention-days: 14
+
+  linux:
+    name: Linux build, tests and smoke (${{ matrix.runner }})
+    needs: workflow
+    if: github.event_name != 'pull_request' || needs.workflow.outputs.linux == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-24.04","ubuntu-26.04"]') }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+
+      - name: Install Swift and Linux build dependencies
+        id: linux-setup
+        run: bash scripts/ci/setup-linux.sh
+
+      - name: Restore pinned Linux Ghostty
+        id: linux-ghostty-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: linux/.deps/ghostty
+          key: ${{ steps.linux-setup.outputs.image }}-x64-ghostty-${{ hashFiles('linux/ghostty/**') }}
+
+      - name: Build pinned Linux Ghostty
+        if: steps.linux-ghostty-cache.outputs.cache-hit != 'true'
+        run: linux/ghostty/build-libghostty.sh
+
+      - name: Cache built Linux Ghostty
+        if: steps.linux-ghostty-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: linux/.deps/ghostty
+          key: ${{ steps.linux-ghostty-cache.outputs.cache-primary-key }}
+
+      - name: Point restored Ghostty pkg-config file at this checkout
+        if: steps.linux-ghostty-cache.outputs.cache-hit == 'true'
+        run: sed -i "s|^prefix=.*|prefix=$PWD/linux/.deps/ghostty|" linux/.deps/ghostty/lib/pkgconfig/toastty-ghostty.pc
+
+      - name: Run Linux checks on Broadway
+        env:
+          QUICK: ${{ github.event_name == 'pull_request' }}
+          SWIFT_TESTS: ${{ needs.workflow.outputs.linux_tests }}
+          APPIMAGE_EXTRACT_AND_RUN: 1
+          DEBFULLNAME: Toastty CI
+          DEBEMAIL: ci@toastty.invalid
+          LIBGL_ALWAYS_SOFTWARE: 1
+        run: |
+          # The nested Swift GUI fixtures allocate AF_UNIX sockets inside
+          # this directory. Keep the runner-specific base path short.
+          export XDG_RUNTIME_DIR="$(mktemp -d /tmp/tt.XXXXXX)"
+          trap 'rm -rf -- "$XDG_RUNTIME_DIR"' EXIT
+          umask 022
+          args=()
+          if [[ "$QUICK" == true ]]; then
+            args+=(--quick)
+            if [[ "$SWIFT_TESTS" == true ]]; then args+=(--swift-tests); fi
+          fi
+          dbus-run-session -- scripts/linux/check.sh "${args[@]}"
+
+      - name: Upload Linux test and smoke artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-tests-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            artifacts/dev-runs/*/artifacts/
+            artifacts/manual/ghostty-linux/
+            artifacts/manual/linux-tasks/
+            artifacts/package-tests/*/report*
+            artifacts/package-tests/*/results.json
+            artifacts/package-tests/*/*/app.log
+            artifacts/package-tests/*/*/screenshots/
+            artifacts/package-tests/*/*/transcripts/
           if-no-files-found: warn
           retention-days: 14
 
   scripts:
     name: Script tests
     needs: workflow
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || needs.workflow.outputs.scripts == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -183,16 +420,27 @@ jobs:
           ios/Tests/ReleaseScriptTests/require-ios-ci.test.mjs
           ios/Tests/ReleaseScriptTests/select-ios-xcode.test.mjs
           Tests/RemoteScripts/*Tests.mjs
+          Tests/RemoteWebClient/*Tests.mjs
+
+      - name: Test runtime helpers and agent plugin
+        run: |
+          scripts/automation/runtime-ownership-self-test.sh
+          scripts/automation/cleanup-artifacts-self-test.sh
+          scripts/automation/tailscale-serve-auth-probe-self-test.sh
+          scripts/agents/toastty-plugin-self-test.sh
+          python3 -m unittest discover -s Tests/Scripts
 
   web:
     name: Web panel tests
     needs: workflow
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || needs.workflow.outputs.web == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -206,6 +454,31 @@ jobs:
             npm test --prefix "$panel"
           done
 
+  worker:
+    name: Worker PR checks (${{ matrix.package }})
+    needs: workflow
+    if: github.event_name == 'pull_request' && needs.workflow.outputs.worker == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(needs.workflow.outputs.worker_packages) }}
+    defaults:
+      run:
+        working-directory: workers/${{ matrix.package }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: workers/${{ matrix.package }}/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check
+
   gate:
     name: CI gate
     if: always()
@@ -213,22 +486,59 @@ jobs:
       - workflow
       - ios
       - macos
+      - linux
       - scripts
       - web
+      - worker
     runs-on: ubuntu-latest
     steps:
-      - name: Require the workflow tests, and every job on a full run
+      - name: Require the exact set of checks for this run
         env:
           WORKFLOW_RESULT: ${{ needs.workflow.result }}
           IOS_RESULT: ${{ needs.ios.result }}
           MACOS_RESULT: ${{ needs.macos.result }}
+          LINUX_RESULT: ${{ needs.linux.result }}
           SCRIPTS_RESULT: ${{ needs.scripts.result }}
           WEB_RESULT: ${{ needs.web.result }}
-          FULL_RUN: ${{ github.event_name == 'workflow_dispatch' }}
+          WORKER_RESULT: ${{ needs.worker.result }}
+          MACOS_PLAN: ${{ needs.workflow.outputs.macos }}
+          LINUX_PLAN: ${{ needs.workflow.outputs.linux }}
+          SCRIPTS_PLAN: ${{ needs.workflow.outputs.scripts }}
+          WEB_PLAN: ${{ needs.workflow.outputs.web }}
+          WORKER_PLAN: ${{ needs.workflow.outputs.worker }}
+          MACOS_TESTS_PLAN: ${{ needs.workflow.outputs.macos_tests }}
+          LINUX_TESTS_PLAN: ${{ needs.workflow.outputs.linux_tests }}
+          EVENT: ${{ github.event_name }}
         run: |
           test "$WORKFLOW_RESULT" = success
-          expected=skipped
-          if [[ "$FULL_RUN" == true ]]; then expected=success; fi
-          for result in "$IOS_RESULT" "$MACOS_RESULT" "$SCRIPTS_RESULT" "$WEB_RESULT"; do
-            test "$result" = "$expected"
+          if [[ "$EVENT" == pull_request ]]; then
+            for job in MACOS LINUX; do
+              tests="${job}_TESTS_PLAN"
+              plan="${job}_PLAN"
+              case "${!tests}:${!plan}" in
+                true:true|false:true|false:false) ;;
+                *) echo "Invalid PR native test plan for $job" >&2; exit 1 ;;
+              esac
+            done
+          fi
+          for job in MACOS LINUX IOS SCRIPTS WEB WORKER; do
+            case "$EVENT:$job" in
+              pull_request:IOS) selected=false ;;
+              pull_request:*) plan="${job}_PLAN"; selected="${!plan}" ;;
+              push:MACOS|push:LINUX) selected=true ;;
+              push:*) selected=false ;;
+              workflow_dispatch:WORKER) selected=false ;;
+              workflow_dispatch:*) selected=true ;;
+              *) echo "Unexpected CI event: $EVENT" >&2; exit 1 ;;
+            esac
+            case "$selected" in
+              true) expected=success ;;
+              false) expected=skipped ;;
+              *) echo "Missing or invalid PR plan for $job" >&2; exit 1 ;;
+            esac
+            result="${job}_RESULT"
+            if [[ "${!result}" != "$expected" ]]; then
+              echo "$job was ${!result}, expected $expected" >&2
+              exit 1
+            fi
           done

@@ -278,6 +278,16 @@ commits. Then verify the work before you report it ready:
 
 Commit only the changes for this task.
 
+Put the task's temporary files, such as scripts, downloads and test output,
+in the folder that `toastty task get --json` names as `temporaryDirectory`,
+not in fixed paths under `/tmp`; make it with `mkdir -p` when you first need
+it. Toastty removes that folder, and Claude Code's temporary folders for the
+task's conversations, once the task is Done or Archived with its task space
+closed. Toastty cannot tell which task made anything else in `/tmp`, so it
+leaves that alone. The verification report keeps its own copy of any
+screenshot or video that it shows, so its proof does not depend on these
+folders.
+
 ## 5. Publish the pull request
 
 In a repository that uses pull requests, push the task's branch and open or
@@ -341,8 +351,9 @@ On GitHub:
   GitHub, Toastty closes this task space, removes the worktree and deletes
   the branch 24 hours after the merge, at the first check when no agent turn
   runs. `toastty task get` reports that time as `cleanup.taskSpaceClosesAt`.
-  A new turn in the task space after the merge, or a `github-pr` link to
-  another pull request, keeps the task space open. When the recorded worktree
+  A prompt or a message to the agent after the merge, or a `github-pr` link
+  to another pull request, keeps the task space open. Turns that you start
+  yourself, such as when a background command finishes, do not. When the recorded worktree
   is on a different branch, cleanup keeps the pull request's local branch and
   both remote branches. It keeps the local task branch if it cannot verify
   that its commits are on origin. When the recorded worktree has moved onto
@@ -415,6 +426,61 @@ task's status. Put work that goes on after a merge under the heading
 `Remaining after merge`, as in the description. Point to the evidence in this
 task's Scratchpad.
 
+### Record what the task did
+
+Each time the task hands finished work to the user, record what it did
+before you set the status: for a completed answer or investigation, work
+without a pull request, a pull request that is ready, and a coordinating
+task's work when its children are done. Do it again after later changes, so
+the record says what is true now. A turn that ends with `task needs-reply`
+has nothing finished to record.
+
+Run `toastty action list` first. Each step below runs only where the list has
+its command, `workspace.synopsis.set` or `workspace.task-context.set`: the
+Linux app for now. Where neither is listed, as on a Mac, skip this section.
+Without a saved context, Toastty builds the next task's context from the
+request, the last reply and the pull request.
+
+1. **The workspace synopsis**, at the top of the workspace page. Read the
+   current text with `toastty query run workspace.overview --json`, under
+   `synopsis`: `source` is `agent` when an agent wrote it and `toastty` when
+   nothing was written yet. Write the whole text again, at most 4,000
+   characters:
+   - Two to four plain sentences on what the workspace is for and where it
+     stands now, updated for this task's work.
+   - Then a line `Recent work:` and one line per task, newest first, at most
+     six: what the task did, and its pull request number. Leave out the pull
+     request's state, which changes after you write: the page shows it. Put
+     this task's line first, replace an earlier line of this task, and drop
+     lines past the sixth. Keep the other tasks' lines as they are, unless
+     this task changed what they say.
+
+   ```bash
+   toastty action run workspace.synopsis.set --json --stdin text < synopsis.txt
+   ```
+
+2. **The task's context**, for whoever continues the work. A finished task
+   has a **Continue as New Task** button: it starts a new task with this
+   context attached, after facts Toastty adds itself (the request, branch,
+   pull request, merge commit and kept Scratchpads), so leave those out.
+   Write Markdown for an agent that has not seen this conversation, at most
+   8,000 characters, under these headings, leaving out a heading with nothing
+   to say: `## Goal`, `## What was done`, `## State` (where the work stands and
+   what is verified), `## Decisions` (each with its reason), `## Remaining`,
+   `## Open questions` (each with the answer you suggest), and
+   `## Where to look` (files, documents, Scratchpads).
+
+   ```bash
+   toastty action run workspace.task-context.set --json --stdin text < context.md
+   ```
+
+   Without `taskID`, it writes this task's context. Require `ok=true` from
+   both commands; if one fails, report it and still set the status.
+
+Write the two files in a temporary directory, not in the repository.
+
+### Set the status
+
 - **A question for the user:** run
   `toastty task needs-reply --question "<the question in a few words>"`
   just before you end the turn, and list the options in your reply as A, B,
@@ -456,7 +522,10 @@ task's Scratchpad.
   only for a real question for the user: it puts the task in Needs you.
 - **Done:** mark a task Done only when the user explicitly accepts the result
   and asks to finish it. Answering the question, finishing a turn, or having
-  no file changes is not acceptance. Use `task mark-done <task-id>`.
+  no file changes is not acceptance. Use `task mark-done <task-id>`. On
+  Linux, the target agent must be back at its prompt. If you are that
+  agent, end your turn and tell the user they can choose Mark Done when
+  you stop.
 
 ## Split work into new tasks
 

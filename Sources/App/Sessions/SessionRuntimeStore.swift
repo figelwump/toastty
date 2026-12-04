@@ -596,8 +596,12 @@ final class SessionRuntimeStore: ObservableObject {
     /// baseline.
     func noteLocalInputForActiveSession(panelID: UUID) {
         acknowledgePresentedProgramStatusResults(panelID: panelID)
-        lastLocalInputAtByPanelID[panelID] = Date()
+        let now = Date()
+        lastLocalInputAtByPanelID[panelID] = now
         guard let activeSession = sessionRegistry.activeSession(for: panelID) else { return }
+        if activeSession.status?.kind != .needsApproval {
+            lastPromptInputAtByPanelID[panelID] = now
+        }
         nativeBindingSessionIDsWithLocalInput.insert(activeSession.sessionID)
     }
 
@@ -629,9 +633,8 @@ final class SessionRuntimeStore: ObservableObject {
         lastUserInputAtByPanelID[panelID]
     }
 
-    /// When a person last typed, pasted or dropped a file into the prompt of
-    /// `panelID`'s agent: their input while the agent waited for an approval
-    /// or an answer does not count.
+    /// When user or automation input last reached the agent's prompt.
+    /// Input in an approval or answer does not count.
     func lastPromptInputAt(panelID: UUID) -> Date? {
         lastPromptInputAtByPanelID[panelID]
     }
@@ -1242,7 +1245,20 @@ final class SessionRuntimeStore: ObservableObject {
            acceptedRecord.agent != .processWatch,
            let acceptedKind = acceptedRecord.status?.kind,
            Self.statusStartsNewWork(previousKind: previousRecord?.status?.kind, nextKind: acceptedKind) {
-            reopenDoneWorkspaceIfNeeded(workspaceID: acceptedRecord.workspaceID, sessionID: sessionID, trigger: "turn_start")
+            if Self.turnStartFollowsNewInput(
+                previousTurnEndedAt: previousRecord?.lastTurnEndedAt,
+                previousTurnDuration: previousRecord?.lastTurnDuration,
+                lastLocalInputAt: lastLocalInputAtByPanelID[acceptedRecord.panelID],
+                lastPromptInputAt: lastPromptInputAtByPanelID[acceptedRecord.panelID]
+            ) {
+                reopenDoneWorkspaceIfNeeded(workspaceID: acceptedRecord.workspaceID, sessionID: sessionID, trigger: "turn_start")
+            } else if store?.state.workspacesByID[acceptedRecord.workspaceID]?.doneAt != nil {
+                ToasttyLog.info(
+                    "Kept workspace done mark for a turn the agent started itself",
+                    category: .terminal,
+                    metadata: ["workspace_id": acceptedRecord.workspaceID.uuidString, "session_id": sessionID]
+                )
+            }
             taskCoordinator?.clearMarksForNewWork(taskSpaceWorkspaceID: acceptedRecord.workspaceID, sessionID: sessionID)
         }
         // Turn boundaries also catch later title changes after the short
@@ -5995,8 +6011,37 @@ final class SessionRuntimeStore: ObservableObject {
         return isBusy(nextKind) && isBusy(previousKind) == false
     }
 
+    /// Whether a turn that starts from rest follows new input, and so is new
+    /// work for a workspace marked done. An agent also starts turns of its
+    /// own after one ends, such as when a background command it started
+    /// finishes, or a monitor or scheduled wake-up fires. Those continue the
+    /// work that was accepted: after a merge, the merge skill's deploy step
+    /// runs in them. New input is input that reached the agent's panel after
+    /// its previous turn ended, typed, pasted, or sent by Toastty or a
+    /// remote client, or prompt input during that turn, which the
+    /// agent may have queued for its next one. A session with no previous
+    /// turn in this run counts as new work, as before.
+    static func turnStartFollowsNewInput(
+        previousTurnEndedAt: Date?,
+        previousTurnDuration: TimeInterval?,
+        lastLocalInputAt: Date?,
+        lastPromptInputAt: Date?
+    ) -> Bool {
+        guard let previousTurnEndedAt else { return true }
+        if let lastLocalInputAt, lastLocalInputAt > previousTurnEndedAt {
+            return true
+        }
+        let previousTurnStartedAt = previousTurnEndedAt.addingTimeInterval(-(previousTurnDuration ?? 0))
+        if let lastPromptInputAt, lastPromptInputAt > previousTurnStartedAt {
+            return true
+        }
+        return false
+    }
+
     /// A workspace marked done reopens when an agent in it starts new work,
     /// so a merged task that picks up more work stops reading as finished.
+    /// A turn counts as new work only after new input
+    /// (`turnStartFollowsNewInput`).
     /// While a merge waits for checks, the mark is the user's acceptance of
     /// one commit, and the merge script checks that commit and its target
     /// branch on each run. A turn alone changes neither, so the mark stays.

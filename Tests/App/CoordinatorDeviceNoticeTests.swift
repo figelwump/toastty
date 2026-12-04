@@ -900,26 +900,3 @@ struct CoordinatorDeviceNoticeTests {
         conversations.service.facadeSessionList(at: .now).workspaces.first(where: \.isCoordinator)?.coordinatorQueueRevision
     }
 }
-
-extension LocalConversationFixture {
-    /// Sends a message with files through the gateway's own request
-    /// handler, as a phone's send with attachments does.
-    func gatewaySendWithAttachments(
-        _ request: RemoteMessageSendRequest,
-        credential: String?
-    ) async throws -> RemoteMessageSendResult? {
-        var headers = ["tailscale-user-login": "owner@example.com"]
-        if let credential { headers["authorization"] = "Bearer \(credential)" }
-        let http = RemoteGatewayHTTPRequest(
-            method: "POST",
-            path: RemoteAttachmentPolicy.sendPath,
-            headers: headers,
-            body: try JSONEncoder().encode(request)
-        )
-        guard case .deferredAttachments(let deviceID, let body) = gatewayHandler.handle(http, at: .now) else {
-            throw LocalConversationFixtureError.unexpectedGatewayOutcome
-        }
-        let response = await gatewayHandler.resolveAttachments(deviceID: deviceID, body: body)
-        return try? JSONDecoder().decode(RemoteMessageSendResult.self, from: response.body)
-    }
-}

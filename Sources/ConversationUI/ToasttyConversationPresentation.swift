@@ -539,7 +539,7 @@ struct ToasttyTranscriptCardBlock: Equatable, Sendable {
             case .row(let row):
                 guard case .assistantMessage(let text, _) = row.content,
                       text.contains(CoordinatorMessageCardGroup.fenceMarker) else { continue }
-                markdownBlocks = ToasttyMarkdownText.blocks(text)
+                markdownBlocks = ToasttyMarkdownParser.cachedBlocks(text)
             case .messageChunk(let chunk):
                 markdownBlocks = chunk.blocks
             case .toolBatch:

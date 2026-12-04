@@ -322,8 +322,10 @@ final class WorkspaceMergeCoordinator {
     /// merge and cleans up after it. A refusal changes nothing; it is
     /// reported to the task through `cleanupObserver` and as a notification.
     /// With `expectedHead`, the merge is refused unless the checkout's
-    /// commit is that one: the version the merge skill checked. The task
-    /// gives the script's first answer for this request.
+    /// commit is that one: the version the merge skill checked. With
+    /// `allowsFailingChecks`, from Merge Without Checks, failing checks that
+    /// GitHub does not require do not refuse it. The task gives the script's
+    /// first answer for this request.
     @discardableResult
     func merge(
         workspaceID: UUID,
@@ -331,12 +333,14 @@ final class WorkspaceMergeCoordinator {
         repoPath: String,
         thenCleanUp: Bool,
         releasePreparation: Bool = false,
-        expectedHead: String? = nil
+        expectedHead: String? = nil,
+        allowsFailingChecks: Bool = false
     ) -> Task<MergeAnswer, Never>? {
         guard requests[workspaceID]?.isRunning != true else { return nil }
         let thenCleanUp = thenCleanUp && !releasePreparation
         var request = WorkspaceMergeRequest(pullRequest: pullRequest, repoPath: repoPath, phase: .merging(thenCleanUp: thenCleanUp))
         if releasePreparation { request.releasePreparation = true }
+        if allowsFailingChecks { request.allowsFailingChecks = true }
         update(workspaceID, request)
         return Task { [weak self] in
             await self?.runMerge(
@@ -1066,6 +1070,8 @@ final class WorkspaceMergeCoordinator {
                 return ScriptOutcome(status: nil, detail: "The task's recorded worktree metadata is unavailable. Cleanup stopped.")
             }
             let releasePreparationArguments = request.releasePreparation == true ? ["--release-preparation"] : []
+            let failingChecksArguments = action == "merge" && request.allowsFailingChecks == true
+                ? ["--allow-failing-checks"] : []
             let result = await runner.run(
                 arguments: [
                     "python3", scriptPath, action,
@@ -1073,7 +1079,7 @@ final class WorkspaceMergeCoordinator {
                     "--pr-url", request.pullRequest.url,
                     "--workspace", workspaceID.uuidString,
                     "--repo", context.directory,
-                ] + context.arguments + releasePreparationArguments + extraArguments,
+                ] + context.arguments + releasePreparationArguments + failingChecksArguments + extraArguments,
                 directory: context.directory,
                 timeout: Self.scriptTimeout
             )

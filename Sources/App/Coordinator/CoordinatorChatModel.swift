@@ -21,6 +21,11 @@ import RemoteProtocol
 /// and the dock beside the workspace. Only one is on screen at a time, but
 /// while the window switches between them both can be, so each says which
 /// one it is.
+///
+/// The composer's fields, the drops on the chat and the file chooser are
+/// the platform's: `CoordinatorChatPlatform` in
+/// `CoordinatorChatModel+Mac.swift`, and in
+/// linux/Sources/ToasttyAppLogic/Coordinator for the GTK frontend.
 @MainActor
 final class CoordinatorChatModel: ObservableObject {
     /// Where a view of the chat is.
@@ -115,6 +120,7 @@ final class CoordinatorChatModel: ObservableObject {
     /// The composer's text. It is kept here so that it survives a switch to
     /// the terminal and back.
     @Published var draft = ""
+    let dictation = CoordinatorDictation()
     /// The coordinator's message that the composer's message answers, set
     /// by Reply on that message. It is kept with the text.
     @Published private(set) var replyTarget: CoordinatorReplyTarget?
@@ -130,10 +136,8 @@ final class CoordinatorChatModel: ObservableObject {
     /// The files attached to the composer's message, kept here with the
     /// text. Their changes are the model's changes.
     let attachmentDraft: DraftAttachments
-    /// Take files dropped on each view's chat or composer's field. A drop
-    /// gives that view's field the keyboard.
-    private let panelDropTarget: AttachmentDropTarget
-    private let dockDropTarget: AttachmentDropTarget
+    /// The platform's composer fields and drop targets.
+    let platform: CoordinatorChatPlatform
     /// A message with files is being sent: Toastty copies its files into
     /// the coordinator's folder. The composer waits until it is done.
     @Published private(set) var isSendingFiles = false
@@ -160,20 +164,9 @@ final class CoordinatorChatModel: ObservableObject {
     /// not with the text.
     @Published private(set) var showsLiveMessage = false
 
-    /// The composer's text view of the view that showed last, so that
-    /// keyboard focus meant for the terminal under the chat can go to it.
-    var composerTextView: NSTextView? {
-        get {
-            if let activeHost, let view = composerTextViews[activeHost]?.view { return view }
-            return composerTextViews.values.lazy.compactMap(\.view).first
-        }
-        set { setComposerTextView(newValue, host: .panel) }
-    }
-
-    /// Each view's composer text view, held weakly.
-    private var composerTextViews: [Host: WeakTextView] = [:]
-    /// The views on screen now, with the panel each reads.
-    private var viewers: [Host: UUID] = [:]
+    /// The views on screen now, with the panel each reads. Internal for
+    /// the platform file.
+    private(set) var viewers: [Host: UUID] = [:]
     /// The view that showed last. Its composer takes the keyboard.
     private(set) var activeHost: Host?
     /// The view whose composer takes the keyboard when it shows.
@@ -181,14 +174,15 @@ final class CoordinatorChatModel: ObservableObject {
 
     static let pageSize = 200
 
-    private weak var controller: CoordinatorController?
+    /// Internal for the platform file.
+    private(set) weak var controller: CoordinatorController?
     private let access: any LocalConversationAccess
     private let now: () -> Date
     /// Whether Toastty is the active app: a chat on screen behind another
     /// app is not read.
     private let isAppActive: () -> Bool
-    /// Makes Toastty the active app.
-    private let activateApp: () -> Void
+    /// Makes Toastty the active app. Internal for the platform file.
+    let activateApp: () -> Void
     /// The user left the chat, or has not read it yet in this run: the next
     /// read of the rows places the new messages' line again.
     private var placesNewMessagesLine = true
@@ -288,15 +282,13 @@ final class CoordinatorChatModel: ObservableObject {
             .map(Self.normalizedTextScale) ?? Self.defaultTextScale
         let attachmentDraft = DraftAttachments(stagingDirectoryURL: attachmentStagingURL)
         self.attachmentDraft = attachmentDraft
-        panelDropTarget = AttachmentDropTarget(attachments: attachmentDraft)
-        dockDropTarget = AttachmentDropTarget(attachments: attachmentDraft)
+        platform = CoordinatorChatPlatform(attachmentDraft: attachmentDraft)
         attachmentDraft.isEditable = { [weak self] in self?.isSendingFiles == false }
         attachmentDraft.onError = { [weak self] message in
             self?.transientNotice = .failure(message)
             self?.publishMetadata()
         }
-        panelDropTarget.onDrop = { [weak self] in self?.takeKeyboardAfterDrop(host: .panel) }
-        dockDropTarget.onDrop = { [weak self] in self?.takeKeyboardAfterDrop(host: .dock) }
+        platform.connect(to: self)
         attachmentDraft.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
@@ -312,8 +304,11 @@ final class CoordinatorChatModel: ObservableObject {
         // The draft's own copies go with the app. Files that a waiting
         // message holds are the controller's.
         NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
-            .sink { [weak attachmentDraft] _ in
-                MainActor.assumeIsolated { attachmentDraft?.removeStagingDirectoryNow() }
+            .sink { [weak self, weak attachmentDraft] _ in
+                MainActor.assumeIsolated {
+                    self?.dictation.cancel()
+                    attachmentDraft?.removeStagingDirectoryNow()
+                }
             }
             .store(in: &cancellables)
         // What waits, and why, changes the tail of the chat and the notice.
@@ -343,6 +338,7 @@ final class CoordinatorChatModel: ObservableObject {
     /// screen.
     func show(panelID: UUID, host: Host = .panel) {
         if viewers.isEmpty { placesNewMessagesLine = true }
+        if activeHost != host || viewers[host] != panelID { dictation.cancel() }
         viewers[host] = panelID
         activeHost = host
         subscribe(to: panelID)
@@ -362,6 +358,7 @@ final class CoordinatorChatModel: ObservableObject {
         guard viewers[host] == panelID else { return }
         viewers[host] = nil
         if activeHost == host {
+            dictation.cancel()
             activeHost = viewers.keys.first
         }
         if let activeHost, let shownPanelID = viewers[activeHost] {
@@ -377,23 +374,12 @@ final class CoordinatorChatModel: ObservableObject {
     /// the messages that wait for their echo: the next `show` reads on from
     /// here.
     func hide() {
+        dictation.cancel()
         viewers.removeAll()
         activeHost = nil
         placesNewMessagesLine = true
         endSubscription()
         updateLiveMessage()
-    }
-
-    /// The composer's text view of the view at `host`.
-    func setComposerTextView(_ textView: NSTextView?, host: Host) {
-        composerTextViews[host] = textView.map(WeakTextView.init)
-    }
-
-    /// Whether the composer of the view at `host` has the keyboard in its
-    /// window.
-    func composerHasKeyboard(host: Host) -> Bool {
-        guard let view = composerTextViews[host]?.view, let window = view.window else { return false }
-        return window.firstResponder === view
     }
 
     private func subscribe(to panelID: UUID) {
@@ -665,7 +651,7 @@ final class CoordinatorChatModel: ObservableObject {
         let rows = loaded.map { self.rows(for: events, runID: $0.projectionRunID, generation: $0.projectionGeneration) } ?? []
         conversationOfferAnswers = ToasttyOfferAnswers(events: loaded == nil ? [] : events)
         updateOfferAnswers()
-        let cardTaskIDs = ToasttyMessageCards.taskIDs(in: loaded == nil ? [] : events)
+        let cardTaskIDs = ToasttyMarkdownBlock.cardTaskIDs(in: loaded == nil ? [] : events)
         if cardTaskIDs != self.cardTaskIDs { self.cardTaskIDs = cardTaskIDs }
         presentation = ToasttyConversationPresentationState(
             rows: rows,
@@ -1024,12 +1010,18 @@ final class CoordinatorChatModel: ObservableObject {
 
     // MARK: - The composer's actions
 
-    /// The composer has text or files, and no file is still being copied.
+    /// The composer has a complete draft, including any text being dictated.
     var canSend: Bool {
         isSendingFiles == false
+            && dictation.isBusy == false
             && attachmentDraft.pendingCount == 0
             && (draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
                 || attachmentDraft.attachments.isEmpty == false)
+    }
+
+    func appendDictation(_ transcript: String) {
+        draft = CoordinatorDictation.appending(transcript, to: draft)
+        if isAppActive() { requestComposerFocus() }
     }
 
     /// A turn runs that Stop can end.
@@ -1127,26 +1119,6 @@ final class CoordinatorChatModel: ObservableObject {
         transientNotice = nil
         lastJumpRequest &+= 1
         jumpToLiveEdgeRequest = lastJumpRequest
-    }
-
-    /// **Files…** in the composer's ＋ menu.
-    func chooseFiles() {
-        guard attachmentDraft.canEdit, attachmentDraft.canAttachMore else { return }
-        let openPanel = DraftAttachments.makeOpenPanel()
-        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                if response == .OK {
-                    self.attachmentDraft.attachFiles(openPanel.urls)
-                }
-                self.requestComposerFocus()
-            }
-        }
-        if let window = composerTextView?.window {
-            openPanel.beginSheetModal(for: window, completionHandler: finish)
-        } else {
-            openPanel.begin(completionHandler: finish)
-        }
     }
 
     /// Reply on one of the coordinator's messages: the composer's message
@@ -1353,30 +1325,6 @@ final class CoordinatorChatModel: ObservableObject {
         }
     }
 
-    /// Takes files dropped on the chat or on the composer's field of the
-    /// view at `host`.
-    func attachmentDropTarget(host: Host) -> AttachmentDropTarget {
-        switch host {
-        case .panel: panelDropTarget
-        case .dock: dockDropTarget
-        }
-    }
-
-    /// Files were dropped on the view at `host`, perhaps from another app:
-    /// Toastty becomes the active app, the view's window comes to the
-    /// front, and the view's field takes the keyboard, so that the user can
-    /// type the message that goes with the files.
-    func takeKeyboardAfterDrop(host: Host) {
-        if host == .panel {
-            // Another panel in the coordinator's workspace, such as
-            // policy.md's, can have the focus.
-            controller?.focusPanelForDrop()
-        }
-        composerTextViews[host]?.view?.window?.makeKeyAndOrderFront(nil)
-        activateApp()
-        requestComposerFocus(host: host)
-    }
-
     /// A waiting message's text without its list of files, and the files,
     /// for Edit. `nil` when the files cannot come back as attachments: a
     /// file that is not a copy in a folder that the message owns (`owned`),
@@ -1456,6 +1404,7 @@ final class CoordinatorChatModel: ObservableObject {
     /// Toastty became the active app or stopped being it. Leaving it for
     /// another app leaves the chat; coming back places the line again.
     func appActivityChanged() {
+        if !isAppActive(), dictation.phase == .recording { dictation.cancel() }
         guard isReading else {
             placesNewMessagesLine = true
             return
@@ -1517,21 +1466,6 @@ final class CoordinatorChatModel: ObservableObject {
         return (clamped * 10).rounded() / 10
     }
 
-    // MARK: - The keyboard
-
-    /// Gives the composer the keyboard, in place of the terminal under the
-    /// chat. Returns whether the chat has the keyboard now. A reader who
-    /// selects text in the transcript keeps the keyboard there, so that
-    /// Copy still copies the selection.
-    @discardableResult
-    func focusComposer() -> Bool {
-        guard let composerTextView, let window = composerTextView.window else { return false }
-        if window.firstResponder === composerTextView || window.firstResponder is ToasttyTranscriptTextView {
-            return true
-        }
-        return window.makeFirstResponder(composerTextView)
-    }
-
     // MARK: - The answer as the agent writes it
 
     // A direct session reports the text of the coordinator's answer while
@@ -1591,12 +1525,6 @@ final class CoordinatorChatModel: ObservableObject {
             )
         })
     }
-}
-
-/// A text view held weakly, so a view that goes away takes its composer
-/// with it.
-private struct WeakTextView {
-    weak var view: NSTextView?
 }
 
 private extension CoordinatorChatModel.LoadedPage {

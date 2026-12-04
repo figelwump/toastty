@@ -1092,6 +1092,7 @@ struct ToasttyApp: App {
         let taskCoordinator = TaskCoordinator(
             records: TaskRecordStore(runtimePaths: runtimePaths),
             store: store,
+            scratchpadDocumentStore: webPanelRuntimeRegistry.scratchpadDocumentStore,
             launcher: agentLaunchService,
             configLoader: { try TasksConfigFile.load() },
             attachmentsDirectoryURL: runtimePaths.taskAttachmentsDirectoryURL,
@@ -1108,6 +1109,7 @@ struct ToasttyApp: App {
             recentWorkspaces: recentWorkspaces
         )
         taskCoordinator.merges = sessionRuntimeStore.workspaceMergeCoordinator
+        taskCoordinator.temporaryFileLocations = .live(runtimePaths: runtimePaths)
         taskCoordinator.reconcileAfterLaunch()
         self.taskCoordinator = taskCoordinator
         // A quit must leave the marks of turns it cuts off; see
@@ -1409,7 +1411,7 @@ struct ToasttyApp: App {
             }
         )
         sessionRuntimeStore.sessionExitController = sessionExitController
-        taskCoordinator.closeFinishedTaskSpace = { [weak store, weak sessionRuntimeStore] workspaceID in
+        taskCoordinator.closeFinishedTaskSpace = { [weak store, weak sessionRuntimeStore] workspaceID, _ in
             store?.closeTaskSpaceFocusingNextActive(
                 workspaceID: workspaceID,
                 sessionRuntimeStore: sessionRuntimeStore

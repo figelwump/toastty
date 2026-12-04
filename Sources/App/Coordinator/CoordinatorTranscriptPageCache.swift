@@ -34,7 +34,7 @@ struct CoordinatorTranscriptPageCache: Sendable {
               let entry = try? JSONDecoder().decode(Entry.self, from: data),
               entry.version == 1, entry.nativeSessionID == nativeSessionID,
               entry.path == path, entry.page.conversationID == conversationID, entry.provider == provider,
-              let file = Self.fileStatus(handle), file.st_dev == entry.device, file.st_ino == entry.inode,
+              let file = Self.fileStatus(handle), file.st_dev == entry.device, UInt64(file.st_ino) == entry.inode,
               file.st_size >= 0, UInt64(file.st_size) >= entry.length else { return nil }
         var digest = SHA256()
         // Positional reads leave the replay reader at byte zero, including
@@ -67,7 +67,7 @@ struct CoordinatorTranscriptPageCache: Sendable {
         guard !Task.isCancelled, let file = Self.fileStatus(handle) else { return }
         let entry = Entry(
             version: 1, nativeSessionID: nativeSessionID, path: path, provider: provider,
-            device: file.st_dev, inode: file.st_ino, length: length, digest: Data(digest.finalize()), page: page
+            device: file.st_dev, inode: UInt64(file.st_ino), length: length, digest: Data(digest.finalize()), page: page
         )
         guard let data = try? JSONEncoder().encode(entry), data.count <= Self.maximumBytes else { return }
         // The page contains messages. Create the temporary file with private

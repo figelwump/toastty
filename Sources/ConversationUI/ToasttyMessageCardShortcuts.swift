@@ -1,22 +1,6 @@
 import RemoteProtocol
 import SwiftUI
 
-/// The shortcuts that a card shows: its task's Scratchpads, the newest
-/// first, and a control for the rest when there are many.
-struct ToasttyMessageCardShortcutList: Equatable {
-    /// A card shows this many before its "+N more".
-    static let limit = 3
-
-    var shown: [RemoteTaskScratchpad]
-    /// How many "+N more" adds. 0 shows no such control.
-    var moreCount: Int
-
-    init(_ scratchpads: [RemoteTaskScratchpad], showsAll: Bool) {
-        shown = showsAll ? scratchpads : Array(scratchpads.prefix(Self.limit))
-        moreCount = scratchpads.count - shown.count
-    }
-}
-
 /// A card's shortcuts to its task's Scratchpads, such as the verification
 /// report. They come from the task's record, so a card that names the task
 /// shows them and the coordinator's block cannot add one. A task without a

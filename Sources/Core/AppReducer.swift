@@ -1241,6 +1241,12 @@ public struct AppReducer {
             updateCoordinatorCopies(of: scratchpad, title: title, changedIn: location.workspaceID, state: &state)
             return true
 
+        case .moveTaskScratchpads(let workspaceID, let sourceTabID, let targetTabID, let scratchpadsByPanelID):
+            return moveTaskScratchpads(
+                workspaceID: workspaceID, sourceTabID: sourceTabID, targetTabID: targetTabID,
+                scratchpadsByPanelID: scratchpadsByPanelID, state: &state
+            )
+
         case .recordDesktopNotification(let workspaceID, let panelID, _):
             guard var workspace = state.workspacesByID[workspaceID] else { return false }
             if let panelID {
@@ -2676,6 +2682,57 @@ public struct AppReducer {
         }
 
         workspace.tabsByID[tabID] = targetTab
+        commitWorkspace(workspace, workspaceID: workspaceID, state: &state)
+        return true
+    }
+
+    private static func moveTaskScratchpads(
+        workspaceID: UUID,
+        sourceTabID: UUID,
+        targetTabID: UUID,
+        scratchpadsByPanelID: [UUID: ScratchpadState],
+        state: inout AppState
+    ) -> Bool {
+        guard sourceTabID != targetTabID, !scratchpadsByPanelID.isEmpty,
+              var workspace = state.workspacesByID[workspaceID],
+              var sourceTab = workspace.tab(id: sourceTabID),
+              var targetTab = workspace.tab(id: targetTabID) else { return false }
+
+        let sourcePanel = sourceTab.rightAuxPanel
+        let moving = sourcePanel.orderedTabs.filter { scratchpadsByPanelID[$0.panelID] != nil }
+        guard moving.count == scratchpadsByPanelID.count else { return false }
+        let targetWasEmpty = targetTab.rightAuxPanel.tabIDs.isEmpty
+        let targetWasVisible = targetTab.rightAuxPanel.isVisible
+        for var tab in moving {
+            guard let scratchpad = scratchpadsByPanelID[tab.panelID],
+                  case .web(var web) = tab.panelState, web.definition == .scratchpad,
+                  web.scratchpad?.documentID == scratchpad.documentID,
+                  targetTab.rightAuxPanel.tabID(matching: tab.identity) == nil,
+                  let link = scratchpad.sessionLink, link.sourceWorkspaceID == workspaceID,
+                  case .terminal? = targetTab.panels[link.sourcePanelID],
+                  targetTab.layoutTree.slotContaining(panelID: link.sourcePanelID) != nil else { return false }
+            web.scratchpad = scratchpad
+            tab.panelState = .web(web)
+            sourceTab.rightAuxPanel.removeTab(id: tab.id)
+            targetTab.rightAuxPanel.appendTab(tab, activate: false)
+            if sourceTab.unreadPanelIDs.remove(tab.panelID) != nil {
+                targetTab.unreadPanelIDs.insert(tab.panelID)
+            }
+        }
+        // Carry presentation to a new dock without overriding one the target
+        // already uses or moving keyboard focus away from its terminal.
+        if targetWasEmpty {
+            targetTab.rightAuxPanel.width = sourcePanel.width
+            targetTab.rightAuxPanel.hasCustomWidth = sourcePanel.hasCustomWidth
+            targetTab.rightAuxPanel.isVisible = sourcePanel.isVisible
+            if let activeTabID = sourcePanel.activeTabID, targetTab.rightAuxPanel.tabsByID[activeTabID] != nil {
+                targetTab.rightAuxPanel.activeTabID = activeTabID
+            }
+        } else {
+            targetTab.rightAuxPanel.isVisible = targetWasVisible
+        }
+        workspace.tabsByID[sourceTabID] = sourceTab
+        workspace.tabsByID[targetTabID] = targetTab
         commitWorkspace(workspace, workspaceID: workspaceID, state: &state)
         return true
     }

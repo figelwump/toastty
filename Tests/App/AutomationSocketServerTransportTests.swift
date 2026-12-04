@@ -65,6 +65,33 @@ struct AutomationSocketServerTransportTests: AutomationSocketServerTestSupport {
         }
     }
 
+    #if os(Linux)
+    @Test
+    func recommendedSocketPathFallsBackWhenRuntimePreferredPathIsLive() throws {
+        let runtimeSocketEnvironment = try makeRuntimeSocketEnvironment()
+        defer {
+            try? FileManager.default.removeItem(at: runtimeSocketEnvironment.rootURL)
+        }
+        let environment = runtimeSocketEnvironment.environment
+        let runtimePaths = ToasttyRuntimePaths.resolve(environment: environment)
+        let preferredSocketPath = try #require(runtimePaths.automationSocketFileURL?.path)
+        let liveSocketFD = try bindAndListenRawSocket(socketPath: preferredSocketPath)
+        defer {
+            close(liveSocketFD)
+            try? FileManager.default.removeItem(atPath: preferredSocketPath)
+        }
+
+        let resolvedSocketPath = AutomationSocketServer.recommendedSocketPath(
+            preferredSocketPath: preferredSocketPath,
+            environment: environment,
+            processID: 4242
+        )
+
+        #expect(resolvedSocketPath != preferredSocketPath)
+        #expect(resolvedSocketPath.hasSuffix("/events-v1-4242.sock"))
+    }
+    #endif
+
     @Test
     func staleSocketFileCanBeReplacedDuringStartup() async throws {
         let socketPath = temporarySocketPath()

@@ -91,14 +91,7 @@ struct TailscaleServeSetup: Sendable {
     }
 
     func run(port: UInt16, configuredOrigin: String, configureIfNeeded: Bool) async throws -> String {
-        let client: TailscaleClientIdentity
-        do {
-            client = try await detector.detectClient()
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch let error as TailscaleTailnetOriginDetectionError {
-            throw TailscaleServeSetupError.detection(error)
-        }
+        let client = try await detectClient()
         let savedOrigin = configuredOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
         let savedURL = RemoteAccessService.publicGatewayURL(from: savedOrigin)
         guard let clientHost = URL(string: client.origin)?.host,
@@ -168,6 +161,16 @@ struct TailscaleServeSetup: Sendable {
             if result.timedOut { throw TailscaleServeSetupError.timedOut }
         }
         throw TailscaleServeSetupError.configurationFailed
+    }
+
+    private func detectClient() async throws -> TailscaleClientIdentity {
+        do {
+            return try await detector.detectClient()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as TailscaleTailnetOriginDetectionError {
+            throw TailscaleServeSetupError.detection(error)
+        }
     }
 
     private func configuration(client: TailscaleClientIdentity) async throws -> ServeConfiguration {

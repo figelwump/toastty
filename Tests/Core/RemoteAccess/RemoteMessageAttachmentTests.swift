@@ -126,6 +126,28 @@ struct RemoteMessageAttachmentTests {
         #expect(try FileManager.default.destinationOfSymbolicLink(atPath: symlink.path) == protected.path)
     }
 
+    @Test func queuedUploadsSurviveTheSweepUntilDiscardedOrReleased() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("attachment-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let store = RemoteMessageAttachmentStore(root: base.appendingPathComponent("attachments"))
+        let files = [RemoteMessageAttachment(filename: "note.txt", data: Data("queued".utf8))]
+        let discarded = try await store.stage(files, forQueuedMessage: true)
+        let released = try await store.stage(files, forQueuedMessage: true)
+        let later = Date().addingTimeInterval(RemoteMessageAttachmentStore.retention + 60)
+
+        try await store.cleanup(at: later)
+        #expect(FileManager.default.fileExists(atPath: discarded.directory.path))
+        #expect(FileManager.default.fileExists(atPath: released.directory.path))
+
+        await store.discard(discarded)
+        #expect(!FileManager.default.fileExists(atPath: discarded.directory.path))
+        await store.release(released, at: later)
+        try await store.cleanup(at: later)
+        #expect(FileManager.default.fileExists(atPath: released.directory.path))
+        try await store.cleanup(at: later.addingTimeInterval(RemoteMessageAttachmentStore.retention + 60))
+        #expect(!FileManager.default.fileExists(atPath: released.directory.path))
+    }
+
     @Test func stagingBudgetFailsClosedAndRootSymlinkIsRejected() async throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("attachment-test-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)

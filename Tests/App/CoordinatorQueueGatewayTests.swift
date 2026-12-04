@@ -693,27 +693,4 @@ extension LocalConversationFixture {
         let decoded = try? ConversationEventCoding.makeDecoder().decode(RemoteCoordinatorQueue.self, from: response.body)
         return (response.status, decoded, response.body)
     }
-
-    /// Changes a queue through the gateway's own request handler, as a
-    /// device would.
-    func gatewayQueueUpdate(
-        _ request: RemoteConversationQueueUpdateRequest,
-        credential: String?
-    ) throws -> (status: Int, result: RemoteConversationQueueUpdateResult?) {
-        var headers = ["tailscale-user-login": "owner@example.com"]
-        if let credential { headers["authorization"] = "Bearer \(credential)" }
-        let http = RemoteGatewayHTTPRequest(
-            method: "POST",
-            path: "/api/conversation.queue.update",
-            headers: headers,
-            body: try ConversationEventCoding.makeEncoder().encode(request)
-        )
-        guard case .respond(let response) = gatewayHandler.handle(http, at: .now) else {
-            throw LocalConversationFixtureError.unexpectedGatewayOutcome
-        }
-        let decoded = try? ConversationEventCoding.makeDecoder().decode(
-            RemoteConversationQueueUpdateResponse.self, from: response.body
-        )
-        return (response.status, decoded?.result)
-    }
 }

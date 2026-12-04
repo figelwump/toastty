@@ -350,7 +350,10 @@ when you merge or archive it, as the sidebar's box and Toastty Mobile already
 require. The sidebar shows a done task space with a check in place of its
 idle box and keeps its place; the box also toggles the mark by click. The mark
 clears itself when an agent in the workspace starts new work: a newly launched
-agent, or a turn that begins from idle, ready, or error. The rest of the turn
+agent, or a turn that begins from idle, ready, or error after new input reached
+the agent's terminal, typed, pasted, or sent by Toastty or Toastty Mobile. A
+turn that the agent starts on its own, such as when a background command it
+started finishes, does not count. The rest of the turn
 that set the mark, including its end, keeps it, and restored sessions and
 process watches do not count. While a merge waits for checks, new work keeps
 the mark, because the merge is of the commit that was accepted. `workspace.list` and `workspace.snapshot` report
@@ -1042,7 +1045,9 @@ agent session, such as you at a terminal, can only clear it. Setting it
 wakes the coordinator. See
 [Production outage](tasks.md#production-outage-the-critical-level).
 `task ready-for-review` marks work without a pull request ready, and
-`task mark-done` finishes it. `task release` starts a release task for a
+`task mark-done` finishes it. On Linux, the agent must be back at its
+prompt. A running turn, a pending approval, an agent error, or no running
+agent prevents it. `task release` starts a release task for a
 project with `release_skill` or `release_prompt`. `--agent`, `--model` and
 `--effort` choose its agent as for `task create`; `[defaults]` fills what
 they leave out. See [Merge a task](tasks.md#merge-a-task),

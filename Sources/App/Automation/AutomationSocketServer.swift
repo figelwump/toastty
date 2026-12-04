@@ -125,12 +125,47 @@ final class AutomationSocketServer: @unchecked Sendable {
         stopListening()
     }
 
+    #if os(Linux)
+    // The GTK launcher still uses this fallback for an occupied default socket.
+    static func recommendedSocketPath(
+        preferredSocketPath: String,
+        environment: [String: String],
+        processID: Int32 = getpid(),
+        fileManager: FileManager = .default
+    ) -> String {
+        let runtimePreferredSocketPath = ToasttyRuntimePaths.resolve(environment: environment)
+            .automationSocketFileURL?
+            .path
+        guard preferredSocketPath == runtimePreferredSocketPath else {
+            return preferredSocketPath
+        }
+
+        switch socketBindingAvailability(for: preferredSocketPath, fileManager: fileManager) {
+        case .live:
+            return alternateSocketPath(for: preferredSocketPath, processID: processID)
+        case .available, .stale, .inspectionFailed:
+            return preferredSocketPath
+        }
+    }
+
+    static func alternateSocketPath(
+        for preferredSocketPath: String,
+        processID: Int32 = getpid()
+    ) -> String {
+        let preferredSocketURL = URL(fileURLWithPath: preferredSocketPath, isDirectory: false)
+        return preferredSocketURL.deletingLastPathComponent()
+            .appendingPathComponent("events-v1-\(processID).sock", isDirectory: false)
+            .path
+    }
+    #endif
+
     private func startListening() throws {
         isStopping = false
         let socketURL = URL(fileURLWithPath: socketPath, isDirectory: false)
         let directoryURL = socketURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
-        _ = chmod(directoryURL.path, 0o700)
+        // Never listen in a directory another user owns or can write to: they
+        // could replace the socket after it is bound.
+        try AutomationSocketDirectory.prepareSocketDirectory(at: directoryURL)
 
         switch Self.socketBindingAvailability(for: socketPath) {
         case .available:
@@ -659,11 +694,16 @@ final class AutomationSocketServer: @unchecked Sendable {
                 }
             }
             if connectResult == 0 {
+                #if os(Linux)
+                close(fileDescriptor)
+                return .live(listenerProcessID: nil)
+                #else
                 var listenerProcessID: pid_t = 0
                 var length = socklen_t(MemoryLayout<pid_t>.size)
                 let peerResult = getsockopt(fileDescriptor, SOL_LOCAL, LOCAL_PEERPID, &listenerProcessID, &length)
                 close(fileDescriptor)
                 return .live(listenerProcessID: peerResult == 0 && listenerProcessID > 0 ? listenerProcessID : nil)
+                #endif
             }
 
             let errorNumber = errno

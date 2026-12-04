@@ -7,8 +7,13 @@ enum TaskMergeRoute: Equatable {
     /// `merge_prompt`, checks the pull request with its merge skill, and
     /// calls `task.merge`.
     case agent
-    /// Toastty merges at once: "Merge Without Checks", or `merge = "direct"`.
+    /// Toastty merges at once: `merge = "direct"`. Failing checks refuse
+    /// the merge.
     case direct
+    /// "Merge Without Checks": Toastty merges at once, and failing checks
+    /// that GitHub does not require do not refuse the merge. The user's
+    /// click is the override; GitHub's merge state still decides.
+    case withoutChecks
 }
 
 extension TaskCoordinator {
@@ -149,8 +154,10 @@ extension TaskCoordinator {
         let workspaceConfig = record.projectRoot.flatMap { config?.workspace(forProjectRoot: $0, homeDirectoryPath: homeDirectoryPath) }
         let mode = workspaceConfig?.merge ?? config?.defaults.merge ?? .agent
         let route = requestedRoute ?? (mode == .direct ? .direct : .agent)
-        if route == .direct {
-            let answer = try startMerge(record, target: target, expectedHead: nil).answer
+        if route != .agent {
+            let answer = try startMerge(
+                record, target: target, expectedHead: nil, allowsFailingChecks: route == .withoutChecks
+            ).answer
             Task {
                 switch await answer.value {
                 case .merged, .waitingForChecks: onStart()
@@ -456,9 +463,24 @@ extension TaskCoordinator {
         }
         if let taskSpaceID = record.taskSpaceWorkspaceID, store.state.workspacesByID[taskSpaceID] != nil {
             _ = store.send(.setWorkspaceDone(workspaceID: taskSpaceID, doneAt: doneAt))
+        } else {
+            // With its task space already closed, the task's temporary
+            // folders can go now.
+            scheduleTemporaryFilesPass(for: [taskID])
         }
         return records.record(id: taskID)!
     }
+
+    #if os(Linux)
+    @discardableResult
+    func requireAgentPromptForCompletion(taskID: UUID) throws -> TaskStage {
+        guard let item = board?.items().first(where: { $0.taskID == taskID }),
+              item.permitsMarkDoneAtPrompt else {
+            throw TaskError("Mark Done is only available when the task's agent is waiting at the prompt.")
+        }
+        return item.stage
+    }
+    #endif
 
     /// What completing the task closes, read before the user confirms.
     struct CompleteCheck: Equatable {
@@ -495,9 +517,15 @@ extension TaskCoordinator {
         if let taskSpaceID, unsavedDocumentCount(taskSpaceID) > 0 {
             throw TaskError("The task space has unsaved documents. Save or close them, then complete the task.")
         }
+        #if os(Linux)
+        // The agent can start another turn while the confirmation is open.
+        let previousStage = try requireAgentPromptForCompletion(taskID: taskID)
+        #else
+        let previousStage = board?.items().first { $0.taskID == taskID }?.stage
+        #endif
         let done = try markDone(taskID: taskID)
         guard let taskSpaceID else { return done }
-        let closed = closeFinishedTaskSpace?(taskSpaceID) ?? store.send(.closeWorkspace(workspaceID: taskSpaceID))
+        let closed = closeFinishedTaskSpace?(taskSpaceID, previousStage) ?? store.send(.closeWorkspace(workspaceID: taskSpaceID))
         guard closed else {
             throw TaskError("Toastty marked \(record.title) done but could not close its task space.")
         }
@@ -780,7 +808,7 @@ extension TaskCoordinator {
 
     @discardableResult
     private func startMerge(
-        _ record: TaskRecord, target: MergeTarget, expectedHead: String?
+        _ record: TaskRecord, target: MergeTarget, expectedHead: String?, allowsFailingChecks: Bool = false
     ) throws -> (record: TaskRecord, answer: Task<WorkspaceMergeCoordinator.MergeAnswer, Never>) {
         guard let merges else {
             throw TaskError("Merging is not available in this Toastty instance.")
@@ -811,7 +839,8 @@ extension TaskCoordinator {
             repoPath: target.repoPath,
             thenCleanUp: record.release == nil,
             releasePreparation: record.release != nil,
-            expectedHead: expectedHead
+            expectedHead: expectedHead,
+            allowsFailingChecks: allowsFailingChecks
         ) else {
             throw TaskError("A merge of \(record.title) is already under way.")
         }
@@ -819,6 +848,7 @@ extension TaskCoordinator {
             "task_id": record.id.uuidString,
             "pull_request": String(target.pullRequest.number),
             "expected_head": expectedHead ?? "",
+            "allows_failing_checks": String(allowsFailingChecks),
         ])
         return (records.record(id: record.id) ?? record, answer)
     }

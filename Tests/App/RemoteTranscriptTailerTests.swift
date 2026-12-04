@@ -1,4 +1,5 @@
 import CoreState
+import CryptoKit
 import Foundation
 import RemoteProtocol
 import Testing
@@ -12,6 +13,8 @@ struct RemoteTranscriptTailerTests {
         var observationBatches: [[ProviderTranscriptObservation]] = []
         var linkedFileReferences: [String] = []
         var fileReplacedCount = 0
+        /// The number of batches delivered before each `initialReadComplete`.
+        var caughtUpAfterBatchCounts: [Int] = []
 
         var allObservations: [ProviderTranscriptObservation] {
             observationBatches.flatMap { $0 }
@@ -34,6 +37,35 @@ struct RemoteTranscriptTailerTests {
             if condition() { return }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
+    }
+
+    @Test func cachedPageAcceptsAppendsButRejectsARewrittenPrefix() throws {
+        let fileURL = try Self.makeTemporaryFile()
+        defer { try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent()) }
+        let prefix = Data(CodexRolloutFixtures.basicSession.utf8)
+        try prefix.write(to: fileURL)
+        let handle = try FileHandle(forUpdating: fileURL)
+        defer { try? handle.close() }
+        let cache = CoordinatorTranscriptPageCache(
+            url: fileURL.deletingLastPathComponent().appendingPathComponent("page.json"),
+            nativeSessionID: "session"
+        )
+        let page = ConversationEventPage(
+            conversationID: Self.conversationID, projectionRunID: RemoteProjectionRunID(),
+            projectionGeneration: 1, events: [], latestSequence: 0
+        )
+        var digest = SHA256()
+        digest.update(data: prefix)
+        cache.save(page, for: handle, path: fileURL.path, provider: .codex, length: UInt64(prefix.count), digest: digest)
+
+        let end = try handle.seekToEnd()
+        try handle.write(contentsOf: Data("\n".utf8))
+        #expect(cache.read(from: handle, path: fileURL.path, conversationID: Self.conversationID, provider: .codex) == page)
+        #expect(try handle.offset() == end + 1)
+
+        try handle.seek(toOffset: 0)
+        try handle.write(contentsOf: Data("!".utf8))
+        #expect(cache.read(from: handle, path: fileURL.path, conversationID: Self.conversationID, provider: .codex) == nil)
     }
 
     @Test(arguments: [0, 1_400])
@@ -125,7 +157,9 @@ struct RemoteTranscriptTailerTests {
             switch event {
             case .observations(let observations, _):
                 collector.observationBatches.append(observations)
-            case .verifiedPageAvailable, .initialReadStarted, .initialReadComplete, .initialReadUnavailable:
+            case .initialReadComplete:
+                collector.caughtUpAfterBatchCounts.append(collector.observationBatches.count)
+            case .verifiedPageAvailable, .initialReadStarted, .initialReadUnavailable:
                 break
             case .fileReplaced:
                 collector.fileReplacedCount += 1
@@ -142,6 +176,10 @@ struct RemoteTranscriptTailerTests {
         }
         let expected = CodexRolloutTranscriptParser.parseContents(CodexRolloutFixtures.basicSession).observations
         #expect(collector.allObservations == expected)
+        // The replay reports catching up once, after every initial batch.
+        await Self.waitUntil { collector.caughtUpAfterBatchCounts.isEmpty == false }
+        #expect(collector.caughtUpAfterBatchCounts == [collector.observationBatches.count])
+        #expect(tailer.isReadingInitialContent == false)
 
         // Append the resumed continuation; the tailer picks up only the new
         // records with fingerprints consistent with a continuous parse.
@@ -156,6 +194,7 @@ struct RemoteTranscriptTailerTests {
         await Self.waitUntil { collector.allObservations.count == fullExpected.count }
         #expect(collector.allObservations == fullExpected)
         #expect(collector.fileReplacedCount == 0)
+        #expect(collector.caughtUpAfterBatchCounts.count == 1)
     }
 
     @Test func tailsClaudeTranscriptThroughProviderFactory() async throws {
@@ -238,7 +277,9 @@ struct RemoteTranscriptTailerTests {
             switch event {
             case .observations(let observations, _):
                 collector.observationBatches.append(observations)
-            case .verifiedPageAvailable, .initialReadStarted, .initialReadComplete, .initialReadUnavailable:
+            case .initialReadComplete:
+                collector.caughtUpAfterBatchCounts.append(collector.observationBatches.count)
+            case .verifiedPageAvailable, .initialReadStarted, .initialReadUnavailable:
                 break
             case .fileReplaced:
                 collector.fileReplacedCount += 1

@@ -90,7 +90,9 @@ final class LiveTaskSessions: TaskSessionProviding {
             transcriptPath: binding.flatMap { $0.sessionFilePath.isEmpty ? nil : $0.sessionFilePath },
             latestTurnStartedAt: record.turnStartedAt
                 ?? record.lastTurnEndedAt?.addingTimeInterval(-(record.lastTurnDuration ?? 0))
-                ?? record.startedAt
+                ?? record.startedAt,
+            repoRoot: record.repoRoot,
+            startedAt: record.startedAt
         )
     }
 

@@ -88,6 +88,17 @@ turn of its agent and counts toward your agent's usage. Close the Coordinator
 workspace to stop it. See
 [When Toastty wakes the coordinator](#when-toastty-wakes-the-coordinator).
 
+### On Linux
+
+The Linux app has the same tasks, Tasks view, sidebar, quick entry and
+coordinator. The keys differ: Ctrl takes Command's place, Show Tasks is
+`Ctrl+Shift+D` (`Ctrl+Shift+T` opens a tab), the coordinator's dock is
+`Ctrl+Shift+K`, and quick entry is `Alt+Shift+T`. In every app the key
+goes through the desktop's global shortcuts portal, which asks you before
+it binds the key. Quick entry is a normal small window. Webhook keys are
+kept in `task-webhook-secrets.json` beside `task-webhooks.json`, readable
+by you only. See [Linux](linux.md#tasks-and-the-coordinator).
+
 ## Approval prompts
 
 A task's agent runs commands such as `toastty task start-work`, `git push`
@@ -490,7 +501,7 @@ toastty task list               # every task, oldest first
 toastty task retry <task-id>    # run setup, or a move into a worktree, again after it failed
 toastty task restart-agent <task-id>  # reopen the saved conversation of a stopped agent
 toastty task delete <task-id>   # delete the task and its attached files
-toastty task workspace-choices [<task-id>]  # open and recently closed workspaces
+toastty task workspace-choices [<task-id>]  # open (with each synopsis on Linux) and recently closed workspaces
 toastty task workspace-choices --name <project>  # also the project directories with that name
 toastty task set-workspace <task-id> --workspace <id>   # place a waiting task
 toastty task set-workspace <task-id> --recent <id>      # reopen a closed one
@@ -1412,6 +1423,19 @@ relaunch resumes does not show it.
   Shift-Return or Option-Return starts a new line. At an open prompt the
   message is typed there. The field's hint names the quick entry shortcut,
   which sends to the coordinator from any app.
+- **Dictate on Mac or Linux.** Click the microphone next to Send, then click
+  the red stop button to transcribe. The first time, save an
+  [OpenAI API key](https://platform.openai.com/api-keys) and allow
+  microphone access. Toastty sends the clip to OpenAI after recording ends
+  and appends the transcript to your draft. Edit it or send it yourself.
+  On Linux, hold **Ctrl+Shift+S** in any focused Toastty window to record
+  for the Coordinator. A short tone confirms the microphone is listening.
+  Release the shortcut to transcribe into the draft. If you switch windows
+  mid-hold, Toastty stops recording and starts transcription right away.
+  The recording ends after two minutes at most. Use the × on the recording
+  or transcription status to cancel. To replace or remove the key, choose
+  **Dictation Settings…** from the mic's context menu on macOS or the
+  composer's ＋ menu on Linux.
 - **Steer or queue while the coordinator works.** While a turn runs, Return
   types your message into that turn, so the coordinator reads it before the
   turn ends: this is **Steer**, the default. The chip beside the send button
@@ -3288,6 +3312,47 @@ and Archived, and the detail pane follows. When the selected task leaves the
 list, for example after **Archive…** or **Mark Done** into collapsed Done, the
 next row is selected, or the previous one when it was the last.
 
+### The workspace page (Linux)
+
+On Linux, clicking a project card's title in the sidebar opens the
+project's **workspace page** over the workspace, as the Tasks view does:
+
+- **About** says what the workspace is about, then a short *Recent work*
+  list. A task's agent rewrites it with `workspace.synopsis.set` each time
+  its task finishes (the `toastty-task-start` skill's *Record what the task
+  did*); until one does, Toastty summarizes the tasks.
+- **Recently** lists the latest tasks and what each did: the agent's last
+  reply, kept after its session ends, or else the request. A finished task's
+  row has **Continue**.
+- **Tasks** lists every task of the workspace in the Tasks view's groups.
+- **Workspace Scratchpads**, on the right, lists the Scratchpads the
+  workspace keeps, with a preview of the selected one.
+
+**Continue as New Task** is on a finished task (Done or To ship, not
+Archived): the Tasks view's detail pane, which also shows the saved context
+in a **Context** card, the task's right-click menu, and **Continue** on the
+workspace page. It opens New Task in the task's workspace with a file
+`continues-<slug>.md` attached: a link to the earlier task, its request,
+branch, pull request and merge commit, its kept Scratchpads, then the
+context its agent wrote with `workspace.task-context.set`, or without one
+its last reply. You type what the new task should do next; removing the
+file starts a plain task.
+
+**Terminal**, Esc, or a second click on the title returns to the workspace's
+own tabs. Selecting anything else also leaves the page. **Show Workspace
+Page** in the command palette opens it for the selected workspace.
+
+A task's Scratchpad closes with its task space. To keep one, click the pin
+in the right panel's header, or choose **Keep Scratchpad in Workspace** in
+the command palette. Agents can also keep one with
+`workspace.scratchpad.keep`. The workspace then has its own copy. While the
+task space stays open, the copy follows every change to the task's
+Scratchpad and shows **Live**. Afterwards it stays as it was last, until you
+delete it from the page. Agents list kept Scratchpads with
+`workspace.scratchpad.list`, read them with `workspace.scratchpad.export`,
+and read the whole page with `workspace.overview`. The Mac app does not have
+the workspace page yet; `docs/plans/workspace-overview.md` describes it.
+
 ### The command palette
 
 Type `task`, `done` or `merge` in the command palette to act on the current
@@ -3405,9 +3470,11 @@ merge from the button's arrow menu or with `Option+Shift+M`.
    again and tries again after 1, 5, 15 and 30 minutes, before it moves the
    task to Needs you with **Cleanup stopped**. A cleanup that stops for a
    cause that needs you, such as uncommitted files in the worktree, moves
-   there at once. A prompt to the agent after the merge clears
-   the task space's done mark, which cancels the wait: the task space stays
-   until you close it. When you close the task space of a merged task
+   there at once. A prompt to the agent after the merge, or a message that
+   Toastty sends it, clears the task space's done mark, which cancels the
+   wait: the task space stays until you close it. Turns that the agent starts
+   on its own, such as when a background command of the merge skill
+   finishes, keep the mark and the wait. When you close the task space of a merged task
    yourself, Toastty removes the worktree and the local branch, with Archive's
    checks: uncommitted files or commits on no remote branch stop it with
    **Merged · clean up?**. The branch on GitHub stays in that case. In a
@@ -3422,7 +3489,12 @@ itself runs only from an agent in the task's task space or in its parent
 task's, so a shell or an outside coordinator cannot skip the agent's checks
 by mistake. **Merge Without
 Checks**, or `merge = "direct"` for the project, skips the agent and merges at
-once. **Cancel Merge** stops a merge while the agent checks or Toastty waits for
+once. **Merge Without Checks** also overrides failing checks that GitHub does
+not require: when GitHub reports the pull request mergeable, for example
+UNSTABLE because only an optional check failed, Toastty merges it. It still
+waits for checks that run, and refuses conflicts, a branch that must be
+updated, and a failing check or a review that GitHub requires. With
+`merge = "direct"`, Merge still refuses failing checks. **Cancel Merge** stops a merge while the agent checks or Toastty waits for
 checks: a `task merge` from the agent's turn that was checking is then refused.
 
 A parent task needs your approval or a rule in the Merging section of your
@@ -3434,8 +3506,8 @@ dependencies before it asks Toastty to merge that commit.
 
 A pull request merged on GitHub counts as your acceptance too. Toastty cleans up
 its task space after the same 24-hour wait, also when the agent was working
-when GitHub merged it: the cleanup waits for its turn to end, and a new turn
-or a link to another pull request keeps the task space open. The worktree
+when GitHub merged it: the cleanup waits for its turn to end, and a prompt
+to the agent or a link to another pull request keeps the task space open. The worktree
 must be clean at the merged commit. Otherwise the task shows **Merged · clean up?** in Needs you;
 **Clean Up** tries again and **Keep As Is** leaves everything where it is.
 
@@ -3506,6 +3578,12 @@ its task space and ends any agent sessions there. It keeps the worktree if
 the task has one. To mark the task Done without closing its space, use
 `toastty task mark-done`.
 
+On Linux, Mark Done is only available once the agent is back at its prompt.
+It is unavailable during a turn, while the agent needs an approval, after an
+agent error, and when no agent is running. The Linux CLI checks the same
+prompt condition. Carry this rule over when implementing the Mac task UI
+changes, including the close-task-space dialog.
+
 A task that split its work into child tasks finishes when its children
 finish. See [Split work into new tasks](#split-work-into-new-tasks).
 
@@ -3534,6 +3612,39 @@ merge or an archive, when the session moves into a worktree, or when Toastty
 quits. Toastty also does not ask for a task
 with a worktree or a pull request, or for a task that is already done or
 archived.
+
+## Temporary files
+
+`toastty task get` gives each task a folder for its temporary files,
+`temporaryDirectory`: `toastty-task-<task ID>` in the system temporary
+directory, such as `/tmp` on Linux. The task's agent makes it when it needs
+it. When the task ends, Toastty removes the temporary folders it can tell
+belong to that task. A task ends when it is Done or Archived and its task
+space is closed: when the task space closes after a merge, Complete Task or
+Mark Done, when the task is archived, or when it is marked Done with its task
+space already closed. Toastty removes them only then, never at launch or on a
+schedule:
+
+- the task's `toastty-task-<task ID>` folder;
+- Claude Code's folder for each of the task's conversations,
+  `claude-<uid>/<project>/<conversation ID>`, in `/tmp` or the system
+  temporary directory. These are the conversations the task record names, and
+  other conversations whose transcript shows that they ran in the task's
+  worktree and whose folder changed during that task's lifetime. A folder
+  claimed by another task, or one from a later reuse of the path, stays.
+
+Toastty leaves everything else in the temporary directory alone, because it
+cannot tell which task made it. That includes a file an agent wrote to a
+fixed path such as `/tmp/report.png` and the temporary files of the tools an
+agent ran. It also keeps a folder while a running process has a file in it
+open or uses it as its working directory, or when removing it fails. Such a
+folder is checked again only when the same task ends again, such as when a
+Done task is archived. A folder that a kept Scratchpad document names stays,
+because the report links to it. On Linux, so does a folder that the workspace
+page's saved context or last reply for the task names, because **Continue as
+New Task** hands that text to the next task. A task whose task space stays open keeps its
+folders until the task space closes. `toastty task get` reports what was removed
+and kept as `temporaryFiles`.
 
 ## Release
 

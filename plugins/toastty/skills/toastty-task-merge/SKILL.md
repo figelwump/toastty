@@ -225,9 +225,12 @@ asks about the merge later, read `mergedAt`, `merge` and `mergeFailure` with
 `task get` before you answer: a merge that waited for checks can still stop.
 
 If something blocks, report each blocker with its link and end your turn. Do
-not run `task merge`. A pull request that must merge first is the exception:
-see [Wait for a pull request that must merge first](#wait-for-a-pull-request-that-must-merge-first). The task then waits for the user in the Tasks view, who can
+not run `task merge`. A pull request that must merge first is the exception,
+as described in [Wait for a pull request that must merge first](#wait-for-a-pull-request-that-must-merge-first).
+The task then waits for the user in the Tasks view, who can
 fix the blocker and press Merge again, or choose Merge Without Checks.
+Merge Without Checks skips this skill and lets failing checks through when GitHub
+does not require them, so name it when the only blocker is such a check.
 
 If `task merge` refuses because the user cancelled the merge, do not retry it.
 Do not run `task merge` again for any other refusal in the same turn either:
