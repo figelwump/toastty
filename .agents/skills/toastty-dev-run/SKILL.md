@@ -7,7 +7,7 @@ description: Use this skill when building, launching, or validating a live Toast
 
 Use this workflow when the task requires a real running Toastty app instance rather than unit tests alone.
 
-Read `.agents/skills/toastty-verify/SKILL.md` before the first validation command. Agent-driven native builds, app launches, and GUI checks run on toastty-mini. If it is unavailable, wait or report the blocker; do not switch to the user's Mac. Use local validation only when the user explicitly requests that local run, and pair local UI interaction with the global `peekaboo` skill.
+Read `.agents/skills/toastty-verify/SKILL.md` to choose the host before the first validation command. Use its NoMac recipe for supported smoke and desktop checks. The SSH commands here target the prepared Mac mini for interactive workflows. Use local validation only when the user explicitly authorizes that run, and pair local UI interaction with the global `peekaboo` skill.
 
 For human-like remote GUI debugging or verification beyond the supported smoke tests, use `.agents/skills/toastty-computer-use/SKILL.md`.
 
