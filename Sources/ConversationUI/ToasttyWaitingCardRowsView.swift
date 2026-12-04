@@ -204,13 +204,12 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
             .overlay(alignment: .bottom) { Colors.dividerBorder.frame(height: 1) }
             #if os(macOS)
             .contentShape(Rectangle())
-            .onHover { isHoveringDivider = $0 }
-            .pointerStyle(.rowResize)
             .help("Drag to resize. Double-click for automatic height.")
             .overlay {
-                ToasttyRowsDividerDragArea(drag: dragDivider, doubleClick: useAutomaticHeight)
+                ToasttyRowsDividerDragArea(drag: dragDivider, doubleClick: useAutomaticHeight) { isHoveringDivider = $0 }
                     .accessibilityHidden(true)
             }
+            .pointerStyle(.rowResize)
             #else
             // A finger needs more than the divider's height. The row below it
             // keeps its own taps.
