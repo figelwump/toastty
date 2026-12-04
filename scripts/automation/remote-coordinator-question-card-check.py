@@ -24,9 +24,10 @@ chat's own Accessibility tree that:
 - the chat draws the card with the task's own question, the choices, Send
   answers and Reply, in the full view and in the dock;
 - a choice that is not the suggested one, made in the full view, stays while
-  no view shows the chat, and Send answers in the dock sends the answer straight to the task: its agent gets one message whose
-  first line is Toastty's card-answer line, acts on it as the user's answer
-  and gives the chosen name, without asking again;
+  no view shows the chat, and Send answers in the dock sends it straight to
+  the task: its agent gets one message whose first line is Toastty's
+  card-answer line, acts on it as the user's answer and gives the chosen
+  name, without asking again;
 - a second task, whose agent asks permission with `--approval`, gets the
   approval card above the message field, next to the open question card,
   and no question card; the approval card's Reply quotes the task and its
