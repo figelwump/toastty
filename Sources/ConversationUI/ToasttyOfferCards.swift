@@ -181,13 +181,15 @@ public final class ToasttyOfferSelections {
     /// coordinator's text.
     var closedCardsShowingNote: Set<CardKey> = []
 
-    /// One question of a coordinator's question card. The task's question
-    /// ID is part of it: two blocks of one message can give two cards the
-    /// same ID.
+    /// One question of a coordinator's question card, and the choices that
+    /// it offers. It names the task's question and not the card's row: a
+    /// chat that no view showed is read again when one opens, with new rows,
+    /// and the choice must not fall back to the coordinator's suggestion.
     struct QuestionKey: Hashable {
-        var card: CardKey
+        var cardID: String
         var requestID: UUID
         var question: Int
+        var choices: [String]
     }
 
     /// The choices that the user picked on question cards and did not send
@@ -197,7 +199,7 @@ public final class ToasttyOfferSelections {
 
     /// One question card: the card and the task's question that it answers.
     struct QuestionCardKey: Hashable {
-        var card: CardKey
+        var cardID: String
         var requestID: UUID
     }
 

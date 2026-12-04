@@ -728,8 +728,6 @@ final class ConversationUIRenderTests: XCTestCase {
         final class Sent { var answers: [[String]] = [] }
         let sent = Sent()
         let selections = ToasttyOfferSelections()
-        let rows = [Self.row(1, .assistantMessage(text: Self.questionCardsMessage, phase: .final))]
-        let state = ToasttyConversationPresentationState(rows: rows, phase: .live, revision: .initial, historyTruncated: false)
         let cards = ToasttyMessageCards(
             tasks: Self.questionCardTasks(), canActOnTasks: true,
             actions: ToasttyMessageCardActions(run: { _, _ in }, answer: { request in
@@ -739,10 +737,14 @@ final class ConversationUIRenderTests: XCTestCase {
         )
         // The full view's transcript, whose height leaves room for the card.
         let size = CGSize(width: 620, height: 700)
-        func transcript() -> (NSHostingView<some View>, NSWindow) {
+        func transcript(generation: UInt64) -> (NSHostingView<some View>, NSWindow) {
+            let rows = [Self.row(1, .assistantMessage(text: Self.questionCardsMessage, phase: .final), generation: generation)]
             let (view, window) = Self.host(
                 ToasttyTranscriptView(
-                    state: state, isSubmitting: false, readAcknowledgementEpoch: nil, jumpToLiveEdgeRequest: .constant(0),
+                    state: ToasttyConversationPresentationState(
+                        rows: rows, phase: .live, revision: .initial, historyTruncated: false
+                    ),
+                    isSubmitting: false, readAcknowledgementEpoch: nil, jumpToLiveEdgeRequest: .constant(0),
                     canAcknowledgeRead: false, options: Self.coordinatorOptions, offerSelections: selections
                 )
                 .toasttyMessageCards(cards),
@@ -755,7 +757,7 @@ final class ConversationUIRenderTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.4))
             return (view, window)
         }
-        let (fullView, fullWindow) = transcript()
+        let (fullView, fullWindow) = transcript(generation: 1)
         let send = try XCTUnwrap(Self.lowestAmberButton(in: Self.snapshot(fullView), size: size), "No Send answers")
         // The card's last row of choices, "C: double-click the resize edge",
         // is above the side question and Send answers.
@@ -765,7 +767,9 @@ final class ConversationUIRenderTests: XCTestCase {
         XCTAssertEqual(Array(selections.questionChoices.values), [2], "The click chooses C")
         fullWindow.close()
 
-        let (dock, dockWindow) = transcript()
+        // While no view shows the chat, Toastty can drop what it read. It
+        // reads the conversation again for the dock, with new rows.
+        let (dock, dockWindow) = transcript(generation: 2)
         defer { dockWindow.close() }
         try keep(Self.snapshot(dock), name: "conversation-ui-macos-question-card-next-transcript")
         try click(send, in: dock, window: dockWindow, size: size)
@@ -2151,12 +2155,13 @@ final class ConversationUIRenderTests: XCTestCase {
     private static func row(
         _ sequence: UInt64,
         _ content: ToasttyTranscriptRow.Content,
-        at timestamp: Date = Date()
+        at timestamp: Date = Date(),
+        generation: UInt64 = 1
     ) -> ToasttyTranscriptRow {
         ToasttyTranscriptRow(
             id: ToasttyTranscriptRowID(
                 projectionRunID: projectionRunID,
-                projectionGeneration: 1,
+                projectionGeneration: generation,
                 conversationID: conversationID,
                 sequence: sequence
             ),
