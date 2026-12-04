@@ -325,23 +325,6 @@ final class ToasttyWaitingCardRowsTests: XCTestCase {
 
     // MARK: - The height
 
-    /// While an iPhone's keyboard is up: one line, whatever the user's height
-    /// is, and no open card.
-    func testAHostWithRoomForOneLineShowsOneLine() {
-        for saved in [nil, 30, 300] as [CGFloat?] {
-            var layout = layout(rows: 8, saved: saved, chat: 260)
-            layout.hasOneLine = true
-            XCTAssertTrue(layout.showsSummary)
-            XCTAssertEqual(layout.closedHeight, 30)
-            XCTAssertEqual(layout.hiddenCount, 0)
-        }
-        // One card is one line as it is.
-        var one = layout(rows: 1)
-        one.hasOneLine = true
-        XCTAssertFalse(one.showsSummary)
-        XCTAssertEqual(one.closedHeight, 30)
-    }
-
     private func layout(rows: Int, open: Int? = nil, saved: CGFloat? = nil, openHeight: CGFloat? = nil, chat: CGFloat = 618) -> ToasttyWaitingCardRowsLayout {
         ToasttyWaitingCardRowsLayout(
             chatHeight: chat, rowHeight: 30, rowCount: rows, openRow: open, savedHeight: saved, openHeight: openHeight

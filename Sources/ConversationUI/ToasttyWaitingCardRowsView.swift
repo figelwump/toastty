@@ -26,9 +26,10 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
     /// The height that the user gave the rows, or `nil` for automatic.
     let savedHeight: CGFloat?
     let saveHeight: @MainActor (CGFloat?) -> Void
-    /// Set while the host has room for one line only, as an iPhone has while
-    /// its keyboard is up: it makes the room for the rows. Until then no card
-    /// shows open, and the rows keep their height for later.
+    /// The host has room for one line only, as an iPhone has while its
+    /// keyboard is up. The rows and an open card come back as they were.
+    let hasOneLine: Bool
+    /// Makes the room for the rows, in a host that can have one line.
     let makeRoom: (@MainActor () -> Void)?
     let maximumContentWidth: CGFloat
     /// A wide chat's rows show the task's question after its title.
@@ -59,6 +60,7 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
         chatHeight: CGFloat,
         savedHeight: CGFloat?,
         saveHeight: @escaping @MainActor (CGFloat?) -> Void,
+        hasOneLine: Bool = false,
         makeRoom: (@MainActor () -> Void)? = nil,
         maximumContentWidth: CGFloat,
         showsQuestions: Bool,
@@ -74,6 +76,7 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
         self.chatHeight = chatHeight
         self.savedHeight = savedHeight
         self.saveHeight = saveHeight
+        self.hasOneLine = hasOneLine
         self.makeRoom = makeRoom
         self.maximumContentWidth = maximumContentWidth
         self.showsQuestions = showsQuestions
@@ -102,21 +105,17 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
         return Update(waiting: waiting, endings: endings)
     }
 
-    /// The card that shows open.
-    private var openID: ToasttyWaitingCardRow.ID? { makeRoom == nil ? state.openID : nil }
-
     private var layout: ToasttyWaitingCardRowsLayout {
         ToasttyWaitingCardRowsLayout(
             chatHeight: chatHeight,
             rowHeight: rowHeight * textScale,
             rowCount: state.rows.count,
-            openRow: openID.flatMap { id in
+            openRow: state.openID.flatMap { id in
                 state.rows.firstIndex { $0.id == id }.map { state.rows.count - 1 - $0 }
             },
             savedHeight: draggedHeight ?? savedHeight,
             openHeight: state.openHeight,
-            hiddenBelow: openID == nil ? places.hiddenBelowClosedRows : state.hiddenBelow,
-            hasOneLine: makeRoom != nil
+            hiddenBelow: state.openID == nil ? places.hiddenBelowClosedRows : state.hiddenBelow
         )
     }
 
@@ -140,11 +139,14 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
     private func area(_ layout: ToasttyWaitingCardRowsLayout) -> some View {
         VStack(spacing: 0) {
             divider(layout)
-            rows(layout)
-                .coordinateSpace(name: ToasttyWaitingRowPlaces.space)
-                .frame(maxWidth: maximumContentWidth + 2 * ToasttyWaitingCardMetrics.sidePadding)
-                .frame(maxWidth: .infinity)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
+            if let makeRoom {
+                measuredRows(layout)
+                    .modifier(ToasttyOneLineModifier(isOneLine: hasOneLine, height: layout.rowHeight) {
+                        oneLine(layout, makeRoom: makeRoom)
+                    })
+            } else {
+                measuredRows(layout)
+            }
         }
         .background {
             Rectangle()
@@ -161,6 +163,14 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
         .accessibilityIdentifier("toastty-waiting-cards")
     }
 
+    private func measuredRows(_ layout: ToasttyWaitingCardRowsLayout) -> some View {
+        rows(layout)
+            .coordinateSpace(name: ToasttyWaitingRowPlaces.space)
+            .frame(maxWidth: maximumContentWidth + 2 * ToasttyWaitingCardMetrics.sidePadding)
+            .frame(maxWidth: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
+    }
+
     private static func title(count: Int) -> String {
         count == 1 ? "1 card waits for you" : "\(count) cards wait for you"
     }
@@ -168,7 +178,8 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
     // MARK: The divider
 
     private func divider(_ layout: ToasttyWaitingCardRowsLayout) -> some View {
-        Colors.divider
+        let hiddenCount = hasOneLine ? 0 : layout.hiddenCount
+        return Colors.divider
             .frame(height: ToasttyWaitingCardRowsLayout.dividerHeight)
             .overlay {
                 Capsule()
@@ -176,8 +187,8 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
                     .frame(width: 34, height: 3)
             }
             .overlay(alignment: .trailing) {
-                if layout.hiddenCount > 0 {
-                    Text("\(layout.hiddenCount) more")
+                if hiddenCount > 0 {
+                    Text("\(hiddenCount) more")
                         .font(.system(size: 10.5))
                         .foregroundStyle(ConversationDesignTokens.amberText)
                         .padding(.trailing, ToasttyWaitingCardMetrics.sidePadding)
@@ -200,7 +211,7 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
             .gesture(drag)
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Height of the waiting cards")
-            .accessibilityValue(layout.hiddenCount > 0 ? "\(layout.hiddenCount) more" : "")
+            .accessibilityValue(hiddenCount > 0 ? "\(hiddenCount) more" : "")
             .accessibilityAdjustableAction { direction in
                 switch direction {
                 case .increment: resize(to: rowsHeight + layout.rowHeight, ends: true)
@@ -234,7 +245,7 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
 
     /// A drag while a card is open holds for that card alone.
     private func resize(to height: CGFloat, ends: Bool) {
-        guard makeRoom == nil else { return }
+        guard hasOneLine == false else { return }
         let height = layout.draggedHeight(height)
         if state.openID != nil {
             state.openHeight = height
@@ -247,7 +258,7 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
     }
 
     private func useAutomaticHeight() {
-        if let makeRoom { return makeRoom() }
+        if hasOneLine, let makeRoom { return makeRoom() }
         state.openHeight = nil
         draggedHeight = nil
         saveHeight(nil)
@@ -258,8 +269,8 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
     @ViewBuilder
     private func rows(_ layout: ToasttyWaitingCardRowsLayout) -> some View {
         if layout.showsSummary {
-            summary(layout)
-        } else if let openIndex = state.rows.firstIndex(where: { $0.id == openID }) {
+            summary(layout, action: useAutomaticHeight)
+        } else if let openIndex = state.rows.firstIndex(where: { $0.id == state.openID }) {
             openRows(openIndex, layout: layout)
         } else {
             ScrollView(.vertical) {
@@ -332,7 +343,7 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
 
     private func rowButton(_ row: ToasttyWaitingCardRow, height: CGFloat) -> some View {
         ToasttyWaitingCardRowButton(
-            row: row, isOpen: openID == row.id, showsQuestion: showsQuestions, height: height
+            row: row, isOpen: state.openID == row.id, showsQuestion: showsQuestions, height: height
         ) {
             toggle(row)
         }
@@ -346,11 +357,6 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
     /// below it that do not fit there stay out of view.
     private func toggle(_ row: ToasttyWaitingCardRow) {
         guard let index = state.rows.firstIndex(where: { $0.id == row.id }) else { return }
-        if let makeRoom {
-            // The row moves down with the host's keyboard.
-            if state.openID != row.id { state.toggle(row.id, arrowMoves: true) }
-            return makeRoom()
-        }
         let place = state.rows.count - 1 - index
         let fromBottom = places.bottoms[row.id].map { rowsHeight - $0 } ?? 0
         var opened = layout
@@ -368,11 +374,26 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
         Colors.rowBorder.frame(height: ToasttyWaitingCardRowsLayout.separator)
     }
 
+    /// What shows while the host has room for one line only. It opens a single
+    /// card, or shows the rows again.
+    @ViewBuilder
+    private func oneLine(_ layout: ToasttyWaitingCardRowsLayout, makeRoom: @escaping @MainActor () -> Void) -> some View {
+        if state.rows.count == 1, let row = state.rows.first {
+            ToasttyWaitingCardRowButton(row: row, isOpen: false, showsQuestion: showsQuestions, height: layout.rowHeight) {
+                if state.openID != row.id { state.toggle(row.id, arrowMoves: true) }
+                makeRoom()
+            }
+        } else {
+            summary(layout, action: makeRoom)
+        }
+    }
+
     /// The rows at their smallest: how many cards wait, and their kinds. A
-    /// click shows the rows: the host makes room for them, or they go back to
-    /// the automatic height.
-    private func summary(_ layout: ToasttyWaitingCardRowsLayout) -> some View {
-        Button(action: useAutomaticHeight) {
+    /// click shows the rows.
+    private func summary(
+        _ layout: ToasttyWaitingCardRowsLayout, action: @escaping @MainActor () -> Void
+    ) -> some View {
+        Button(action: action) {
             HStack(spacing: 4) {
                 Text("\(state.rows.count { $0.isAnswered == false }) wait for you")
                     .conversationFont(CardMetrics.detailStyle, weight: .semibold)
@@ -524,6 +545,43 @@ private struct ToasttyWaitingCardBadge: View {
             }
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// Shows one line in place of the rows. Both are always drawn: a view that
+/// SwiftUI adds while an iPhone's keyboard moves is at its end place at once,
+/// over the chat or behind the message field. One that was there moves along.
+private struct ToasttyOneLineModifier<Line: View>: ViewModifier {
+    let isOneLine: Bool
+    let height: CGFloat
+    @ViewBuilder let line: Line
+
+    func body(content: Content) -> some View {
+        content
+            .modifier(ToasttyInUseModifier(isInUse: isOneLine == false))
+            .frame(height: isOneLine ? height : nil, alignment: .bottom)
+            .clipped()
+            .overlay(alignment: .top) {
+                line
+                    .frame(maxWidth: .infinity)
+                    .background(Colors.surface)
+                    // SwiftUI does not draw a view with the opacity 0.
+                    .opacity(isOneLine ? 1 : 0.001)
+                    .modifier(ToasttyInUseModifier(isInUse: isOneLine))
+            }
+    }
+}
+
+/// A drawn view that takes no touches, and that accessibility and UI
+/// automation do not find, while it is not in use.
+private struct ToasttyInUseModifier: ViewModifier {
+    let isInUse: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .allowsHitTesting(isInUse)
+            .accessibilityElement(children: isInUse ? .contain : .ignore)
+            .accessibilityHidden(isInUse == false)
     }
 }
 

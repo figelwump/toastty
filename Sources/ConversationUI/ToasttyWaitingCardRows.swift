@@ -449,8 +449,6 @@ struct ToasttyWaitingCardRowsLayout: Equatable {
     var openHeight: CGFloat?
     /// What is out of view below the rows.
     var hiddenBelow: CGFloat = 0
-    /// The host has room for one line only. The user's height stays as it is.
-    var hasOneLine = false
 
     static let separator: CGFloat = 1
     static let dividerHeight: CGFloat = 12
@@ -468,15 +466,13 @@ struct ToasttyWaitingCardRowsLayout: Equatable {
 
     /// The most that the rows may take.
     var limit: CGFloat {
-        if hasOneLine { return rowHeight }
         if openRow != nil { return clamped(openHeight ?? chatHeight * Self.openShare, to: Self.openShare) }
         return clamped(savedHeight ?? chatHeight * Self.automaticShare, to: Self.maximumDraggedShare)
     }
 
-    /// The rows are one line high, because the user made them so or because
-    /// the host has no more room: the line says how many cards wait.
+    /// The user made the rows one line high: it says how many cards wait.
     var showsSummary: Bool {
-        openRow == nil && (savedHeight != nil || hasOneLine) && limit < rowStep * 1.5 && rowCount > 1
+        openRow == nil && savedHeight != nil && limit < rowStep * 1.5 && rowCount > 1
     }
 
     /// What the closed rows need.

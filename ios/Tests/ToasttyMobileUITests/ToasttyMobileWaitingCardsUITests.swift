@@ -130,6 +130,19 @@ final class ToasttyMobileWaitingCardsUITests: XCTestCase {
         XCTAssertTrue(card.waitForExistence(timeout: 5))
     }
 
+    /// One card is one line as it is: it stays, and opens as the keyboard goes.
+    func testASingleCardStaysWhileTheKeyboardIsUp() {
+        let app = launch(cards: 1, loaded: 1)
+        let lock = row("lock", in: app)
+        XCTAssertTrue(lock.waitForExistence(timeout: 5))
+        app.textViews["toastty-mobile-composer-input"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(wait { lock.isHittable && abs(lock.frame.height - 40) <= 1 })
+        lock.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["toastty-waiting-card-open"].waitForExistence(timeout: 5))
+    }
+
     /// The card's button answers for both places: the row and the card in the
     /// chat. The row stays for a moment and says what became of the card.
     func testAnAnsweredCardStaysAMomentAndClosesInBothPlaces() {

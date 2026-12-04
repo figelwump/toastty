@@ -55,6 +55,10 @@ struct ToasttyCoordinatorWaitingCards: ViewModifier {
     let showInChat: @MainActor (_ message: ToasttyCardMessage, _ cardID: String) -> (@MainActor () -> Void)?
     let dismissKeyboard: @MainActor () -> Void
 
+    /// As the keyboard itself moves.
+    private static let keyboardMotion = Animation.interpolatingSpring(
+        mass: 3, stiffness: 1000, damping: 500, initialVelocity: 0
+    )
     static let heightPreferenceKey = "toastty.mobile.coordinator.waitingCardsHeight"
     /// The height that the user dragged the rows to; 0 is automatic.
     @AppStorage(Self.heightPreferenceKey) private var savedHeight = 0.0
@@ -76,7 +80,8 @@ struct ToasttyCoordinatorWaitingCards: ViewModifier {
                     chatHeight: chatHeight,
                     savedHeight: savedHeight > 0 ? savedHeight : nil,
                     saveHeight: { savedHeight = $0.map(Double.init) ?? 0 },
-                    makeRoom: isKeyboardUp ? dismissKeyboard : nil,
+                    hasOneLine: isKeyboardUp,
+                    makeRoom: dismissKeyboard,
                     maximumContentWidth: .infinity,
                     showsQuestions: false,
                     reply: reply,
@@ -87,16 +92,18 @@ struct ToasttyCoordinatorWaitingCards: ViewModifier {
                 // As the task bar's, the rows' text stops growing at the first
                 // accessibility size. A card grows in full at its own place.
                 .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                // The one line and the rows replace each other while the keyboard
-                // moves: what is new moves with the area, not ahead of it.
-                .geometryGroup()
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chatHeight = $0 }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                guard height < chatHeight else { return chatHeight = height }
+                // The rows keep their height below the keyboard's one line. The
+                // chat gets lower before the keyboard's notification comes.
+                Task { if isKeyboardUp == false { chatHeight = height } }
+            }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-                isKeyboardUp = true
+                withAnimation(Self.keyboardMotion) { isKeyboardUp = true }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-                isKeyboardUp = false
+                withAnimation(Self.keyboardMotion) { isKeyboardUp = false }
             }
     }
 }
