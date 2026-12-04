@@ -207,13 +207,17 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
             .onHover { isHoveringDivider = $0 }
             .pointerStyle(.rowResize)
             .help("Drag to resize. Double-click for automatic height.")
+            .overlay {
+                ToasttyRowsDividerDragArea(drag: dragDivider, doubleClick: useAutomaticHeight)
+                    .accessibilityHidden(true)
+            }
             #else
             // A finger needs more than the divider's height. The row below it
             // keeps its own taps.
             .contentShape(.interaction, Rectangle().inset(by: -14))
-            #endif
             .onTapGesture(count: 2) { useAutomaticHeight() }
             .gesture(drag)
+            #endif
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Height of the waiting cards")
             .accessibilityValue(hiddenCount > 0 ? "\(hiddenCount) more" : "")
@@ -235,17 +239,19 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
         #endif
     }
 
+    #if os(iOS)
     private var drag: some Gesture {
         DragGesture(minimumDistance: 2, coordinateSpace: .global)
-            .onChanged { value in
-                let start = dragStart ?? rowsHeight
-                if dragStart == nil { dragStart = start }
-                resize(to: start - value.translation.height, ends: false)
-            }
-            .onEnded { value in
-                resize(to: (dragStart ?? rowsHeight) - value.translation.height, ends: true)
-                dragStart = nil
-            }
+            .onChanged { dragDivider(-$0.translation.height, ends: false) }
+            .onEnded { dragDivider(-$0.translation.height, ends: true) }
+    }
+    #endif
+
+    /// `distance` is how far the divider moved up since the drag started.
+    private func dragDivider(_ distance: CGFloat, ends: Bool) {
+        let start = dragStart ?? rowsHeight
+        dragStart = ends ? nil : start
+        resize(to: start + distance, ends: ends)
     }
 
     /// A drag while a card is open holds for that card alone.
