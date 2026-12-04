@@ -1591,7 +1591,9 @@ relaunch resumes does not show it.
   each new revision. Esc, Cmd+W or a click beside it closes it, with the
   workspace and the keyboard as you left them. **Open task** goes to the
   task's space with the Scratchpad selected, or to the Tasks view when the
-  space is closed. A paired iPhone shows the Scratchpad in a sheet. When
+  space is closed. **Merge PR** or **Complete Task** on a card closes what
+  that task's shortcuts opened, once the merge starts or the task is done. A
+  paired iPhone shows the Scratchpad in a sheet. When
   Toastty no longer has the Scratchpad, the click says so.
 - **Terminal.** The **Terminal** button in the full view's panel header
   shows the terminal in place of the chat, and **Chat** switches back. Use the
