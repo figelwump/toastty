@@ -72,6 +72,24 @@ final class ConversationRuntimeTests: XCTestCase {
         XCTAssertEqual(repaired.events.map(\.sequence), [7, 8, 9])
     }
 
+    func testWarmHistoryFencesSendsAgainstTheNextMacRun() async throws {
+        let original = ConversationRuntime(conversationID: conversationID)
+        let firstRun = runID(1)
+        _ = await original.beginCatchUp(connectionGeneration: 1)
+        _ = await original.applyREST(
+            page(runID: firstRun, events: [event(1)], latestSequence: 1), connectionGeneration: 1
+        )
+        _ = await original.finishCatchUp(connectionGeneration: 1)
+        let state = await original.currentState()
+        let warm = ConversationRuntime(conversationID: conversationID, history: try XCTUnwrap(state.reopenHistory))
+        let ledger = warm.sendReconciliation
+        _ = await ledger.enqueue(clientRequestID: "warm-send", text: "hello", projectionRunID: firstRun)
+
+        await ledger.projectionDidChange(to: runID(2))
+        let receipts = await ledger.currentState()
+        XCTAssertEqual(receipts["warm-send"]?.deliveryState, .deliveryUnconfirmed)
+    }
+
     func testSubscribeBeforeRESTBuffersAndDrainsMatchingLivePage() async {
         let runtime = ConversationRuntime(conversationID: conversationID)
         let run = runID(1)
