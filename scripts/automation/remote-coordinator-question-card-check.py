@@ -235,6 +235,14 @@ class Run(review.Run):
         self.tasks.append(task)
         return task
 
+    def toggle_row(self, row):
+        """Opens or closes a waiting row's card. The row redraws while it is
+        pressed, and macOS can then report an error for a press that worked:
+        the caller checks the card."""
+        self.ui.activate()
+        self.ui.ax('press', row, check=False)
+        time.sleep(0.6)
+
     def task_texts(self):
         return user_texts(self.real_project) if self.real_project else []
 
@@ -313,7 +321,7 @@ def run_check(run):
                       for c in review.cards_in(said)), said[-1500:])
     approval_row = f'toastty-waiting-row-request-{approval.id.upper()}'
     wait_for('the approval\'s row above the field', lambda: ui.exists(approval_row), timeout=60)
-    ui.ax('press', approval_row)
+    run.toggle_row(approval_row)
     wait_for('the approval card', lambda: ui.exists('coordinator.task-approval.reply'), timeout=60)
     run.check('the approval card has Approve, Decline and Reply',
               all(ui.exists(f'coordinator.task-approval.{b}') for b in ('approve', 'decline', 'reply')))
@@ -327,7 +335,8 @@ def run_check(run):
     run.capture('approval-reply')
     run.click('coordinator.chat.reply.remove')
     wait_for('the reply bar to go', lambda: not ui.exists('coordinator.chat.reply'), timeout=15)
-    ui.ax('press', approval_row)
+    run.toggle_row(approval_row)
+    wait_for('the approval card to close', lambda: not ui.exists('coordinator.task-approval.reply'), timeout=15)
     run.step('the approval is a row above the field, which opens its card with Reply', approvalID=approval_request.get('approvalID'),
              excerpt=excerpt)
 
@@ -486,7 +495,7 @@ def run_check(run):
     run.check('the own-words card has no Send answer', not ui.exists(f'{named_prefix}-send'))
     run.check('its row says "Your words"', 'Your words' in run.texts(named_row), run.texts(named_row))
     run.capture('own-words-cards')
-    ui.ax('press', named_row)
+    run.toggle_row(named_row)
     wait_for('the row\'s card', lambda: ui.exists('toastty-waiting-card-open'), timeout=20)
     run.capture('own-words-card-from-its-row')
     ui.ax('click-in', 'toastty-waiting-card-open', 'Reply')
