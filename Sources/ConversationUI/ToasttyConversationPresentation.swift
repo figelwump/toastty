@@ -218,7 +218,7 @@ public struct ToasttyTranscriptTurn: Equatable, Sendable {
     /// The anchor is a host message that folds the whole turn.
     public let foldsWholeTurn: Bool
     /// The anchor is a host message that shows as one line, such as a
-    /// digest (`ToasttyHostMessagePresentation.isLine`). Where the running
+    /// digest (`ToasttyHostMessagePresentation.isToasttyLine`). Where the running
     /// work folds, that line stands in for the work strip.
     public let anchorIsLine: Bool
 
@@ -297,7 +297,7 @@ public struct ToasttyTranscriptTurn: Equatable, Sendable {
                     flushTurn()
                     currentID = row.id
                     foldsWholeTurn = message.foldsTurn
-                    anchorIsLine = message.isLine
+                    anchorIsLine = message.isToasttyLine
                 case .assistantMessage(_, let phase):
                     // Only explicit commentary folds as work. Codex transcripts
                     // deliver responses with an unknown phase, so anything not
@@ -357,7 +357,7 @@ public struct ToasttyTranscriptTurn: Equatable, Sendable {
 /// A quiet turn folds whole under its digest's line
 /// (`ToasttyTranscriptTurn.foldsWholeTurn`). Such turns join when nothing
 /// shows between their lines: a message of the user, an answer that is not
-/// quiet, a sender's card or a question card ends the row, so the chat
+/// quiet, a sender's line or a question card ends the row, so the chat
 /// stays in time order and a closed row hides only what a closed line
 /// hides. A quiet turn that shows a question card keeps its own line. The
 /// turn that runs keeps its own line too, which shows that the agent works
@@ -500,6 +500,7 @@ public final class ToasttyPreparedTranscript: Equatable, Sendable {
     /// The rows of quiet checks, before the running turn is left out
     /// (`ToasttyConversationPresentationState.quietCheckRuns`).
     let quietCheckRuns: [ToasttyQuietCheckRun]
+    private let cardBlockCache = ToasttyTranscriptCardBlock.Cache()
 
     public init(rows: [ToasttyTranscriptRow]) {
         self.rows = rows
@@ -509,8 +510,63 @@ public final class ToasttyPreparedTranscript: Equatable, Sendable {
         quietCheckRuns = ToasttyQuietCheckRun.runs(in: blocks, turns: turns)
     }
 
+    /// The blocks of the coordinator's cards in the agent's messages, in
+    /// order. Read first by a chat that draws cards, then kept: a transcript
+    /// that draws none never reads its messages for them.
+    @MainActor
+    var cardBlocks: [ToasttyTranscriptCardBlock] {
+        cardBlockCache.value { ToasttyTranscriptCardBlock.blocks(in: blocks) }
+    }
+
     public static func == (lhs: ToasttyPreparedTranscript, rhs: ToasttyPreparedTranscript) -> Bool {
         lhs === rhs || (lhs.rows == rhs.rows && lhs.blocks == rhs.blocks && lhs.turns == rhs.turns)
+    }
+}
+
+/// One block of the coordinator's cards in an agent's message, and the
+/// transcript block that draws it: the message's row, or the piece of a
+/// long message that holds the block.
+struct ToasttyTranscriptCardBlock: Equatable, Sendable {
+    let blockID: ToasttyTranscriptBlockID
+    let group: CoordinatorMessageCardGroup
+
+    @MainActor
+    static func blocks(in blocks: [ToasttyTranscriptBlock]) -> [Self] {
+        var cardBlocks: [Self] = []
+        for block in blocks {
+            let markdownBlocks: [ToasttyMarkdownBlock]
+            switch block.content {
+            case .row(let row):
+                guard case .assistantMessage(let text, _) = row.content,
+                      text.contains(CoordinatorMessageCardGroup.fenceMarker) else { continue }
+                markdownBlocks = ToasttyMarkdownText.blocks(text)
+            case .messageChunk(let chunk):
+                markdownBlocks = chunk.blocks
+            case .toolBatch:
+                continue
+            }
+            for markdownBlock in markdownBlocks {
+                if case .cards(let group) = markdownBlock.style {
+                    cardBlocks.append(Self(blockID: block.id, group: group))
+                }
+            }
+        }
+        return cardBlocks
+    }
+
+    /// The card blocks of one prepared transcript, found once.
+    final class Cache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: [ToasttyTranscriptCardBlock]?
+
+        func value(_ make: () -> [ToasttyTranscriptCardBlock]) -> [ToasttyTranscriptCardBlock] {
+            lock.lock()
+            defer { lock.unlock() }
+            if let stored { return stored }
+            let value = make()
+            stored = value
+            return value
+        }
     }
 }
 

@@ -266,10 +266,11 @@ final class MobileHomeBucketsTests: XCTestCase {
         XCTAssertEqual(MobileHomeNeedsYouCounts(readyToReview: 1).accessibilityLabel, "Only what needs you, 1 ready for review")
     }
 
-    /// A child lists under its parent only when both list; otherwise it
-    /// lists alone and names its parent with ↖, also when the parent left
-    /// the board.
-    func testAChildListsApartFromAParentThatDoesNotNeedYou() throws {
+    /// In the Needs you segment each task lists in its own bucket. A child
+    /// lists under its parent, which the bucket repeats as a dimmed
+    /// grouping row when the parent's own state is elsewhere. Only a child
+    /// whose parent left the board lists alone and names it with ↖.
+    func testNeedsYouListsAChildUnderItsParentInTheChildsOwnBucket() throws {
         let board = RemoteTaskBoard(tasks: [
             task(21, "Running parent", .running, childProgress: RemoteTaskChildProgress(merged: 0, total: 1)),
             task(22, "Asks", .needsYou, mark: .question, parent: 21, parentTitle: "Running parent"),
@@ -280,12 +281,16 @@ final class MobileHomeBucketsTests: XCTestCase {
         ])
         let card = try XCTUnwrap(cards(board: board).first)
         let needsYou = card.needsYou.entries(.needsYou)
-        XCTAssertEqual(needsYou.map(label), ["Asks", "Asking parent", "  Review child (dimmed)"])
-        XCTAssertEqual(needsYou.map(\.listsApartFromParent), [true, false, false])
-        XCTAssertEqual(needsYou[0].payload.compactTag(listsApartFromParent: true, showsProject: false), .parent("Running parent"))
+        XCTAssertEqual(needsYou.map(label), ["Running parent (parent)", "  Asks", "Asking parent"])
+        XCTAssertEqual(needsYou.map(\.listsApartFromParent), [false, false, false])
         let review = card.needsYou.entries(.readyToReview)
-        XCTAssertEqual(review.map(label), ["Orphan review"])
-        XCTAssertEqual(review.first?.listsApartFromParent, true)
+        XCTAssertEqual(review.map(label), ["Asking parent (parent)", "  Review child", "Orphan review"])
+        XCTAssertEqual(review.map(\.listsApartFromParent), [false, false, true])
+        XCTAssertEqual(review[2].payload.compactTag(listsApartFromParent: true, showsProject: false), .parent("Done parent"))
+        // A grouping parent does not count: each task counts once, in its
+        // own bucket.
+        XCTAssertEqual(card.counts[.needsYou], 2)
+        XCTAssertEqual(card.counts[.readyToReview], 2)
         // In All, the family lists together and nothing lists apart.
         XCTAssertEqual(names(card, .needsYou), ["Running parent (dimmed)", "  Asks", "Asking parent", "  Review child (dimmed)"])
         XCTAssertTrue(TaskBucket.allCases.flatMap(card.layout.entries).allSatisfy { $0.listsApartFromParent == false })
@@ -565,7 +570,8 @@ final class MobileHomeBucketsTests: XCTestCase {
         case .subspace(let row): row.title
         case .task(let task): task.title
         }
-        return (entry.isLinkedChild ? "  " : "") + title + (entry.isContext ? " (dimmed)" : "")
+        let mark = entry.isGroupingParent ? " (parent)" : entry.isContext ? " (dimmed)" : ""
+        return (entry.isLinkedChild ? "  " : "") + title + mark
     }
 
     private func label(_ entry: MobileTaskSections.Entry) -> String {

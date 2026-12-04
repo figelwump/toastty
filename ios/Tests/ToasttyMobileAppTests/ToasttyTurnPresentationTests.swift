@@ -314,9 +314,7 @@ final class ToasttyTurnPresentationTests: XCTestCase {
         )
         let typedSender = ToasttySendPresentationItem(
             clientRequestID: "send", text: "[Toastty] From task", content: .optimistic(response: .accepted),
-            hostMessage: ToasttyHostMessagePresentation(
-                summary: "From task · 2:01 PM", text: "Done", style: .sender(name: "task", timeText: "2:01 PM")
-            )
+            hostMessage: .sender("task", text: "Done", timeText: "2:01 PM")
         )
         let typedByUser = ToasttySendPresentationItem(
             clientRequestID: "user", text: "Also check CI", content: .optimistic(response: .accepted)
@@ -359,8 +357,7 @@ final class ToasttyTurnPresentationTests: XCTestCase {
             row(1, .hostMessage(.init(summary: "Toastty · 1 update · 2:01 PM", text: "[Toastty] Wake"))),
             row(2, .toolStarted(callID: "a", name: "Bash", detail: "toastty task list")),
             row(3, .assistantMessage(text: "Ready for review.", phase: .final)),
-            row(4, .hostMessage(.init(summary: "From task · 2:02 PM", text: "Done",
-                                      style: .sender(name: "task", timeText: "2:02 PM")))),
+            row(4, .hostMessage(.sender("task", text: "Done", timeText: "2:02 PM"))),
             row(5, .toolStarted(callID: "b", name: "Bash", detail: "gh pr view")),
             row(6, .assistantMessage(text: "Noted.", phase: .final)),
             row(7, .hostMessage(.init(summary: "Toastty · 1 update · 2:05 PM", text: "[Toastty] Wake", foldsTurn: true))),
@@ -399,7 +396,7 @@ final class ToasttyTurnPresentationTests: XCTestCase {
             quiet(11), answer(12),
             row(13, .hostMessage(.init(summary: "Toastty · 1 update", text: "[Toastty] Wake"))), answer(14, "Ready."),
             quiet(15), answer(16),
-            row(17, .hostMessage(.init(summary: "From task", text: "Done", style: .sender(name: "task", timeText: "")))),
+            row(17, .hostMessage(.sender("task", text: "Done", timeText: ""))),
             answer(18, "Noted."),
             quiet(19), answer(20),
             quiet(21), row(22, .interaction(ToasttyInteractionPresentation(interaction: pendingInteraction))), answer(23),

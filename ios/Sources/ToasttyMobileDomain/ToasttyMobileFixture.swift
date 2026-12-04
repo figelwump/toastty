@@ -244,6 +244,12 @@ public enum ToasttyMobileFixture {
     }
 
     public static let questionTaskID = UUID(uuidString: "D1000000-0000-0000-0000-000000000001")!
+    /// The ID of early-session-titles' open question, which the fixture
+    /// chat's question card answers.
+    public static let questionRequestID = UUID(uuidString: "D1000000-0000-0000-0000-0000000000A1")!
+    /// An earlier question of early-session-titles, which the user
+    /// answered in the task.
+    public static let earlierQuestionRequestID = UUID(uuidString: "D1000000-0000-0000-0000-0000000000A2")!
     public static let reviewTaskID = UUID(uuidString: "D1000000-0000-0000-0000-000000000002")!
     public static let setupFailedTaskID = UUID(uuidString: "D1000000-0000-0000-0000-000000000003")!
     public static let startingTaskID = UUID(uuidString: "D1000000-0000-0000-0000-000000000004")!
@@ -255,6 +261,39 @@ public enum ToasttyMobileFixture {
     public static let finishedArchivedTaskID = UUID(uuidString: "D1000000-0000-0000-0000-000000000031")!
 
     public static let finishedOlderDoneTaskID = UUID(uuidString: "D1000000-0000-0000-0000-000000000032")!
+
+    public static let releaseTaskID = UUID(uuidString: "D1000000-0000-0000-0000-000000000033")!
+
+    private static func taskScratchpad(_ number: Int, _ title: String) -> RemoteTaskScratchpad {
+        RemoteTaskScratchpad(
+            documentID: UUID(uuidString: String(format: "D4000000-0000-0000-0000-%012d", number))!, title: title
+        )
+    }
+
+    /// The Scratchpads of the review task, the newest first: one more than
+    /// a card shows before its "+1 more".
+    public static let reviewTaskScratchpads = [
+        taskScratchpad(1, "Verification report"),
+        taskScratchpad(2, "Rows at four sidebar widths, with a long title that a narrow card has to cut"),
+        taskScratchpad(3, "Row heights"),
+        removedTaskScratchpad,
+    ]
+    /// The fixture Mac no longer has this Scratchpad's document.
+    public static let removedTaskScratchpad = taskScratchpad(4, "First sketch")
+    public static let questionTaskScratchpads = [taskScratchpad(5, "Badge count: options")]
+    public static let releaseTaskScratchpads = [taskScratchpad(6, "Release checks")]
+
+    /// A release task that finished last month and reported its tags: the
+    /// coordinator's released card names it. Only the fixture that shows
+    /// that card shares it, so the other fixture chats' lists stay as they
+    /// are.
+    public static let releaseFinishedTask = RemoteFinishedTask(
+        id: releaseTaskID, title: "Release toastty 0.10.1", group: .done, stageTitle: "Done",
+        stageReason: "marked done", statusLine: "Done", projectTitle: "toastty",
+        doneAt: Date().addingTimeInterval(-31 * 24 * 60 * 60),
+        release: RemoteTaskRelease(tags: ["v0.10.1", "ios-v0.1.0"]),
+        scratchpads: releaseTaskScratchpads
+    )
 
     /// The fixture Mac's recent finished tasks, which leave its task board:
     /// a Done task whose task space closed two days ago, with its merged
@@ -323,7 +362,11 @@ public enum ToasttyMobileFixture {
                         menu: [RemoteTaskActionItem(action: .merge, title: "Merge PR #45"), archiveTaskItem]
                     ),
                     actions: [mergeItem, archiveItem],
-                    childProgress: RemoteTaskChildProgress(merged: 1, total: 2)
+                    childProgress: RemoteTaskChildProgress(merged: 1, total: 2),
+                    attention: .awaitingReply,
+                    question: RemoteTaskQuestion(id: questionRequestID, text: "Should the badge count tasks or sessions?"),
+                    questionAnswers: [RemoteTaskQuestionAnswer(requestID: earlierQuestionRequestID, outcome: .inTask)],
+                    scratchpads: questionTaskScratchpads
                 ),
                 RemoteTaskSummary(
                     id: startingTaskID, title: "Split the parser", group: .running, mark: .starting,
@@ -341,14 +384,17 @@ public enum ToasttyMobileFixture {
                     taskSpaceWorkspaceID: needsApprovalSubspaceID, pullRequest: pullRequest(36, .open),
                     activityAt: now,
                     mergeControl: mergeControl(pullRequest: 36),
-                    actions: [mergeItem, archiveItem]
+                    actions: [mergeItem, archiveItem],
+                    attention: .agentNeedsInput,
+                    scratchpads: reviewTaskScratchpads
                 ),
                 RemoteTaskSummary(
                     id: setupFailedTaskID, title: "Composer blank line", group: .needsYou,
                     statusLine: "⚠ setup failed", rowSummary: "⚠ setup failed",
                     stageTitle: "Needs you", stageReason: "create_hook exited 1: tuist install failed",
                     projectWorkspaceID: toasttyID, projectTitle: "toastty", activityAt: now,
-                    actions: [RemoteTaskActionItem(action: .retry, title: "Retry Setup"), deleteItem]
+                    actions: [RemoteTaskActionItem(action: .retry, title: "Retry Setup"), deleteItem],
+                    attention: .setupFailed
                 ),
                 RemoteTaskSummary(
                     id: workingSubspaceID, hasRecord: false, title: "ios-subspaces", group: .running,
@@ -446,9 +492,8 @@ public enum ToasttyMobileFixture {
 
     public static let pickWorkspaceTaskID = UUID(uuidString: "D1000000-0000-0000-0000-000000000020")!
 
-    /// `quietTaskHome` with a task that waits for the user to pick its
-    /// workspace, as the Mac sends one when no workspace was named and
-    /// triage is off: only Delete, and the step to take on the Mac.
+    /// A task waiting for a workspace, with Delete and instructions to
+    /// choose its workspace on the Mac.
     public static let pickWorkspaceTaskHome = makeQuietTaskHome(needsYou: [
         RemoteTaskSummary(
             id: pickWorkspaceTaskID, title: "Fix the settings typo", group: .needsYou,

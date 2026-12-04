@@ -8,7 +8,7 @@ import Foundation
 /// A task that coordinates child tasks then finishes through them instead
 /// of resting at Idle; see `derivation(_:live:releaseTagsConfigured:)`.
 public enum TaskStage: Equatable, Sendable {
-    /// Setup, triage, or a move into a worktree is under way. Lists show it
+    /// Setup or a move into a worktree is under way. Lists show it
     /// with Running.
     case starting
     case needsYou(Attention)
@@ -22,7 +22,7 @@ public enum TaskStage: Equatable, Sendable {
 
     /// Why a task needs the user.
     public enum Attention: Equatable, Sendable {
-        /// Triage could not place the task; the user picks a workspace.
+        /// The user needs to pick a workspace.
         case pickWorkspace(reason: String)
         case setupFailed(reason: String)
         /// The move into a worktree failed.
@@ -125,7 +125,7 @@ public enum TaskStage: Equatable, Sendable {
     }
 
     /// Whether the task has not reached its task space yet, or is still
-    /// moving into its worktree: setup, triage or the move is under way, or
+    /// moving into its worktree: setup or the move is under way, or
     /// one of them failed.
     public var isBeforeStart: Bool {
         switch self {
@@ -231,7 +231,7 @@ public enum TaskStage: Equatable, Sendable {
             return .needsYou(.agentError)
         case .working:
             return .running
-        case .finished, .idle, .none:
+        case .starting, .finished, .idle, .none:
             break
         }
         // An agent that never began its first prompt has done nothing yet,
@@ -250,24 +250,31 @@ public enum TaskStage: Equatable, Sendable {
         if facts.replyRequestedAt != nil {
             return .needsYou(.awaitingReply)
         }
-        if let pullRequest = live.pullRequest {
-            if pullRequest.state == .open, pullRequest.isDraft == false {
+        // The agent's mark that the task waits on something outside Toastty
+        // outranks a pull request that is ready and a pending watch: the
+        // task rests in Idle until the wait ends, such as a pull request
+        // that the user asked to merge after another one merges.
+        if facts.waitsOutside == false {
+            if let pullRequest = live.pullRequest {
+                if pullRequest.state == .open, pullRequest.isDraft == false {
+                    return .needsYou(.review)
+                }
+            } else if live.hasPullRequestLink {
+                // Without an answer from GitHub, a linked pull request and an
+                // idle agent are the best sign that the work waits for review.
                 return .needsYou(.review)
             }
-        } else if live.hasPullRequestLink {
-            // Without an answer from GitHub, a linked pull request and an
-            // idle agent are the best sign that the work waits for review.
-            return .needsYou(.review)
+            if facts.readyForReviewAt != nil {
+                return .needsYou(.readyForReview)
+            }
+            // An agent that ended its turn to wait for another task is still
+            // running.
+            if live.waitsOnTask {
+                return .running
+            }
         }
-        if facts.readyForReviewAt != nil {
-            return .needsYou(.readyForReview)
-        }
-        // An agent that ended its turn to wait for another task is still
-        // running. Otherwise a finished turn that is unread makes the next
-        // step the user's, and once the user reads it the task is idle.
-        if live.waitsOnTask {
-            return .running
-        }
+        // A finished turn that is unread makes the next step the user's, and
+        // once the user reads it the task is idle.
         if live.agent == .finished {
             return .needsYou(.agentFinished)
         }
@@ -290,9 +297,10 @@ public struct TaskStageFacts: Equatable, Sendable {
     /// When the agent marked that it waits for the user's reply.
     public var replyRequestedAt: Date?
     /// Whether the agent marked that the task waits on something outside
-    /// Toastty (`task.waiting`). It does not change the stage: the task
-    /// rests in Idle. It keeps a task with child tasks from finishing
-    /// through them.
+    /// Toastty (`task.waiting`). The task rests in Idle, also with a pull
+    /// request that is ready or a pending watch. A question for the user,
+    /// an unread turn and live work still show first. It keeps a task with
+    /// child tasks from finishing through them.
     public var waitsOutside: Bool
     public var mergedAt: Date?
     public var mergeTarget: TaskMergeTarget?
@@ -369,6 +377,9 @@ public struct TaskStageFacts: Equatable, Sendable {
 public enum TaskAgentActivity: Equatable, Sendable {
     /// No agent session in the task space.
     case none
+    /// A saved agent that resumes after a relaunch and has not reported yet.
+    /// It has no turn, so the task's stage is the one of an idle agent.
+    case starting
     /// At the prompt with no unread turn: just started or restored, or the
     /// user has read the turn it finished.
     case idle

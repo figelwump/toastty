@@ -75,6 +75,10 @@ final class FocusedPanelCommandController {
     private let discardLocalDocumentDraftConfirmationPresenter: @MainActor (String) -> Bool
     private let localDocumentSaveInProgressPresenter: @MainActor (String) -> Void
     private let taskSpaceCloseAsker: TaskSpaceCloseAsker
+    /// Closes a Scratchpad preview that covers the workspace. Returns
+    /// whether one did: a person's close then means the preview, not the
+    /// panel under it.
+    var closePreviewOverWorkspace: @MainActor (UUID) -> Bool = { _ in false }
 
     init(
         store: AppStore,
@@ -144,8 +148,9 @@ final class FocusedPanelCommandController {
         source: AppActionSource = .command("close_focused_panel"),
         confirmationPolicy: CloseConfirmationPolicy
     ) -> CloseResult {
-        guard let workspace = resolvedWorkspace(preferredWorkspaceID: workspaceID),
-              let focusedPanelID = focusedPanelID(in: workspace) else {
+        guard let workspace = resolvedWorkspace(preferredWorkspaceID: workspaceID) else { return .notHandled }
+        if confirmationPolicy == .interactive, closePreviewOverWorkspace(workspace.id) { return .closed }
+        guard let focusedPanelID = focusedPanelID(in: workspace) else {
             return .notHandled
         }
         return closePanel(

@@ -45,3 +45,35 @@ public struct AgentKind: RawRepresentable, Codable, Hashable, Equatable, Sendabl
     public static let pi = Self(rawValue: "pi")!
     public static let processWatch = Self(rawValue: "process-watch")!
 }
+
+public extension AgentKind {
+    /// The agent's name as Toastty writes it in a sentence on the Mac and
+    /// on a paired phone: "Claude Code", "Codex".
+    var productName: String {
+        switch self {
+        case .claude:
+            return "Claude Code"
+        case .codex:
+            return "Codex"
+        case .cursor:
+            return "Cursor"
+        case .grok:
+            return "Grok Build"
+        case .mimocode:
+            return "MiMo Code"
+        case .opencode:
+            return "OpenCode"
+        case .pi:
+            return "Pi"
+        case .processWatch:
+            return "Process Watch"
+        default:
+            return rawValue
+                .split(separator: "-")
+                .map { component in
+                    component.prefix(1).uppercased() + component.dropFirst()
+                }
+                .joined(separator: " ")
+        }
+    }
+}

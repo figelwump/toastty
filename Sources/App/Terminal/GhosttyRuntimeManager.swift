@@ -816,6 +816,7 @@ private func makeGhosttyRuntimeConfig(userdata: UnsafeMutableRawPointer?) -> gho
 
 private enum GhosttyConfigSource: String {
     case envPath = "env_path"
+    case explicitFile = "explicit_file"
     case userPath = "user_path"
     case defaultFiles = "default_files"
     case currentEffective = "current_effective"
@@ -1490,7 +1491,7 @@ final class GhosttyRuntimeManager {
     #endif
 
     @discardableResult
-    func reloadConfiguration() -> Bool {
+    func reloadConfiguration(configFile: URL? = nil) -> Bool {
         guard let app else {
             ToasttyLog.warning("Reload config requested before Ghostty app init", category: .ghostty)
             return false
@@ -1500,7 +1501,14 @@ final class GhosttyRuntimeManager {
             return false
         }
 
-        let configSource = Self.loadGhosttyConfig(newConfig)
+        let configSource: GhosttyConfigSource
+        if let configFile {
+            configFile.path.withCString { ghostty_config_load_file(newConfig, $0) }
+            ghostty_config_load_recursive_files(newConfig)
+            configSource = .explicitFile
+        } else {
+            configSource = Self.loadGhosttyConfig(newConfig)
+        }
         Self.logGhosttyConfigDiagnostics(newConfig, source: configSource)
         configuredTerminalFontPoints = Self.resolveConfiguredTerminalFontPoints(newConfig)
         Self.applyHostStyle(newConfig)

@@ -73,6 +73,16 @@ enum ToasttyPreviewFixture {
             default:
                 throw RemotePreviewError.unsupported
             }
+        case .taskScratchpad(_, let documentID):
+            let scratchpads = ToasttyMobileFixture.reviewTaskScratchpads + ToasttyMobileFixture.questionTaskScratchpads
+                + ToasttyMobileFixture.releaseTaskScratchpads
+            guard documentID != ToasttyMobileFixture.removedTaskScratchpad.documentID,
+                  let scratchpad = scratchpads.first(where: { $0.documentID == documentID }) else {
+                throw RemotePreviewError.missing
+            }
+            return .scratchpad(RemotePreviewScratchpad(
+                documentID: documentID, title: scratchpad.title, html: scratchpadHTML, revision: 1
+            ))
         case .conversationFile(let conversationID, let fileReference):
             guard ToasttyMobileFixture.home.activitySessions.contains(where: { $0.id == conversationID.rawValue }) else {
                 throw RemotePreviewError.missing

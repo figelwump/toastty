@@ -13,6 +13,67 @@ import Testing
 struct CoordinatorCutOffTurnTests {
     // MARK: - After a relaunch
 
+    /// A phone's message that Claude never took has the ID of a message
+    /// that waits on the Mac. The recovery keeps both: Remove on the
+    /// phone's row leaves the Mac's message and its files.
+    @MainActor
+    @Test func anUntakenPhoneMessageTakesNothingFromTheMacsMessageWithItsID() async throws {
+        let fixture = try CoordinatorChatFixture(savesQueue: true, savesWorkspaceRecord: true, agent: .claude)
+        defer { fixture.tearDown() }
+        let workspaceID = try #require(fixture.store.state.coordinatorWorkspaceID)
+        let notes = URL(filePath: fixture.conversations.runtimeHome).appending(path: "notes.txt", directoryHint: .notDirectory)
+        try FileManager.default.createDirectory(at: notes.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("notes".utf8).write(to: notes)
+        let macID = UUID()
+        let copy = try #require(try fixture.controller.attachments.stage([notes], messageID: macID).first)
+        let transcript = URL(filePath: fixture.conversations.runtimeHome).appendingPathComponent("native-direct.jsonl")
+        try Data().write(to: transcript)
+        try CoordinatorWorkspaceRecord(
+            workspaceID: workspaceID,
+            panelID: fixture.panelID,
+            directSession: .init(
+                nativeSessionID: "native-direct",
+                transcriptPath: transcript.path,
+                scopedWorkspaceIDs: nil,
+                messagesInTurn: [
+                    .init(id: macID.uuidString, messageID: "uuid-phone", text: "From the phone", byUser: true),
+                    .init(id: "phone-file", messageID: "uuid-file", text: "Names the upload", byUser: true),
+                ]
+            )
+        ).save(to: try #require(fixture.workspaceFileURL))
+        // The Mac's message waits after a quit that interrupted its typing.
+        try CoordinatorQueueSnapshot(
+            workspaceID: workspaceID,
+            queued: [],
+            paused: [.init(
+                id: macID.uuidString, text: "From the Mac", typingWasInterrupted: true, attachmentFolders: [macID.uuidString]
+            )],
+            deviceQueued: [.init(id: "phone-file", text: "With a file", files: [.init(path: notes.path, name: "photo.txt")])]
+        ).save(to: try #require(fixture.queueFileURL))
+
+        fixture.relaunch()
+        fixture.controller.recoverDirectTurnForTesting(resumes: true)
+        #expect(fixture.controller.pausedEntries.map(\.originalID) == [macID.uuidString, "phone-file", nil])
+        #expect(fixture.controller.pausedEntries.map(\.text).first == "From the phone")
+        #expect(fixture.controller.pausedEntries.map(\.text).last == "From the Mac")
+
+        // The phone's message with a file names the copy that it owns.
+        let withFile = fixture.controller.pausedEntries[1]
+        let phoneCopy = URL(filePath: try #require(CoordinatorMessageHeader.attachedFiles(in: withFile.text)?.paths.first))
+        #expect(phoneCopy.lastPathComponent == "photo.txt")
+        let phoneFolder = try #require(fixture.controller.attachments.folderName(of: phoneCopy))
+        #expect(withFile.attachmentFolders == [phoneFolder])
+        _ = try fixture.controller.removeQueuedEntry(id: withFile.id, discardingAttachments: true)
+        #expect(FileManager.default.fileExists(atPath: phoneCopy.path) == false)
+
+        let phones = try #require(fixture.controller.pausedEntries.first)
+        #expect(try fixture.controller.removeQueuedEntry(id: phones.id, discardingAttachments: true) == phones)
+        #expect(fixture.controller.pausedEntries.map(\.id) == [macID.uuidString])
+        #expect(fixture.controller.attachments.isStagedCopy(copy))
+        _ = try fixture.controller.removeQueuedEntry(id: macID.uuidString, discardingAttachments: true)
+        #expect(FileManager.default.fileExists(atPath: copy.path) == false)
+    }
+
     @MainActor
     @Test func aQuitDuringADirectTurnLeavesTheCutOffTurnAndTheUntakenMessagesToTheUser() async throws {
         let fixture = try CoordinatorChatFixture(savesQueue: true, savesWorkspaceRecord: true, agent: .claude)
@@ -33,7 +94,10 @@ struct CoordinatorCutOffTurnTests {
         """#.utf8).write(to: transcript)
         let messagesInTurn: [CoordinatorWorkspaceRecord.UnfinishedMessage] = [
             .init(id: "mac-1", messageID: "uuid-taken", text: "Summarize the open pull requests", byUser: true),
-            .init(id: "mac-steer", messageID: "uuid-steer", text: "Only the ones of this week", byUser: true),
+            .init(
+                id: "mac-steer", messageID: "uuid-steer", text: "Only the ones of this week", byUser: true,
+                attachmentFolders: ["steer-files"]
+            ),
             .init(id: "phone-1", messageID: "uuid-phone", text: "And the failing checks", byUser: true),
         ]
         try CoordinatorWorkspaceRecord(
@@ -50,7 +114,7 @@ struct CoordinatorCutOffTurnTests {
         try CoordinatorQueueSnapshot(
             workspaceID: workspaceID,
             queued: [],
-            paused: [.init(id: "mac-steer", text: "Only the ones of this week")],
+            paused: [.init(id: "mac-steer", text: "Only the ones of this week", attachmentFolders: ["steer-files"])],
             typingEntryID: "mac-steer"
         ).save(to: queueFile)
 
@@ -67,7 +131,7 @@ struct CoordinatorCutOffTurnTests {
         // Under new IDs: the conversation refuses one that it took in this
         // run. The steer keeps the folder of its files.
         #expect(Set(fixture.controller.pausedEntries.map(\.id)).isDisjoint(with: ["mac-steer", "phone-1"]))
-        #expect(fixture.controller.pausedEntries.first?.attachmentFolders.contains("mac-steer") == true)
+        #expect(fixture.controller.pausedEntries.map(\.attachmentFolders) == [["steer-files"], []])
         #expect(fixture.controller.hasInterruptedEntry == false)
         let saved = try #require(CoordinatorWorkspaceRecord.load(from: recordFile)?.directSession)
         #expect(saved.messagesInTurn == nil)
@@ -97,7 +161,10 @@ struct CoordinatorCutOffTurnTests {
         if #available(macOS 15.0, *) {
             #expect(CoordinatorChatView.text(for: cutOffNotice).contains("Toastty or Claude Code quit during it"))
         }
-        #expect(Self.warnings(fixture.chat) == [CoordinatorChatModel.quitBeforeTakenWarning, CoordinatorChatModel.quitBeforeTakenWarning])
+        let notSent = "Not sent: Toastty or Claude Code quit before the coordinator took this message, "
+            + "so the conversation does not have it. Send it, edit it, or remove it."
+        #expect(CoordinatorChatModel.quitBeforeTakenWarning(agentName: "Claude Code") == notSent)
+        #expect(Self.warnings(fixture.chat) == [notSent, notSent])
         #expect(session.written.isEmpty)
 
         // A second relaunch keeps both.
@@ -120,6 +187,311 @@ struct CoordinatorCutOffTurnTests {
         fixture.chat.perform(.resume)
         #expect(fixture.controller.pausedEntries.isEmpty)
         #expect((fixture.controller.queuedEntries.map(\.quitBeforeTaken)).allSatisfy { $0 == false })
+    }
+
+    /// The cleanup at launch removes old attachments. It keeps the ones that
+    /// only a message in the direct session's record names: the message
+    /// whose turn a quit cut off, and one that Claude never took.
+    @MainActor
+    @Test func theCleanupAtLaunchKeepsTheFilesOfMessagesThatAQuitCutOff() async throws {
+        let fixture = try CoordinatorChatFixture(savesQueue: true, savesWorkspaceRecord: true, agent: .claude)
+        defer { fixture.tearDown() }
+        let taken = try Self.oldAttachment(fixture)
+        let untaken = try Self.oldAttachment(fixture)
+        // Sent again after an earlier quit: it names the files and owns no
+        // folder.
+        let named = try Self.oldAttachment(fixture)
+        let finished = try Self.oldAttachment(fixture)
+        try Self.saveRecord(fixture, messagesInTurn: [
+            .init(id: "mac-1", messageID: "uuid-taken", text: "Look at this", byUser: true, attachmentFolders: [taken.folder]),
+            .init(id: "mac-2", messageID: "uuid-steer", text: "And at this", byUser: true, attachmentFolders: [untaken.folder]),
+            .init(
+                id: "mac-3", messageID: "uuid-named", text: "And `\(named.copy.path(percentEncoded: false))`", byUser: true,
+                attachmentFolders: []
+            ),
+        ])
+
+        fixture.relaunch()
+        fixture.controller.recoverDirectTurnForTesting(resumes: true)
+        // A later launch, while the notice and the paused messages wait.
+        fixture.relaunch()
+
+        #expect(fixture.controller.cutOffMessage?.id == "mac-1")
+        #expect(fixture.controller.pausedEntries.map(\.attachmentFolders) == [[untaken.folder], []])
+        #expect(fixture.controller.attachments.isStagedCopy(taken.copy))
+        #expect(fixture.controller.attachments.isStagedCopy(untaken.copy))
+        #expect(fixture.controller.attachments.isStagedCopy(named.copy))
+        #expect(fixture.controller.attachments.isStagedCopy(finished.copy) == false)
+    }
+
+    /// Send Again saves the new message in the queue file, and then saves
+    /// the record without the notice. After a quit between the two, the
+    /// message waits once and the notice does not offer it again. Remove
+    /// leaves its files: the conversation has the first message, which
+    /// names them.
+    @MainActor
+    @Test func aMessageSentAgainIsNotOfferedASecondTimeAfterAQuit() async throws {
+        let fixture = try CoordinatorChatFixture(savesQueue: true, savesWorkspaceRecord: true)
+        defer { fixture.tearDown() }
+        let recordFile = try #require(fixture.workspaceFileURL)
+        try fixture.startTurn(1, userText: "Check the tasks")
+        try await fixture.waitUntil("the running turn") { fixture.controller.promptIsOpenForTesting == false }
+        let attached = try Self.oldAttachment(fixture)
+        let text = "Look at `\(attached.copy.path(percentEncoded: false))`"
+        try Self.saveRecord(fixture, cutOffMessage: .init(
+            id: "mac-1", messageID: "uuid-taken", text: text, byUser: true, attachmentFolders: [attached.folder]
+        ))
+        fixture.relaunch()
+        let beforeTheSecondWrite = try #require(CoordinatorWorkspaceRecord.load(from: recordFile))
+        #expect(beforeTheSecondWrite.directSession?.cutOffMessage?.id == "mac-1")
+
+        try fixture.controller.sendCutOffMessageAgain()
+        #expect(fixture.controller.queuedEntries.map(\.text) == [text])
+        try beforeTheSecondWrite.save(to: recordFile)
+        fixture.relaunch()
+
+        #expect(fixture.controller.queuedEntries.map(\.text) == [text])
+        #expect(fixture.controller.cutOffMessage == nil)
+        #expect(CoordinatorWorkspaceRecord.load(from: recordFile)?.directSession?.cutOffMessage == nil)
+
+        let waiting = try #require(fixture.controller.queuedEntries.first)
+        _ = try fixture.controller.removeQueuedEntry(id: waiting.id, discardingAttachments: true)
+        #expect(fixture.controller.attachments.isStagedCopy(attached.copy))
+    }
+
+    /// The queue file cannot be written when a recovery puts a message into
+    /// the queue. The record keeps the message until the file holds it, or
+    /// until the user removes it.
+    @MainActor
+    @Test func aRecoveredMessageStaysInTheRecordUntilTheQueueIsSaved() async throws {
+        let fixture = try CoordinatorChatFixture(savesQueue: true, savesWorkspaceRecord: true, agent: .claude)
+        defer { fixture.tearDown() }
+        let recordFile = try #require(fixture.workspaceFileURL)
+        let queueFile = try #require(fixture.queueFileURL)
+        try Self.saveRecord(fixture, messagesInTurn: [
+            .init(id: "mac-1", messageID: "uuid-taken", text: "Summarize the open pull requests", byUser: true),
+            .init(id: "mac-2", messageID: "uuid-steer", text: "Only the ones of this week", byUser: true),
+            .init(id: "mac-3", messageID: "uuid-third", text: "And the failing checks", byUser: true),
+        ])
+        // A folder in the file's place: no save can replace it.
+        try FileManager.default.createDirectory(at: queueFile, withIntermediateDirectories: true)
+
+        fixture.relaunch()
+        fixture.controller.recoverDirectTurnForTesting(resumes: true)
+        #expect(fixture.controller.pausedEntries.map(\.text) == ["Only the ones of this week", "And the failing checks"])
+        // The next change of the conversation writes the record again.
+        fixture.controller.dismissCutOffMessage()
+
+        fixture.relaunch()
+        fixture.controller.recoverDirectTurnForTesting(resumes: true)
+        #expect(fixture.controller.pausedEntries.map(\.text) == ["Only the ones of this week", "And the failing checks"])
+        #expect(fixture.controller.cutOffMessage == nil)
+
+        // A removed message does not come back.
+        let first = try #require(fixture.controller.pausedEntries.first)
+        _ = try fixture.controller.removeQueuedEntry(id: first.id, discardingAttachments: true)
+        fixture.relaunch()
+        fixture.controller.recoverDirectTurnForTesting(resumes: true)
+        #expect(fixture.controller.pausedEntries.map(\.text) == ["And the failing checks"])
+
+        // The next save of the queue works: the file holds the message, and
+        // the record lets go of it.
+        try FileManager.default.removeItem(at: queueFile)
+        fixture.controller.noteDeviceQueuedMessages([.init(id: "phone-1", text: "From the phone")])
+        #expect(CoordinatorQueueSnapshot.load(from: queueFile)?.paused.map(\.text) == ["And the failing checks"])
+        #expect(CoordinatorWorkspaceRecord.load(from: recordFile)?.directSession?.messagesInTurn == nil)
+    }
+
+    /// The queue file lists a message under its first ID, and cannot be
+    /// written when a recovery gives the message a new one. Remove keeps the
+    /// message and its files: a relaunch would bring it back.
+    @MainActor
+    @Test func aRecoveredMessageKeepsItsFilesWhenItsRemoveCannotBeSaved() async throws {
+        let fixture = try CoordinatorChatFixture(savesQueue: true, savesWorkspaceRecord: true, agent: .claude)
+        defer { fixture.tearDown() }
+        let queueFile = try #require(fixture.queueFileURL)
+        let savedFolder = queueFile.deletingLastPathComponent()
+        let attached = try Self.oldAttachment(fixture)
+        try Self.saveRecord(fixture, messagesInTurn: [
+            .init(id: "mac-1", messageID: "uuid-steer", text: "Look at this", byUser: true, attachmentFolders: [attached.folder]),
+        ])
+        try CoordinatorQueueSnapshot(
+            workspaceID: try #require(fixture.store.state.coordinatorWorkspaceID),
+            queued: [],
+            paused: [.init(id: "mac-1", text: "Look at this", attachmentFolders: [attached.folder])],
+            typingEntryID: "mac-1"
+        ).save(to: queueFile)
+        fixture.relaunch()
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: savedFolder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: savedFolder.path) }
+        fixture.controller.recoverDirectTurnForTesting(resumes: true)
+        let recovered = try #require(fixture.controller.pausedEntries.first)
+        #expect(recovered.originalID == "mac-1")
+        #expect(throws: CoordinatorError.self) {
+            _ = try fixture.controller.removeQueuedEntry(id: recovered.id, discardingAttachments: true)
+        }
+        #expect(fixture.controller.pausedEntries == [recovered])
+        #expect(fixture.controller.attachments.isStagedCopy(attached.copy))
+
+        // Once the files can be written, Remove takes the message and its
+        // files, and a relaunch does not bring it back.
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: savedFolder.path)
+        _ = try fixture.controller.removeQueuedEntry(id: recovered.id, discardingAttachments: true)
+        #expect(fixture.controller.attachments.isStagedCopy(attached.copy) == false)
+        fixture.relaunch()
+        fixture.controller.recoverDirectTurnForTesting(resumes: true)
+        #expect(fixture.controller.pausedEntries.isEmpty)
+    }
+
+    /// A phone's message with a file went straight to the direct session, so
+    /// its text names the phone's upload. After a quit, the upload stays
+    /// while the message waits for the user: before the recovery, with the
+    /// paused messages and in the cut-off turn's notice. After that it goes
+    /// with the other old uploads.
+    @MainActor
+    @Test func anUploadStaysWhileARecoveredPhoneMessageNamesIt() async throws {
+        let fixture = try CoordinatorChatFixture(
+            pairsNativeDevice: true, savesQueue: true, savesWorkspaceRecord: true, agent: .claude
+        )
+        defer { fixture.tearDown() }
+        let conversations = fixture.conversations
+        conversations.enableGateway()
+        conversations.service.installCoordinatorQueue(from: fixture.controller)
+        fixture.chat.show(panelID: fixture.panelID)
+        try await fixture.waitUntil("the open prompt") { fixture.controller.promptIsOpenForTesting }
+        conversations.sessionRuntimeStore.markDirectSession(sessionID: conversations.sessionID)
+        let session = DirectSessionStandIn(
+            panelID: fixture.panelID, sessionID: conversations.sessionID, service: conversations.service
+        )
+        conversations.service.attachDirectSession(session)
+
+        let uploadsFolder = conversations.service.attachmentStoreDirectoryURL
+        func uploads() throws -> Set<String> {
+            Set(try FileManager.default.contentsOfDirectory(atPath: uploadsFolder.path))
+        }
+        let conversationID = try await fixture.waitFor("the conversation") { fixture.chat.summary?.conversationID }
+        func send(_ id: String, epoch: RemoteInputEpoch) async throws -> RemoteMessageSendResult? {
+            try await conversations.gatewaySendWithAttachments(RemoteMessageSendRequest(
+                conversationID: conversationID, clientRequestID: id, expectedInputEpoch: epoch,
+                text: "Read \(id)", attachments: [.init(filename: "\(id).txt", data: Data(id.utf8))]
+            ), credential: conversations.nativeCredential)
+        }
+        var usedEpoch: RemoteInputEpoch?
+        /// The phone sends a message with a file, and its turn ends. Returns
+        /// the text that Claude got and the folder of the upload it names.
+        func sendFromPhone(_ id: String) async throws -> (text: String, upload: String) {
+            let before = (try? uploads()) ?? []
+            let epoch = try await fixture.waitFor("the next open prompt") {
+                let summary = conversations.service.facadeSessionList(at: .now).conversations
+                    .first { $0.conversationID == conversationID }
+                guard case .openPrompt(let epoch)? = summary?.inputAvailability,
+                      epoch != usedEpoch else { return nil as RemoteInputEpoch? }
+                return epoch
+            }
+            usedEpoch = epoch
+            let result = try await send(id, epoch: epoch)
+            #expect(result == .accepted(epoch: epoch))
+            let text = try #require((try session.lastWritten()["message"] as? [String: Any])?["content"] as? String)
+            let upload = try #require(try uploads().subtracting(before).first)
+            #expect(text.contains(uploadsFolder.appendingPathComponent(upload).path + "/"))
+            let messageID = try session.lastMessageID()
+            session.agentWrites(#"{"type":"system","subtype":"init","session_id":"native-direct","apiKeySource":"none"}"#)
+            session.agentWrites(#"{"type":"user","uuid":"\#(messageID)","isReplay":true,"message":{"role":"user","content":"Hi"}}"#)
+            session.agentWrites(#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","user_message_uuids":["\#(messageID)"]}"#)
+            return (text, upload)
+        }
+        let cutOff = try await sendFromPhone("cut-off")
+        let untaken = try await sendFromPhone("untaken")
+        _ = try await sendFromPhone("finished")
+        let staleEpoch = try #require(usedEpoch)
+        func passSevenDays() throws {
+            for upload in try uploads() {
+                try FileManager.default.setAttributes(
+                    [.modificationDate: Date().addingTimeInterval(-RemoteMessageAttachmentStore.retention - 60)],
+                    ofItemAtPath: uploadsFolder.appendingPathComponent(upload).path
+                )
+            }
+        }
+        /// The phone uploads another file, which removes the old uploads.
+        /// The Mac refuses that message, because its prompt is gone, and
+        /// deletes its file.
+        func removeOldUploads() async throws {
+            guard case .rejected = try await send(UUID().uuidString, epoch: staleEpoch) else {
+                Issue.record("Expected the Mac to refuse the message")
+                return
+            }
+        }
+
+        // Toastty quit during the turn of the first two messages. Claude
+        // took the first one.
+        try Self.saveRecord(fixture, messagesInTurn: [
+            .init(id: "cut-off", messageID: "uuid-taken", text: cutOff.text, byUser: true),
+            .init(id: "untaken", messageID: "uuid-untaken", text: untaken.text, byUser: true),
+        ])
+        fixture.relaunch()
+        conversations.service.installCoordinatorQueue(from: fixture.controller)
+        try passSevenDays()
+        try await removeOldUploads()
+        #expect(try uploads() == [cutOff.upload, untaken.upload])
+
+        fixture.controller.recoverDirectTurnForTesting(resumes: true)
+        #expect(fixture.controller.cutOffMessage?.text == cutOff.text)
+        #expect(fixture.controller.pausedEntries.map(\.text) == [untaken.text])
+        try passSevenDays()
+        try await removeOldUploads()
+        #expect(try uploads() == [cutOff.upload, untaken.upload])
+
+        // No message waits any more. The files stay 7 days more: the user
+        // can have the message in the chat's field, to edit it.
+        try passSevenDays()
+        fixture.controller.dismissCutOffMessage()
+        let waiting = try #require(fixture.controller.pausedEntries.first)
+        _ = try fixture.controller.removeQueuedEntry(id: waiting.id)
+        try await removeOldUploads()
+        #expect(try uploads() == [cutOff.upload, untaken.upload])
+        try passSevenDays()
+        try await removeOldUploads()
+        #expect(try uploads().isEmpty)
+    }
+
+    /// An attached file in a folder of its own that is older than the time
+    /// that Toastty keeps one.
+    @MainActor
+    private static func oldAttachment(_ fixture: CoordinatorChatFixture) throws -> (copy: URL, folder: String) {
+        let source = URL(filePath: fixture.conversations.runtimeHome).appending(path: "notes.txt", directoryHint: .notDirectory)
+        try FileManager.default.createDirectory(at: source.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("notes".utf8).write(to: source)
+        let id = UUID()
+        let copy = try #require(try fixture.controller.attachments.stage([source], messageID: id).first)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(-CoordinatorAttachments.retention - 60)],
+            ofItemAtPath: copy.deletingLastPathComponent().path
+        )
+        return (copy, id.uuidString)
+    }
+
+    /// Saves what a direct session of Claude left at a quit. Claude's
+    /// transcript has only the message `uuid-taken`.
+    @MainActor
+    private static func saveRecord(
+        _ fixture: CoordinatorChatFixture,
+        messagesInTurn: [CoordinatorWorkspaceRecord.UnfinishedMessage]? = nil,
+        cutOffMessage: CoordinatorWorkspaceRecord.UnfinishedMessage? = nil
+    ) throws {
+        let transcript = URL(filePath: fixture.conversations.runtimeHome).appendingPathComponent("native-direct.jsonl")
+        try Data(#"{"type":"user","uuid":"uuid-taken","message":{"role":"user","content":"Hi"}}"#.utf8).write(to: transcript)
+        try CoordinatorWorkspaceRecord(
+            workspaceID: try #require(fixture.store.state.coordinatorWorkspaceID),
+            panelID: fixture.panelID,
+            directSession: .init(
+                nativeSessionID: "native-direct",
+                transcriptPath: transcript.path,
+                scopedWorkspaceIDs: nil,
+                messagesInTurn: messagesInTurn,
+                cutOffMessage: cutOffMessage
+            )
+        ).save(to: try #require(fixture.workspaceFileURL))
     }
 
     @MainActor

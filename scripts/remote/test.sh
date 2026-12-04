@@ -24,6 +24,7 @@ VALIDATION_SCOPE="working-tree"
 REF_SPEC=""
 KEEP_REMOTE=0
 FULL_ARTIFACTS=0
+RUN_HOST=auto
 LIVE_GATEWAY=0
 ALLOW_DESTRUCTIVE_LIVE_REVOCATION=0
 LIVE_GATEWAY_URL_VALUE=""
@@ -48,14 +49,19 @@ usage() {
 Usage:
   ./scripts/remote/test.sh [options] [-- <xcodebuild-options>...]
 
-Runs `xcodebuild test` on the dedicated remote macOS validation host over SSH.
-The wrapper creates a disposable remote worktree, syncs the requested local
-change scope into it, runs the test invocation there, copies the artifacts back
-locally, and removes the remote worktree unless told otherwise.
+Runs `xcodebuild test` on a disposable NoMac cloud Mac, or on the Mac mini when
+NoMac gives no result. A failed build or test is a result: it does not move to
+the Mac mini. On the Mac mini, the wrapper creates a disposable worktree over
+SSH, syncs the requested local change scope into it, runs the test invocation
+there, copies the artifacts back locally, and removes the remote worktree
+unless told otherwise.
 macOS tests require Ghostty in the generated project, including focused suites.
-Install Ghostty artifacts in the remote source checkout before running them.
+Install Ghostty artifacts in this worktree for NoMac, and in the remote source
+checkout for the Mac mini.
 
 Options:
+  --host auto|nomac|mini                Where to run: a disposable NoMac Mac first and the Mac mini when
+                                        NoMac gives no result (auto, the default), or only one of them.
   --build-only                          Build the selected graph without running tests
   --resource compute|desktop            Shared worker type (default: desktop for Mac tests, compute for builds/iOS)
   --platform macos|ios                   Project graph to test (default: macos)
@@ -63,8 +69,8 @@ Options:
   --ref <git-ref>                       Git ref to export when --scope ref is used
   --run-label <label>                   Stable label used for local and remote artifacts
   --full-artifacts                      Copy build products and caches as well as evidence
-  --keep-remote                         Keep the remote worktree and run directory after completion
-  --live-gateway                        Forward the manifest-scoped live URL and credential over SSH stdin
+  --keep-remote                         Keep the remote worktree and run directory after completion (Mac mini only)
+  --live-gateway                        Forward the manifest-scoped live URL and credential over SSH stdin (Mac mini only)
   --allow-destructive-live-revocation   Revoke the forwarded credential; requires --live-gateway
   --remote-exec                         Internal mode used on the remote host
 
@@ -103,8 +109,9 @@ Examples:
   # ios/ToasttyMobile.xcworkspace, ToasttyMobileApp, and a compatible iPhone
   # Simulator destination reported by xcodebuild.
 
-Required local environment:
-  TOASTTY_REMOTE_GUI_HOST               SSH host for the dedicated remote validation machine
+Local environment, which sv exec gives:
+  NOMAC_API_KEY                         NoMac account key; without it, runs go to the Mac mini
+  TOASTTY_REMOTE_GUI_HOST               SSH host of the Mac mini
 
 Optional local environment:
   TOASTTY_REMOTE_GUI_REPO_ROOT          Absolute Toastty repo path on the remote host
@@ -842,6 +849,11 @@ run_local_mode() {
   fi
   [[ "$RESOURCE" == compute || "$RESOURCE" == desktop ]] || fail "--resource must be compute or desktop"
   [[ "$BUILD_ONLY" != 1 || "$LIVE_GATEWAY" != 1 ]] || fail "--live-gateway requires a test run"
+  if [[ "$LIVE_GATEWAY" == 1 || "$KEEP_REMOTE" == 1 ]]; then
+    # The pairing network is on the Mac mini, and a NoMac Mac does not stay.
+    [[ "$RUN_HOST" != nomac ]] || fail "--live-gateway and --keep-remote need the Mac mini"
+    RUN_HOST=mini
+  fi
   configure_live_gateway_environment
 
   if [[ "${#XCODEBUILD_ARGS[@]}" != "0" ]]; then
@@ -849,7 +861,7 @@ run_local_mode() {
   fi
 
   local request_key="" reattach_label="" source_identity
-  if [[ "$LIVE_GATEWAY" != 1 && -n "$REMOTE_HOST" ]]; then
+  if [[ "$LIVE_GATEWAY" != 1 && -n "$REMOTE_HOST" && "$RUN_HOST" != nomac ]]; then
     if source_identity="$(toastty_source_identity)"; then
       request_key="$(toastty_request_key test "$ROOT_DIR" "$VALIDATION_SCOPE" "$source_identity" \
         "$(toastty_controller_identity)" "$REMOTE_REPO_ROOT" "$REMOTE_GUI_ROOT" "$QUEUE_TIMEOUT" \
@@ -885,6 +897,36 @@ run_local_mode() {
 
   local started_at
   started_at="$(timestamp_utc)"
+
+  if [[ -z "$reattach_label" && "$RUN_HOST" != mini ]]; then
+    toastty_run_phase nomac
+    local nomac_status=0 time_limit="${TOASTTY_REMOTE_TEST_TIMEOUT_SECONDS:-$DEFAULT_REMOTE_TEST_TIMEOUT_SECONDS}"
+    local ghostty="" nomac_args_b64="$DEFAULT_XCODEBUILD_ARGS_SENTINEL"
+    [[ "$time_limit" != 0 ]] || time_limit=14400
+    if [[ "${#XCODEBUILD_ARGS[@]}" != 0 ]]; then
+      nomac_args_b64="$(serialize_xcodebuild_args "${XCODEBUILD_ARGS[@]}")"
+    fi
+    if [[ "$TEST_PLATFORM" == macos ]]; then
+      ghostty="$(xcodebuild_arg_value -configuration ${XCODEBUILD_ARGS[@]+"${XCODEBUILD_ARGS[@]}"} || printf Debug)"
+    fi
+    toastty_run_on_nomac "$SCRIPT_PATH" "$LOCAL_ARTIFACTS_DIR" "$ghostty" "$time_limit" \
+      TOASTTY_REMOTE_TEST_RUN_LABEL "$RUN_LABEL" \
+      TOASTTY_REMOTE_TEST_PLATFORM "$TEST_PLATFORM" \
+      TOASTTY_REMOTE_TEST_BUILD_ONLY "$BUILD_ONLY" \
+      TOASTTY_REMOTE_BUILD_JOBS "$BUILD_JOBS" \
+      TOASTTY_REMOTE_TEST_TIMEOUT_SECONDS "$time_limit" \
+      TOASTTY_ALLOW_REMOTE_X86_64_TESTS "${TOASTTY_ALLOW_REMOTE_X86_64_TESTS:-0}" \
+      TOASTTY_REMOTE_TEST_XCODEBUILD_ARGS_B64 "$nomac_args_b64" || nomac_status=$?
+    [[ "$nomac_status" == 75 ]] || return "$nomac_status"
+    warn "NoMac gave no result: $TOASTTY_FALLBACK_REASON"
+    if [[ "$RUN_HOST" == nomac ]]; then
+      write_result_json "$LOCAL_ARTIFACTS_DIR/result.json" setup_error "$started_at" "$(timestamp_utc)" "" \
+        "NoMac gave no result: $TOASTTY_FALLBACK_REASON" "$xcodebuild_command_display"
+      return 1
+    fi
+    log "Using the Mac mini"
+    toastty_run_phase setup
+  fi
 
   if [[ -z "$REMOTE_HOST" ]]; then
     warn "Remote preflight failed: TOASTTY_REMOTE_GUI_HOST is not set"
@@ -1552,6 +1594,14 @@ main() {
         [[ $# -ge 2 ]] || fail "--run-label requires a value"
         RUN_LABEL="$2"
         EXPLICIT_RUN_LABEL="$2"
+        shift 2
+        ;;
+      --host)
+        [[ $# -ge 2 ]] || fail "--host requires a value"
+        case "$2" in
+          auto|nomac|mini) RUN_HOST="$2" ;;
+          *) fail "--host must be auto, nomac or mini" ;;
+        esac
         shift 2
         ;;
       --full-artifacts)

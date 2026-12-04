@@ -1,13 +1,13 @@
 ---
 name: toastty-dev-run
-description: Use this skill when building, launching, or validating a live Toastty dev/debug/test app instance on toastty-mini with runtime isolation and instance.json targeting, or for an explicitly requested local run.
+description: Use this skill when building, launching, or validating a live Toastty dev/debug/test app instance on a remote Mac with runtime isolation and instance.json targeting, or for an explicitly requested local run.
 ---
 
 # Toastty Dev Run
 
 Use this workflow when the task requires a real running Toastty app instance rather than unit tests alone.
 
-Read `.agents/skills/toastty-verify/SKILL.md` before the first validation command. Agent-driven native builds, app launches, and GUI checks run on toastty-mini. If it is unavailable, wait or report the blocker; do not switch to the user's Mac. Use local validation only when the user explicitly requests that local run, and pair local UI interaction with the global `peekaboo` skill.
+Read `.agents/skills/toastty-verify/SKILL.md` to choose the host before the first validation command. The remote wrappers below use NoMac first and the Mac mini as the fallback. Use local validation only when the user explicitly authorizes that run, and pair local UI interaction with the global `peekaboo` skill.
 
 For human-like remote GUI debugging or verification beyond the supported smoke tests, use `.agents/skills/toastty-computer-use/SKILL.md`.
 
@@ -22,7 +22,7 @@ Do not use this skill for release builds or pure unit-test work.
 ## Core rules
 
 1. Treat the worktree as the isolation boundary for manual dev runs.
-2. Before a Ghostty-backed build from a fresh worktree, run `./scripts/dev/bootstrap-worktree.sh` on the execution host. The remote wrapper handles this on toastty-mini. Run it locally only for an explicitly requested local run.
+2. Before a Ghostty-backed build from a fresh worktree, run `./scripts/dev/bootstrap-worktree.sh` on the execution host. The remote wrapper handles this. Run it locally only for an explicitly requested local run.
 3. Prefer `TOASTTY_RUNTIME_HOME` when a task needs a one-off sandbox. Otherwise set `TOASTTY_DEV_WORKTREE_ROOT` to the worktree root and let Toastty derive a stable runtime home under `artifacts/dev-runs/`.
 4. The Tuist-generated `ToasttyApp` and `ToasttyApp-Release` Xcode Run schemes already use `TOASTTY_DEV_WORKTREE_ROOT=$(SRCROOT)`. Preserve that behavior instead of hand-editing labels or run IDs.
 5. Launch the app, then read `instance.json` from the runtime home before using `peekaboo`.
@@ -52,14 +52,14 @@ Then derive a short validation plan from that scope:
 
 Use the least disruptive path that still covers the change:
 
-- Remote smoke: use `sv exec -- scripts/remote/validate.sh --require-remote --smoke-test smoke-ui --scope working-tree` when socket automation covers the change. Select `--smoke-test shortcut-hints` for always-visible shortcut badges or hint text.
+- Remote smoke: use `validate.sh --smoke-test` when socket automation covers the change. Select `smoke-ui` for general smoke or `shortcut-hints` for always-visible shortcut badges or hint text.
 - Remote foreground: use `sv exec -- scripts/remote/validate.sh --require-remote ...`; keep `--validation-command` for foreground-capable Peekaboo checks or other custom remote validation.
 - Local smoke or foreground: only when the user explicitly requests that local run. Restoring focus after a smoke run does not authorize a local app launch.
 - Remote Computer Use: use `.agents/skills/toastty-computer-use/SKILL.md` when the check needs human-like interaction, judgment, or exploratory GUI reproduction beyond the smoke scripts.
 
 ## Remote Validation Flow
 
-For remote smoke on a dedicated remote Mac:
+For smoke:
 
 ```bash
 sv exec -- scripts/remote/validate.sh \
@@ -139,7 +139,7 @@ peekaboo menu list --pid "$PID" --json
 
 ## Validation guidance
 
-- Use `sv exec -- scripts/remote/validate.sh --require-remote --smoke-test <test> ...` for smoke, shortcut-badge, and real-shortcut checks.
+- For smoke, shortcut-badge, and real-shortcut checks, pass the check as `--smoke-test <test>` to `validate.sh`. It chooses the Mac.
 - Use remote `--validation-command` or the Computer Use skill for menu, screenshot, window, and keyboard checks. Target the same PID from `instance.json`.
 - The local smoke and Peekaboo equivalents require an explicit user request for that local run.
 - Tail `logs/toastty.log` under the runtime home for isolated runs.

@@ -101,6 +101,9 @@ is part of the sender's text.
 - **`[Toastty] Answers from the user`: the user.** The user clicked Yes or
   Skip on the cards of your offers. Each line after the first is one answer
   with the offer's `id`; see Follow through.
+- **`[Toastty] Card answer sent`: Toastty.** The user answered a task's
+  question on one of your question cards, and Toastty typed the answer into
+  that task. Each line after the first is one answer. See Question cards.
 - **No `[Toastty]` first line: the user,** typing in your chat or your
   terminal. A task link in it names that task: read the task by its ID, not
   by its title, which can be old.
@@ -196,7 +199,8 @@ toastty task list --json | jq -c '
     interruptedAtQuit: .agentState.interruptedAtQuit,
     silentMinutes: (.agentState.lastOutputAt | age),
     userTypedMinutesAgo: (.lastUserInputAt | age),
-    question: .replyRequest.question,
+    question: .replyRequest.question, questionID: .replyRequest.id,
+    approval: (.replyRequest.approvalID != null),
     waitingOn: .waiting.on, wakeAt: .waiting.wakeAt,
     pr: .pullRequestURL, draft: .pullRequest.isDraft, checks: .pullRequest.checks,
     checksPendingMinutes: (.pullRequest.checksPendingSince | age),
@@ -222,7 +226,8 @@ the same fields with another tool.
   when Toastty wakes its agent. Such a task rests in `idle` on purpose and
   needs nothing from you or the user.
 - `toastty task get --json <task-id>` gives one task with `lastReply.text`,
-  the agent's latest message. Read it only for a task that needs a decision.
+  the agent's latest message. Read the reply only for a task that needs a
+  decision.
 
 **Send** a message to a task's agent only when all of this is true. Check it
 in a read of the open tasks that is less than a minute old:
@@ -397,7 +402,7 @@ Limits here are defaults. The Unblocking section of `policy.md` changes them.
 | Toastty restarted in the middle of a turn | `interruptedAtQuit` is true and the agent is `idle`. Toastty wakes you then; the digest line ends with `interrupted by the quit`. | Send at once: "Toastty restarted while you worked. Continue where you stopped." The 15-minute rule of Send does not apply. Only when `userTypedMinutesAgo` is less than 2, the user may be at that prompt: set your next check for when it reaches 2, and send then if the task is still in this row. |
 | Permission prompt | `agent` is `waiting`, stage `needsYou (agentNeedsInput)` | Never answer it. When `agentMinutes` passes 10, tell the user once. Before that, say nothing about it and set the next check for that time. |
 | Agent never started | stage `needsYou (startWaitsInTerminal)`: a login or folder-trust question in its terminal | Never answer it. Tell the user once to answer it in the task's terminal. |
-| Question | stage `needsYou (awaitingReply)`, with `question` | Read `lastReply`. If `policy.md`, or an answer the user gave you to the same question, settles it: send the answer, name the rule in it, and tell the user what you answered. If not: pass the question to the user with the answer you suggest, and send the user's answer to the task when it comes. Before that, when the question proposes a change to a UI, a design or a user experience and the task's Scratchpads (see Review, step 2) show no mockup of it, tell the task once to add one, and pass the question on when it asks again. |
+| Question | stage `needsYou (awaitingReply)`, with `question` | Read `lastReply`. If `policy.md`, or an answer the user gave you to the same question, settles it: send the answer, name the rule in it, and tell the user what you answered. If not: pass the question to the user with the answer you suggest, and send the user's answer to the task when it comes. When `approval` is false, `questionID` is set and the user answers by choosing, pass it as a question card instead (see Question cards): the user's click goes to the task, and you send nothing. Before that, when the question proposes a change to a UI, a design or a user experience and the task's Scratchpads (see Review, step 2) show no mockup of it, tell the task once to add one, and pass the question on when it asks again. |
 | Ended a turn, not done | stage `needsYou (agentFinished)` | Read `lastReply` and sort it. It waits for CI: nothing to send. It waits for another task, a pull request or a person: see the next two rows. It asks something: treat it as a question. The work is finished but it has no pull request and no ready mark: tell it once to open the pull request or to run `toastty task ready-for-review`. It answers the user: tell the user it waits for them. |
 | Waits for another task or pull request | the reply names it | Add a `watch` line to the ledger. For another Toastty task, also run `toastty coordinator watch --task <that task's id>`: its merge, or its end without a merge, then wakes you. A pull request outside Toastty answers `gh pr view <url> --json state,mergedAt`; set your next check to look again. When it merged, tell the waiting task, under the rules for Send. Do not use `toastty task watch --notify` for another task: Toastty types that notice whatever the agent does at that moment. |
 | Waits for a person | the reply says that someone, such as a maintainer or another team, must fix something first, and no task or pull request holds that fix | When the fix is in the task's own project, or in a project that Projects in `policy.md` names, it is the user's work: tell the task once to go ahead with the fix, then tell the user. Otherwise pass it to the user as a question, with the owner you suggest. |
@@ -418,6 +423,43 @@ Never answer a question for the user when it asks for a merge, a release, a
 production change, a deletion, a secret or a new permission, or when the task
 is a release task. Pass it to the user. The one exception is a recovery that
 Outage recovery lets you approve.
+
+### Question cards
+
+Pass a task's question to the user as a question card when the task waits
+in `needsYou (awaitingReply)`, `approval` is false, `questionID` is set, and
+the user answers by choosing, such as "A, B or C?" or a yes or no that
+approves nothing. Without a `questionID`, pass the question on in your own
+words: no card can answer it. Read the choices from `question` and
+`lastReply`, and the question's ID from `questionID` or from
+`toastty task get --json <task-id>` (`replyRequest.id`). Write one sentence
+with the task's link, then one `toastty-cards` block:
+
+```toastty-cards
+{"cards": [{"id": "q-maximize", "task": "<task ID>", "kind": "question",
+  "request": "<replyRequest.id>",
+  "text": "- **Changes:** A adds a shortcut in the panel; B adds a new app shortcut.\n- **Proof:** mockups of both in its Scratchpad.\n- **For you:** pick A: it matches the left sidebar.",
+  "questions": [
+    {"text": "Which shortcut?", "choices": ["A: Cmd-Shift-F", "B: Option-Cmd-B"], "suggested": "A: Cmd-Shift-F"},
+    {"text": "Also cover the left sidebar?", "choices": ["Yes", "No"], "suggested": "No"}]}]}
+```
+
+- `text` follows Card text (see Talk to the user): what the choices
+  change, and the choice you suggest with its reason.
+- `request` names the one question that the card answers. A card for an
+  older question of the task, or for an approval, takes no answer.
+- Write each choice as the task names it, with its letter or number.
+  `suggested`, if you suggest one, is the exact text of one choice. Give at
+  most 4 questions of 2 to 6 choices; with more than one question, each
+  needs its `text`. A card with one question can have `choices` and
+  `suggested` without `questions`.
+- Toastty shows the task's own question on the card, and the user's click
+  sends the answer straight to the task. Toastty then types a message to you
+  whose first line starts with `[Toastty] Card answer sent`. Record the
+  answer in `ledger.md`. Do not send it to the task, and do not ask the user
+  again.
+- An approval question (`approval` is true) gets no question card: its
+  Approve or Decline card in the chat answers it.
 
 ### Outage recovery
 
@@ -475,7 +517,11 @@ started (`agentMinutes`) less than an hour after your continue is the same
 error: do not continue it.
 
 **Tell once, then list it.** Write in the ledger what you told or asked the
-user, and do not repeat it in later answers unless it changed. What still
+user, and do not repeat it in later answers unless it changed. Toastty sends
+one digest for each failure of a setup, a move or a cleanup. So a digest that
+lists that stop again is a new failure, such as after the user pressed Retry:
+tell the user again. Only the digest for your own retry, when you already
+told the user that it failed, is not new. What still
 waits for the user, such as a question you asked or an offer to start a
 release, goes on your daily list until the user answers; see Follow through.
 
@@ -612,10 +658,20 @@ COORDINATOR_MESSAGE_END
 - Add `--start-work` when the request says clearly what to change, or when a
   rule says to start work at once. Leave it out for a question or an
   investigation, and when the work needs shaping first.
-- Then tell the user, in one or two lines: the task as a link, its project,
-  its agent with the model and effort you passed (or "the default"), and one
-  sentence that says what the task will do. Do not answer the request
-  yourself.
+
+**Report the handoff.** Include every task created for this handoff once in
+the `toastty-cards` block. Put tasks known to need the user first and keep
+creation order within each group. Use a `note` card with the returned
+`taskID` and `markdownLink`, its project, agent with model and effort (or
+"the default"), and what the task will do. Follow Cards in Talk to the user
+when it calls for another card kind for that task. Do not answer the
+request yourself.
+
+`task create` can return while setup continues. Say the task was created.
+Report that its agent started only if the setup state confirms it. Include
+any known setup failure or missing workspace with the task's card. If you
+have a task ID without its record, use `toastty task get --json <task-id>`.
+When a creation is refused before a task exists, say why in the reply.
 
 **Learn from the answer.** After the user answers a project or agent
 question, or corrects your choice, add a rule to `policy.md` when the answer
@@ -661,7 +717,8 @@ with a pull request, a `review` line in `decisions.md`; see Improve.
    yet.
 5. **Weak or missing proof:** tell the task exactly what to add, once. If the
    task is ready again and the proof is still weak, bring it to the user as
-   in step 6, and say in the card's `text` what the proof is missing.
+   in step 6, and say in the card's **Not covered** line what the proof is
+   missing.
 6. **Good proof:** tell the user in one sentence that the task is ready,
    with its link. Put your review notes in a review card after that
    sentence: one `toastty-cards` block, which the chat draws as a card with
@@ -671,12 +728,12 @@ with a pull request, a `review` line in `decisions.md`; see Improve.
 
    ```toastty-cards
    {"cards": [{"id": "review-506", "task": "<task ID>", "kind": "review",
-     "text": "What it changes. Why it is ready. What the proof does not cover."}]}
+     "text": "- **Changes:** session rows take one line each in the sidebar.\n- **Proof:** screenshots at the narrow and the wide sidebar, and with a long title.\n- **Not covered:** the iPad sidebar.\n- **For you:** look at the long-title screenshot before you merge."}]}
    ```
 
-   `text` is Markdown in a JSON string. Do not write the pull request's
-   number, state or checks in it: Toastty reads them from the task when the
-   card draws. Several tasks that are ready go in one block, one card each.
+   `text` follows Card text (see Talk to the user). Do not write the pull
+   request's number, state or checks in it: Toastty reads them from the task
+   when the card draws. Several tasks that are ready go in one block, one card each.
    End the message with the block. The user merges, unless Merge for the
    user applies. A task with no pull request has nothing to merge: the user
    completes it from the card, or, when nothing remains in it, Follow
@@ -863,9 +920,49 @@ The Talking section of `policy.md` changes these defaults.
   holds no titles. In a Scratchpad, where links do not open, write the title.
 - Be short. Put first what needs the user, with the answer you suggest. Then
   one line for each thing you did. Say nothing about tasks that need nothing.
+- **Cards.** Put what you tell the user about tasks in one `toastty-cards`
+  block at the end of the message (see Review, step 6), one card for each
+  task. Toastty draws each card from the task's record:
+  - `stopped`: when Unblock tells you to tell the user about a task whose
+    stage is `needsYou` with the reason `setupFailed`, `moveFailed`,
+    `pickWorkspace`, `taskSpaceClosed`, `agentNeedsInput`,
+    `startWaitsInTerminal`, `agentError` or `cleanupStopped`. `text` says
+    what stopped and what the user does. The card adds the task's own
+    button, such as Retry, Clean Up or Show Terminal.
+  - `released`: a release task that finished. `text` says what it shipped.
+    When the user asks about the release before this card came, put the card
+    in your answer.
+  - `note`: one thing you did or saw that asks nothing, such as a merge, a
+    new task, or an answer you passed on. `text` is one sentence with the
+    task's link. Toastty draws it as one line.
+  - `question`: a task's choice question that the user answers with a
+    click. See Question cards for its fields.
+
+  Before the block, write one sentence with the task's link for each
+  `review`, `stopped` or `question` card. An answer to the
+  user's question stays text, except for a `released` card that did not come
+  yet.
 - When a wake found nothing for the user and you did nothing that you must
   report, mark the turn quiet (see Each turn, step 5) and answer only
   "Nothing needs you."
 - For a task that needs nothing from the user, do not report its stage or
   that its agent works: Toastty shows both. Do not mention your next check.
-- Do not repeat an agent's report, and do not summarize proof.
+- Do not repeat an agent's report, and do not summarize proof: a card's
+  Proof line names the proof in a few words, as Card text says.
+
+### Card text
+
+The `text` of each card in a `toastty-cards` block, of every kind, is
+Markdown in a JSON string. Write it as at most four short bulleted lines,
+never a paragraph. Each line starts with its bold label, in this order:
+
+- `**Changes:**` what the task changes, or what its choices change.
+- `**Proof:**` what shows that it works, such as screenshots or a test run.
+  Not the pull request's checks: the card shows them.
+- `**Not covered:**` what the proof does not cover, or what it misses.
+- `**For you:**` what the user should do or decide, with your suggestion.
+
+Leave out a line that has nothing to say. Keep each line to one short
+sentence, about 15 words; the task's report holds the details. Do not say
+where the report is: the card shows the task's Scratchpads. Write each
+line as `- **Label:** ...`, and join the lines with `\n`.

@@ -68,11 +68,17 @@ public enum ToasttyAnsweringDevice: Equatable, Sendable {
 
 /// A message that the host typed for the agent, such as a digest of events.
 /// It starts a turn as a user message does. The transcript shows it as one
-/// muted line that opens to the full text, or as a sender-labelled card.
+/// muted line that opens to the full text.
 public struct ToasttyHostMessagePresentation: Equatable, Sendable {
     public enum Style: Equatable, Sendable {
+        /// Toastty's own line, such as a digest. It opens to the text as
+        /// Toastty typed it.
         case disclosure
-        case sender(name: String, timeText: String)
+        /// A message that `coordinator send` brought. Its line shows the
+        /// sender, the first line of the sender's text (`excerpt`) and the
+        /// time, and opens to the text as Markdown. Only the opened text
+        /// is the sender's: the line's own words come from Toastty.
+        case sender(name: String, excerpt: String, timeText: String)
     }
 
     /// The one line, for example "Toastty · 2 updates · 14:05".
@@ -81,7 +87,7 @@ public struct ToasttyHostMessagePresentation: Equatable, Sendable {
     /// the turn that the message started runs, the line shows this and the
     /// turn's running time. `nil` keeps `summary`.
     public var title: String?
-    /// The full text, without the sender header for a sender card.
+    /// The full text, without the sender header for a sender's message.
     public var text: String
     public var style: Style
     /// The host knows that the turn this message started needs no reader.
@@ -104,11 +110,107 @@ public struct ToasttyHostMessagePresentation: Equatable, Sendable {
         self.style = style
     }
 
-    /// The message is one line that opens to its text, such as a digest.
-    /// A sender's card shows its text.
-    public var isLine: Bool {
+    /// A message that `coordinator send` brought, from the sender that
+    /// Toastty's first line names and the text after that line.
+    public static func sender(_ name: String, text: String, timeText: String) -> Self {
+        let excerpt = senderExcerpt(of: text)
+        return ToasttyHostMessagePresentation(
+            summary: senderLine(name: name, excerpt: excerpt, timeText: timeText),
+            text: text,
+            style: .sender(name: name, excerpt: excerpt, timeText: timeText)
+        )
+    }
+
+    /// The line's words. Open, a sender's line shows only who sent the
+    /// message and the time: the text is under it.
+    public func lineText(isOpen: Bool) -> String {
+        guard isOpen, case .sender(let name, _, let timeText) = style else { return summary }
+        return Self.senderLine(name: name, excerpt: "", timeText: timeText)
+    }
+
+    private static func senderLine(name: String, excerpt: String, timeText: String) -> String {
+        ["From \(name)", excerpt, timeText].filter { $0.isEmpty == false }.joined(separator: " · ")
+    }
+
+    /// The message is Toastty's own line, such as a digest. Where the
+    /// running work folds, that line stands in for the turn's work strip
+    /// and opens the work too. A sender's line opens only its message.
+    public var isToasttyLine: Bool {
         if case .disclosure = style { return true }
         return false
+    }
+
+    /// The first line of a sender's text with words in it, as plain text
+    /// on one line: without Markdown's marks, a link as its title, and
+    /// without control or text-direction characters, so that it cannot
+    /// break the line or turn it around. Toastty writes no summary of its
+    /// own. The view cuts it to its width.
+    static func senderExcerpt(of text: String) -> String {
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            var line = Substring(rawLine).drop(while: \.isWhitespace)
+            // A fence's line opens or closes a block: the block's own
+            // lines are the text. A line such as "```done```" is a code
+            // span, not a fence: a backtick fence's info has no backtick.
+            if line.hasPrefix("~~~") || (line.hasPrefix("```") && line.drop(while: { $0 == "`" }).contains("`") == false) {
+                continue
+            }
+            // A rule, or the underline of a heading, has no words.
+            if line.allSatisfy({ "-*_=".contains($0) || $0.isWhitespace }) { continue }
+            line = droppingBlockMarks(line)
+            // Enough for a long link's address: a cut link shows its marks.
+            let start = String(line.prefix(8_000))
+            let plain = (try? AttributedString(
+                markdown: start,
+                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace,
+                               failurePolicy: .returnPartiallyParsedIfPossible)
+            )).map { String($0.characters) } ?? start
+            let shown = String(String.UnicodeScalarView(plain.unicodeScalars.filter(isShownScalar)))
+                .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            if shown.isEmpty == false { return String(shown.prefix(300)) }
+        }
+        return ""
+    }
+
+    /// Drops the marks that start a Markdown block: quotes, a heading's
+    /// `#`s, and a list item's marker or task box.
+    private static func droppingBlockMarks(_ line: Substring) -> Substring {
+        var line = line
+        while true {
+            let before = line
+            if line.hasPrefix(">") {
+                line = line.dropFirst()
+            } else if let hashes = line.firstIndex(where: { $0 != "#" }), hashes != line.startIndex,
+                      line.distance(from: line.startIndex, to: hashes) <= 6, line[hashes].isWhitespace {
+                line = line[hashes...]
+            } else if let first = line.first, "-*+".contains(first), line.dropFirst().first?.isWhitespace == true {
+                line = line.dropFirst()
+            } else if let digitsEnd = line.firstIndex(where: { ("0"..."9").contains($0) == false }),
+                      digitsEnd != line.startIndex, ".)".contains(line[digitsEnd]),
+                      line[line.index(after: digitsEnd)...].first?.isWhitespace == true {
+                line = line[line.index(after: digitsEnd)...]
+            } else if let box = ["[ ] ", "[x] ", "[X] "].first(where: { line.hasPrefix($0) }) {
+                line = line.dropFirst(box.count)
+            }
+            line = line.drop(while: \.isWhitespace)
+            if line == before { return line }
+        }
+    }
+
+    private static func isShownScalar(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .control:
+            // A tab parts words, as a space does; other controls show nothing.
+            return scalar.properties.isWhitespace
+        case .lineSeparator, .paragraphSeparator:
+            return false
+        case .format:
+            // Text-direction marks and overrides could draw the line in
+            // another order. Other format characters, such as the joiner
+            // inside an emoji, stay.
+            return scalar.properties.isBidiControl == false
+        default:
+            return true
+        }
     }
 }
 
@@ -194,9 +296,17 @@ struct ToasttyMessageReplyAction {
     let reply: @MainActor (ToasttyMessageReplyRequest) -> Void
 }
 
-/// Scrolls the transcript to the row that a quote names.
+/// Scrolls the transcript to the row that a quote names, or to one block
+/// of a row, such as the block of cards that the count of waiting cards
+/// names in a long message.
 struct ToasttyRevealRowAction {
-    let reveal: @MainActor (ToasttyTranscriptRowID) -> Void
+    /// Scrolls to the block, or, given one, to a card in it.
+    let revealBlock: @MainActor (ToasttyTranscriptBlockID, ToasttyMessageCardScrollID?) -> Void
+
+    @MainActor
+    func reveal(_ rowID: ToasttyTranscriptRowID) {
+        revealBlock(ToasttyTranscriptBlockID(rowID: rowID), nil)
+    }
 }
 
 private struct ToasttyMessageReplyActionKey: EnvironmentKey {

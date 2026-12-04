@@ -134,12 +134,6 @@ Toastty is designed to run locally on your machine. The app itself does not send
     before the update that carry a `PR #N` chip.
     `gh` uses its own GitHub sign-in. A merge you accept also goes to GitHub
     through `gh`. See [Stages](tasks.md#stages).
-- Task triage
-  - When you set `[triage] command` in `~/.toastty/tasks.toml`, Toastty sends
-    each task's text and file names, the titles, root directories and
-    guidelines of your open workspaces, and your agent profile names to that
-    command on stdin. Where the command sends them, such as a model provider,
-    depends on the command you chose.
 - `~/.toastty/remote-access/devices.json`
   - Paired-device IDs, names, browser/native kind, scopes, timestamps,
     revocation state, and SHA-256 hashes of device credentials. Native records

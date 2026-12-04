@@ -334,11 +334,12 @@ struct CoordinatorChatSendPathTests {
         }
         #expect(fromTask.summary.hasPrefix("From task Fix the unread dot · "))
         #expect(fromTask.text == Self.digest)
-        guard case .sender(let name, _) = fromTask.style else {
-            Issue.record("A task message must show its sender and body in a card")
+        guard case .sender(let name, let excerpt, _) = fromTask.style else {
+            Issue.record("A task message must show as its sender's line")
             return
         }
         #expect(name == "task Fix the unread dot")
+        #expect(excerpt == "[Toastty] Wake: this message is from Toastty, not from the user.")
         #expect(fromTask.foldsTurn == false, "A task's imitation of a digest must not fold its answer")
 
         // The user's quick entry message: the user's bubble, with the
@@ -2144,8 +2145,10 @@ extension CoordinatorController.SendResult {
 @MainActor
 final class CoordinatorChatFixture {
     let conversations: LocalConversationFixture
-    private(set) var controller: CoordinatorController
-    private(set) var chat: CoordinatorChatModel
+    var controller: CoordinatorController { launched!.controller }
+    var chat: CoordinatorChatModel { launched!.chat }
+    /// The running Toastty's part. `nil` between `quit` and `relaunch`.
+    private var launched: (controller: CoordinatorController, chat: CoordinatorChatModel)?
     let delivered: DeliveredText
     /// What the controller typed without the conversation. It must stay
     /// empty: this agent's conversation is read.
@@ -2190,14 +2193,16 @@ final class CoordinatorChatFixture {
         agent: AgentKind = .codex,
         initialUserMessages: [String] = [],
         chatDefaults: UserDefaults? = nil,
-        sendConfirmationTimeout: Duration = .seconds(10)
+        sendConfirmationTimeout: Duration = .seconds(10),
+        terminalRuntimeRegistry: TerminalRuntimeRegistry = TerminalRuntimeRegistry()
     ) throws {
         let conversations = try LocalConversationFixture(
             pairsNativeDevice: pairsNativeDevice,
             inCoordinatorWorkspace: true,
             agent: agent,
             initialTranscript: try Self.userMessagesTranscript(initialUserMessages),
-            sendConfirmationTimeout: sendConfirmationTimeout
+            sendConfirmationTimeout: sendConfirmationTimeout,
+            terminalRuntimeRegistry: terminalRuntimeRegistry
         )
         self.conversations = conversations
         delivered = conversations.captureDeliveredText()
@@ -2211,7 +2216,7 @@ final class CoordinatorChatFixture {
             ? URL(filePath: conversations.runtimeHome).appendingPathComponent("saved/coordinator-workspace.json")
             : nil
         self.chatDefaults = chatDefaults
-        (controller, chat) = Self.makeController(
+        launched = Self.makeController(
             conversations, gate: gate, queueFileURL: queueFileURL, workspaceFileURL: workspaceFileURL,
             clock: clock, defaults: chatDefaults
         )
@@ -2253,7 +2258,8 @@ final class CoordinatorChatFixture {
             promptState: { [weak registry = conversations.terminalRuntimeRegistry] panelID in
                 registry?.promptState(panelID: panelID) ?? .unavailable
             },
-            defaults: defaults
+            defaults: defaults,
+            showTerminalFocus: TerminalFocusCoordinator(isApplicationActive: { clock.appIsActive })
         )
         controller.connectKeyboard(to: conversations.terminalRuntimeRegistry)
         controller.conversationAccess = conversations.service
@@ -2269,13 +2275,25 @@ final class CoordinatorChatFixture {
         return (controller, chat)
     }
 
+    /// Toastty quits, and its controller is gone when this returns. The
+    /// controller lives until the `git` commands that it runs at launch end.
+    /// After a `relaunch` without this, it can still type the messages that
+    /// wait in its memory.
+    func quit() async throws {
+        chat.hide()
+        typedObserver = nil
+        let isGone: @MainActor () -> Bool = { [weak controller = controller] in controller == nil }
+        launched = nil
+        try await waitUntil("the end of the controller that quit", timeout: .seconds(60), isGone)
+    }
+
     /// Toastty quit and launched again: a new controller over the same
     /// windows, the same agent conversation and the same saved queue. What
     /// the first controller held in memory is gone.
     func relaunch() {
-        chat.hide()
+        launched?.chat.hide()
         typedObserver = nil
-        (controller, chat) = Self.makeController(
+        launched = Self.makeController(
             conversations, gate: gate, queueFileURL: queueFileURL, workspaceFileURL: workspaceFileURL,
             clock: clock, defaults: chatDefaults
         )
@@ -2299,7 +2317,7 @@ final class CoordinatorChatFixture {
     }
 
     func tearDown() {
-        chat.hide()
+        launched?.chat.hide()
         conversations.removeRuntimeFiles()
     }
 
@@ -2386,8 +2404,12 @@ final class CoordinatorChatFixture {
 
     // MARK: Waiting
 
-    func waitFor<Value>(_ description: String, _ probe: @MainActor () -> Value?) async throws -> Value {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    func waitFor<Value>(
+        _ description: String,
+        timeout: Duration = .seconds(5),
+        _ probe: @MainActor () -> Value?
+    ) async throws -> Value {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
         while ContinuousClock.now < deadline {
             if let value = probe() { return value }
             try await Task.sleep(for: .milliseconds(20))
@@ -2397,7 +2419,11 @@ final class CoordinatorChatFixture {
         throw LocalConversationFixtureError.timedOut
     }
 
-    func waitUntil(_ description: String, _ condition: @MainActor () -> Bool) async throws {
-        _ = try await waitFor(description) { condition() ? true : nil }
+    func waitUntil(
+        _ description: String,
+        timeout: Duration = .seconds(5),
+        _ condition: @MainActor () -> Bool
+    ) async throws {
+        _ = try await waitFor(description, timeout: timeout) { condition() ? true : nil }
     }
 }

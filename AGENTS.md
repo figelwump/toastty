@@ -25,12 +25,12 @@
 - For a fresh worktree, or when `Tuist/Package.swift`, `Tuist/Package.resolved`, or Ghostty artifact state changes, run `./scripts/dev/bootstrap-worktree.sh`. It links local Ghostty artifacts when needed, then runs `tuist install` and `tuist generate --no-open`.
 - In an already-bootstrapped worktree, regenerate the macOS graph from the worktree root after project/build-setting changes, source file additions/renames/deletions, or branch switches. Use `sv exec -- tuist generate --no-open` when `sv` is available so configured manifest-scoped values are forwarded; without `sv`, export the desired generation values and run `tuist generate --no-open`. Optional values may still be unset: without `TUIST_DEVELOPMENT_TEAM`, generation intentionally falls back to ad-hoc signing, and unset diagnostics values omit diagnostics injection. Generated `.xcodeproj` and `.xcworkspace` files are disposable and can otherwise keep stale references; fix generation inputs rather than changing signing or other settings in Xcode.
 - Mac generation requires a configured push relay. For intentional builds without iPhone push, set `TUIST_TOASTTY_DISABLE_PUSH=1` on that generation or bootstrap command. Distribution builds reject this opt-out. See `docs/environment-and-build-flags.md` for the configuration contract.
-- On the execution host, generate, build, or test the iOS graph through `node ios/scripts/toastty-ios.mjs generate|build|test`. Agent-driven builds and tests use the remote iOS wrapper below. The dispatcher installs and generates the `ios/` graph; build and test select a compatible iPhone Simulator. All commands support `--dry-run`.
-- Agent-driven native builds, macOS test suites, focused iOS Simulator runs, and GUI checks run on toastty-mini through the remote wrappers; the full iOS suite runs on hosted CI only by manual dispatch (see below). Use `sv exec -- scripts/remote/test.sh --build-only --scope working-tree` for a build, `sv exec -- scripts/remote/test.sh --scope working-tree` for macOS test coverage and `sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree --smoke-test smoke-ui` for smoke coverage. Do not run native validation on the user's Mac unless the user explicitly requests that local run.
+- On the execution host, generate, build, or test the iOS graph through `node ios/scripts/toastty-ios.mjs generate|build|test`. Use the verify skill to select the host and wrapper. The dispatcher installs and generates the `ios/` graph. Build and test select a compatible iPhone Simulator. All commands support `--dry-run`.
+- Run native builds, macOS suites, focused iOS Simulator tests, and GUI smoke through `scripts/remote/test.sh` and `scripts/remote/validate.sh`. They use NoMac first and fall back to the Mac mini. Follow `.agents/skills/toastty-verify/SKILL.md` for checks that need the prepared Mac mini, and for explicit authorization for a local fallback.
 - `./scripts/automation/check.sh` is the full gate for an explicitly requested local run (generate, artifact self-tests, web-panel tests, build, smoke, and app tests; Ghostty-backed unless fallback is explicitly requested).
-- After any code, project, dependency, or merge-related change, ensure the generated Xcode project is current and the app builds cleanly on toastty-mini before handoff. This includes branch merges and branch switches that may leave generated project state stale.
+- After any code, project, dependency, or merge-related change, ensure the generated Xcode project is current and the app builds cleanly on the selected verification Mac before handoff. This includes branch merges and branch switches that may leave generated project state stale.
 - Avoid deriving `ARCH` from `uname -m` in translated shells or inside `sv exec`; it may report `x86_64` on arm64 hosts. Set `ARCH=arm64` explicitly for agent/remote runs unless intentionally validating Rosetta. Prefer invocation-scoped overrides such as `ARCHS` and `ONLY_ACTIVE_ARCH=YES` over mutating project settings.
-- Agent-driven focused iOS simulator tests run on the remote toastty-mini path: `sv exec -- scripts/remote/test.sh --platform ios --scope working-tree -- -only-testing:...`. PRs run no hosted tests; the full hosted suite runs only before a TestFlight release or when the user asks. See CI Coverage in the verify skill. Do not boot or drive a local simulator unless the user explicitly requests local validation.
+- Use the verify skill for focused iOS Simulator runs. PRs run no hosted tests. The full hosted suite runs before a TestFlight release or when the user asks.
 
 ## Validation
 
@@ -38,7 +38,7 @@ Read `.agents/skills/toastty-verify/SKILL.md` before the first validation comman
 
 - Keep detailed smoke, remote, test, and local-helper command semantics in `docs/agents/automation.md`.
 - Do not probe `TOASTTY_REMOTE_GUI_HOST` outside `sv exec`; remote GUI/test env is injected there.
-- Cheap source checks and read-only inspection may run locally. If toastty-mini is unavailable, wait or report the blocked native checks; do not switch to local execution. Use `--require-remote` for `validate.sh`.
+- Cheap source checks and read-only inspection may run locally. Keep the required checks when switching verification Macs and retain evidence from failed attempts. Neither remote wrapper runs anything locally.
 - In handoffs, name the execution target and any explicitly requested local run.
 - Artifacts are stored in `artifacts/` (gitignored). Manual captures go in `artifacts/manual/`. Committed planning docs belong in `docs/plans/`, not `artifacts/`.
 
@@ -49,7 +49,7 @@ Use `.agents/skills/toastty-dev-run/SKILL.md` for live Toastty dev/debug app ins
 - Use runtime isolation and per-run filesystem paths for local dev/debug/test runs.
 - Preserve `TOASTTY_DEV_WORKTREE_ROOT=$(SRCROOT)` in the Tuist-generated `ToasttyApp` and `ToasttyApp-Release` Run schemes.
 - Treat `instance.json` as authoritative for PID, paths, logs, and socket targeting.
-- Do not launch a local Toastty app or drive its GUI for validation unless the user explicitly asks for that local run. Use `sv exec -- scripts/remote/validate.sh --require-remote ...` or `.agents/skills/toastty-computer-use/SKILL.md` instead. Read-only socket inspection of an existing local instance is fine.
+- Use the verify skill to choose a remote live app or smoke path. Launch or drive a local app only with explicit user authorization for that run. Read-only socket inspection of an existing local instance is fine.
 
 ## Release Workflow
 

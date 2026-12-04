@@ -213,7 +213,25 @@ public struct GatewayCompatibilityDecoder: Sendable {
             macStep: object.lossyString("macStep"),
             // Absent from older Macs and while the task is not critical. A
             // malformed value reads as not critical and keeps the task.
-            critical: object.lossyObject("critical").flatMap(decodeTaskCritical)
+            critical: object.lossyObject("critical").flatMap(decodeTaskCritical),
+            // Absent from older Macs. An unknown reason reads as none.
+            attention: object.lossyString("attention").flatMap(RemoteTaskAttention.init(rawValue:)),
+            // Absent from older Macs, on tasks that are not releases, and
+            // before a release reports. A release without its tags reads
+            // as none.
+            release: object.lossyObject("release")
+                .flatMap { try? $0.requiredStringArray("tags") }
+                .map(RemoteTaskRelease.init(tags:)),
+            // Absent from older Macs. A malformed question or answer reads
+            // as none and keeps the task: its question cards draw closed.
+            question: object.lossyObject("question").flatMap { try? decode(RemoteTaskQuestion.self, from: $0) },
+            questionAnswers: ((try? object.requiredArray("questionAnswers")) ?? []).compactMap {
+                try? decode(RemoteTaskQuestionAnswer.self, from: $0)
+            },
+            // Absent from older Macs. A malformed Scratchpad is left out.
+            scratchpads: ((try? object.requiredArray("scratchpads")) ?? []).compactMap {
+                try? decode(RemoteTaskScratchpad.self, from: $0)
+            }
         )
     }
 
@@ -239,7 +257,8 @@ public struct GatewayCompatibilityDecoder: Sendable {
             title: title,
             detail: object.lossyString("detail"),
             action: object.lossyObject("action").flatMap(decodeTaskActionItem),
-            menu: ((try? object.requiredArray("menu")) ?? []).compactMap(decodeTaskActionItem)
+            menu: ((try? object.requiredArray("menu")) ?? []).compactMap(decodeTaskActionItem),
+            isMergeStarting: (try? object.optionalBool("isMergeStarting")) ?? nil
         )
     }
 

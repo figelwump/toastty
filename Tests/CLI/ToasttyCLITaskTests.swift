@@ -158,6 +158,8 @@ struct ToasttyCLITaskTests {
         ["task", "create", "a", "--wait", "--timeout", "0"],
         ["task", "create", "a", "--workspace", "toastty"],
         ["task", "retry"],
+        ["task", "restart-agent"],
+        ["task", "restart-agent", "not-a-uuid"],
         ["task", "get", "not-a-uuid"],
         ["task", "list", "extra"],
         ["task", "archive", "x"],
@@ -172,9 +174,13 @@ struct ToasttyCLITaskTests {
     @Test
     func taskVerbsMapToQueriesAndActions() throws {
         let taskID = UUID().uuidString
+        let conversationID = UUID().uuidString
         let expected: [(arguments: [String], kind: AppControlCommandKind, id: String, args: [String: AutomationJSONValue])] = [
             (["task", "get", taskID], .query, "task.get", ["taskID": .string(taskID)]),
             (["task", "retry", taskID], .action, "task.retry", ["taskID": .string(taskID)]),
+            (["task", "restart-agent", taskID], .action, "task.restart-agent", ["taskID": .string(taskID)]),
+            (["task", "restart-agent", taskID, "--conversation", conversationID], .action, "task.restart-agent",
+                ["taskID": .string(taskID), "conversationID": .string(conversationID)]),
             (["task", "delete", taskID], .action, "task.delete", ["taskID": .string(taskID)]),
             (["task", "list"], .query, "task.list", [:]),
         ]

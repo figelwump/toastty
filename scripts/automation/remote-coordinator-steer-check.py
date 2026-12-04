@@ -2,7 +2,7 @@
 """Steer the coordinator's running turn from its chat, through the real UI,
 with the real Claude CLI.
 
-Run through scripts/remote/validate.sh --require-remote --validation-command
+Run through scripts/remote/validate.sh --host mini --validation-command
 'python3 scripts/automation/remote-coordinator-steer-check.py --gui-session'.
 The run uses subscription usage and takes about 15 minutes. It needs the
 remote Mac's screen unlocked.

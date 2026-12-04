@@ -98,9 +98,12 @@ struct CoordinatorAttachments: Sendable {
         FileManager.default.fileExists(atPath: folderURL(messageID: messageID).path)
     }
 
-    /// The messages whose folders `text` names as paths.
-    func messageIDs(namedIn text: String) -> Set<String> {
-        let prefix = folderPathPrefix
+    /// The folders in `directory` that `text` names in paths, for a directory
+    /// that has one folder for each message, named by a UUID: this one, or
+    /// the one with paired devices' uploads.
+    static func folders(in directory: URL, namedIn text: String) -> Set<String> {
+        let path = directory.path(percentEncoded: false)
+        let prefix = path.hasSuffix("/") ? path : path + "/"
         var ids: Set<String> = []
         var remainder = text[...]
         while let found = remainder.range(of: prefix) {
@@ -129,16 +132,10 @@ struct CoordinatorAttachments: Sendable {
         }
     }
 
-    /// `<attachments>/`, as a message's paths start.
-    private var folderPathPrefix: String {
-        let path = directoryURL.path(percentEncoded: false)
-        return path.hasSuffix("/") ? path : path + "/"
-    }
-
-    /// Removes the folders older than `retention`, except those in
-    /// `waitingMessageIDs`: the folders that waiting messages own or name,
-    /// which were not typed yet.
-    func removeExpired(waitingMessageIDs: Set<String>, now: Date = Date()) {
+    /// Removes the folders older than `retention`, except those in `kept`:
+    /// the folders that messages still need, by name. These are the messages
+    /// that wait, and the ones that a quit cut off.
+    func removeExpired(keeping kept: Set<String>, now: Date = Date()) {
         let fileManager = FileManager.default
         guard let folders = try? fileManager.contentsOfDirectory(
             at: directoryURL,
@@ -146,7 +143,7 @@ struct CoordinatorAttachments: Sendable {
         ) else { return }
         for folder in folders {
             let name = folder.lastPathComponent
-            guard UUID(uuidString: name) != nil, waitingMessageIDs.contains(name) == false,
+            guard UUID(uuidString: name) != nil, kept.contains(name) == false,
                   let values = try? folder.resourceValues(forKeys: [.contentModificationDateKey, .isDirectoryKey]),
                   values.isDirectory == true,
                   let modified = values.contentModificationDate,

@@ -2,7 +2,7 @@
 """Attach files to a message in the coordinator's chat through its real UI,
 with the real Claude CLI as the coordinator.
 
-Run through scripts/remote/validate.sh --require-remote --validation-command
+Run through scripts/remote/validate.sh --host mini --validation-command
 'python3 scripts/automation/remote-coordinator-attachments-check.py --gui-session'.
 The run uses subscription usage. It needs the remote Mac's screen unlocked.
 

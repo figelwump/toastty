@@ -284,7 +284,7 @@ public enum CoordinatorChatTranscript {
 
     /// A time as the coordinator's chat shows it on the Mac and on the
     /// iPhone, such as "2:05 PM" in the device's format: a digest's line, a
-    /// sender's card, a waiting message. A row of quiet checks shows its
+    /// sender's line, a waiting message. A row of quiet checks shows its
     /// times in the same format (`ToasttyQuietCheckRun.timeRangeText`).
     public static func timeText(_ date: Date) -> String {
         date.formatted(date: .omitted, time: .shortened)
@@ -313,10 +313,10 @@ public enum CoordinatorChatTranscript {
 
     /// A message that Toastty typed for the coordinator, as the chat shows
     /// it: a digest as its one line, and a message that `coordinator send`
-    /// brought as its sender's card. `nil` for any other message, which
+    /// brought as a line with its sender and its first line. `nil` for any other message, which
     /// shows as the user's. A message that waits or is still being typed
     /// shows the same way, so that nothing changes when its row comes.
-    /// `timeText` is the time the line or the card shows.
+    /// `timeText` is the time the line shows.
     public static func hostMessage(_ text: String, timeText: String) -> ToasttyHostMessagePresentation? {
         // Toastty's first line says whose message it is. The line is the
         // only thing read here: text after it cannot change the answer.
@@ -331,15 +331,23 @@ public enum CoordinatorChatTranscript {
             // Only Toastty's first line identifies the sender. The body
             // stays third-party text, even when it imitates another header.
             let body = CoordinatorMessageHeader.senderParts(of: text)?.text ?? ""
+            return .sender(sender, text: body, timeText: timeText)
+        case .cardAnswerSent(let taskTitle):
+            // The card already shows the answer: its note is one line.
+            let title = [cardAnswerSentTitle, taskTitle].compactMap { $0 }.joined(separator: " · ")
             return ToasttyHostMessagePresentation(
-                summary: "From \(sender) · \(timeText)",
-                text: body,
-                style: .sender(name: sender, timeText: timeText)
+                summary: "\(title) · \(timeText)",
+                title: title,
+                text: text
             )
         case .reply, .quickEntry, .answers, .plain:
             return nil
         }
     }
+
+    /// The line of Toastty's note that it typed a card's answer into the
+    /// task, before the task's title.
+    static let cardAnswerSentTitle = "You answered a task's question"
 
     static func userMessage(
         _ payload: ConversationUserMessagePayload,
@@ -348,7 +356,7 @@ public enum CoordinatorChatTranscript {
         quotedRowID: (_ text: String, _ time: String?) -> ToasttyTranscriptRowID?
     ) -> ToasttyTranscriptRow.Content {
         if var message = hostMessage(payload.text, timeText: messages.timeText(timestamp)) {
-            message.foldsTurn = message.isLine && messages.isQuietDigest(payload.text)
+            message.foldsTurn = message.isToasttyLine && messages.isQuietDigest(payload.text)
             return .hostMessage(message)
         }
         // A reply's first line names the coordinator's message it answers.

@@ -2,7 +2,41 @@ import CoreState
 import Foundation
 
 extension TaskCoordinator {
-    private func openApproval(taskID: UUID, questionID: UUID, at: Date) throws -> (TaskRecord, TaskReplyRequest) {
+    enum ApprovalConversationStatus: Equatable {
+        case available
+        case checking
+        case needsNewRequest
+
+        var message: String? {
+            switch self {
+            case .available: nil
+            case .checking: "Checking the restored conversation…"
+            case .needsNewRequest:
+                "Toastty couldn’t verify the original conversation. Open the task and ask its agent to send a new approval request."
+            }
+        }
+    }
+
+    func approvalConversationStatus(of record: TaskRecord, for request: TaskReplyRequest) -> ApprovalConversationStatus {
+        approvalConversationStatus(liveAgentSession(of: record, ownAgentOnly: true), for: request)
+    }
+
+    private func approvalConversationStatus(
+        _ session: TaskSessionInfo?, for request: TaskReplyRequest
+    ) -> ApprovalConversationStatus {
+        guard let session else { return .needsNewRequest }
+        if expects(session, for: request) { return .available }
+        if let origin = request.approvalOrigin,
+           let conversationID = origin.conversationID, origin.provider == session.agent.rawValue,
+           session.nativeConversationID == nil, session.observedResumeConversationID == conversationID {
+            return .checking
+        }
+        return .needsNewRequest
+    }
+
+    private func openApproval(
+        taskID: UUID, questionID: UUID, at: Date, allowsOfflineBotAnswer: Bool = false
+    ) throws -> (TaskRecord, TaskReplyRequest) {
         guard let record = records.record(id: taskID), finishedReason(record) == nil,
               let request = record.replyRequest, request.approvalID == questionID, request.approvalOrigin != nil,
               at < request.askedAt.addingTimeInterval(TaskApprovalAnswer.questionLifetime) else {
@@ -11,13 +45,18 @@ extension TaskCoordinator {
         guard record.lastApprovalAnswer?.questionID != questionID else {
             throw TaskError("This approval question already has an answer.")
         }
-        if let session = liveAgentSession(of: record, ownAgentOnly: true), expects(session, for: request) == false {
-            throw TaskError("This approval question belongs to an earlier conversation.")
+        let session = liveAgentSession(of: record, ownAgentOnly: true)
+        // A previously granted bot can queue its signed answer before the
+        // agent starts. Delivery still requires the original conversation.
+        if (session != nil || !allowsOfflineBotAnswer),
+           let message = approvalConversationStatus(session, for: request).message {
+            throw TaskError(message)
         }
         return (record, request)
     }
 
-    private func expects(_ session: TaskSessionInfo, for request: TaskReplyRequest) -> Bool {
+    /// Whether `session` is the conversation that asked `request`.
+    func expects(_ session: TaskSessionInfo, for request: TaskReplyRequest) -> Bool {
         request.approvalOrigin?.matches(
             sessionID: session.sessionID, conversationID: session.nativeConversationID, provider: session.agent.rawValue
         ) == true
@@ -46,7 +85,9 @@ extension TaskCoordinator {
         bot: (webhookID: UUID, signature: String)? = nil
     ) throws -> TaskApprovalAnswer {
         let at = now()
-        let (record, request) = try openApproval(taskID: taskID, questionID: questionID, at: at)
+        let (record, request) = try openApproval(
+            taskID: taskID, questionID: questionID, at: at, allowsOfflineBotAnswer: bot != nil
+        )
         let grant: TaskFleetAnswerGrant?
         if let bot {
             guard let current = record.fleetAnswerGrant, current.webhookID == bot.webhookID,

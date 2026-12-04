@@ -755,6 +755,9 @@ enum ToasttySendPresentationAdapter {
         var mayChange: Bool
         /// The entries whose last Remove the Mac answered `failed`.
         var removeFailures: Set<String> = []
+        /// The agent of the coordinator's conversation, as a held row that
+        /// the coordinator never took names it.
+        var agentName = CoordinatorCutOffText.defaultAgentName
     }
 
     /// On a row whose typing a quit of Toastty on the Mac interrupted, as
@@ -769,10 +772,13 @@ enum ToasttySendPresentationAdapter {
         + "choose Remove if the message is there, or Send next if it is not."
     /// On a held row that the coordinator never took: Toastty or the agent
     /// quit first. The Mac's text, with this phone's buttons.
-    static let quitBeforeTakenWarning = CoordinatorCutOffText.notSent + " Choose Resume to send it, or Remove."
+    static func quitBeforeTakenWarning(agentName: String) -> String {
+        CoordinatorCutOffText.notSent(agentName: agentName) + " Choose Resume to send it, or Remove."
+    }
     /// The same, for a phone that cannot change the queue.
-    static let quitBeforeTakenWarningForTheMac = CoordinatorCutOffText.notSent
-        + " Send it or remove it in the Mac's chat."
+    static func quitBeforeTakenWarningForTheMac(agentName: String) -> String {
+        CoordinatorCutOffText.notSent(agentName: agentName) + " Send it or remove it in the Mac's chat."
+    }
     /// On a row that the Mac could not remove.
     static let removeFailedNotice = "The Mac could not remove this message. It still waits."
 
@@ -811,7 +817,9 @@ enum ToasttySendPresentationAdapter {
                     canChange: coordinatorQueue.mayChange,
                     canEdit: false,
                     resume: entry.id == resumeRowID ? .titled(heldTitle) : .none,
-                    warning: warning(for: entry, mayChange: coordinatorQueue.mayChange),
+                    warning: warning(
+                        for: entry, mayChange: coordinatorQueue.mayChange, agentName: coordinatorQueue.agentName
+                    ),
                     actionFailure: coordinatorQueue.removeFailures.contains(entry.id) ? removeFailedNotice : nil
                 )),
                 quote: entry.quote.map { ToasttyMessageQuote(text: $0, timeText: entry.quoteTime) },
@@ -823,9 +831,15 @@ enum ToasttySendPresentationAdapter {
 
     /// What the user should know before acting on a held message of the
     /// coordinator's queue. The Mac sets one mark at most.
-    static func warning(for entry: RemoteCoordinatorQueueEntry, mayChange: Bool) -> String? {
+    static func warning(
+        for entry: RemoteCoordinatorQueueEntry,
+        mayChange: Bool,
+        agentName: String = CoordinatorCutOffText.defaultAgentName
+    ) -> String? {
         if entry.quitBeforeTaken {
-            return mayChange ? quitBeforeTakenWarning : quitBeforeTakenWarningForTheMac
+            return mayChange
+                ? quitBeforeTakenWarning(agentName: agentName)
+                : quitBeforeTakenWarningForTheMac(agentName: agentName)
         }
         if entry.typingWasInterrupted {
             return mayChange ? typingInterruptedWarning : typingInterruptedWarningForTheMac
@@ -835,20 +849,16 @@ enum ToasttySendPresentationAdapter {
 
     /// A digest or a message from `coordinator send` that waits in the
     /// coordinator's queue, as its row will show it: the digest's line, or
-    /// the sender's card. The Mac sends a sender's message without
+    /// the sender's line. The Mac sends a sender's message without
     /// Toastty's first line and names the sender apart; a digest comes as
     /// Toastty typed it.
     static func hostMessage(of entry: RemoteCoordinatorQueueEntry) -> ToasttyHostMessagePresentation? {
         let waiting = "waiting"
         if let sender = entry.sender {
-            return ToasttyHostMessagePresentation(
-                summary: "From \(sender) · \(waiting)",
-                text: entry.text,
-                style: .sender(name: sender, timeText: waiting)
-            )
+            return .sender(sender, text: entry.text, timeText: waiting)
         }
         guard var digest = CoordinatorChatTranscript.hostMessage(entry.text, timeText: waiting),
-              digest.isLine else { return nil }
+              digest.isToasttyLine else { return nil }
         // A shortened digest lost some of its lines, so its count is not
         // the digest's.
         if entry.isTextShortened {

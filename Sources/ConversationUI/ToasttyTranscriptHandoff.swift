@@ -44,3 +44,14 @@ struct TranscriptHandoffTarget: Equatable {
         return firstRowTop + min(-offsetFromViewportTop, maximumWithinRow)
     }
 }
+
+/// The visible position of a live chat kept in memory during navigation.
+public struct ToasttyTranscriptViewport: Equatable, Sendable {
+    public let position: ToasttyTranscriptHandoff
+    public let contentOffset: CGFloat
+
+    public init(position: ToasttyTranscriptHandoff, contentOffset: CGFloat) {
+        self.position = position
+        self.contentOffset = contentOffset
+    }
+}

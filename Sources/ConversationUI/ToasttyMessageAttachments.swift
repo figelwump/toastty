@@ -463,7 +463,7 @@ private struct ToasttyOnScreenTracking: ViewModifier {
 }
 
 /// Views in rows that wrap, from the leading edge.
-private struct ToasttyFlowLayout: Layout {
+struct ToasttyFlowLayout: Layout {
     var spacing: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

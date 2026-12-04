@@ -66,33 +66,6 @@ final class CoordinatorChatViewTests: XCTestCase {
         XCTAssertEqual(text.selectedRange(), selection)
     }
 
-    func testSenderCardShowsShortMessagesAndOnlyShortensLongMessages() throws {
-        let short = "How should we prevent GUI checks from failing while Screen Sharing is connected?"
-        XCTAssertNil(ToasttySenderMessageCard.preview(of: short))
-        let long = short + "\n\n" + String(repeating: "Evidence from the validation Mac. ", count: 30) + "End of the evidence."
-        let preview = try XCTUnwrap(ToasttySenderMessageCard.preview(of: long))
-        XCTAssertTrue(preview.hasPrefix(short))
-        XCTAssertFalse(preview.contains("End of the evidence."))
-
-        let message = ToasttyHostMessagePresentation(
-            summary: "From task Coordinator left panel design · 10:05",
-            text: long,
-            style: .sender(name: "task Coordinator left panel design", timeText: "10:05")
-        )
-        for expanded in [false, true] {
-            let card = ToasttySenderMessageCard(
-                sender: "task Coordinator left panel design", timeText: "10:05", text: message.text,
-                isExpanded: expanded, toggleExpansion: {}, accessibilitySuffix: "sender-test"
-            )
-            let (host, window) = Self.host(card.padding(30))
-            defer { window.close() }
-            let text = Self.descendants(of: host, as: ToasttyTranscriptTextView.self).map(\.string).joined(separator: "\n")
-            XCTAssertTrue(text.contains(short))
-            XCTAssertEqual(text.contains("End of the evidence."), expanded)
-            try attachImage(of: host, name: expanded ? "sender-card-expanded" : "sender-card-preview")
-        }
-    }
-
     func testTaskMessageAndAnswerStayVisibleBeforeAFoldedWakeTurn() throws {
         guard #available(macOS 15.0, *) else { throw XCTSkip("The transcript requires macOS 15.") }
         let conversationID = RemoteConversationID()
@@ -124,7 +97,9 @@ final class CoordinatorChatViewTests: XCTestCase {
         let (host, window) = Self.host(transcript)
         defer { window.close() }
         let text = Self.descendants(of: host, as: ToasttyTranscriptTextView.self).map(\.string).joined(separator: "\n")
-        XCTAssertTrue(text.contains(question))
+        // The task's message shows as its line, which reads its first line.
+        guard case .hostMessage(let line) = rows[0].content else { return XCTFail("The task's message is not a line") }
+        XCTAssertEqual(line.summary, "From task Coordinator left panel design · \(question) · 10:05")
         XCTAssertTrue(text.contains(answer))
         XCTAssertFalse(text.contains("[Toastty] From"))
         XCTAssertFalse(text.contains("Nothing needs you."), "Only the quiet digest's own answer folds")
@@ -987,6 +962,7 @@ final class CoordinatorChatViewTests: XCTestCase {
             webhooksFileURL: nil, outboxFileURL: nil, secrets: InMemoryTaskWebhookSecretStore(),
             timing: .init(passInterval: .seconds(3600), startupDelay: 0, settleInterval: 0)
         )
+        let sessionRuntimeStore = SessionRuntimeStore()
         let merge = try await fixture.startedTask()
         let signing = try await fixture.startedTask()
         let longer = try await fixture.startedTask()
@@ -1025,7 +1001,9 @@ final class CoordinatorChatViewTests: XCTestCase {
         func render(_ items: [TaskBoardItem], name: String) throws -> (texts: [String], height: CGFloat) {
             final class Height { var value: CGFloat = 0 }
             let height = Height()
-            let cards = CoordinatorTaskApprovalCards(items: items, coordinator: coordinator, webhooks: webhooks)
+            let cards = CoordinatorTaskApprovalCards(
+                items: items, coordinator: coordinator, webhooks: webhooks, sessionRuntimeStore: sessionRuntimeStore
+            ) { _, _ in }
                 .environment(\.conversationLinkPresenter, CoordinatorTaskChips(items: items).presenter)
                 .frame(width: width)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height.value = $0 }
@@ -1066,6 +1044,20 @@ final class CoordinatorChatViewTests: XCTestCase {
         XCTAssertTrue(answered.texts.contains { $0.hasPrefix("Approved by you for") && $0.contains(mergeTitle) },
                       "The answered card must say what was answered for which task: \(answered.texts)")
         XCTAssertFalse(answered.texts.contains("Merge PR #561 into main?"), "The answered card shrinks to one line")
+
+        let signingSession = try XCTUnwrap(signing.operation.agentLaunch?.sessionID)
+        var restored = try XCTUnwrap(fixture.sessions.sessions[signingSession])
+        fixture.sessions.stop(signingSession)
+        restored.sessionID = "restored-signing-session"
+        restored.nativeConversationID = nil
+        restored.observedResumeConversationID = try XCTUnwrap(fixture.record(signing.id)?.replyRequest?.approvalOrigin?.conversationID)
+        fixture.sessions.sessions[restored.sessionID] = restored
+        let checking = try render(items([(signing, signingTitle)]), name: "task-approval-checking-restored-conversation")
+        XCTAssertTrue(checking.texts.contains { $0.contains(lastParagraph) }, "Keep the question visible during the check")
+        fixture.sessions.sessions[restored.sessionID]?.observedResumeConversationID = nil
+        let failed = try render(items([(signing, signingTitle)]), name: "task-approval-needs-new-request")
+        XCTAssertTrue(failed.texts.contains { $0.hasPrefix("from") && $0.contains(signingTitle) },
+                      "Keep the link to the task available after the check fails")
     }
 
     // MARK: - Fixture

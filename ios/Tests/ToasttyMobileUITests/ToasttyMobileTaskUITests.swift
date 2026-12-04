@@ -37,6 +37,19 @@ final class ToasttyMobileTaskUITests: XCTestCase {
     private let familiesFinishedChildSubspaceID = "A4000000-0000-0000-0000-000000000016"
     private let familiesReadParentSubspaceID = "A4000000-0000-0000-0000-000000000014"
     private let familiesReadChildSubspaceID = "A4000000-0000-0000-0000-000000000015"
+    /// The "family-sheet" board: a three-level family and a lone task.
+    private let familySheetParentSubspaceID = "A5000000-0000-0000-0000-000000000011"
+    private let familySheetMiddleSubspaceID = "A5000000-0000-0000-0000-000000000012"
+    private let familySheetSiblingSubspaceID = "A5000000-0000-0000-0000-000000000013"
+    private let familySheetLoneSubspaceID = "A5000000-0000-0000-0000-000000000017"
+    private let familySheetParentTaskID = "D5000000-0000-0000-0000-000000000001"
+    private let familySheetMiddleTaskID = "D5000000-0000-0000-0000-000000000002"
+    private let familySheetSiblingTaskID = "D5000000-0000-0000-0000-000000000003"
+    private let familySheetQuestionChildTaskID = "D5000000-0000-0000-0000-000000000004"
+    private let familySheetRunningChildTaskID = "D5000000-0000-0000-0000-000000000005"
+    private let familySheetIdleChildTaskID = "D5000000-0000-0000-0000-000000000006"
+    private let familySheetToShipChildTaskID = "D5000000-0000-0000-0000-000000000007"
+    private let familySheetArchivedChildTaskID = "D5000000-0000-0000-0000-000000000008"
 
     override func setUp() {
         continueAfterFailure = false
@@ -345,6 +358,146 @@ final class ToasttyMobileTaskUITests: XCTestCase {
         XCTAssertTrue(scrollTo(largeChild, in: large, list: "toastty-mobile-tasks"))
         XCTAssertGreaterThan(largeChild.frame.minY, large.buttons["toastty-subspace-row-\(familiesReadParentSubspaceID)"].frame.minY)
         attachScreenshot(named: "tasks-tab-families-large-text", of: large)
+    }
+
+    /// A task session's title opens the task's details as a half sheet:
+    /// its full title, its stage and why, its project and path, then its
+    /// parent and its open children most urgent first, the merged ones
+    /// folded and the archived one left out. A tap opens a task: its detail
+    /// when it has no task space, else its task space. A parent's details
+    /// have no "Started by", a child's no "Child tasks", and a task with no
+    /// family shows only the top part. The navigation bar has no ⓘ.
+    func testTheTitleOpensTheTaskDetailsWithItsFamily() {
+        let app = launchTaskFixture(tasks: "family-sheet")
+        let title = app.staticTexts["toastty-mobile-conversation-title"]
+        let sheetTitle = app.staticTexts["toastty-task-title-sheet-title"]
+        func row(_ taskID: String) -> XCUIElement { app.buttons["toastty-task-family-row-\(taskID)"] }
+        // The headings draw in capitals.
+        func heading(_ text: String) -> XCUIElement {
+            app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH[c] %@", text)).firstMatch
+        }
+        func openDetails() {
+            XCTAssertTrue(waitUntilHittable(title))
+            title.tap()
+            XCTAssertTrue(sheetTitle.waitForExistence(timeout: 5))
+        }
+        func closeDetails() {
+            // Above the half sheet.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+            XCTAssertTrue(sheetTitle.waitForNonExistence(timeout: 5))
+        }
+
+        // A task that is both a child and a parent.
+        openTaskSpace(familySheetMiddleSubspaceID, in: app)
+        XCTAssertFalse(app.buttons["toastty-conversation-task-detail"].exists)
+        XCTAssertTrue(mergeControl(in: app).label.hasPrefix("Open PR #520"))
+        openDetails()
+        XCTAssertEqual(sheetTitle.label, "Coordinator chat on iPhone: show the chat, its queue and its replies")
+        XCTAssertEqual(
+            app.descendants(matching: .any)["toastty-task-title-sheet-stage"].label,
+            "Running \u{00B7} waiting on 3 child tasks"
+        )
+        XCTAssertEqual(app.descendants(matching: .any)["toastty-task-title-sheet-project"].label, "Project: toastty")
+        let path = app.buttons["toastty-task-title-sheet-path"]
+        XCTAssertEqual(path.label, "Path: ~/GiantThings/repos/toastty-coordinator-chat")
+        XCTAssertTrue(heading("Started by").exists)
+        XCTAssertTrue(row(familySheetParentTaskID).label.hasPrefix("Go to parent task Phone parity for coordinator"))
+        XCTAssertTrue(heading("Child tasks").label.contains("2/5 merged"), heading("Child tasks").label)
+        let open = [familySheetRunningChildTaskID, familySheetQuestionChildTaskID, familySheetIdleChildTaskID].map(row)
+        XCTAssertTrue(open.allSatisfy { $0.exists })
+        // A Running child with an unread turn needs the user, and says so.
+        XCTAssertTrue(open[0].label.hasSuffix(", Needs you"), open[0].label)
+        let tops = ([sheetTitle, row(familySheetParentTaskID)] + open).map { $0.frame.minY }
+        XCTAssertEqual(tops, tops.sorted(), "The task, its parent, then the open children most urgent first")
+        XCTAssertFalse(row(familySheetToShipChildTaskID).exists, "The merged children start folded")
+        XCTAssertFalse(row(familySheetArchivedChildTaskID).exists)
+        // At the medium height, the sheet leaves the top of the chat.
+        XCTAssertGreaterThan(sheetTitle.frame.minY, app.frame.height * 0.3)
+        attachScreenshot(named: "task-details-sheet", of: app)
+
+        path.tap()
+        XCTAssertEqual(path.value as? String, "Copied")
+        let merged = app.buttons["toastty-task-family-merged"]
+        XCTAssertEqual(merged.label, "Show 2 merged child tasks")
+        merged.tap()
+        XCTAssertTrue(row(familySheetToShipChildTaskID).waitForExistence(timeout: 5))
+        sheetTitle.swipeUp()
+        XCTAssertTrue(waitUntilHittable(app.staticTexts["1 more is Done"]))
+        XCTAssertFalse(row(familySheetArchivedChildTaskID).exists)
+        attachScreenshot(named: "task-details-sheet-merged", of: app)
+
+        // A child with no task space opens its detail once the sheet closes.
+        row(familySheetToShipChildTaskID).tap()
+        let detailTitle = app.staticTexts["toastty-task-detail-title"]
+        XCTAssertTrue(detailTitle.waitForExistence(timeout: 5))
+        XCTAssertEqual(detailTitle.label, "Chat history paging")
+        XCTAssertFalse(sheetTitle.exists)
+        app.navigationBars["Task"].buttons["Done"].tap()
+        XCTAssertTrue(detailTitle.waitForNonExistence(timeout: 5))
+
+        // The parent opens its task space in place of this one. Its details
+        // list child tasks only.
+        openDetails()
+        XCTAssertTrue(waitUntilHittable(row(familySheetParentTaskID)))
+        row(familySheetParentTaskID).tap()
+        XCTAssertTrue(sheetTitle.waitForNonExistence(timeout: 5))
+        // The parent has no pull request, so no Merge control.
+        XCTAssertTrue(mergeControl(in: app).waitForNonExistence(timeout: 5))
+        openDetails()
+        XCTAssertEqual(sheetTitle.label, "Phone parity for coordinator")
+        XCTAssertFalse(heading("Started by").exists)
+        XCTAssertTrue(row(familySheetMiddleTaskID).exists)
+        XCTAssertTrue(row(familySheetSiblingTaskID).exists)
+        XCTAssertFalse(app.buttons["toastty-task-family-merged"].exists)
+        attachScreenshot(named: "task-details-sheet-parent", of: app)
+        closeDetails()
+        app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
+
+        // A child with no children of its own.
+        openTaskSpace(familySheetSiblingSubspaceID, in: app)
+        openDetails()
+        XCTAssertTrue(heading("Started by").exists)
+        XCTAssertTrue(row(familySheetParentTaskID).exists)
+        XCTAssertFalse(heading("Child tasks").exists)
+        attachScreenshot(named: "task-details-sheet-child", of: app)
+        closeDetails()
+        app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
+
+        // A task with no family: only the top part.
+        openTaskSpace(familySheetLoneSubspaceID, in: app)
+        openDetails()
+        XCTAssertEqual(sheetTitle.label, "Settings copy pass")
+        XCTAssertFalse(heading("Started by").exists)
+        XCTAssertFalse(heading("Child tasks").exists)
+        attachScreenshot(named: "task-details-sheet-no-family", of: app)
+        closeDetails()
+
+        // Without a Merge control the task bar still offers the task's
+        // actions, which ⓘ used to.
+        XCTAssertFalse(mergeControl(in: app).exists)
+        let actions = app.buttons["toastty-task-bar-actions"]
+        XCTAssertTrue(waitUntilHittable(actions))
+        actions.tap()
+        XCTAssertTrue(app.buttons["Mark Done"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Archive\u{2026}"].exists)
+        attachScreenshot(named: "task-bar-actions-menu", of: app)
+    }
+
+    /// The task bar's Merge control: its main button, or its menu when it
+    /// has only that.
+    private func mergeControl(in app: XCUIApplication) -> XCUIElement {
+        let primary = app.descendants(matching: .any)["toastty-task-merge-control-primary"]
+        return primary.exists ? primary : app.descendants(matching: .any)["toastty-task-merge-control-menu"]
+    }
+
+    /// Opens a task space's one session from its row in the Tasks tab.
+    private func openTaskSpace(_ subspaceID: String, in app: XCUIApplication) {
+        if app.tabBars.buttons["Tasks"].exists { app.tabBars.buttons["Tasks"].tap() }
+        let row = app.buttons["toastty-subspace-row-\(subspaceID)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(scrollTo(row, in: app, list: "toastty-mobile-tasks"))
+        row.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["toastty-task-bar"].waitForExistence(timeout: 5))
     }
 
     /// A session's screen has no tab bar, as a chat has none: the bar leaves

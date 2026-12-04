@@ -1005,7 +1005,7 @@ final class TerminalRuntimeRegistry: ObservableObject {
     }
 
     func focusVisibleTerminalIfPossible(panelID: UUID) -> Bool {
-        guard !isCoveredByTasksView(panelID: panelID),
+        guard !isCovered(panelID: panelID),
               let controller = runtimeStore.existingController(for: panelID),
               controller.lifecycleState.isReadyForFocus else { return false }
         return controller.focusVisibleHostViewIfNeeded()
@@ -1336,7 +1336,7 @@ private extension TerminalRuntimeRegistry {
         ) { [weak self] in
             guard let self,
                   let panelID = resolvePanelID(),
-                  self.isCoveredByTasksView(panelID: panelID) == false,
+                  self.isCovered(panelID: panelID) == false,
                   self.workspaceIDCoveredByMaximizedRightPanel(panelID: panelID) == nil else {
                 return false
             }
@@ -1358,14 +1358,14 @@ private extension TerminalRuntimeRegistry {
         return workspaceID
     }
 
-    /// Whether the Tasks view covers the panel's window, so typing must not
-    /// reach the terminal underneath.
-    private func isCoveredByTasksView(panelID: UUID) -> Bool {
+    /// Whether the Tasks view or a Scratchpad preview covers the panel's
+    /// workspace, so typing must not reach the terminal underneath.
+    private func isCovered(panelID: UUID) -> Bool {
         guard let state = store?.state,
               let windowID = state.workspaceSelection(containingPanelID: panelID)?.windowID else {
             return false
         }
-        return state.windows.first { $0.id == windowID }?.showsTasksView == true
+        return state.windows.first { $0.id == windowID }?.workspaceIsCovered == true
     }
 
 
@@ -2168,7 +2168,8 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
                     cwd: record.cwd,
                     isCoordinator: coordinatorFolder != nil
                 ),
-                inheritedScopedWorkspaceIDs: restoredScopedWorkspaceIDs
+                inheritedScopedWorkspaceIDs: restoredScopedWorkspaceIDs,
+                isAutomaticRestore: true
             )
 
             var commandEnvironment = plan.environment
@@ -2381,6 +2382,10 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
                 continue
             }
 
+            guard sessionLifecycleTracker?.canSubmitRestoredManagedLaunch(sessionID: sessionID, panelID: panelID) != false else {
+                discardPendingRestoredManagedLaunch(for: panelID)
+                return
+            }
             let currentPromptState = promptState(panelID: panelID)
             let shellWasAtPrompt = currentPromptState == .idleAtPrompt
             // The Coordinator waits for its first prompt. Ordinary panes
@@ -2760,6 +2765,12 @@ extension TerminalRuntimeRegistry {
         }
         if case .showChildExited(let exitCode) = intent {
             exitedTerminalPanelIDs.insert(panelID)
+            if sessionLifecycleTracker?.isStartingRestoredSession(panelID: panelID) == true {
+                discardPendingRestoredManagedLaunch(for: panelID)
+                _ = sessionLifecycleTracker?.stopSessionForPanelIfActive(
+                    panelID: panelID, reason: .ghosttyCommandFinished(exitCode: Int(exitCode)), at: Date()
+                )
+            }
             ToasttyLog.debug(
                 "Marked terminal panel as exited",
                 category: .terminal,

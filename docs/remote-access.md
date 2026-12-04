@@ -486,6 +486,9 @@ it can read; a tool permission request may require action on the Mac. Upload
 acceptance does not mean the agent has read or understood the files.
 
 The same prompt, permission, and duplicate checks apply to attachment sends.
+A message whose `clientRequestID` is the ID of a message that waits in the
+coordinator's own queue is rejected (`epoch_mismatch`): Toastty would take one
+for a repeat of the other. The phone app gives each message a new ID.
 A definite host rejection restores the attachment draft when it will not
 replace a newer draft. Dismissing a rejected send discards any saved attachment
 recovery for that send. For an uncertain delivery, inspect the conversation on
@@ -493,7 +496,10 @@ the Mac before sending again; Toastty does not automatically resend. Files from
 accepted or uncertain deliveries remain available for delayed agent reads.
 The Mac removes copies older than seven days when starting attachment storage
 or staging another send, and refuses new uploads when its 256 MiB storage
-budget is full. Removing an unsent attachment only removes its local draft.
+budget is full. While a queued message waits, its files stay at any age; the
+seven days start again when it is sent. The same holds for a message to the
+coordinator that a quit cut off, while the chat offers it or it waits as
+**Paused**. Removing an unsent attachment only removes its local draft.
 
 ### Structured questions
 
@@ -739,23 +745,30 @@ only each lane's newest tasks.
 
 A session that belongs to a task space shows a task bar under its title: the
 task's stage, its pull request, and the same Merge control as the Mac's top
-bar. **ⓘ** opens the task's detail. The control has the Mac's states and ▼
-menus:
+bar. A tap on the title opens the task's details in a half sheet: the full
+title, the task's status mark with its stage and why, its project and path (a
+tap copies the path), what only the Mac can do, then **Started by** with the
+task that started it and **Child tasks** with the tasks it started. Open child
+tasks come most urgent first, merged ones fold under a count, and archived
+ones are left out. A tap on a task there opens it. Other sessions keep the
+session details. The control has the Mac's states and ▼ menus:
 
 | Control | When | Tap | ▼ menu |
 | --- | --- | --- | --- |
 | **Merge PR #N** | The pull request is open and GitHub reports no blocker | Asks, then merges | Archive Task… |
 | **Open PR #N** | GitHub reports a blocker, such as failing checks | Opens the pull request | Merge PR #N, Archive Task… |
 | **Merging PR #N…** | The agent checks, or Toastty waits for checks, merges, or cleans up | Nothing | Cancel Merge, while the agent checks or Toastty waits |
-| **Complete Task** | No pull request, and the agent marked the work ready | Asks, then marks the task done and closes its task space | None |
+| **Complete Task** | No pull request, and the agent marked the work ready | Asks, then marks the task done and closes its task space | Archive… |
 | **Cleanup Stopped · PR #N** | The cleanup after the merge stopped | Opens the menu | Clean Up, Keep As Is |
 | **Done · PR #N** or **Done** | The task finished and its task space is still open | Opens the menu | Archive Task… |
-| **Archive Task…** | Any other stage without a pull request | Opens the archive sheet | None |
+| **Archive Task…** | Any other stage without a pull request | Opens the archive sheet | The task's other actions, such as Mark Done |
 
 Unlike the Mac, the phone asks before it merges. Merge then starts the same
 merge as the Mac's button: the task's agent checks the pull request and
-merges it, unless `tasks.toml` says `merge = "direct"`. The task's detail
-and the task rows' context menus offer the Mac's other task actions: **Mark
+merges it, unless `tasks.toml` says `merge = "direct"`. The ▼ menu also lists
+each task action that the control does not offer itself, so the task bar
+offers all of the task's actions. The task's detail and the task rows' context
+menus offer the Mac's task actions too: **Mark
 Done**, **Archive…**, **Cancel Merge**, **Clean Up**, **Keep As Is**,
 **Retry**, and **Delete Task**. Mark Done and Delete ask first.
 
@@ -787,7 +800,10 @@ action's name, a `clientRequestID`, and the pull request number it showed;
 `POST /api/task.archive-check` reads the archive check. The Mac checks each
 action against the task's current list again and refuses one it no longer
 offers, or one for a different pull request, so a stale snapshot cannot act
-on an old state. A repeat of a request with the same `clientRequestID` within
+on an old state. `answer_question`, a question card's answers, is on no
+list: it carries the question's ID and the answers (`question`), and the Mac
+checks that the task still waits for that question instead. A request body
+holds at most 8 KB. A repeat of a request with the same `clientRequestID` within
 ten minutes returns the first answer and runs nothing again. The Mac
 advertises these routes with the `task_actions` capability. An older Mac
 omits it, and the phone keeps the read-only detail.
@@ -1000,7 +1016,7 @@ Opening the app from a link, notification, or shared draft opens that destinatio
   text under the quote, on the phone and on the Mac, also while it waits.
   **Edit** on a waiting reply brings it back as a reply. A message that
   starts with Toastty's line for another sender cannot become a reply.
-  Digests, sender cards and other sessions' chats have neither button.
+  Digests, senders' lines and other sessions' chats have neither button.
 - **Offer cards.** The coordinator's offers show as cards, as in the Mac's
   chat (see [Offer cards](tasks.md#offer-cards)), with the same shared code.
   A tap on an offer's line opens what the offer is. **Yes** and **Skip**
@@ -1026,6 +1042,26 @@ Opening the app from a link, notification, or shared draft opens that destinatio
   last card's corner.
   The Mac shares the state of the pull request's checks with the task;
   an older Mac does not, and the card then shows no checks.
+- **Stopped and released cards, notes, and the count of cards that wait.**
+  As in the Mac's chat (see
+  [Stopped cards, released cards and notes](tasks.md#stopped-and-released-cards)).
+  Retry and Clean Up run as in the task's menu; Archive opens the archive
+  sheet. A stop that waits in the agent's terminal has no button on the
+  phone; the card says "Answer in the task's terminal on your Mac." (or,
+  for an agent error, that the error is in that terminal). The Mac shares why a task needs you (`attention`) and a release
+  task's tags (`release`) with each task; with an older Mac, a stopped card
+  shows as one line and a released card as a plain box.
+- **Question cards.** A task's choice question shows as a card, as in the
+  Mac's chat (see [Question cards](tasks.md#question-cards)). Tap a row to
+  choose, then **Send answers**: the phone asks the Mac to run the task
+  action `answer_question` with the question's ID, the card's ID and each
+  answer's words, and the Mac checks that the task still waits for that
+  question before it types the answer into the task. The phone does not ask
+  first: the tap is the answer. The task's summary carries its open question
+  (`question`) and how its latest questions ended (`questionAnswers`), also
+  in the list of finished tasks, so the card closes on the phone as on the
+  Mac. An older Mac sends neither, and the card then shows "No longer waits
+  for this answer".
 - **Mention a task.** As in the Mac's coordinator chat, type `@` at the
   start of the field, or after a space, an opening bracket or a quote, or
   choose **Mention a Task** in the paperclip menu, and a list of your tasks
@@ -1067,7 +1103,11 @@ Opening the app from a link, notification, or shared draft opens that destinatio
   by default, as the Mac chat's Send does, and **Queue** is the other choice
   (see [Queue, steer, and stop](#queue-steer-and-stop-while-the-agent-works)).
   A message the phone queues waits in the phone's own queue, which the Mac
-  types before the coordinator's waiting messages. **Stop** holds the
+  types before the coordinator's waiting messages. If Toastty on the Mac
+  quits, or the coordinator's agent ends, before the coordinator took it,
+  the Mac holds the message with the "Not sent" warning, under the phone's
+  own ID. The phone shows that held row once the coordinator's conversation
+  runs again: **Resume** sends it, and **Remove** deletes it. **Stop** holds the
   coordinator's waiting messages too.
 - **Not on the phone yet.** Edit and Steer now on the coordinator's own
   waiting messages, and Send next on one paused row, stay on the Mac's chat.
@@ -1224,8 +1264,8 @@ carries it while anything is held in either queue. Two new actions on
 `POST /api/conversation.queue.update` change the coordinator's queue, on its
 live conversation only: `coordinator_remove` names an entry by
 `clientRequestID` and deletes the attachment folders that the entry owns:
-its own, and those of the copies it carried over from an Edit, never a
-folder that its text names. The Mac saves its queue without the entry
+the one that Toastty made for its files, and those of the copies it carried
+over from an Edit, never a folder that its text or its ID names. The Mac saves its queue without the entry
 first; when that fails, the entry and its files stay and the answer is
 `failed`, which the phone shows on the row. An older phone cannot decode
 `failed`, so it treats the request as failed and keeps the row, which the
@@ -1532,6 +1572,12 @@ From a Scratchpad opened through the workspace list, use **Session** to open
 the linked chat. Back returns to the Scratchpad, then to the workspace.
 These links follow the exact live session association on the Mac. Standalone
 Scratchpads and ended sessions do not gain inferred links to other sessions.
+
+A card in the coordinator's chat shows its task's Scratchpads (see
+[Scratchpads on a card](tasks.md#card-scratchpads)). A tap opens one in a
+sheet over the chat, also after the task's space closed. The phone names the
+task and the Scratchpad, and the Mac reads it only while the task's record
+lists it, with the same limits as a Scratchpad panel.
 
 Recency combines the desktop's recent panel activity with saved file
 modification times. The desktop retains a limited history, so older panels

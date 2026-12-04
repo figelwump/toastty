@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check real provider input through a paired-device Remote Access gateway.
 
-Run through scripts/remote/validate.sh --require-remote --validation-command
+Run through scripts/remote/validate.sh --host mini --validation-command
 'python3 scripts/automation/remote-queue-steer-check.py --provider claude --gui-session'.
 The default provider is codex. Both checks start and stop their own isolated
 Toastty instance from the wrapper's build. They use loopback HTTP and socket

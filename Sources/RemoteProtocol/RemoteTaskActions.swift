@@ -9,7 +9,9 @@ import Foundation
 public enum RemoteTaskActionPolicy {
     public static let actionPath = "/api/task.action"
     public static let archiveCheckPath = "/api/task.archive-check"
-    public static let maximumBodyBytes = 2048
+    /// Room for the largest answer of a question card
+    /// (`RemoteTaskQuestionAnswerRequest`), with JSON's escapes.
+    public static let maximumBodyBytes = 8192
     /// How long the Mac remembers an action it ran, so that a repeat with
     /// the same `clientRequestID` returns the first answer and runs nothing.
     /// A client must use a new ID after this window.
@@ -43,9 +45,13 @@ public enum RemoteTaskAction: String, Codable, Equatable, Hashable, Sendable, Ca
     case cleanUp = "clean_up"
     /// Leave what a stopped cleanup left behind.
     case keepAsIs = "keep_as_is"
-    /// Retry a failed setup, move, or triage.
+    /// Retry a failed setup or worktree move.
     case retry
     case delete
+    /// Answer the task's open question from a coordinator's question card
+    /// (`RemoteTaskActionRequest.question`). No list offers it: the Mac
+    /// checks that the task still waits for that question.
+    case answerQuestion = "answer_question"
 }
 
 /// One button or menu item: the action, and the Mac's title for it.
@@ -92,19 +98,26 @@ public struct RemoteTaskMergeControl: Codable, Equatable, Sendable {
     public var action: RemoteTaskActionItem?
     /// The ▼ menu, in the Mac's order.
     public var menu: [RemoteTaskActionItem]
+    /// The user asked for the merge, and the Mac still starts the agent that
+    /// checks it or waits for that agent's prompt. The control reads
+    /// `merging` once the agent works on it. Absent otherwise, and from
+    /// older hosts.
+    public var isMergeStarting: Bool?
 
     public init(
         kind: RemoteTaskMergeControlKind,
         title: String,
         detail: String? = nil,
         action: RemoteTaskActionItem? = nil,
-        menu: [RemoteTaskActionItem] = []
+        menu: [RemoteTaskActionItem] = [],
+        isMergeStarting: Bool? = nil
     ) {
         self.kind = kind
         self.title = RemoteTaskSummary.bounded(title)
         self.detail = detail.map(RemoteTaskSummary.bounded)
         self.action = action
         self.menu = menu
+        self.isMergeStarting = isMergeStarting
     }
 
     /// Every action the control offers, by tap or from its menu.
@@ -128,6 +141,8 @@ public struct RemoteTaskActionRequest: Codable, Equatable, Sendable {
     public var expectedPullRequestNumber: Int?
     /// Archive only: also close the pull request on GitHub.
     public var closePullRequest: Bool
+    /// `answerQuestion` only: the card's answers.
+    public var question: RemoteTaskQuestionAnswerRequest?
 
     public init(
         protocolVersion: String = RemoteGatewayProtocol.version,
@@ -135,7 +150,8 @@ public struct RemoteTaskActionRequest: Codable, Equatable, Sendable {
         action: RemoteTaskAction,
         clientRequestID: String,
         expectedPullRequestNumber: Int? = nil,
-        closePullRequest: Bool = false
+        closePullRequest: Bool = false,
+        question: RemoteTaskQuestionAnswerRequest? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.taskID = taskID
@@ -143,10 +159,11 @@ public struct RemoteTaskActionRequest: Codable, Equatable, Sendable {
         self.clientRequestID = clientRequestID
         self.expectedPullRequestNumber = expectedPullRequestNumber
         self.closePullRequest = closePullRequest
+        self.question = question
     }
 
     private enum CodingKeys: String, CodingKey {
-        case protocolVersion, taskID, action, clientRequestID, expectedPullRequestNumber, closePullRequest
+        case protocolVersion, taskID, action, clientRequestID, expectedPullRequestNumber, closePullRequest, question
     }
 
     public init(from decoder: any Decoder) throws {
@@ -157,6 +174,7 @@ public struct RemoteTaskActionRequest: Codable, Equatable, Sendable {
         clientRequestID = try container.decode(String.self, forKey: .clientRequestID)
         expectedPullRequestNumber = try container.decodeIfPresent(Int.self, forKey: .expectedPullRequestNumber)
         closePullRequest = try container.decodeIfPresent(Bool.self, forKey: .closePullRequest) ?? false
+        question = try container.decodeIfPresent(RemoteTaskQuestionAnswerRequest.self, forKey: .question)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -167,6 +185,7 @@ public struct RemoteTaskActionRequest: Codable, Equatable, Sendable {
         try container.encode(clientRequestID, forKey: .clientRequestID)
         try container.encodeIfPresent(expectedPullRequestNumber, forKey: .expectedPullRequestNumber)
         if closePullRequest { try container.encode(true, forKey: .closePullRequest) }
+        try container.encodeIfPresent(question, forKey: .question)
     }
 }
 

@@ -192,6 +192,14 @@ final class SidebarSubspacePresentationTests: XCTestCase {
         var unread = line(.ready)
         unread.showsUnreadSessionAccent = true
         XCTAssertFalse(isWaiting([waiting, unread]))
+
+        // A task that rests on its `task waiting` mark shows the same label
+        // next to its clock.
+        let resting = Presentation.Row(
+            id: UUID(), title: "task", status: .waiting, annotations: [:], summary: nil,
+            spawningSessionID: nil, spawnerName: nil, sessions: [line(.idle)]
+        )
+        XCTAssertTrue(resting.isWaiting)
     }
 
     func testWaitingRemainsAvailableInAccessibilityAndHoverDetails() {
@@ -437,6 +445,69 @@ final class SidebarSubspacePresentationTests: XCTestCase {
         })
     }
 
+    /// The top bar's family: nothing for a task with neither a parent nor
+    /// a child task that is not archived; the parent with its own stage,
+    /// named with its project when that differs; the children as the task
+    /// space card lists them.
+    func testTaskFamilyListsParentAndChildTasksOnlyForTasksWithAFamily() throws {
+        let projectID = UUID()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func item(
+            _ title: String, stage: TaskStage, parent: TaskBoardItem? = nil,
+            projectID: UUID? = projectID, projectTitle: String = "toastty"
+        ) -> TaskBoardItem {
+            var parentTaskID: UUID?
+            if case .task(let id)? = parent?.id { parentTaskID = id }
+            return TaskBoardItem(
+                id: .task(UUID()), title: title, projectWorkspaceID: projectID, projectTitle: projectTitle,
+                stage: stage, agent: .idle, parentTaskID: parentTaskID, activityAt: now
+            )
+        }
+        func taskID(_ item: TaskBoardItem) throws -> UUID {
+            guard case .task(let id) = item.id else { return try XCTUnwrap(nil as UUID?) }
+            return id
+        }
+        let root = item("Remote access v2", stage: .running, projectID: UUID(), projectTitle: "toastty-ios")
+        let parent = item("Rework remote pairing", stage: .needsYou(.review), parent: root)
+        let lone = item("Fix a typo", stage: .idle)
+        let leaf = item("QR code expiry", stage: .needsYou(.awaitingReply), parent: parent)
+        let children = [
+            leaf,
+            item("Relay retry", stage: .idle, parent: parent),
+            item("Token store", stage: .done, parent: parent),
+            item("Bluetooth spike", stage: .archived, parent: parent),
+        ]
+        let onlyArchivedChild = item("Spike", stage: .archived, parent: lone)
+        let items = [root, parent, lone, onlyArchivedChild] + children
+
+        XCTAssertNil(SidebarSubspacePresentation.taskFamily(of: try taskID(lone), items: items, workspaceIDs: []))
+
+        let leafFamily = try XCTUnwrap(
+            SidebarSubspacePresentation.taskFamily(of: try taskID(leaf), items: items, workspaceIDs: [])
+        )
+        XCTAssertEqual(leafFamily.parent?.title, "Rework remote pairing")
+        XCTAssertEqual(leafFamily.parent?.stage, .bucket(.readyToReview))
+        XCTAssertNil(leafFamily.parent?.projectTitle)
+        XCTAssertNil(leafFamily.childProgress)
+        XCTAssertEqual(leafFamily.openChildTasks, [])
+
+        let family = try XCTUnwrap(
+            SidebarSubspacePresentation.taskFamily(of: try taskID(parent), items: items, workspaceIDs: [])
+        )
+        XCTAssertEqual(family.parent?.title, "Remote access v2")
+        XCTAssertEqual(family.parent?.projectTitle, "toastty-ios")
+        XCTAssertEqual(family.openChildTasks.map(\.title), ["QR code expiry", "Relay retry"])
+        XCTAssertEqual(family.finishedChildTasks.map(\.title), ["Token store"])
+        XCTAssertEqual(family.childProgress?.label, "1/3 finished")
+
+        let rootFamily = try XCTUnwrap(
+            SidebarSubspacePresentation.taskFamily(of: try taskID(root), items: items, workspaceIDs: [])
+        )
+        XCTAssertNil(rootFamily.parent)
+        XCTAssertEqual(rootFamily.openChildTasks.map(\.title), ["Rework remote pairing"])
+        XCTAssertEqual(rootFamily.openChildTasks.first?.projectTitle, "toastty")
+    }
+
     func testPathPrefersTheFirstAgentsDirectoryThenTheFirstTerminal() {
         let panelID = UUID()
         let workspace = WorkspaceState(
@@ -551,6 +622,11 @@ final class SidebarSubspacePresentationTests: XCTestCase {
         var markedWithOpenPullRequest = row("done", status: .done, doneAt: Date())
         markedWithOpenPullRequest.acceptsDoneMark = false
         XCTAssertTrue(P.showsDoneToggle(markedWithOpenPullRequest))
+        // The dimmed copy of a parent that Needs you shows only to group its
+        // children: its mark is no checkbox.
+        var groupingParent = row("parent", status: .idle)
+        groupingParent.isGroupingParent = true
+        XCTAssertFalse(P.showsDoneToggle(groupingParent))
     }
 
     func testLinkedChildrenDrawUnderTheTaskThatStartedThemOneLevelDeep() {

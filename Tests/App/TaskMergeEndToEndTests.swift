@@ -16,9 +16,13 @@ struct TaskMergeEndToEndTests: AutomationSocketServerTestSupport {
             let baseHead = try scenario.git(["rev-parse", baseBranch], in: scenario.repo)
             let merged = try scenario.watch(.merged)
             let done = try scenario.watch(.done)
-            // The merge skill calls task merge in the middle of its turn.
+            // The task waited for another pull request to merge first. The
+            // merge skill calls task merge in the middle of its turn, and
+            // the merge ends the wait.
+            try scenario.tasks.setWaiting(taskID: scenario.taskID, reason: "pull request 552 to merge first", wakeAt: nil)
             scenario.reportAgent(.working)
             try scenario.tasks.merge(taskID: scenario.taskID, expectedHead: scenario.head, caller: scenario.agentCaller)
+            #expect(scenario.record?.waiting == nil)
             #expect(scenario.fired(merged) == false)
 
             await scenario.waitUntil("GitHub merges it") { FileManager.default.fileExists(atPath: scenario.mergedMarker) }
@@ -524,12 +528,14 @@ struct TaskMergeEndToEndTests: AutomationSocketServerTestSupport {
                 #expect(FileManager.default.fileExists(atPath: scenario.worktree))
                 #expect(scenario.store.state.workspacesByID[scenario.taskSpaceID] != nil)
                 #expect(scenario.boardItem?.stage.group == .needsYou)
+                #expect(scenario.boardItem?.stop == 1)
                 // A retry must preserve the same restriction.
                 try scenario.tasks.retryCleanup(taskID: scenario.taskID)
                 await scenario.waitUntil("the retry also keeps the checkout") {
                     if case .failed? = scenario.merges.request(workspaceID: scenario.taskSpaceID)?.phase { return true }
                     return false
                 }
+                #expect(scenario.boardItem?.stop == 2)
                 #expect(FileManager.default.fileExists(atPath: scenario.worktree))
                 #expect(scenario.merges.request(workspaceID: scenario.taskSpaceID)?.requiresAbsentWorktree == true)
                 // New metadata must not turn a saved workspace-only cleanup
@@ -890,6 +896,18 @@ struct TaskMergeEndToEndTests: AutomationSocketServerTestSupport {
             try scenario.tasks.merge(taskID: scenario.taskID, expectedHead: scenario.head, caller: scenario.agentCaller)
             await scenario.waitUntil("the merge is recorded") { scenario.record?.mergedAt != nil }
             #expect(scenario.store.state.workspacesByID[scenario.taskSpaceID]?.doneAt != nil)
+
+            // After a relaunch, the cleanup also waits until the saved agent
+            // started: messages can wait for its prompt.
+            scenario.sessionRuntimeStore.startSession(
+                sessionID: "agent", agent: .claude, panelID: scenario.taskPanelID, windowID: scenario.windowID,
+                workspaceID: scenario.taskSpaceID, codexStatusTrackingSource: .externallyReported,
+                cwd: scenario.worktree, repoRoot: scenario.worktree, launchReason: .restore, isStartingRestore: true, at: Date()
+            )
+            try await Task.sleep(for: .milliseconds(700))
+            #expect(scenario.store.state.workspacesByID[scenario.taskSpaceID] != nil)
+            #expect(scenario.isHeld == false)
+            scenario.sessionRuntimeStore.noteManagedLaunchCommandSubmitted(sessionID: "agent", shellWasAtPrompt: false, at: Date())
 
             scenario.reportAgent(.ready)
             if cleanupHold > 0 {
@@ -1394,6 +1412,27 @@ struct TaskMergeEndToEndTests: AutomationSocketServerTestSupport {
             await scenario.waitUntil("the merge and cleanup finish") { scenario.record?.cleanup?.finishedAt != nil }
             #expect(scenario.record?.mergedAt != nil)
             #expect(scenario.record?.mergeFailure == nil)
+            #expect(FileManager.default.fileExists(atPath: scenario.mergedMarker))
+        }
+    }
+
+    /// A direct merge starts when the pull request script takes it: the
+    /// script refuses a worktree with an untracked file.
+    @Test
+    func aDirectMergeStartsOnlyWhenTheScriptTakesIt() async throws {
+        try await withScenario { scenario in
+            scenario.reportAgent(.ready)
+            var starts = 0
+            let notes = URL(filePath: scenario.worktree).appendingPathComponent("notes.txt")
+            try "notes".write(to: notes, atomically: true, encoding: .utf8)
+            try scenario.tasks.requestMerge(taskID: scenario.taskID, route: .direct) { starts += 1 }
+            await scenario.waitUntil("the merge is refused") { scenario.record?.mergeFailure != nil }
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(starts == 0)
+
+            try FileManager.default.removeItem(at: notes)
+            try scenario.tasks.requestMerge(taskID: scenario.taskID, route: .direct) { starts += 1 }
+            await scenario.waitUntil("the merge starts") { starts == 1 }
             #expect(FileManager.default.fileExists(atPath: scenario.mergedMarker))
         }
     }

@@ -2231,7 +2231,7 @@ final class SidebarViewTests: XCTestCase {
         XCTAssertTrue(textValues.contains("Billing page shows the old plan, ⚠ pick a workspace"), "\(textValues)")
         XCTAssertTrue(textValues.contains("Fix the unread dot, ⚠ setup failed"), "\(textValues)")
         XCTAssertTrue(textValues.contains("Flaky scratchpad unread test, Setting up"), "\(textValues)")
-        XCTAssertTrue(textValues.contains("Composer keeps a blank line, Setting up · choosing a workspace"), "\(textValues)")
+        XCTAssertTrue(textValues.contains("Composer keeps a blank line, Setting up"), "\(textValues)")
         let otherBuckets = try semanticTextFrame(in: harness.hostingView, prefix: SidebarView.otherTasksCardTitle)
         let billing = try semanticTextFrame(in: harness.hostingView, prefix: "Billing page shows the old plan")
         let settingUp = try semanticTextFrame(in: harness.hostingView, prefix: "Flaky scratchpad unread test")
@@ -2422,34 +2422,37 @@ final class SidebarViewTests: XCTestCase {
         try writeSidebarEvidence(root, name: "buckets-4-after-selection-moves")
         try attachSidebarRender(root, name: "buckets-4-after-selection-moves")
 
-        // Needs you lists only what needs the user, in two sections: the
-        // idle parent stays out, and its child that waits for review names
-        // it instead.
+        // Needs you lists only what needs the user, in two sections. The
+        // idle parent repeats, dimmed, above its child that waits for
+        // review, and does not count.
         _ = harness.store.send(.setSidebarSegment(windowID: windowID, segment: .needsYou))
-        XCTAssertEqual(try layout(), ["NEEDS YOU", "Hostname options", "READY TO REVIEW", "Private pages stay private"])
+        XCTAssertEqual(try layout(), [
+            "NEEDS YOU", "Hostname options", "READY TO REVIEW", "Public URL warning", "Private pages stay private",
+        ])
         textValues = renderedTextValues(in: root)
         XCTAssertTrue(textValues.contains("Only what needs you, 1, 1 ready for review"), "\(textValues)")
         XCTAssertTrue(textValues.contains("emptyos, 1 needs you, 1 ready for review"), "\(textValues)")
         // Rows take one line: the question moves to the row's hover card,
-        // and the child's tag is its pull request, not its parent. A
+        // and the child's tag is its pull request. A
         // two-line row would put the next header about 33 points below the
         // row's center; a one-line row puts it about 25 below.
         let questionRowInSegment = try semanticTextFrame(in: root, prefix: "Hostname options, task space")
         let reviewHeader = try semanticTextFrame(in: root, text: "Ready to review, 1", shape: "the Ready to review header")
         XCTAssertLessThan(abs(reviewHeader.midY - questionRowInSegment.midY), 29, "\(questionRowInSegment) \(reviewHeader)")
         XCTAssertTrue(textValues.contains("github-pr: PR #322"), "\(textValues)")
-        XCTAssertFalse(textValues.contains { $0.hasPrefix("Public URL warning, task space") }, "\(textValues)")
+        XCTAssertTrue(textValues.contains { $0.hasPrefix("Public URL warning, task space") }, "\(textValues)")
         XCTAssertFalse(textValues.contains { $0.hasPrefix("Thumbnail filenames, task space") }, "\(textValues)")
         XCTAssertTrue(textValues.contains { $0.hasPrefix("Hostname options, task space, waiting for your reply") }, "\(textValues)")
         let child = try XCTUnwrap(textValues.first { $0.hasPrefix("Private pages stay private, task space") }, "\(textValues)")
-        XCTAssertTrue(child.hasSuffix("started by Public URL warning"), child)
+        XCTAssertFalse(child.contains("started by"), child)
         try writeSidebarEvidence(root, name: "buckets-5-needs-you-segment")
         try attachSidebarRender(root, name: "buckets-5-needs-you-segment")
     }
 
-    /// A task space card offers the task that started it. In Needs you the
-    /// parent usually has no row, and the sidebar stays on Needs you: the
-    /// parent's task space opens without a row of its own. A parent whose
+    /// A task space card offers the task that started it. In Needs you an
+    /// idle parent lists only as a dimmed row above its child, and the
+    /// sidebar stays on Needs you when the parent's task space opens. A
+    /// parent whose
     /// task space closed opens in the Tasks view, and one in another window
     /// opens there.
     func testTaskSpaceCardParentButtonOpensTheParentAndKeepsNeedsYou() throws {
@@ -2543,7 +2546,7 @@ final class SidebarViewTests: XCTestCase {
         pumpMainRunLoop(duration: 0.6)
         root.layoutSubtreeIfNeeded()
         var textValues = renderedTextValues(in: root)
-        XCTAssertFalse(textValues.contains { $0.hasPrefix("Public URL warning, task space") }, "\(textValues)")
+        XCTAssertTrue(textValues.contains { $0.hasPrefix("Public URL warning, task space") }, "\(textValues)")
         XCTAssertTrue(textValues.contains { $0.hasPrefix("Private pages stay private, task space") }, "\(textValues)")
 
         var hasEntered = false
@@ -3182,10 +3185,11 @@ final class SidebarViewTests: XCTestCase {
     }
 
     /// Tasks without a task space under a card list by their own rows: in
-    /// their project's order, not by their latest activity; a child names its
-    /// parent when it lists alone; and a task space left at top level, such
-    /// as when its project closed, still shows its task's stage.
-    func testTaskRowsKeepTheirOrderAndNameTheirParent() throws {
+    /// their project's order, not by their latest activity; in Needs you a
+    /// child lists under its running parent's dimmed row, not alone; and a
+    /// task space left at top level, such as when its project closed, still
+    /// shows its task's stage.
+    func testTaskRowsKeepTheirOrderAndListUnderTheirParent() throws {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         let project = makeSinglePanelWorkspace(id: UUID(), title: "emptyos")
         var workspaces = [project]
@@ -3266,14 +3270,15 @@ final class SidebarViewTests: XCTestCase {
         try writeSidebarEvidence(root, name: "task-rows-all")
         try attachSidebarRender(root, name: "task-rows-all")
 
-        // Needs you: the child lists without its running parent and names it.
+        // Needs you: the child lists under a dimmed row for its running
+        // parent, so it does not name the parent.
         _ = harness.store.send(.setSidebarSegment(windowID: windowID, segment: .needsYou))
         pumpMainRunLoop(duration: 0.6)
         root.layoutSubtreeIfNeeded()
         textValues = renderedTextValues(in: root)
         let childRow = try XCTUnwrap(textValues.first { $0.hasPrefix("Child asks, ") }, "\(textValues)")
-        XCTAssertTrue(childRow.hasSuffix("started by Parent runs"), childRow)
-        XCTAssertFalse(textValues.contains { $0.hasPrefix("Parent runs, task space") }, "\(textValues)")
+        XCTAssertFalse(childRow.contains("started by"), childRow)
+        XCTAssertTrue(textValues.contains { $0.hasPrefix("Parent runs, task space") }, "\(textValues)")
         XCTAssertTrue(textValues.contains { $0.hasPrefix("Promoted question, task space, waiting for your reply") }, "\(textValues)")
         try writeSidebarEvidence(root, name: "task-rows-needs-you")
         try attachSidebarRender(root, name: "task-rows-needs-you")
@@ -3385,7 +3390,7 @@ final class SidebarViewTests: XCTestCase {
         var textValues = renderedTextValues(in: harness.hostingView)
 
         // Needs you: the agent asking for approval, the linked pull request
-        // with no agent working on it, and the task triage could not place.
+        // with no agent working on it, and the task waiting for a workspace.
         XCTAssertTrue(textValues.contains { $0.hasPrefix("Only what needs you, ") }, "\(textValues)")
         XCTAssertTrue(textValues.contains { $0.hasPrefix("qa-private-app-verification, task space, ready for review") }, "\(textValues)")
         // The finished task space leaves its card; the footer counts it.
@@ -3394,7 +3399,7 @@ final class SidebarViewTests: XCTestCase {
         try writeSidebarEvidence(harness.hostingView, name: "sidebar-tasks-projects")
         try attachSidebarRender(harness.hostingView, name: "sidebar-tasks-projects")
 
-        // The task triage could not place lists in Other tasks.
+        // The task waiting for a workspace lists in Other tasks.
         XCTAssertTrue(textValues.contains("Billing page shows the old plan, ⚠ pick a workspace"), "\(textValues)")
         // An idle agent lists apart from the working one.
         XCTAssertTrue(textValues.contains { $0.hasPrefix("Running, ") }, "\(textValues)")
@@ -3408,7 +3413,7 @@ final class SidebarViewTests: XCTestCase {
         harness.hostingView.layoutSubtreeIfNeeded()
         textValues = renderedTextValues(in: harness.hostingView)
         // Needs you: the agent asking for approval, the linked pull request
-        // with no agent working on it, and the task triage could not place.
+        // with no agent working on it, and the task waiting for a workspace.
         XCTAssertTrue(textValues.contains { $0.hasPrefix("qa-private-app-verification, task space, ready for review") }, "\(textValues)")
         XCTAssertTrue(textValues.contains { $0.hasPrefix("Fix nav drawer focus, task space, needs approval") }, "\(textValues)")
         XCTAssertTrue(textValues.contains("Billing page shows the old plan, ⚠ pick a workspace"), "\(textValues)")
@@ -3955,15 +3960,14 @@ final class SidebarViewTests: XCTestCase {
     }
 
     func testTasksViewDetailShowsAStartingTaskOnceWithThePicker() throws {
-        var waiting = TaskRecord(
+        let waiting = TaskRecord(
             createdAt: Date().addingTimeInterval(-120),
             text: "this path is in the artifacts/ directory but doesn't show up in file search with \"@\" in command pallette, why?",
             title: "Why artifacts/ files are missing from @ file search",
             slug: "artifacts-missing-from-file-search",
             source: .quickEntry,
-            setup: .needsWorkspace(reason: "It's about Toastty's command palette file search. Toastty's workspace is not open.")
+            setup: .needsWorkspace(reason: TaskCoordinator.noWorkspaceReason)
         )
-        waiting.suggestedWorkspace = TaskWorkspaceSuggestion(title: "toastty", rootDirectory: NSTemporaryDirectory())
         let (harness, _) = try makeSubspacesHarness(taskRecords: [waiting], withTaskBoard: true)
         defer { harness.window.orderOut(nil) }
         let board = try XCTUnwrap(harness.taskBoard)
@@ -3990,12 +3994,11 @@ final class SidebarViewTests: XCTestCase {
         try attachSidebarRender(hostingView, name: "tasks-view-setup-picker")
     }
 
-    func testSetupCardShowsTriagesSuggestionAndTheWorkspacePicker() throws {
+    func testSetupCardRendersWorkspacePickerAndSetupFailure() throws {
         let store = AppStore(persistTerminalFontPreference: false)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("toastty-picker-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let toastty = root.appendingPathComponent("toastty", isDirectory: true)
-        try FileManager.default.createDirectory(at: toastty, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let recents = RecentWorkspacesStore.inMemory()
         recents.record(RecentWorkspace(
             id: UUID(),
@@ -4016,23 +4019,14 @@ final class SidebarViewTests: XCTestCase {
         try XCTUnwrap(NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])).write(to: screenshot)
 
         let recordStore = TaskRecordStore.inMemory()
-        var suggested = TaskRecord(
+        let waiting = TaskRecord(
             createdAt: Date().addingTimeInterval(-120),
             text: "this path is in the artifacts/ directory but doesn't show up in file search with \"@\" in command pallette, why?",
             attachments: [TaskAttachment(path: screenshot.path, displayName: screenshot.lastPathComponent)],
             title: "Why artifacts/ files are missing from @ file search",
             slug: "artifacts-missing-from-file-search",
             source: .quickEntry,
-            setup: .needsWorkspace(reason: "It's about Toastty's command palette file search. Toastty's workspace is not open.")
-        )
-        suggested.suggestedWorkspace = TaskWorkspaceSuggestion(title: "toastty", rootDirectory: toastty.path)
-        let unplaced = TaskRecord(
-            createdAt: Date().addingTimeInterval(-240),
-            text: "After upgrading, the billing page still shows the Starter plan until a reload.",
-            title: "Billing page shows the old plan after upgrade",
-            slug: "billing-old-plan",
-            source: .cli,
-            setup: .needsWorkspace(reason: "None of the open workspaces has the billing page.")
+            setup: .needsWorkspace(reason: TaskCoordinator.noWorkspaceReason)
         )
         let failed = TaskRecord(
             createdAt: Date().addingTimeInterval(-600),
@@ -4043,7 +4037,7 @@ final class SidebarViewTests: XCTestCase {
             resolved: TaskFields(agent: "codex"),
             setup: .setupFailed(reason: "The agent did not start: the codex profile is missing from agents.toml.")
         )
-        for record in [suggested, unplaced, failed] {
+        for record in [waiting, failed] {
             try recordStore.insert(record)
         }
         let coordinator = TaskCoordinator(
@@ -4057,12 +4051,11 @@ final class SidebarViewTests: XCTestCase {
             recentWorkspaces: recents
         )
 
-        // The picker chooses the suggestion: a project that is not open.
-        let choices = coordinator.workspaceChoices(taskID: suggested.id)
-        XCTAssertEqual(choices.suggested?.choice, .directory(toastty.path))
-        XCTAssertEqual(TaskSetupCard.startTitle(for: choices.suggested?.choice, choices: choices), "Open toastty & Start")
-        XCTAssertNil(coordinator.workspaceChoices(taskID: unplaced.id).suggested)
-        XCTAssertEqual(coordinator.workspaceChoices().recent.map(\.title), ["control-plane"])
+        let choices = coordinator.workspaceChoices()
+        let recent = try XCTUnwrap(choices.recent.first)
+        XCTAssertEqual(recent.title, "control-plane")
+        XCTAssertEqual(TaskSetupCard.startTitle(for: .recent(recent.id), choices: choices), "Open control-plane & Start")
+        XCTAssertEqual(TaskSetupCard.startTitle(for: nil, choices: choices), "Start")
 
         func render(_ record: TaskRecord, name: String) throws {
             let card = TaskSetupCard(taskID: record.id, records: recordStore, coordinator: coordinator)
@@ -4090,8 +4083,7 @@ final class SidebarViewTests: XCTestCase {
             try writeSidebarEvidence(hostingView, name: name)
             try attachSidebarRender(hostingView, name: name)
         }
-        try render(suggested, name: "setup-card-suggested")
-        try render(unplaced, name: "setup-card-no-suggestion")
+        try render(waiting, name: "setup-card-workspace-picker")
         try render(failed, name: "setup-card-setup-failed")
     }
 

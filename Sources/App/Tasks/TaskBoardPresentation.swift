@@ -103,7 +103,6 @@ enum TaskBoardPresentation {
             switch item.record?.setup {
             case .started?:
                 return item.record.map { "Moving to worktree · \(TaskSetupPresentation.startWorkStep($0))" } ?? "Moving to worktree"
-            case .routing?: return "Setting up · choosing a workspace"
             default: return "Setting up"
             }
         case .needsYou(let attention):
@@ -138,7 +137,7 @@ enum TaskBoardPresentation {
             switch item.agent {
             case .working: return "\(agentName(item)) · working"
             case .none: return "No agent running"
-            case .finished, .idle, .needsInput, .error:
+            case .starting, .finished, .idle, .needsInput, .error:
                 if let waitingOn = item.waitingOnTitle {
                     return "\(agentName(item)) · waiting for \(waitingOn)"
                 }
@@ -149,7 +148,11 @@ enum TaskBoardPresentation {
                 let agent = item.agent == TaskAgentActivity.none ? "No agent running" : agentName(item)
                 return "\(agent) · \(waitingLine(item, now: now, capitalized: false))"
             }
-            return item.agent == TaskAgentActivity.none ? "No agent running" : "\(agentName(item)) · idle"
+            switch item.agent {
+            case .none: return "No agent running"
+            case .starting: return "\(agentName(item)) · starting"
+            case .working, .finished, .idle, .needsInput, .error: return "\(agentName(item)) · idle"
+            }
         case .toShip: return item.finishedThroughChildren ? "Child tasks merged · waiting for a release" : "Merged · waiting for a release"
         case .done: return item.record?.shippedAt != nil ? "Shipped" : "Done"
         case .archived: return "Archived"
@@ -411,7 +414,6 @@ enum TaskBoardPresentation {
         /// task space is the one the window shows.
         case action(DetailAction, taskID: UUID, showsShortcut: Bool = false)
         case retry(taskID: UUID, title: String)
-        case retryTriage(taskID: UUID)
         case delete(taskID: UUID)
 
         var title: String {
@@ -422,7 +424,6 @@ enum TaskBoardPresentation {
             case .action(let action, _, let showsShortcut):
                 showsShortcut ? ToasttyKeyboardShortcuts.mergeWorkspacePullRequest.menuTitle(action.title) : action.title
             case .retry(_, let title): title
-            case .retryTriage: "Retry Triage"
             case .delete: "Delete Task"
             }
         }
@@ -447,17 +448,14 @@ enum TaskBoardPresentation {
     /// is left out, as in the command palette. Open Task Space is left out
     /// when `currentWorkspaceID` is the task space, which the window already
     /// shows. `showsMergeShortcut` when Option+Shift+M would merge it there.
-    /// `isTriageConfigured` reads tasks.toml, so it runs only for a task
-    /// that waits for a workspace.
     static func menuItems(
         _ item: TaskBoardItem,
         currentWorkspaceID: UUID? = nil,
-        showsMergeShortcut: Bool = false,
-        isTriageConfigured: @autoclosure () -> Bool = false
+        showsMergeShortcut: Bool = false
     ) -> [[MenuItem]] {
         if item.stage.isBeforeStart {
             guard let record = item.record else { return [] }
-            return [setupMenuItems(record, isTriageConfigured: isTriageConfigured())]
+            return [setupMenuItems(record)]
         }
         var navigation: [MenuItem] = []
         let isCurrent = item.taskSpaceWorkspaceID != nil && item.taskSpaceWorkspaceID == currentWorkspaceID
@@ -483,12 +481,10 @@ enum TaskBoardPresentation {
     }
 
     /// A task that has not started yet: retry what failed, or delete it.
-    static func setupMenuItems(_ record: TaskRecord, isTriageConfigured: @autoclosure () -> Bool) -> [MenuItem] {
+    static func setupMenuItems(_ record: TaskRecord) -> [MenuItem] {
         var items: [MenuItem] = []
         if TaskSetupPresentation.canRetry(record) {
             items.append(.retry(taskID: record.id, title: record.setup.isStarted ? "Retry Move" : "Retry Setup"))
-        } else if case .needsWorkspace = record.setup, isTriageConfigured() {
-            items.append(.retryTriage(taskID: record.id))
         }
         items.append(.delete(taskID: record.id))
         return items
