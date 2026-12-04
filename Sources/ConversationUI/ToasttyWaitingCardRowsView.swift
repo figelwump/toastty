@@ -176,11 +176,9 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
             .overlay(alignment: .bottom) { Colors.dividerBorder.frame(height: 1) }
             .contentShape(Rectangle())
             #if os(macOS)
-            .onHover { isHoveringDivider = $0 }
-            .pointerStyle(.rowResize)
             .help("Drag to resize. Double-click for automatic height.")
             .overlay {
-                ToasttyRowsDividerDragArea(drag: dragDivider, doubleClick: useAutomaticHeight)
+                ToasttyRowsDividerDragArea(drag: dragDivider, doubleClick: useAutomaticHeight) { isHoveringDivider = $0 }
                     .accessibilityHidden(true)
             }
             #else
