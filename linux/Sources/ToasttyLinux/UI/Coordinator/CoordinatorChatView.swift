@@ -177,7 +177,18 @@ final class CoordinatorChatView {
             workingIndicator: model.workingIndicator,
             newMessages: model.newMessages,
             jumpRequest: model.jumpToLiveEdgeRequest,
-            chipsRevision: chips.hashValue
+            chipsRevision: chips.hashValue,
+            // The cards read the records of the tasks they name when they
+            // draw, so a card follows its task's stage and pull request.
+            cards: ToasttyMessageCards(
+                tasks: CoordinatorMessageCardHost.summaries(
+                    taskIDs: model.cardTaskIDs, items: items, board: ui.board, store: ui.store,
+                    sessionRuntimeStore: ui.sessionRuntimeStore
+                ),
+                canActOnTasks: true,
+                actions: cardActions
+            ),
+            offers: ToasttyOfferCards(answers: model.offerAnswers, actions: offerActions)
         )
         Gtk.setVisible(introduction, model.showsIntroduction)
         renderNotice(model.notice)
@@ -244,6 +255,131 @@ final class CoordinatorChatView {
     }
 
     // MARK: - Actions
+
+    /// What a click on one of the coordinator's cards does (macOS
+    /// `CoordinatorMessageCardHost.cards`).
+    private lazy var cardActions = ToasttyMessageCardActions(
+        run: { [weak self] item, shown in self?.runCardAction(item, shown: shown) },
+        answer: { [weak self] request in
+            guard let coordinator = self?.ui.board.coordinator else { return "Not sent. Toastty could not reach the task." }
+            return CoordinatorMessageCardHost.answer(request, coordinator: coordinator)
+        },
+        showTerminal: { [weak self] shown in self?.showTerminal(of: shown) },
+        openScratchpad: { [weak self] scratchpad, shown in
+            guard let self, self.openTaskScratchpad(scratchpad, taskID: shown.id) == false else { return }
+            TaskActions.presentFailure(
+                "Unable to Open \u{201C}\(scratchpad.title)\u{201D}", "Toastty no longer has this Scratchpad."
+            )
+        }
+    )
+
+    /// A card's shortcut to one of its task's Scratchpads, also when the
+    /// task's space is closed: a tab of the right panel beside the chat, as
+    /// for a link in the chat. In the full view that is the coordinator's
+    /// own panel (macOS `CoordinatorController.openTaskScratchpad`); the
+    /// dock has no panel of its own, so the workspace beside it shows it.
+    /// Returns false when Toastty no longer has the document; the task then
+    /// loses it, since no panel can bring it back.
+    private func openTaskScratchpad(_ scratchpad: RemoteTaskScratchpad, taskID: UUID) -> Bool {
+        let store = ui.store
+        let documents = ui.logic.webPanelRuntimeRegistry.scratchpadDocumentStore
+        guard let workspaceID = store.state.workspaceSelection(in: windowID)?.workspaceID else { return false }
+        guard FileManager.default.fileExists(atPath: documents.documentURL(for: scratchpad.documentID).path) else {
+            ToasttyLog.info("A card's Scratchpad is gone", category: .tasks, metadata: [
+                "task_id": taskID.uuidString,
+                "document_id": scratchpad.documentID.uuidString,
+            ])
+            ui.board.coordinator?.records.update(id: taskID) { record in
+                record.scratchpads?.removeAll { $0.documentID == scratchpad.documentID }
+            }
+            return false
+        }
+        ToasttyLog.info("Opened a task's Scratchpad from a card in the coordinator chat", category: .tasks, metadata: [
+            "task_id": taskID.uuidString,
+            "document_id": scratchpad.documentID.uuidString,
+            "host": host == .dock ? "dock" : "panel",
+        ])
+        let item = RecentRightPanelItem(
+            id: .scratchpad(documentID: scratchpad.documentID), title: scratchpad.title,
+            detail: "Scratchpad", updatedAt: Date()
+        )
+        guard store.openRecentRightPanelItem(item, workspaceID: workspaceID, documentStore: documents) else { return false }
+        // Focus mode gives the right panel no width, so it ends, as for a
+        // link in the chat.
+        store.send(.exitFocusedPanelMode(workspaceID: workspaceID))
+        return true
+    }
+
+    private lazy var offerActions = ToasttyOfferActions(
+        send: { [weak self] answers, offeredAt in self?.model?.sendOfferAnswers(answers, offeredAt: offeredAt) ?? false },
+        ask: { [weak self] offer, offeredAt in self?.model?.ask(about: offer, offeredAt: offeredAt) }
+    )
+
+    /// A card's main button: the task's own action, as its control in the
+    /// header or the Tasks menu runs it, with the same confirmations. It
+    /// runs only while the task's record, read again now, still offers the
+    /// action for the pull request that the card showed
+    /// (`CoordinatorMessageCardHost.actionCheck`), also after a dialog.
+    private func runCardAction(_ item: RemoteTaskActionItem, shown: RemoteTaskSummary) {
+        let ui = self.ui
+        func check() -> CoordinatorMessageCardHost.ActionCheck {
+            let current = CoordinatorMessageCardHost.currentSummary(
+                of: shown.id, board: ui.board, store: ui.store, sessionRuntimeStore: ui.sessionRuntimeStore
+            )
+            return CoordinatorMessageCardHost.actionCheck(item, shown: shown, current: current)
+        }
+        let menuItem: TaskBoardPresentation.MenuItem
+        switch check() {
+        case .refuse(let message):
+            TaskActions.presentFailure(CoordinatorMessageCardHost.refusalTitle(item, shown: shown), message)
+            return
+        case .merge:
+            menuItem = .action(.merge, taskID: shown.id)
+        case .complete(let taskID):
+            menuItem = .action(.markDone, taskID: taskID)
+        case .stopped(.cleanUp, let taskID):
+            menuItem = .action(.cleanUp, taskID: taskID)
+        case .stopped(.archive, let taskID):
+            menuItem = .action(.archive, taskID: taskID)
+        case .stopped(.retry, let taskID):
+            guard let boardItem = ui.board.items().first(where: { $0.id == .task(taskID) }),
+                  let retry = TaskBoardPresentation.menuItems(boardItem).joined().first(where: { entry in
+                      if case .retry = entry { return true }
+                      return false
+                  }) else {
+                TaskActions.presentFailure(CoordinatorMessageCardHost.refusalTitle(item, shown: shown), "The task does not offer Retry now.")
+                return
+            }
+            menuItem = retry
+        case .stopped:
+            return
+        }
+        guard let parent = gtk_widget_get_root(root).map({ widget($0) }) else { return }
+        ToasttyLog.info("Running a task's action from a card in the coordinator chat", category: .tasks, metadata: [
+            "task_id": shown.id.uuidString,
+            "action": item.action.rawValue,
+            "pull_request": shown.pullRequest.map { String($0.number) } ?? "none",
+        ])
+        ui.runWorkspaceTaskMenuItem(menuItem, windowID: windowID, parent: parent) {
+            if case .refuse = check() { return false }
+            return true
+        }
+    }
+
+    /// A stopped card's Show Terminal: the terminal that waits, with the
+    /// keyboard, or else the task's space.
+    private func showTerminal(of shown: RemoteTaskSummary) {
+        CoordinatorMessageCardHost.showTerminal(
+            of: shown, board: ui.board, store: ui.store, sessionRuntimeStore: ui.sessionRuntimeStore,
+            openTaskSpace: { [weak self] workspaceID in
+                guard let self else { return }
+                self.controller?.openTaskSpaceFromChat(workspaceID: workspaceID, fallbackWindowID: self.windowID)
+            },
+            showTerminalPanel: { [weak self] panelID in
+                self?.controller?.showTaskTerminalFromChat(panelID: panelID) ?? false
+            }
+        )
+    }
 
     /// Show Terminal: the full view shows its terminal; the dock opens the
     /// full view with the terminal, since the terminal cannot move into it.
@@ -326,6 +462,9 @@ final class CoordinatorChatView {
     var automationTranscriptKeys: [String] { transcript.automationItemKeys }
     var automationLatestVisible: Bool { transcript.automationLatestVisible }
     func automationScrollToTop() { transcript.automationScrollToTop() }
+    func automationReveal(named name: String) -> Bool { transcript.automationReveal(named: name) }
+    func automationCount(classes: [String]) -> [String: Int] { transcript.automationCount(classes: classes) }
+    var automationWaitingCards: String? { transcript.automationWaitingCards }
     var automationComposerText: String { composer.text }
 }
 #endif

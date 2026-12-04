@@ -109,6 +109,13 @@ public enum LinuxTheme {
       --toastty-card-radius: 12px;
       --toastty-terminal-bg: #1d1d20;
       --toastty-terminal-fg: #e8e4df;
+      --toastty-card-review: #6e9fe6;
+      --toastty-card-stopped: #e55c5c;
+      --toastty-card-released: #b98ce0;
+      --toastty-card-done: #7cc47f;
+      --toastty-card-question: #e8a635;
+      --toastty-card-amber: #e8930c;
+      --toastty-card-ink: #1c1917;
     }
 
     /* Sidebar */
@@ -398,7 +405,9 @@ public enum LinuxTheme {
     .transcript-tool-name { font-weight: 700; }
     .transcript-tool-detail { opacity: 0.6; }
     .transcript-tool-details { font-family: monospace; font-size: 0.78em; opacity: 0.75; padding: 6px 8px; border-radius: 6px; background-color: alpha(currentColor, 0.05); }
-    .transcript-jump { box-shadow: 0 2px 8px alpha(black, 0.2); }
+    .transcript-jump { box-shadow: 0 2px 8px alpha(black, 0.2); background-color: var(--window-bg-color);
+        background-image: linear-gradient(alpha(currentColor, 0.1), alpha(currentColor, 0.1)); }
+    .transcript-jump:hover { background-image: linear-gradient(alpha(currentColor, 0.16), alpha(currentColor, 0.16)); }
     .markdown .md-heading { font-weight: 800; }
     .markdown .md-h1 { font-size: 1.3em; }
     .markdown .md-h2 { font-size: 1.15em; }
@@ -414,6 +423,98 @@ public enum LinuxTheme {
     .interaction-kind { font-size: 0.72em; font-weight: 800; color: var(--toastty-approval); }
     .interaction-question-header { font-size: 0.78em; font-weight: 700; opacity: 0.6; }
     .interaction-status { font-size: 0.84em; opacity: 0.7; }
+    /* The coordinator's cards and offers (macOS ToasttyMessageCards and
+       ToasttyOfferCards): a band in the kind's color over a neutral body. */
+    .message-card { border-radius: 10px; border: 1px solid alpha(currentColor, 0.15); background-color: alpha(currentColor, 0.03); }
+    .message-card-band { padding: 7px 11px; border-radius: 10px 10px 0 0; }
+    .message-card-badge { min-width: 18px; min-height: 18px; border-radius: 5px; font-size: 0.7em; font-weight: 800;
+      color: var(--toastty-card-ink); }
+    .message-card-kind { font-family: monospace; font-size: 0.76em; font-weight: 700; }
+    .message-card-task { font-size: 0.9em; font-weight: 600; }
+    .message-card-detail { font-size: 0.86em; opacity: 0.8; }
+    .message-card-body { padding: 11px 12px 12px 12px; }
+    .message-card-hint, .message-card-detail-text { font-size: 0.9em; }
+    .message-card-hint { opacity: 0.7; }
+    .message-card-refusal { font-size: 0.88em; color: var(--toastty-card-amber); }
+    .message-card-link { font-size: 0.86em; padding: 0 2px; min-height: 0; }
+    .message-card-button { padding: 2px 12px; min-height: 26px; border-radius: 8px; font-weight: 600; font-size: 0.9em; }
+    .message-card-button.primary { background-color: var(--toastty-card-amber); color: var(--toastty-card-ink); }
+    .message-card-button.primary:hover { background-color: color-mix(in srgb, var(--toastty-card-amber) 85%, transparent); }
+    .message-card-button.primary:disabled { opacity: 0.45; }
+    .message-card-button.busy, .message-card-button.busy:disabled {
+      background-color: color-mix(in srgb, var(--toastty-card-amber) 18%, transparent); color: var(--toastty-card-amber); opacity: 1; }
+    .message-card.tone-review { border-color: color-mix(in srgb, var(--toastty-card-review) 55%, transparent); }
+    .message-card.tone-review .message-card-band { background-color: color-mix(in srgb, var(--toastty-card-review) 16%, transparent);
+      border-bottom: 1px solid color-mix(in srgb, var(--toastty-card-review) 34%, transparent); }
+    .message-card.tone-review .message-card-badge { background-color: var(--toastty-card-review); }
+    .message-card.tone-review .message-card-kind, .message-card.tone-review .message-card-link { color: var(--toastty-card-review); }
+    .message-card.tone-stopped { border-color: color-mix(in srgb, var(--toastty-card-stopped) 55%, transparent); }
+    .message-card.tone-stopped .message-card-band { background-color: color-mix(in srgb, var(--toastty-card-stopped) 16%, transparent);
+      border-bottom: 1px solid color-mix(in srgb, var(--toastty-card-stopped) 34%, transparent); }
+    .message-card.tone-stopped .message-card-badge { background-color: var(--toastty-card-stopped); }
+    .message-card.tone-stopped .message-card-kind, .message-card.tone-stopped .message-card-link { color: var(--toastty-card-stopped); }
+    .message-card.tone-released { border-color: color-mix(in srgb, var(--toastty-card-released) 55%, transparent); }
+    .message-card.tone-released .message-card-band { background-color: color-mix(in srgb, var(--toastty-card-released) 16%, transparent);
+      border-bottom: 1px solid color-mix(in srgb, var(--toastty-card-released) 34%, transparent); }
+    .message-card.tone-released .message-card-badge { background-color: var(--toastty-card-released); }
+    .message-card.tone-released .message-card-kind, .message-card.tone-released .message-card-link { color: var(--toastty-card-released); }
+    .message-card.tone-question { border-color: color-mix(in srgb, var(--toastty-card-question) 55%, transparent); }
+    .message-card.tone-question .message-card-band { background-color: color-mix(in srgb, var(--toastty-card-question) 16%, transparent);
+      border-bottom: 1px solid color-mix(in srgb, var(--toastty-card-question) 34%, transparent); }
+    .message-card.tone-question .message-card-badge { background-color: var(--toastty-card-question); }
+    .message-card.tone-question .message-card-kind, .message-card.tone-question .message-card-link { color: var(--toastty-card-question); }
+    .question-choice { padding: 6px 9px; border-radius: 8px; border: 1px solid alpha(currentColor, 0.12); background: transparent; min-height: 0; }
+    .question-choice.chosen { border-color: color-mix(in srgb, var(--toastty-card-question) 55%, transparent);
+      background-color: color-mix(in srgb, var(--toastty-card-question) 10%, transparent); }
+    .question-choice-key { font-family: monospace; font-weight: 800; }
+    .question-choice-text { font-size: 0.92em; }
+    .question-choice-suggested { font-size: 0.66em; font-weight: 700; color: var(--toastty-card-question); }
+    .message-card-plain, .message-card-rows { border-radius: 10px; border: 1px solid alpha(currentColor, 0.13); background-color: alpha(currentColor, 0.03); }
+    .message-card-plain { padding: 10px 12px; }
+    .message-card-shortcuts, .message-card-shortcuts > flowboxchild { padding: 0; background: none; }
+    .message-card-shortcut { padding: 2px 10px; min-height: 26px; border-radius: 8px; font-size: 0.9em;
+        background-color: alpha(currentColor, 0.04); border: 1px solid alpha(currentColor, 0.14); }
+    .message-card-shortcut:hover { background-color: alpha(currentColor, 0.1); }
+    .message-card-shortcut.more { opacity: 0.75; }
+    .waiting-cards-pill { padding: 2px 11px; min-height: 22px; border-radius: 999px; font-size: 0.85em; font-weight: 600;
+        color: var(--toastty-card-amber);
+        background-image: linear-gradient(alpha(var(--toastty-card-amber), 0.1), alpha(var(--toastty-card-amber), 0.1));
+        background-color: var(--window-bg-color);
+        border: 1px solid alpha(var(--toastty-card-amber), 0.3); box-shadow: 0 2px 5px alpha(black, 0.35); }
+    .waiting-cards-pill:hover { background-image: linear-gradient(alpha(var(--toastty-card-amber), 0.18), alpha(var(--toastty-card-amber), 0.18)); }
+    .message-card-rows-title { font-family: monospace; font-size: 0.74em; font-weight: 700; opacity: 0.5; padding: 7px 11px 0 11px; }
+    .message-card-line { padding: 5px 11px; }
+    .message-card-line-mark { font-weight: 800; font-size: 0.86em; }
+    .message-card-line-mark.done { color: var(--toastty-card-done); }
+    .message-card-line-mark.amber { color: var(--toastty-card-amber); }
+    .message-card-line-mark.muted { opacity: 0.5; }
+    .message-card-line-text { font-size: 0.92em; }
+    .message-card-line-title { font-size: 0.92em; }
+    .message-card-line-button { padding: 0; min-height: 0; font-weight: normal; }
+    .message-card-line-toggle { min-width: 22px; min-height: 18px; padding: 0; opacity: 0.55; }
+    .offer-group { border-radius: 10px; border: 1px solid alpha(currentColor, 0.13); background-color: alpha(currentColor, 0.03); }
+    .offer-group-header { padding: 9px 14px; font-size: 0.86em; background-color: alpha(currentColor, 0.04); border-radius: 10px 10px 0 0; }
+    .offer-group-title { font-weight: 700; }
+    .offer-group-footer { padding: 8px 14px; }
+    .offer-group-count { font-size: 0.86em; }
+    .offer-card { padding: 8px 10px 10px 10px; }
+    .offer-card-toggle, .offer-fold-button { padding: 2px 4px; min-height: 0; font-weight: normal; }
+    .offer-kind { font-size: 0.7em; font-weight: 700; opacity: 0.55; }
+    .offer-title { font-size: 0.95em; }
+    .offer-list { font-size: 0.72em; opacity: 0.55; }
+    .offer-list.last { color: var(--toastty-card-amber); opacity: 1; }
+    .offer-fold { padding: 4px 10px; }
+    .offer-fold-text { font-size: 0.84em; }
+    .offer-detail-label { font-size: 0.84em; }
+    .offer-choice { padding: 2px 11px; min-height: 0; border-radius: 7px; font-size: 0.86em; background: transparent;
+      border: 1px solid alpha(currentColor, 0.2); }
+    .offer-choice.suggested { font-weight: 700; color: var(--toastty-card-amber);
+      border-color: color-mix(in srgb, var(--toastty-card-amber) 70%, transparent); }
+    .offer-choice.selected { background-color: var(--toastty-card-amber); color: var(--toastty-card-ink); border-color: var(--toastty-card-amber); }
+    .offer-ask { padding: 2px 8px; min-height: 0; font-size: 0.86em; opacity: 0.6; }
+    .offer-answered { font-size: 0.86em; font-weight: 700; }
+    .offer-answered.yes { color: var(--toastty-ready); }
+    .offer-answered.skip { opacity: 0.55; }
     .coordinator-intro { padding: 24px; }
     .coordinator-notice { padding: 8px 14px; font-size: 0.88em;
       background-color: color-mix(in srgb, var(--toastty-approval) 14%, transparent);

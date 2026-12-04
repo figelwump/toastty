@@ -2,43 +2,6 @@ import Foundation
 import RemoteProtocol
 import SwiftUI
 
-// MARK: - What the host does with a click
-
-/// What the chat's host does with the user's clicks on offer cards. The
-/// actions are not compared: they are the same for the life of one chat.
-public struct ToasttyOfferActions: Sendable {
-    /// Sends the answers as the user's message. `offeredAt` is when the
-    /// coordinator wrote the message with the offers. False when nothing
-    /// was sent; the cards then keep the choices.
-    public var send: @MainActor ([CoordinatorOfferAnswer], _ offeredAt: Date) -> Bool
-    /// The user asks about one offer: the chat's field then answers it.
-    public var ask: @MainActor (CoordinatorOffer, _ offeredAt: Date) -> Void
-
-    public init(
-        send: @escaping @MainActor ([CoordinatorOfferAnswer], _ offeredAt: Date) -> Bool,
-        ask: @escaping @MainActor (CoordinatorOffer, _ offeredAt: Date) -> Void
-    ) {
-        self.send = send
-        self.ask = ask
-    }
-}
-
-/// A chat that answers offers: it draws a `toastty-offers` block of an
-/// agent's message as cards. Without it, the block shows as its text.
-public struct ToasttyOfferCards: Equatable, Sendable {
-    public var answers: ToasttyOfferAnswers
-    public var actions: ToasttyOfferActions
-
-    public init(answers: ToasttyOfferAnswers, actions: ToasttyOfferActions) {
-        self.answers = answers
-        self.actions = actions
-    }
-
-    public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.answers == rhs.answers
-    }
-}
-
 extension EnvironmentValues {
     /// `nil`, the default, draws no offer cards. Only the cards read it:
     /// it changes with each answer.

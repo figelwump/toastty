@@ -14,6 +14,8 @@ extension LinuxAppController {
     ///     coordinator focus-dock           # give the dock's field the keyboard
     ///     coordinator reply                # Reply on the visible chat's first agent message
     ///     coordinator scroll-top           # move the visible chat's scrollbar to the top
+    ///     coordinator reveal card.review-650  # scroll the visible chat to `coordinator.<name>`
+    ///     coordinator press offer.x.yes    # click the button `coordinator.<name>` in the visible chat
     ///     coordinator jump                 # press Jump to latest in the visible chat
     ///     coordinator dictation            # press the visible composer's microphone
     ///     coordinator cancel-dictation-setup
@@ -54,6 +56,18 @@ extension LinuxAppController {
             case "reply":
                 guard let chat, let button = Gtk.find(named: "coordinator.chat.reply", in: chat.root) else {
                     script.reportFailure("coordinator reply: no Reply button on screen")
+                    return
+                }
+                gtk_widget_activate(button)
+            case "reveal":
+                guard let chat, parts.count > 1, chat.automationReveal(named: "coordinator.\(parts[1])") else {
+                    script.reportFailure("coordinator \(argument): nothing of that name in the chat")
+                    return
+                }
+            case "press":
+                guard let chat, parts.count > 1,
+                      let button = Gtk.find(named: "coordinator.\(parts[1])", in: chat.root) else {
+                    script.reportFailure("coordinator \(argument): no such button in the chat")
                     return
                 }
                 gtk_widget_activate(button)
@@ -106,6 +120,15 @@ extension CoordinatorWindowUI {
             "coordinatorDictationSetup": String(visibleChat?.composer.isDictationSetupVisible ?? false),
         ]
         if let chat = visibleChat {
+            // The coordinator's cards and offers as the chat draws them;
+            // a block that failed to draw shows as code.
+            let counts = chat.automationCount(classes: ["message-card", "message-card-line", "message-card-plain", "offer-card", "md-code"])
+            summary["coordinatorCardFrames"] = String(counts["message-card"] ?? 0)
+            summary["coordinatorCardLines"] = String(counts["message-card-line"] ?? 0)
+            summary["coordinatorPlainCards"] = String(counts["message-card-plain"] ?? 0)
+            summary["coordinatorOfferCards"] = String(counts["offer-card"] ?? 0)
+            summary["coordinatorCodeBlocks"] = String(counts["md-code"] ?? 0)
+            summary["coordinatorWaitingCards"] = chat.automationWaitingCards ?? ""
             // The narrowest the chat can be. Long text that cannot wrap or
             // cut (such as a reply's quote on one line) raises it, and the
             // chat then pushes past the window's width.
