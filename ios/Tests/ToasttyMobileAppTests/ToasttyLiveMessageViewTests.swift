@@ -148,6 +148,7 @@ final class ToasttyLiveMessageViewTests: XCTestCase {
         }
     }
 
+    #if DEBUG
     /// What a piece of the agent's answer costs the phone's main thread, in
     /// a chat of 60 turns. Only the live row observes the text, so a piece
     /// draws that row and does not run the transcript's body. The other
@@ -288,6 +289,7 @@ final class ToasttyLiveMessageViewTests: XCTestCase {
         clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time)
         return Double(time.tv_sec) + Double(time.tv_nsec) / 1_000_000_000
     }
+    #endif
 }
 
 private final class TranscriptStateHolder: ObservableObject {
