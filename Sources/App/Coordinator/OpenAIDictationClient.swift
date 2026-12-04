@@ -35,7 +35,8 @@ enum CoordinatorDictationError: Error, LocalizedError, Equatable {
 /// Sends only the audio clip and the model name, never the coordinator draft.
 enum OpenAIDictationClient {
     static let endpoint = URL(string: "https://api.openai.com/v1/audio/transcriptions")!
-    static let maximumClipBytes = 5 * 1024 * 1024
+    /// Two minutes of Linux's 24 kHz WAV is 5.8 MB; OpenAI accepts 25 MB.
+    static let maximumClipBytes = 8 * 1024 * 1024
     private static let maximumResponseBytes = 64 * 1024
 
     enum Format {

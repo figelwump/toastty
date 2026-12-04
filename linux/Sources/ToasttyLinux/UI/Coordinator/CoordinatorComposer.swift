@@ -32,6 +32,10 @@ final class CoordinatorComposer: CoordinatorComposerField {
     private let dictationLabel: WidgetPtr
     private let dictationCancel: WidgetPtr
     private var renderedDictationPhase: CoordinatorDictation.Phase?
+    /// Dims the live dictation words that follow the draft.
+    private let liveTag: OpaquePointer
+    /// The field shows live words after the draft and can't be edited.
+    private var showsLiveText = false
     private weak var model: CoordinatorChatModel?
     private let host: CoordinatorChatModel.Host
     private var isSyncing = false
@@ -102,6 +106,10 @@ final class CoordinatorComposer: CoordinatorComposerField {
         gtk_text_view_set_right_margin(cast(textView), 8)
         Gtk.setName(textView, "coordinator.chat.field.\(host == .dock ? "dock" : "panel")")
         buffer = OpaquePointer(gtk_text_view_get_buffer(cast(textView))!)
+        liveTag = OpaquePointer(gtk_text_tag_new("dictation-live")!)
+        GProperty.setString(liveTag, "foreground", "rgba(128,128,128,0.95)")
+        gtk_text_tag_table_add(gtk_text_buffer_get_tag_table(cast(buffer)), cast(liveTag))
+        g_object_unref(UnsafeMutableRawPointer(liveTag))
         let scroller = gtk_scrolled_window_new()!
         gtk_scrolled_window_set_policy(cast(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC)
         gtk_scrolled_window_set_max_content_height(cast(scroller), 200)
@@ -172,14 +180,27 @@ final class CoordinatorComposer: CoordinatorComposerField {
 
     func render(placeholderText: String) {
         guard let model else { return }
-        if text != model.draft {
+        let live = model.dictation.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shown = CoordinatorDictation.appending(live, to: model.draft)
+        if text != shown || showsLiveText != !live.isEmpty {
             isSyncing = true
-            gtk_text_buffer_set_text(cast(buffer), model.draft, -1)
+            gtk_text_buffer_set_text(cast(buffer), shown, -1)
+            showsLiveText = !live.isEmpty
+            if showsLiveText {
+                var start = GtkTextIter()
+                var end = GtkTextIter()
+                gtk_text_buffer_get_end_iter(cast(buffer), &end)
+                gtk_text_buffer_get_iter_at_offset(
+                    cast(buffer), &start, Int32(shown.unicodeScalars.count - live.unicodeScalars.count)
+                )
+                gtk_text_buffer_apply_tag(cast(buffer), cast(liveTag), &start, &end)
+                gtk_text_buffer_place_cursor(cast(buffer), &end)
+            }
             isSyncing = false
         }
         Gtk.setLabel(placeholder, placeholderText)
-        Gtk.setVisible(placeholder, model.draft.isEmpty)
-        gtk_text_view_set_editable(cast(textView), (model.isSendingFiles == false).gboolean)
+        Gtk.setVisible(placeholder, shown.isEmpty)
+        gtk_text_view_set_editable(cast(textView), (model.isSendingFiles == false && !showsLiveText).gboolean)
 
         if model.replyTarget != shownReplyTarget {
             shownReplyTarget = model.replyTarget
@@ -245,8 +266,8 @@ final class CoordinatorComposer: CoordinatorComposerField {
         let status: String? = switch phase {
         case .idle: model.dictation.error?.localizedDescription
         case .requestingPermission: "Starting microphone…"
-        case .recording: "Recording"
-        case .transcribing: "Transcribing…"
+        case .recording: model.dictation.isLive ? "Listening…" : "Recording"
+        case .transcribing: model.dictation.isLive ? "Finishing…" : "Transcribing…"
         }
         Gtk.setVisible(dictationStatus, status != nil)
         Gtk.setVisible(dictationCancel, model.dictation.isBusy)
@@ -281,7 +302,7 @@ final class CoordinatorComposer: CoordinatorComposerField {
     }
 
     private func textChanged() {
-        guard isSyncing == false, let model else { return }
+        guard isSyncing == false, showsLiveText == false, let model else { return }
         let current = text
         if model.draft != current {
             model.draft = current

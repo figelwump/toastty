@@ -92,4 +92,14 @@ struct CoordinatorPushToTalkTests {
         shortcut.endHold()
         #expect(setups == 1)
     }
+
+    @Test func theRecordingToastShowsTheEndOfTheLiveWords() {
+        #expect(CoordinatorWindowUI.recordingToastTitle(" \n") == "Recording for Coordinator…")
+        #expect(CoordinatorWindowUI.recordingToastTitle(" Check the build.") == "Recording: Check the build.")
+        let long = "Please check the build on toastty mini, then open a pull request against the Linux tasks branch."
+        let title = CoordinatorWindowUI.recordingToastTitle(long)
+        #expect(title == "Recording: …then open a pull request against the Linux tasks branch.")
+        #expect(CoordinatorWindowUI.recordingToastTitle(String(repeating: "a", count: 70))
+            == "Recording: …" + String(repeating: "a", count: 60))
+    }
 }

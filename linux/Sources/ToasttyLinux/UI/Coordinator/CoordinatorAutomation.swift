@@ -19,6 +19,8 @@ extension LinuxAppController {
     ///     coordinator jump                 # press Jump to latest in the visible chat
     ///     coordinator dictation            # press the visible composer's microphone
     ///     coordinator cancel-dictation-setup
+    ///     coordinator push-to-talk down    # press Ctrl+Shift+S through the window's handler
+    ///     coordinator push-to-talk up      # release it
     ///     expect coordinatorDock=shown coordinatorCover=chat coordinatorIntro=true
     func installCoordinatorAutomation(ui: TasksUI) {
         AutomationScript.extensionCommands["coordinator"] = { [weak ui] app, argument, script in
@@ -52,6 +54,22 @@ extension LinuxAppController {
                       gtk_widget_get_mapped(button).bool, gtk_widget_activate(button).bool else {
                     script.reportFailure("coordinator \(argument): no usable button on screen")
                     return
+                }
+            case "push-to-talk":
+                guard let shortcut = coordinatorUI.pushToTalk else {
+                    script.reportFailure("coordinator push-to-talk: no shortcut in this window")
+                    return
+                }
+                switch parts.count > 1 ? parts[1] : "" {
+                case "down":
+                    let chord = GdkModifierType(rawValue: CoordinatorPushToTalk.modifiers)
+                    if !shortcut.keyPressed(CoordinatorPushToTalk.key, keycode: 0, modifiers: chord) {
+                        script.reportFailure("coordinator push-to-talk down: the shortcut ignored the press")
+                    }
+                case "up":
+                    _ = shortcut.keyReleased(CoordinatorPushToTalk.key, keycode: 0)
+                default:
+                    script.reportFailure("coordinator push-to-talk: use down or up")
                 }
             case "reply":
                 guard let chat, let button = Gtk.find(named: "coordinator.chat.reply", in: chat.root) else {
@@ -118,6 +136,9 @@ extension CoordinatorWindowUI {
             "coordinatorRunning": String(automationController?.location != nil),
             "coordinatorReplying": String(model?.replyTarget != nil),
             "coordinatorDictationSetup": String(visibleChat?.composer.isDictationSetupVisible ?? false),
+            "coordinatorDictation": model.map { "\($0.dictation.phase)" } ?? "",
+            "coordinatorDictationLive": String(model?.dictation.isLive ?? false),
+            "coordinatorDictationLiveText": model?.dictation.liveTranscript ?? "",
         ]
         if let chat = visibleChat {
             // The coordinator's cards and offers as the chat draws them;

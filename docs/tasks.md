@@ -1432,6 +1432,9 @@ relaunch resumes does not show it.
   for the Coordinator. A short tone confirms the microphone is listening.
   Release the shortcut to transcribe into the draft. If you switch windows
   mid-hold, Toastty stops recording and starts transcription right away.
+  On Linux the words show in the field, dimmed, while you speak; when you
+  stop, the final transcript replaces them. If the live text stops, the
+  whole clip is still transcribed when you stop.
   The recording ends after two minutes at most. Use the × on the recording
   or transcription status to cancel. To replace or remove the key, choose
   **Dictation Settings…** from the mic's context menu on macOS or the

@@ -17,7 +17,8 @@ struct LinuxDictationTests {
         #expect(String(decoding: wav.prefix(4), as: UTF8.self) == "RIFF")
         #expect(String(decoding: wav[8..<16], as: UTF8.self) == "WAVEfmt ")
         #expect(String(decoding: wav[36..<40], as: UTF8.self) == "data")
-        #expect(wav[24..<28].elementsEqual([0x80, 0x3e, 0, 0]))
+        // 24 kHz, the live transcription's rate.
+        #expect(wav[24..<28].elementsEqual([0xc0, 0x5d, 0, 0]))
         #expect(wav.count >= 1068)
         #expect(wav.dropFirst(44).contains { $0 != 0 })
         let request = try OpenAIDictationClient.request(for: wav, key: "test-key", format: .wav)
@@ -72,6 +73,29 @@ struct LinuxDictationTests {
         try await waitFor { dictation.phase == .idle }
         #expect(capture.finishes == 1)
         #expect(transcript == "Add to draft.")
+    }
+
+    @Test func holdingShowsLiveWordsAndReleaseUsesTheLiveTranscript() async throws {
+        let live = ImmediateLiveStub(final: "Live words.")
+        let dictation = CoordinatorDictation(
+            keys: KeyStub("test-key"),
+            requestPermission: { true },
+            startRecording: { CaptureStub() },
+            transcribe: { _, _ in
+                Issue.record("Uploaded the clip although the live transcript finished")
+                return ""
+            },
+            startLive: { _, onUpdate in live.start(onUpdate) }
+        )
+        var transcript: String?
+        let release = try releaseAction(dictation.beginPushToTalk { transcript = $0 })
+        try await waitFor { dictation.phase == .recording }
+        live.say("Live")
+        try await waitFor { dictation.liveTranscript == "Live" }
+        release()
+        try await waitFor { dictation.phase == .idle }
+        #expect(transcript == "Live words.")
+        #expect(dictation.liveTranscript.isEmpty)
     }
 
     @Test func earlyReleasePreventsCaptureStarting() async throws {
@@ -203,4 +227,22 @@ private final class LinuxDictationReplyStub: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() {}
+}
+
+private final class ImmediateLiveStub: CoordinatorLiveTranscription, @unchecked Sendable {
+    private let final: String
+    private let lock = NSLock()
+    private var onUpdate: (@Sendable (CoordinatorLiveUpdate) -> Void)?
+
+    init(final: String) { self.final = final }
+
+    func start(_ onUpdate: @escaping @Sendable (CoordinatorLiveUpdate) -> Void) -> ImmediateLiveStub {
+        lock.withLock { self.onUpdate = onUpdate }
+        return self
+    }
+
+    func say(_ text: String) { lock.withLock { onUpdate }?(.text(text)) }
+    func append(_ pcm: Data) {}
+    func finish() async throws -> String { final }
+    func cancel() {}
 }
