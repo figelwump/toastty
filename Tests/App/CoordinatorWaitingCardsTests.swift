@@ -230,8 +230,15 @@ extension CoordinatorChatViewTests {
         try drag(from: divider, to: divider - 80)
         XCTAssertEqual(try XCTUnwrap(saved.height), 266, accuracy: 3)
         try attachImage(of: hostingView, name: "waiting-cards-dock-dragged-up")
+        let dragged = CGPoint(x: 120, y: size.height - 247 - 6)
+        for clickCount in 1 ... 2 {
+            try Self.send(.leftMouseDown, at: dragged, in: hostingView, clickCount: clickCount)
+            try Self.send(.leftMouseUp, at: dragged, in: hostingView, clickCount: clickCount)
+        }
+        Self.pump(0.4)
+        XCTAssertNil(saved.height, "A double-click goes back to automatic")
         // Fewer rows: those nearest to the message field stay in view.
-        try drag(from: size.height - 247 - 6, to: size.height - 62 - 6)
+        try drag(from: divider, to: size.height - 62 - 6)
         XCTAssertEqual(try XCTUnwrap(saved.height), 62, accuracy: 3)
         try attachImage(of: hostingView, name: "waiting-cards-dock-two-rows")
         try clickTwice(0, expecting: state.rows[7])
