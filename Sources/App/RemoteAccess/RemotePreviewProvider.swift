@@ -12,7 +12,9 @@ struct RemotePreviewContext: Equatable, Sendable {
         case file(
             reference: String, recordedCWD: String?, openPaths: [String],
             format: LocalDocumentFormat?, isTranscriptLinked: Bool)
-        case scratchpad(documentID: UUID, revision: Int, storeDirectory: URL)
+        /// `revision` is the one that the panel shows; `nil` reads the
+        /// document as it is now.
+        case scratchpad(documentID: UUID, revision: Int?, storeDirectory: URL)
         case web(URL)
     }
     var title: String
@@ -110,7 +112,7 @@ enum RemotePreviewProvider {
             let snapshot = try RemotePreviewFileReader.read(
                 path: documentPath, maximumBytes: 8 * 1024 * 1024)
             let document = try JSONDecoder().decode(ScratchpadDocument.self, from: snapshot.data)
-            guard document.documentID == documentID, document.revision == revision else {
+            guard document.documentID == documentID, revision == nil || document.revision == revision else {
                 throw RemotePreviewError.stale
             }
             guard document.content.utf8.count <= ScratchpadDocumentStore.defaultMaxContentBytes
@@ -294,6 +296,9 @@ enum RemotePreviewProvider {
         case .conversationFile(_, let reference):
             metadata["target"] = "conversation-file"
             requestedReference = reference
+        case .taskScratchpad:
+            metadata["target"] = "task-scratchpad"
+            requestedReference = nil
         }
         guard case .file(let contextReference, let cwd, let openPaths, _, let isLinked)? =
             context?.source

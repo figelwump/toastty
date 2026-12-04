@@ -121,6 +121,16 @@ EOF
 toastty task needs-reply --approval --question "$(cat "$question_file")"
 ```
 
+Ask for every permission before the pull request is ready, and keep the pull
+request a draft while your permission question is open: the user then never
+has a review and a permission request for the same work at the same time. Do
+not ask permission for something that Merge already does, such as merging the
+pull request or removing its worktree and branch. For a step that can only run
+after the merge, such as a deployment, do not ask now: name it under
+`Remaining after merge` (step 5), and ask when the step is due. An outage
+recovery request does not wait for the pull request's state, and does not
+change it.
+
 For website release verification that only reads
 installed-version receipts and checks Recovery HTTPS status, use
 `toastty task needs-reply --fleet-version <version> --fleet-targets <id,id>`.
@@ -272,8 +282,10 @@ Commit only the changes for this task.
 
 In a repository that uses pull requests, push the task's branch and open or
 update its pull request on the base the worktree started from, unless the user
-limited publication. Keep it a draft while required checks run, and mark it
-ready when they pass. Readiness does not authorize a merge.
+limited publication. Keep it a draft while required checks run or an open
+permission question holds it (see [Who speaks to you](#who-speaks-to-you)), and
+mark it ready when the work is complete and the checks pass. Readiness does not
+authorize a merge.
 
 Toastty reads pull requests only from GitHub, through `gh`. Before you publish
 the first time, check whether the remote you push to is on `github.com`.
@@ -344,17 +356,26 @@ In a repository without pull requests, report the verified commit instead.
 
 For implementation work, publish one verification report in this task
 workspace's Scratchpad, as `toastty-scratchpad` describes. The user scans it
-to decide whether to accept the work, so keep it short and put each fact in
-one place. Use this order:
+to decide whether to accept the work, often after they forgot what the task
+was. Keep it short and put each fact in one place. Use this order:
 
-1. **Result.** One line: the outcome, the checked commit or version, and
-   where the checks ran, such as
-   `Passed: 9 of 9 checks on 80254a6, on the Mac mini.` Then one or two
-   sentences on what changed and, for a fix, the cause. The pull request
-   describes the change in full: do not repeat it.
-2. **Gaps and decisions.** The unresolved failures, coverage gaps,
-   decisions, and any material release or installation status that the
-   user must know, one line each. Leave this part out when there are none.
+1. **Summary,** which the user can understand without the chat or the pull
+   request:
+   - A title that names the problem or the feature in plain words.
+   - One result line: the outcome, the checked commit or version, and where
+     the checks ran, such as
+     `Passed: 9 of 9 checks on 80254a6, on the Mac mini.`
+   - **Problem**, **Cause** and **Fix**, each a labeled line of one or two
+     short sentences: what went wrong for the user, why, and what happens
+     now. For work that is not a fix, use **Request** and **Change**.
+   - **Not as asked**, only when the result differs from the request: what
+     differs, and why.
+2. **Not covered.** Only what can change the user's decision, one line of
+   about 12 words each: an unresolved failure, a decision for the user, an
+   important check that did not run, such as a try in the running app, or a
+   material release or installation status. Start a failure with **Failed:**
+   and a decision with **For you:**. Leave this part out when there are none.
+   All other gaps, and the reasons, go in the details.
 3. **Screenshots or video,** for a visual change. Give each a one-line
    caption that says what it proves. Look at each capture yourself, and
    confirm that it shows in the report.
@@ -362,15 +383,16 @@ one place. Use this order:
    behavior in a few words, the result, and the check's short name. The
    details give the exact command or user steps and the target for each
    short name. When a check ran on another commit, say so in its row. Each
-   material change and risk has a row or a line in the gaps.
-5. **Details,** in collapsed sections: commands or user steps, run labels,
-   artifact paths, long output, a comparison with the design, and failures
-   that you found and fixed during the work.
+   material change and risk has a row here or a line in the gaps.
+5. **Details,** in collapsed sections: the gaps with their reasons, commands
+   or user steps, run labels, artifact paths, long output, a comparison with
+   the design, and failures that you found and fixed during the work.
 
 Do not write narrative paragraphs or the history of the work. Keep the part
 above the collapsed sections to about one screen, and size the proof to the
-change. In the pull request's description, give the result line, the table
-of checks, and the gaps, and name the report: do not copy the whole report.
+change. In the pull request's description, give the result line, the table of
+checks, and the **Not as asked** and **Not covered** lines, and name the
+report: do not copy the whole report.
 
 After later changes, refresh the same report so it names the current
 commit.

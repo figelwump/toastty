@@ -121,6 +121,10 @@ final class CoordinatorChatModel: ObservableObject {
     /// The user's answers to the coordinator's offers, for the offer cards:
     /// those in the conversation and those of the messages that wait.
     @Published private(set) var offerAnswers = ToasttyOfferAnswers()
+    /// What the user chose and opened on the cards and did not send yet. The
+    /// full view and the dock share it, as they share the draft: a choice
+    /// made in one is what Send answers sends in the other.
+    let cardSelections = ToasttyOfferSelections()
     /// The answers in the conversation alone, as of the last change of its
     /// events.
     private var conversationOfferAnswers = ToasttyOfferAnswers()
@@ -745,6 +749,15 @@ final class CoordinatorChatModel: ObservableObject {
         // Only a message the user wrote in the chat can go into the running
         // turn.
         let turnTakesSteer = controller.canSteer
+        // A message that the coordinator never took names the agent of its
+        // conversation, as a phone's chat names it. After the agent ended,
+        // the chat has no conversation: the name is the ended agent's.
+        let notSentWarning = Self.quitBeforeTakenWarning(
+            agentName: summary?.provider.productName
+                ?? controller.endedAgentName
+                ?? controller.directSessionAgent?.productName
+                ?? CoordinatorCutOffText.defaultAgentName
+        )
         for (index, entry) in controller.pausedEntries.enumerated() {
             items.append(ToasttySendPresentationItem(
                 clientRequestID: entry.id,
@@ -754,7 +767,7 @@ final class CoordinatorChatModel: ObservableObject {
                     attachmentCount: Self.attachmentCount(of: entry.text),
                     isPaused: true,
                     canSteer: turnTakesSteer && entry.canBeSteered,
-                    warning: entry.quitBeforeTaken ? Self.quitBeforeTakenWarning : nil
+                    warning: entry.quitBeforeTaken ? notSentWarning : nil
                 )),
                 quote: CoordinatorChatTranscript.quote(of: entry.text),
                 hostMessage: CoordinatorChatTranscript.hostMessage(entry.text, timeText: waitingTime)
@@ -801,9 +814,13 @@ final class CoordinatorChatModel: ObservableObject {
         return items
     }
 
-    /// On a paused message that a direct session's process got before
-    /// Toastty quit, and that Claude's transcript does not have.
-    static let quitBeforeTakenWarning = CoordinatorCutOffText.notSent + " Send it, edit it, or remove it."
+    /// On a paused message that the coordinator's agent never took: a
+    /// direct session's process got it before Toastty quit, or it waited
+    /// for a conversation that ended. `agentName` names the conversation's
+    /// agent.
+    static func quitBeforeTakenWarning(agentName: String) -> String {
+        CoordinatorCutOffText.notSent(agentName: agentName) + " Send it, edit it, or remove it."
+    }
 
     /// The files that a waiting message names, as Toastty wrote them.
     static func attachmentCount(of text: String) -> Int {

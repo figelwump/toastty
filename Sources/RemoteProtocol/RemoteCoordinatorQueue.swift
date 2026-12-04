@@ -223,13 +223,16 @@ public enum CoordinatorCutOffText {
             + "Its reply may be missing or incomplete. Nothing was sent again."
     }
 
-    /// The agent a notice names when the Mac does not say: an older Mac's
-    /// direct session is always Claude Code.
+    /// The agent a notice names when the Mac does not say, or a phone does
+    /// not know: an older Mac's direct session is always Claude Code.
     public static let defaultAgentName = "Claude Code"
 
-    /// On a held message that the coordinator never took.
-    public static let notSent = "Not sent: Toastty or Claude Code quit before the coordinator took this message, "
-        + "so the conversation does not have it."
+    /// On a held message that the coordinator never took, naming the
+    /// agent of the coordinator's conversation.
+    public static func notSent(agentName: String) -> String {
+        "Not sent: Toastty or \(agentName) quit before the coordinator took this message, "
+            + "so the conversation does not have it."
+    }
 }
 
 /// Wire contract for reading the coordinator's own queue.

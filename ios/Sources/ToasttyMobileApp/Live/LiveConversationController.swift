@@ -67,6 +67,9 @@ final class LiveConversationController {
     /// chat shows the messages that Toastty typed as the Mac's coordinator
     /// chat does.
     private(set) var isCoordinatorChat = false
+    /// The agent of the coordinator's conversation, by the name that a held
+    /// message the coordinator never took gives it.
+    private(set) var coordinatorAgentName = CoordinatorCutOffText.defaultAgentName
     private(set) var composerAuthority = ConversationComposerAuthority()
     private(set) var sendReconciliation = SendReconciliationState()
     private(set) var lastSendGateFailure: ConversationSendGateFailure?
@@ -160,6 +163,10 @@ final class LiveConversationController {
     /// exists: it closes when another screen covers it.
     private var isSceneActive = true
     private var isCoveredBySavedPage = false
+    @ObservationIgnored private(set) var reopenHistory: ConversationRuntime.History?
+    @ObservationIgnored var transcriptViewport: ToasttyTranscriptViewport?
+    @ObservationIgnored var returnConnectionGeneration: UInt64?
+
     private(set) var pageConfirmedAt: Date?
     private(set) var resnapshotCount: UInt64 = 0
     var hasRequestedResnapshot: Bool {
@@ -501,12 +508,22 @@ final class LiveConversationController {
         return result
     }
 
-    func consumeIsCoordinatorChat(_ isCoordinatorChat: Bool) {
-        guard self.isCoordinatorChat != isCoordinatorChat else { return }
-        self.isCoordinatorChat = isCoordinatorChat
-        change = .rebuild
-        refreshTranscriptPresentation(contentChanged: true)
-        updateLiveMessage()
+    /// `agent` is the conversation's agent, as the session list names it.
+    func consumeIsCoordinatorChat(_ isCoordinatorChat: Bool, agent: AgentKind? = nil) {
+        let agentName = agent?.productName ?? CoordinatorCutOffText.defaultAgentName
+        if self.isCoordinatorChat != isCoordinatorChat {
+            self.isCoordinatorChat = isCoordinatorChat
+            coordinatorAgentName = agentName
+            change = .rebuild
+            refreshTranscriptPresentation(contentChanged: true)
+            updateLiveMessage()
+        } else if coordinatorAgentName != agentName {
+            // Only the held rows' warning says the name.
+            coordinatorAgentName = agentName
+            guard isCoordinatorChat else { return }
+            change = .metadataOnly
+            refreshTranscriptPresentation()
+        }
     }
 
     /// Whether the Mac shares the coordinator chat's read point, and the
@@ -715,6 +732,7 @@ final class LiveConversationController {
             return
         }
 
+        reopenHistory = state.reopenHistory
         pageConfirmedAt = state.pageConfirmedAt
         resnapshotCount = state.resnapshotCount
         let contentChanged = !hasConsumedState || state.events != events
@@ -930,6 +948,7 @@ final class LiveConversationController {
         case .catchingUp:
             phase = events.isEmpty ? .loading : .resynchronizing(reason: nil)
         case .live:
+            returnConnectionGeneration = nil
             phase = .live
         case .resnapshotRequired(let reason):
             phase = .resynchronizing(reason: reason)
@@ -953,7 +972,8 @@ final class LiveConversationController {
                 .init(
                     queue: $0,
                     mayChange: mayChangeCoordinatorQueue && inputControl?.canQueue == true,
-                    removeFailures: coordinatorRemoveFailures
+                    removeFailures: coordinatorRemoveFailures,
+                    agentName: coordinatorAgentName
                 )
             }
         )

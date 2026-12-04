@@ -486,6 +486,9 @@ it can read; a tool permission request may require action on the Mac. Upload
 acceptance does not mean the agent has read or understood the files.
 
 The same prompt, permission, and duplicate checks apply to attachment sends.
+A message whose `clientRequestID` is the ID of a message that waits in the
+coordinator's own queue is rejected (`epoch_mismatch`): Toastty would take one
+for a repeat of the other. The phone app gives each message a new ID.
 A definite host rejection restores the attachment draft when it will not
 replace a newer draft. Dismissing a rejected send discards any saved attachment
 recovery for that send. For an uncertain delivery, inspect the conversation on
@@ -493,7 +496,10 @@ the Mac before sending again; Toastty does not automatically resend. Files from
 accepted or uncertain deliveries remain available for delayed agent reads.
 The Mac removes copies older than seven days when starting attachment storage
 or staging another send, and refuses new uploads when its 256 MiB storage
-budget is full. Removing an unsent attachment only removes its local draft.
+budget is full. While a queued message waits, its files stay at any age; the
+seven days start again when it is sent. The same holds for a message to the
+coordinator that a quit cut off, while the chat offers it or it waits as
+**Paused**. Removing an unsent attachment only removes its local draft.
 
 ### Structured questions
 
@@ -1010,7 +1016,7 @@ Opening the app from a link, notification, or shared draft opens that destinatio
   text under the quote, on the phone and on the Mac, also while it waits.
   **Edit** on a waiting reply brings it back as a reply. A message that
   starts with Toastty's line for another sender cannot become a reply.
-  Digests, sender cards and other sessions' chats have neither button.
+  Digests, senders' lines and other sessions' chats have neither button.
 - **Offer cards.** The coordinator's offers show as cards, as in the Mac's
   chat (see [Offer cards](tasks.md#offer-cards)), with the same shared code.
   A tap on an offer's line opens what the offer is. **Yes** and **Skip**
@@ -1097,7 +1103,11 @@ Opening the app from a link, notification, or shared draft opens that destinatio
   by default, as the Mac chat's Send does, and **Queue** is the other choice
   (see [Queue, steer, and stop](#queue-steer-and-stop-while-the-agent-works)).
   A message the phone queues waits in the phone's own queue, which the Mac
-  types before the coordinator's waiting messages. **Stop** holds the
+  types before the coordinator's waiting messages. If Toastty on the Mac
+  quits, or the coordinator's agent ends, before the coordinator took it,
+  the Mac holds the message with the "Not sent" warning, under the phone's
+  own ID. The phone shows that held row once the coordinator's conversation
+  runs again: **Resume** sends it, and **Remove** deletes it. **Stop** holds the
   coordinator's waiting messages too.
 - **Not on the phone yet.** Edit and Steer now on the coordinator's own
   waiting messages, and Send next on one paused row, stay on the Mac's chat.
@@ -1254,8 +1264,8 @@ carries it while anything is held in either queue. Two new actions on
 `POST /api/conversation.queue.update` change the coordinator's queue, on its
 live conversation only: `coordinator_remove` names an entry by
 `clientRequestID` and deletes the attachment folders that the entry owns:
-its own, and those of the copies it carried over from an Edit, never a
-folder that its text names. The Mac saves its queue without the entry
+the one that Toastty made for its files, and those of the copies it carried
+over from an Edit, never a folder that its text or its ID names. The Mac saves its queue without the entry
 first; when that fails, the entry and its files stay and the answer is
 `failed`, which the phone shows on the row. An older phone cannot decode
 `failed`, so it treats the request as failed and keeps the row, which the
@@ -1562,6 +1572,12 @@ From a Scratchpad opened through the workspace list, use **Session** to open
 the linked chat. Back returns to the Scratchpad, then to the workspace.
 These links follow the exact live session association on the Mac. Standalone
 Scratchpads and ended sessions do not gain inferred links to other sessions.
+
+A card in the coordinator's chat shows its task's Scratchpads (see
+[Scratchpads on a card](tasks.md#card-scratchpads)). A tap opens one in a
+sheet over the chat, also after the task's space closed. The phone names the
+task and the Scratchpad, and the Mac reads it only while the task's record
+lists it, with the same limits as a Scratchpad panel.
 
 Recency combines the desktop's recent panel activity with saved file
 modification times. The desktop retains a limited history, so older panels

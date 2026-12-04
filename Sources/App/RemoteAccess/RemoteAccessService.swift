@@ -138,6 +138,13 @@ final class RemoteAccessCoordinatorQueueBridge: @unchecked Sendable {
             )
         }
     }
+
+    /// The folders of the uploads that the coordinator's waiting messages
+    /// name, for the attachment store's sweep.
+    @MainActor
+    func namedUploads() -> Set<String> {
+        service?.uploadsNamedByCoordinatorMessages() ?? []
+    }
 }
 
 /// Bridges the gateway's read of the finished tasks into the main-actor-owned
@@ -709,7 +716,17 @@ final class RemoteAccessService: ObservableObject {
     private var reportedCoordinatorDeviceMessages: [CoordinatorController.DeviceQueuedMessage] = []
     /// Staged attachment directories owned by queued entries, so a removed or
     /// expired entry can release its files.
-    private var stagedAttachmentsByQueuedRequestID: [String: RemoteMessageAttachmentStore.Staged] = [:]
+    private var stagedAttachmentsByQueuedRequest: [QueuedRequestKey: RemoteMessageAttachmentStore.Staged] = [:]
+    /// A queued message. Its request ID is unique only in its conversation.
+    private struct QueuedRequestKey: Hashable {
+        let conversationID: RemoteConversationID
+        let clientRequestID: String
+
+        init(_ request: RemoteMessageSendRequest) {
+            conversationID = request.conversationID
+            clientRequestID = request.clientRequestID
+        }
+    }
     /// Limit Steer to providers that can read text during the running turn.
     /// Claude Code labels it queued, but reads it after active tool calls
     /// finish. Toastty's queue instead waits for the next open prompt.
@@ -913,7 +930,10 @@ final class RemoteAccessService: ObservableObject {
     ) {
         let attachmentStoreDirectoryURL = runtimePaths.remoteAccessDirectoryURL.appendingPathComponent("attachments", isDirectory: true)
         self.attachmentStoreDirectoryURL = attachmentStoreDirectoryURL
-        self.attachmentStore = RemoteMessageAttachmentStore(root: attachmentStoreDirectoryURL)
+        self.attachmentStore = RemoteMessageAttachmentStore(
+            root: attachmentStoreDirectoryURL,
+            otherWaitingUploads: { [coordinatorQueueBridge] in await coordinatorQueueBridge.namedUploads() }
+        )
         coordinatorPageCacheURL = runtimePaths.configDirectoryURL.appendingPathComponent("coordinator-transcript-page.json")
         self.previewScratchpadDirectory = runtimePaths.scratchpadDocumentsDirectoryURL
         self.store = store
@@ -1966,7 +1986,8 @@ final class RemoteAccessService: ObservableObject {
     private func taskProjectionContext() -> RemoteTaskBoardProjection.Context {
         RemoteTaskBoardProjection.Context(
             state: store.state,
-            mergeRequest: { [sessionRuntimeStore] workspaceID in sessionRuntimeStore.workspaceMergeRequests[workspaceID] }
+            mergeRequest: { [sessionRuntimeStore] workspaceID in sessionRuntimeStore.workspaceMergeRequests[workspaceID] },
+            isMergeStarting: { [weak coordinator = taskBoard?.coordinator] in coordinator?.isMergeStarting(taskID: $0) ?? false }
         )
     }
 
@@ -2230,6 +2251,13 @@ final class RemoteAccessService: ObservableObject {
             return .init(title: reference, source: .file(reference: reference, recordedCWD: summary.cwd,
                                                         openPaths: paths, format: nil,
                                                         isTranscriptLinked: isLinked))
+        case .taskScratchpad(let taskID, let documentID):
+            // The task's record grants the document: the phone names one of
+            // the Scratchpads that the Mac lists for the task, and no other.
+            guard let scratchpad = taskBoard?.coordinator?.records.record(id: taskID)?.scratchpads?
+                .first(where: { $0.documentID == documentID }) else { throw RemotePreviewError.missing }
+            return .init(title: scratchpad.title, source: .scratchpad(documentID: documentID, revision: nil,
+                                                                      storeDirectory: previewScratchpadDirectory))
         }
     }
 
@@ -2440,7 +2468,11 @@ final class RemoteAccessService: ObservableObject {
             controller.deviceNoticeChanges
         )
         .sink { [weak self] in
-            guard let self, self.isEnabled else { return }
+            guard let self else { return }
+            // Still the queue before the change: a message that it sends,
+            // or gives to the chat's field, leaves its files 7 days more.
+            self.attachmentStore.renew(self.uploadsNamedByCoordinatorMessages())
+            guard self.isEnabled else { return }
             self.scheduleSessionListBroadcast()
         }
     }
@@ -2466,14 +2498,62 @@ final class RemoteAccessService: ObservableObject {
         guard let controller = coordinatorQueueController else { return }
         let conversationID = store.state.coordinator?.panelID.flatMap { conversationIDByPanelID[$0] }
         let entries = conversationID.map { sendQueue.entries(for: $0) } ?? []
-        var messages: [CoordinatorController.DeviceQueuedMessage] = []
-        for entry in entries {
-            guard case .device = entry.origin else { continue }
-            messages.append(.init(id: entry.clientRequestID, text: entry.deliveredText ?? entry.request.text))
-        }
+        let messages = entries.compactMap(coordinatorDeviceMessage)
         guard messages != reportedCoordinatorDeviceMessages else { return }
         reportedCoordinatorDeviceMessages = messages
         controller.noteDeviceQueuedMessages(messages)
+    }
+
+    /// A device's queued message as the coordinator keeps it: the device's
+    /// text and the uploads of its files with the names the user gave
+    /// them. `nil` for a message from the Mac. Until the entry's uploads
+    /// are recorded, the text names them, as Toastty would type it.
+    private func coordinatorDeviceMessage(_ entry: RemoteSendQueue.Entry) -> CoordinatorController.DeviceQueuedMessage? {
+        guard case .device = entry.origin else { return nil }
+        guard let staged = stagedAttachmentsByQueuedRequest[.init(entry.request)] else {
+            return .init(id: entry.clientRequestID, text: entry.deliveredText ?? entry.request.text)
+        }
+        return .init(
+            id: entry.clientRequestID,
+            text: entry.request.text,
+            files: zip(staged.files, entry.request.attachments).map { file, attachment in
+                .init(path: file.path, name: RemoteAttachmentPolicy.displayFilename(attachment.filename))
+            }
+        )
+    }
+
+    /// The coordinator's conversation can no longer take the messages that
+    /// paired devices queued in it: its agent ended, or another agent took
+    /// its terminal. The coordinator holds them, marked as not sent, so they
+    /// are not lost (`CoordinatorController.holdMessagesOfEndedConversation`).
+    /// A held message's uploads go once the coordinator saved its copies. Call
+    /// before the entries leave the queue: the coordinator's saved copy of
+    /// them goes then. Returns the IDs of the held messages.
+    private func holdCoordinatorDeviceMessages(
+        _ entries: [RemoteSendQueue.Entry],
+        of conversationID: RemoteConversationID
+    ) -> Set<String> {
+        guard let controller = coordinatorQueueController,
+              let panelID = panelIDByConversationID[conversationID],
+              store.state.coordinator?.panelID == panelID else { return [] }
+        let messages = entries.compactMap(coordinatorDeviceMessage)
+        guard messages.isEmpty == false else { return [] }
+        let held = controller.holdMessagesOfEndedConversation(messages)
+        for entry in entries where held.ids.contains(entry.clientRequestID) {
+            if held.keepsUploads.contains(entry.clientRequestID) {
+                // The held message, or its saved copy, names them.
+                releaseQueuedUploads(of: entry)
+            } else {
+                discardQueuedEntries([entry])
+            }
+        }
+        return held.ids
+    }
+
+    /// The folders of the uploads that messages in the coordinator's own
+    /// queue name, and its messages that a quit cut off.
+    fileprivate func uploadsNamedByCoordinatorMessages() -> Set<String> {
+        coordinatorQueueController?.foldersNamedByWaitingMessages(in: attachmentStoreDirectoryURL) ?? []
     }
 
     /// The coordinator's own queue now, for a device's read. The Stop's
@@ -2959,7 +3039,7 @@ final class RemoteAccessService: ObservableObject {
 
             if let projector = projectionStore.projectorState(for: candidate.conversationID),
                projector.provider != candidate.provider {
-                removeConversationState(candidate.conversationID)
+                removeConversationState(candidate.conversationID, holdsCoordinatorMessages: true)
                 listChanged = true
             }
 
@@ -3196,7 +3276,11 @@ final class RemoteAccessService: ObservableObject {
             .union(sendQueue.conversationIDs)
             .union(projectionStore.registeredConversationIDs)
         for conversationID in trackedConversationIDs where seenConversationIDs.contains(conversationID) == false {
-            removeConversationState(conversationID)
+            // Its agent ended, or its panel closed or is no longer followed.
+            // Only the coordinator's own panel holds messages, and only
+            // while it is followed: a narrowed gateway dropped the devices'
+            // messages first.
+            removeConversationState(conversationID, holdsCoordinatorMessages: true)
             listChanged = true
         }
 
@@ -3536,7 +3620,14 @@ final class RemoteAccessService: ObservableObject {
         }
     }
 
-    private func removeConversationState(_ conversationID: RemoteConversationID) {
+    /// With `holdsCoordinatorMessages`, a device's message that waited for
+    /// the coordinator's conversation is held by the coordinator: the
+    /// conversation ends because of its agent or its panel. The end of all
+    /// tracking passes false and drops such messages, as before.
+    private func removeConversationState(_ conversationID: RemoteConversationID, holdsCoordinatorMessages: Bool = false) {
+        if holdsCoordinatorMessages {
+            _ = holdCoordinatorDeviceMessages(sendQueue.entries(for: conversationID), of: conversationID)
+        }
         promptStabilizationWorkByConversationID.removeValue(forKey: conversationID)?.task.cancel()
         resumePromptStabilizationByConversationID.removeValue(forKey: conversationID)?.task.cancel()
         cancelPendingSendConfirmations(for: conversationID)
@@ -4321,7 +4412,7 @@ final class RemoteAccessService: ObservableObject {
     private func performRemoteAttachmentSend(_ request: RemoteMessageSendRequest, device: RemoteDeviceRecord) async -> RemoteMessageSendResult {
         if coordinator.hasProcessed(request.clientRequestID, for: request.conversationID) { return .duplicate }
         let staged: RemoteMessageAttachmentStore.Staged
-        do { staged = try await attachmentStore.stage(request.attachments) }
+        do { staged = try await attachmentStore.stage(request.attachments, forQueuedMessage: request.deliveryMode == .queue) }
         catch RemoteMessageAttachmentStore.StorageError.invalidAttachments { return .rejected(reason: .invalidAttachments) }
         catch { return .rejected(reason: .attachmentStorageUnavailable) }
         let result: RemoteMessageSendResult
@@ -4481,7 +4572,12 @@ final class RemoteAccessService: ObservableObject {
             if origin.isUserAction {
                 lastRemoteUserInputAtByPanelID[panelID] = entry.enqueuedAt
             }
-            if let staged { stagedAttachmentsByQueuedRequestID[request.clientRequestID] = staged }
+            if let staged {
+                stagedAttachmentsByQueuedRequest[.init(request)] = staged
+                // The coordinator's copy names the uploads with the user's
+                // names from now on.
+                noteCoordinatorDeviceQueue()
+            }
             result = .queued(position: position)
         case .duplicate:
             result = .duplicate
@@ -4831,13 +4927,13 @@ final class RemoteAccessService: ObservableObject {
         }
         logQueueDelivery(entry, for: conversationID, outcome: String(describing: result))
         if dropsEntry {
-            if let removed = sendQueue.remove(clientRequestID: entry.clientRequestID, for: conversationID) {
-                // A delivered entry's staged files are now the agent's to read;
-                // only the bookkeeping entry is released here.
-                stagedAttachmentsByQueuedRequestID.removeValue(forKey: removed.clientRequestID)
-            }
+            let removed = sendQueue.remove(clientRequestID: entry.clientRequestID, for: conversationID)
             if case .rejected = result {
+                if let removed { discardQueuedEntries([removed]) }
                 noteQueuedSendDropped(entry, for: conversationID)
+            } else if let removed {
+                // A delivered entry's staged files are now the agent's to read.
+                releaseQueuedUploads(of: removed)
             }
             broadcastSessionList()
         }
@@ -4859,11 +4955,21 @@ final class RemoteAccessService: ObservableObject {
     }
 
     /// Drops entries queued against a binding other than the current one.
+    /// The agent that a device's message for the coordinator waited for
+    /// ended, so the coordinator holds that message in place of a receipt.
     private func expireStaleQueueEntries(for conversationID: RemoteConversationID, bindingID: UUID) {
+        let held = holdCoordinatorDeviceMessages(
+            sendQueue.entries(for: conversationID).filter { $0.bindingID != bindingID },
+            of: conversationID
+        )
         let stale = sendQueue.removeAll(for: conversationID, notMatchingBindingID: bindingID)
         guard stale.isEmpty == false else { return }
         discardQueuedEntries(stale)
         for entry in stale {
+            guard held.contains(entry.clientRequestID) == false else {
+                logQueueDelivery(entry, for: conversationID, outcome: "held_by_coordinator")
+                continue
+            }
             logQueueDelivery(entry, for: conversationID, outcome: "expired_binding_changed")
             noteQueuedSendDropped(entry, for: conversationID)
         }
@@ -4893,9 +4999,16 @@ final class RemoteAccessService: ObservableObject {
 
     private func discardQueuedEntries(_ entries: [RemoteSendQueue.Entry]) {
         for entry in entries {
-            guard let staged = stagedAttachmentsByQueuedRequestID.removeValue(forKey: entry.clientRequestID) else { continue }
+            guard let staged = stagedAttachmentsByQueuedRequest.removeValue(forKey: .init(entry.request)) else { continue }
             Task { [attachmentStore] in await attachmentStore.discard(staged) }
         }
+    }
+
+    /// The entry left the queue, and its staged files stay for now: the
+    /// attachment store removes them with its other old uploads.
+    private func releaseQueuedUploads(of entry: RemoteSendQueue.Entry) {
+        guard let staged = stagedAttachmentsByQueuedRequest.removeValue(forKey: .init(entry.request)) else { return }
+        Task { [attachmentStore] in await attachmentStore.release(staged) }
     }
 
     private func logQueueDelivery(
@@ -4947,6 +5060,18 @@ final class RemoteAccessService: ObservableObject {
         staged: RemoteMessageAttachmentStore.Staged? = nil,
         recordedDeliveryMode: RemoteMessageDeliveryMode = .prompt
     ) -> RemoteMessageSendResult {
+        // A device chooses its request ID, and can choose the one of a
+        // message that waits in the coordinator's own queue. Toastty would
+        // then take one for a repeat of the other and lose it. The waiting
+        // message stays, and the device learns that its own was not sent.
+        if request.conversationID == coordinatorLiveConversationID(),
+           let controller = coordinatorQueueController,
+           (controller.queuedEntries + controller.pausedEntries).contains(where: { $0.id == request.clientRequestID }) {
+            ToasttyLog.info("Refused a device's message with the ID of a waiting one", category: .automation, metadata: [
+                "client_request_id": request.clientRequestID,
+            ])
+            return .rejected(reason: .epochMismatch)
+        }
         let result = performSend(
             request,
             origin: .device(device),

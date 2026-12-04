@@ -1385,6 +1385,80 @@ final class ConnectionCoordinatorTests: XCTestCase {
         await coordinator.suspend()
     }
 
+    func testReopeningUsesConfirmedHistoryAndFetchesOnlyNewEvents() async throws {
+        let operations = OperationLog()
+        let newPageGate = CancellationAwareGate()
+        let run = runID(1)
+        var hello = RemoteGatewayHelloResponse()
+        hello.capabilities += [.conversationBackwardPaging]
+        let latest: UInt64 = 451
+        let gateway = ScriptedGateway(
+            operations: operations,
+            hello: [.success(hello)],
+            sessions: [.success(snapshot(runID: run, title: "Seed"))],
+            events: [
+                ScriptedCall(result: .success(.page(
+                    page(runID: run, events: [event(1)], latestSequence: 1)
+                ))),
+                ScriptedCall(result: .success(.page(
+                    page(runID: run, events: (UInt64(2)...201).map { event($0) }, latestSequence: latest)
+                )), gate: newPageGate),
+                ScriptedCall(result: .success(.page(
+                    page(runID: run, events: (UInt64(202)...401).map { event($0) }, latestSequence: latest)
+                ))),
+                ScriptedCall(result: .success(.page(
+                    page(runID: run, events: (402...latest).map { event($0) }, latestSequence: latest)
+                ))),
+                ScriptedCall(result: .success(.resnapshotRequired)),
+                ScriptedCall(result: .success(.page(
+                    page(runID: runID(2), events: [event(900)], latestSequence: 900)
+                ))),
+            ]
+        )
+        let subscription = ScriptedSubscription()
+        let stream = ScriptedEventStream(operations: operations, connections: [.success(subscription)])
+        let coordinator = ConnectionCoordinator(gateway: gateway, eventStream: stream)
+        let first = await coordinator.openConversation(conversationID)
+
+        await coordinator.connectIfNeeded()
+        try await withTimeout { try await gateway.waitForEventsCallCount(1) }
+        await coordinator.catchUpTaskForTesting(conversationID)?.value
+        let firstState = await first.currentState()
+        let history = try XCTUnwrap(firstState.reopenHistory)
+        await coordinator.closeConversation(conversationID)
+
+        let reopened = await coordinator.openConversation(conversationID, history: history)
+        try await withTimeout { try await gateway.waitForEventsCallCount(2) }
+        let loading = await reopened.currentState()
+        XCTAssertEqual(loading.events.map(\.sequence), [1])
+        XCTAssertEqual(loading.phase, .catchingUp)
+        XCTAssertNil(loading.pageConfirmedAt)
+        let requests = await gateway.recordedEventRequests()
+        XCTAssertEqual(requests.map(\.backward), [.latest, nil])
+        XCTAssertEqual(requests.last?.cursor?.afterSequence, 1)
+
+        await newPageGate.open()
+        await coordinator.catchUpTaskForTesting(conversationID)?.value
+        let live = await reopened.currentState()
+        XCTAssertEqual(live.events.map(\.sequence), Array(1...latest))
+        let resumedRequests = await gateway.recordedEventRequests()
+        XCTAssertEqual(resumedRequests.compactMap { $0.cursor?.afterSequence }, [1, 201, 401])
+        XCTAssertEqual(live.phase, .live)
+        let secondHistory = try XCTUnwrap(live.reopenHistory)
+        await coordinator.closeConversation(conversationID)
+        let rebuilt = await coordinator.openConversation(conversationID, history: secondHistory)
+        await coordinator.catchUpTaskForTesting(conversationID)?.value
+        let replacement = await rebuilt.currentState()
+        XCTAssertEqual(replacement.events.map(\.sequence), [900])
+        XCTAssertEqual(replacement.projectionRunID, runID(2))
+        let rebuiltRequests = await gateway.recordedEventRequests()
+        XCTAssertEqual(rebuiltRequests.suffix(2).map(\.backward), [nil, .latest])
+
+        let operationValues = await operations.values()
+        XCTAssertEqual(operationValues.filter { $0 == "connect" }.count, 1)
+        await coordinator.suspend()
+    }
+
     func testClosingConversationWhileRESTIsInFlightDetachesItsRuntime() async throws {
         let operations = OperationLog()
         let restGate = CancellationAwareGate()

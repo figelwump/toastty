@@ -187,6 +187,7 @@ private struct ToasttyOpenQuestionCardView: View {
             ForEach(Array(question.content.questions.enumerated()), id: \.offset) { index, item in
                 questionView(item, index: index)
             }
+            ToasttyMessageCardShortcuts(card: card, task: question.task, row: row)
             ToasttyMessageCardButtons(card: card, row: row, copiesMessage: copiesMessage, hasPrimary: canAnswer) {
                 sendButton
             }
@@ -224,7 +225,10 @@ private struct ToasttyOpenQuestionCardView: View {
     }
 
     private func choiceKey(_ index: Int) -> ToasttyOfferSelections.QuestionKey {
-        .init(card: key, requestID: question.content.requestID, question: index)
+        .init(
+            cardID: card.id, requestID: question.content.requestID, question: index,
+            choices: question.content.questions[index].choices
+        )
     }
 
     private func chosen(_ index: Int) -> Int? {
@@ -282,7 +286,7 @@ private struct ToasttyOpenQuestionCardView: View {
     private var isSending: Bool { selections.questionCardsSending.contains(refusalKey) }
 
     private var refusalKey: ToasttyOfferSelections.QuestionCardKey {
-        .init(card: key, requestID: question.content.requestID)
+        .init(cardID: card.id, requestID: question.content.requestID)
     }
 
     /// Sends the answers. When the host does not take them, such as when

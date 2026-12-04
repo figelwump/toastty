@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A user's first run with the coordinator, through the real UI and the real Claude CLI.
 
-Run through scripts/remote/validate.sh --require-remote --validation-command
+Run through scripts/remote/validate.sh --host mini --validation-command
 'python3 scripts/automation/remote-coordinator-first-run-check.py --gui-session'.
 The run uses subscription usage. It needs the remote Mac's screen unlocked.
 

@@ -155,6 +155,12 @@ struct RemoteTaskActionTests {
         // on the Mac.
         item.pullRequestState = TaskPullRequestState(state: .open)
         #expect(control(item) == RemoteTaskMergeControl(kind: .merge, title: "Merge PR #7", action: merge, menu: [archive]))
+        // The user asked for the merge, and its agent starts.
+        var startingContext = harness.context
+        startingContext.isMergeStarting = { $0 == task.id }
+        #expect(RemoteTaskBoardProjection.mergeControl(item, context: startingContext) == RemoteTaskMergeControl(
+            kind: .merge, title: "Merge PR #7", action: merge, menu: [archive], isMergeStarting: true
+        ))
 
         // GitHub reports a blocker: tap opens the pull request, the menu
         // still merges.

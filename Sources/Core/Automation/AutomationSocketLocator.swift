@@ -133,7 +133,9 @@ public enum AutomationSocketLocator {
             .appendingPathComponent(discoveryRecordFilename, isDirectory: false)
     }
 
-    static func socketDirectoryURL(environment: [String: String]) -> URL {
+    /// Where a Toastty on the shared user state binds its per-process
+    /// socket, `events-v1-<pid>.sock`, and writes its discovery record.
+    public static func socketDirectoryURL(environment: [String: String]) -> URL {
         let tempDirectory = environment["TMPDIR"] ?? NSTemporaryDirectory()
         return URL(fileURLWithPath: tempDirectory, isDirectory: true)
             .appendingPathComponent("toastty-\(getuid())", isDirectory: true)

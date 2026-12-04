@@ -82,6 +82,10 @@ public struct RemoteFinishedTask: Codable, Equatable, Sendable, Identifiable {
     /// question cards (`RemoteTaskSummary.questionAnswers`). `nil` when it
     /// has none, and from older hosts.
     public var questionAnswers: [RemoteTaskQuestionAnswer]?
+    /// A release task's Scratchpads (`RemoteTaskSummary.scratchpads`): the
+    /// card of a finished release still shows them. `nil` on other tasks,
+    /// and from older hosts.
+    public var scratchpads: [RemoteTaskScratchpad]?
 
     public init(
         id: UUID,
@@ -94,7 +98,8 @@ public struct RemoteFinishedTask: Codable, Equatable, Sendable, Identifiable {
         pullRequest: RemoteTaskPullRequest? = nil,
         doneAt: Date? = nil,
         release: RemoteTaskRelease? = nil,
-        questionAnswers: [RemoteTaskQuestionAnswer]? = nil
+        questionAnswers: [RemoteTaskQuestionAnswer]? = nil,
+        scratchpads: [RemoteTaskScratchpad]? = nil
     ) {
         self.id = id
         self.title = RemoteTaskSummary.bounded(title)
@@ -109,11 +114,14 @@ public struct RemoteFinishedTask: Codable, Equatable, Sendable, Identifiable {
         self.questionAnswers = questionAnswers.flatMap {
             $0.isEmpty ? nil : Array($0.suffix(RemoteTaskQuestionAnswer.maximumCount))
         }
+        self.scratchpads = scratchpads.flatMap {
+            $0.isEmpty ? nil : Array($0.prefix(RemoteTaskScratchpad.maximumCount))
+        }
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, group, stageTitle, stageReason, statusLine, projectTitle, pullRequest, doneAt, questionAnswers
-        case release
+        case release, scratchpads
     }
 
     /// A pull request this client cannot read, such as one in a state added
@@ -132,6 +140,7 @@ public struct RemoteFinishedTask: Codable, Equatable, Sendable, Identifiable {
         doneAt = (try? container.decodeIfPresent(Date.self, forKey: .doneAt)) ?? nil
         release = (try? container.decodeIfPresent(RemoteTaskRelease.self, forKey: .release)) ?? nil
         questionAnswers = (try? container.decodeIfPresent([RemoteTaskQuestionAnswer].self, forKey: .questionAnswers)) ?? nil
+        scratchpads = (try? container.decodeIfPresent([RemoteTaskScratchpad].self, forKey: .scratchpads)) ?? nil
     }
 }
 

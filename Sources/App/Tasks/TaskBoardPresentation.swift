@@ -100,7 +100,6 @@ enum TaskBoardPresentation {
     static func stageStatusLine(_ item: TaskBoardItem, now: Date = Date()) -> String {
         switch item.stage {
         case .starting:
-            if item.agent == .starting { return "\(agentName(item)) · starting" }
             switch item.record?.setup {
             case .started?:
                 return item.record.map { "Moving to worktree · \(TaskSetupPresentation.startWorkStep($0))" } ?? "Moving to worktree"
@@ -137,9 +136,8 @@ enum TaskBoardPresentation {
             }
             switch item.agent {
             case .working: return "\(agentName(item)) · working"
-            case .starting: return "\(agentName(item)) · starting"
             case .none: return "No agent running"
-            case .finished, .idle, .needsInput, .error:
+            case .starting, .finished, .idle, .needsInput, .error:
                 if let waitingOn = item.waitingOnTitle {
                     return "\(agentName(item)) · waiting for \(waitingOn)"
                 }
@@ -150,7 +148,11 @@ enum TaskBoardPresentation {
                 let agent = item.agent == TaskAgentActivity.none ? "No agent running" : agentName(item)
                 return "\(agent) · \(waitingLine(item, now: now, capitalized: false))"
             }
-            return item.agent == TaskAgentActivity.none ? "No agent running" : "\(agentName(item)) · idle"
+            switch item.agent {
+            case .none: return "No agent running"
+            case .starting: return "\(agentName(item)) · starting"
+            case .working, .finished, .idle, .needsInput, .error: return "\(agentName(item)) · idle"
+            }
         case .toShip: return item.finishedThroughChildren ? "Child tasks merged · waiting for a release" : "Merged · waiting for a release"
         case .done: return item.record?.shippedAt != nil ? "Shipped" : "Done"
         case .archived: return "Archived"

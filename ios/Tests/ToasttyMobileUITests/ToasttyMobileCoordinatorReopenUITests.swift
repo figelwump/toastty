@@ -164,6 +164,80 @@ final class ToasttyMobileCoordinatorReopenUITests: XCTestCase {
         attachScreenshot("12-cold-waiting-shared-draft", app)
     }
 
+    func testReturningToChatsKeepsTheReadingPosition() throws {
+        let app = fixtureApp()
+        app.launchEnvironment["TOASTTY_MOBILE_NAVIGATION_TRACE"] = "1"
+        app.launchEnvironment["TOASTTY_MOBILE_FIXTURE_SCROLL_TRACE"] = "1"
+        launch(app, mac: "seed")
+
+        let coordinator = app.tabBars.buttons["Coordinator"]
+        let home = app.tabBars.buttons["Home"]
+        let loading = app.staticTexts["Loading transcript…"]
+        let transcript = element("toastty-mobile-transcript", in: app)
+        let taskChip = app.links.matching(NSPredicate(format: "label CONTAINS %@", "Release")).firstMatch
+        let jump = app.buttons["toastty-mobile-transcript-jump-latest"]
+        let status = element("toastty-mobile-conversation-status", in: app)
+
+        XCTAssertTrue(waitUntilHittable(coordinator))
+        coordinator.tap()
+        XCTAssertTrue(waitUntilHittable(taskChip))
+        transcript.swipeDown(velocity: .slow)
+        XCTAssertTrue(waitUntilHittable(jump))
+        let coordinatorPosition = try readingPosition(in: app)
+        attachScreenshot("01-Coordinator-before-leaving", app)
+
+        home.tap()
+        coordinator.tap()
+        XCTAssertFalse(loading.exists)
+        XCTAssertFalse(status.label.localizedCaseInsensitiveContains("reconnecting"))
+        try assertReadingPosition(coordinatorPosition, in: app)
+        attachScreenshot("02-Coordinator-returned-from-Home", app)
+        // The fixture serves a newer row after the initial render.
+        try assertReadingPosition(coordinatorPosition, in: app)
+        jump.tap()
+        XCTAssertTrue(liveRow(24, in: app).waitForExistence(timeout: 12))
+        XCTAssertTrue(waitUntilHittable(liveRow(24, in: app)))
+        XCTAssertTrue(waitUntilHittable(taskChip))
+
+        taskChip.tap()
+        XCTAssertTrue(waitUntilHittable(liveRow(24, in: app)))
+        transcript.swipeDown(velocity: .slow)
+        XCTAssertTrue(waitUntilHittable(jump))
+        let taskPosition = try readingPosition(in: app)
+        attachScreenshot("03-Task-before-Back", app)
+
+        app.navigationBars.firstMatch.buttons.firstMatch.tap()
+        XCTAssertFalse(loading.exists)
+        XCTAssertFalse(status.label.localizedCaseInsensitiveContains("reconnecting"))
+        XCTAssertTrue(waitUntilHittable(liveRow(24, in: app)))
+        attachScreenshot("04-Coordinator-returned-with-Back", app)
+        XCTAssertTrue(liveRow(25, in: app).waitForExistence(timeout: 12))
+        XCTAssertTrue(waitUntilHittable(liveRow(25, in: app)))
+        XCTAssertTrue(waitUntilHittable(taskChip))
+        taskChip.tap()
+
+        XCTAssertFalse(loading.exists)
+        XCTAssertFalse(status.label.localizedCaseInsensitiveContains("reconnecting"))
+        try assertReadingPosition(taskPosition, in: app)
+        attachScreenshot("05-Task-reopened-at-reading-position", app)
+    }
+
+    private func readingPosition(in app: XCUIApplication) throws -> Double {
+        let element = element("toastty-mobile-transcript-scroll-metrics", in: app)
+        let value = try XCTUnwrap(element.value as? String)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(value.utf8)) as? [String: Any])
+        return try XCTUnwrap(object["visibleMaxY"] as? Double) - XCTUnwrap(object["visibleHeight"] as? Double)
+    }
+
+    private func assertReadingPosition(_ before: Double, in app: XCUIApplication) throws {
+        let deadline = Date().addingTimeInterval(2)
+        repeat {
+            if let after = try? readingPosition(in: app), abs(before - after) <= 8 { return }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.06))
+        } while Date() < deadline
+        XCTAssertEqual(try readingPosition(in: app), before, accuracy: 8)
+    }
+
     private func fixtureApp() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["TOASTTY_MOBILE_REOPEN_FIXTURE_PAIRING"] = UUID().uuidString

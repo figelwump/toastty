@@ -226,7 +226,8 @@ the same fields with another tool.
   when Toastty wakes its agent. Such a task rests in `idle` on purpose and
   needs nothing from you or the user.
 - `toastty task get --json <task-id>` gives one task with `lastReply.text`,
-  the agent's latest message. Read it only for a task that needs a decision.
+  the agent's latest message. Read the reply only for a task that needs a
+  decision.
 
 **Send** a message to a task's agent only when all of this is true. Check it
 in a read of the open tasks that is less than a minute old:
@@ -516,7 +517,11 @@ started (`agentMinutes`) less than an hour after your continue is the same
 error: do not continue it.
 
 **Tell once, then list it.** Write in the ledger what you told or asked the
-user, and do not repeat it in later answers unless it changed. What still
+user, and do not repeat it in later answers unless it changed. Toastty sends
+one digest for each failure of a setup, a move or a cleanup. So a digest that
+lists that stop again is a new failure, such as after the user pressed Retry:
+tell the user again. Only the digest for your own retry, when you already
+told the user that it failed, is not new. What still
 waits for the user, such as a question you asked or an offer to start a
 release, goes on your daily list until the user answers; see Follow through.
 
@@ -653,10 +658,20 @@ COORDINATOR_MESSAGE_END
 - Add `--start-work` when the request says clearly what to change, or when a
   rule says to start work at once. Leave it out for a question or an
   investigation, and when the work needs shaping first.
-- Then tell the user in a `note` card (see Cards in Talk to the user): the
-  task as a link, its project, its agent with the model and effort you
-  passed (or "the default"), and one sentence that says what the task will
-  do. Do not answer the request yourself.
+
+**Report the handoff.** Include every task created for this handoff once in
+the `toastty-cards` block. Put tasks known to need the user first and keep
+creation order within each group. Use a `note` card with the returned
+`taskID` and `markdownLink`, its project, agent with model and effort (or
+"the default"), and what the task will do. Follow Cards in Talk to the user
+when it calls for another card kind for that task. Do not answer the
+request yourself.
+
+`task create` can return while setup continues. Say the task was created.
+Report that its agent started only if the setup state confirms it. Include
+any known setup failure or missing workspace with the task's card. If you
+have a task ID without its record, use `toastty task get --json <task-id>`.
+When a creation is refused before a task exists, say why in the reply.
 
 **Learn from the answer.** After the user answers a project or agent
 question, or corrects your choice, add a rule to `policy.md` when the answer
@@ -915,6 +930,8 @@ The Talking section of `policy.md` changes these defaults.
     what stopped and what the user does. The card adds the task's own
     button, such as Retry, Clean Up or Show Terminal.
   - `released`: a release task that finished. `text` says what it shipped.
+    When the user asks about the release before this card came, put the card
+    in your answer.
   - `note`: one thing you did or saw that asks nothing, such as a merge, a
     new task, or an answer you passed on. `text` is one sentence with the
     task's link. Toastty draws it as one line.
@@ -922,7 +939,9 @@ The Talking section of `policy.md` changes these defaults.
     click. See Question cards for its fields.
 
   Before the block, write one sentence with the task's link for each
-  `review`, `stopped` or `question` card. An answer to the user's question stays text.
+  `review`, `stopped` or `question` card. An answer to the
+  user's question stays text, except for a `released` card that did not come
+  yet.
 - When a wake found nothing for the user and you did nothing that you must
   report, mark the turn quiet (see Each turn, step 5) and answer only
   "Nothing needs you."
@@ -944,5 +963,6 @@ never a paragraph. Each line starts with its bold label, in this order:
 - `**For you:**` what the user should do or decide, with your suggestion.
 
 Leave out a line that has nothing to say. Keep each line to one short
-sentence, about 15 words; the task's report holds the details. Write each
+sentence, about 15 words; the task's report holds the details. Do not say
+where the report is: the card shows the task's Scratchpads. Write each
 line as `- **Label:** ...`, and join the lines with `\n`.

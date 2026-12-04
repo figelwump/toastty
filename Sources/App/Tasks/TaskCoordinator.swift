@@ -1183,6 +1183,7 @@ final class TaskCoordinator: ObservableObject {
             }
             records.update(id: record.id) {
                 $0.cleanup?.problem = "Toastty quit before the cleanup finished. Clean Up continues it."
+                $0.countCleanupStop()
             }
         }
         // Older versions could quit while a task still needed its launch fields.
@@ -1192,6 +1193,7 @@ final class TaskCoordinator: ObservableObject {
             } catch {
                 saveOrDefer(taskID: record.id) {
                     $0.setup = .setupFailed(reason: error.localizedDescription)
+                    $0.countStop()
                 }
             }
         }
@@ -1203,10 +1205,8 @@ final class TaskCoordinator: ObservableObject {
                     if $0.startWork != nil { $0.startWork?.state = .finished }
                 }
             } else {
-                let reason = "Toastty quit before setup finished. Retry to continue."
                 saveOrDefer(taskID: record.id) {
-                    $0.setup = .setupFailed(reason: reason)
-                    if $0.startWork != nil { $0.startWork?.state = .failed(reason: reason) }
+                    $0.stopSetup(reason: "Toastty quit before setup finished. Retry to continue.")
                 }
             }
         }
@@ -1223,7 +1223,7 @@ final class TaskCoordinator: ObservableObject {
                 }
             } else {
                 saveOrDefer(taskID: record.id) {
-                    $0.startWork?.state = .failed(reason: "Toastty quit before the move into the worktree finished. Retry to continue.")
+                    $0.stopMove(reason: "Toastty quit before the move into the worktree finished. Retry to continue.")
                 }
             }
         }
@@ -1547,10 +1547,7 @@ final class TaskCoordinator: ObservableObject {
         guard setupAttempts[taskID] == attempt else { return }
         setupAttempts[taskID] = nil
         setupTasks[taskID] = nil
-        saveOrDefer(taskID: taskID) {
-            $0.setup = .setupFailed(reason: reason)
-            if $0.startWork != nil { $0.startWork?.state = .failed(reason: reason) }
-        }
+        saveOrDefer(taskID: taskID) { $0.stopSetup(reason: reason) }
         ToasttyLog.info("Task setup failed", category: .tasks, metadata: [
             "task_id": taskID.uuidString,
             "reason": reason,
@@ -1572,6 +1569,7 @@ final class TaskCoordinator: ObservableObject {
             pending.setup = .setupFailed(reason: error.localizedDescription)
             newRoot = nil
         }
+        if pending.setup != .settingUp { pending.countStop() }
         try saveSetup(taskID: record.id) { $0 = pending }
         if let newRoot, let workspaceID = pending.workspaceID {
             _ = store.send(.setWorkspaceRootDirectory(workspaceID: workspaceID, rootDirectory: newRoot))

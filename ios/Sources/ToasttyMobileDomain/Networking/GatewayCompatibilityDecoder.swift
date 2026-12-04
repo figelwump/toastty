@@ -227,6 +227,10 @@ public struct GatewayCompatibilityDecoder: Sendable {
             question: object.lossyObject("question").flatMap { try? decode(RemoteTaskQuestion.self, from: $0) },
             questionAnswers: ((try? object.requiredArray("questionAnswers")) ?? []).compactMap {
                 try? decode(RemoteTaskQuestionAnswer.self, from: $0)
+            },
+            // Absent from older Macs. A malformed Scratchpad is left out.
+            scratchpads: ((try? object.requiredArray("scratchpads")) ?? []).compactMap {
+                try? decode(RemoteTaskScratchpad.self, from: $0)
             }
         )
     }
@@ -253,7 +257,8 @@ public struct GatewayCompatibilityDecoder: Sendable {
             title: title,
             detail: object.lossyString("detail"),
             action: object.lossyObject("action").flatMap(decodeTaskActionItem),
-            menu: ((try? object.requiredArray("menu")) ?? []).compactMap(decodeTaskActionItem)
+            menu: ((try? object.requiredArray("menu")) ?? []).compactMap(decodeTaskActionItem),
+            isMergeStarting: (try? object.optionalBool("isMergeStarting")) ?? nil
         )
     }
 

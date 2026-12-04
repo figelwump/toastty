@@ -8,9 +8,13 @@ struct TaskWebhookEventDetectorTests {
     private let task = UUID()
 
     private func state(
-        _ group: String, _ attention: String? = nil, merged: Bool = false, title: String = "Fix it", critical: TaskCritical? = nil
+        _ group: String, _ attention: String? = nil, merged: Bool = false, stop: Int = 0, alerts: [TaskAlert] = [],
+        title: String = "Fix it", critical: TaskCritical? = nil
     ) -> TaskWebhookTaskState {
-        TaskWebhookTaskState(key: .init(group: group, attention: attention, merged: merged, critical: critical), title: title, projectRoot: "/repo")
+        TaskWebhookTaskState(
+            key: .init(group: group, attention: attention, merged: merged, stop: stop, alerts: alerts, critical: critical),
+            title: title, projectRoot: "/repo"
+        )
     }
 
     private func outage(_ service: String = "api.example.com") -> TaskCritical {
@@ -130,6 +134,102 @@ struct TaskWebhookEventDetectorTests {
         let asks = detector.observe([task: state("needsYou", "awaitingReply", critical: outage())], now: t0.addingTimeInterval(4))
         #expect(asks.map(\.events) == [[.needsYou]])
         #expect(asks.first?.state.key.critical == outage())
+    }
+
+    // MARK: - A retry that fails again
+
+    /// A setup that failed for the `stop`th time.
+    private func failed(_ stop: Int, title: String = "Fix it") -> TaskWebhookTaskState {
+        state("needsYou", "setupFailed", stop: stop, title: title)
+    }
+
+    /// Feeds one state a second, as the app samples them, from `start`
+    /// seconds on. Returns the events with the second each one counted.
+    private func run(
+        _ detector: inout TaskWebhookEventDetector, from start: Int = 1, _ states: [TaskWebhookTaskState]
+    ) -> [String] {
+        states.enumerated().flatMap { offset, state in
+            detector.observe([task: state], now: t0.addingTimeInterval(TimeInterval(start + offset)))
+                .flatMap { change in change.events.map { "\($0.rawValue)@\(start + offset)" } }
+        }
+    }
+
+    private func relaunched(_ detector: TaskWebhookEventDetector) throws -> TaskWebhookEventDetector {
+        try JSONDecoder().decode(TaskWebhookEventDetector.self, from: JSONEncoder().encode(detector))
+    }
+
+    @Test func aRetryThatFailsAtOnceFiresOnce() {
+        let again = Array(repeating: failed(2), count: 8)
+        var seenStarting = primed(failed(1))
+        #expect(run(&seenStarting, [state("running")] + again) == ["needs_you@5"])
+        // The whole retry fits between two samples.
+        var unseen = primed(failed(1))
+        #expect(run(&unseen, again) == ["needs_you@4"])
+    }
+
+    @Test func aStopThatOnlyPassesThroughAnotherStageFiresNothing() {
+        var detector = primed(failed(1))
+        #expect(run(&detector, [state("running"), state("running")] + Array(repeating: failed(1), count: 8)) == [])
+    }
+
+    @Test func twoRetriesInARowFireOnceWhenTheFirstFailureDidNotSettle() {
+        var quick = primed(failed(1))
+        #expect(run(&quick, [failed(2), state("running")] + Array(repeating: failed(3), count: 8)) == ["needs_you@6"])
+        var slow = primed(failed(1))
+        #expect(run(&slow, Array(repeating: failed(2), count: 5) + Array(repeating: failed(3), count: 5)) == ["needs_you@4", "needs_you@9"])
+    }
+
+    @Test func aRetryThatRunsLongerThanTheSettleTimeFiresAsBefore() {
+        let running = Array(repeating: state("running"), count: 5)
+        var fails = primed(failed(1))
+        #expect(run(&fails, running + Array(repeating: failed(2), count: 8)) == ["running@4", "needs_you@9"])
+        var succeeds = primed(failed(1))
+        #expect(run(&succeeds, running + running) == ["running@4"])
+    }
+
+    @Test func aFailureAfterARetrySurvivesAQuit() throws {
+        // Quit while the new failure settles: it counts after the relaunch.
+        var settling = primed(failed(1))
+        #expect(run(&settling, [state("running"), failed(2)]) == [])
+        var restored = try relaunched(settling)
+        #expect(run(&restored, from: 60, Array(repeating: failed(2), count: 5)) == ["needs_you@60"])
+        // Told once, also after the next relaunch.
+        restored = try relaunched(restored)
+        #expect(run(&restored, from: 90, Array(repeating: failed(2), count: 5)) == [])
+
+        // Quit between the retry and its failure, which the relaunch records.
+        var retrying = primed(failed(1))
+        #expect(run(&retrying, [state("running")]) == [])
+        restored = try relaunched(retrying)
+        #expect(run(&restored, from: 60, Array(repeating: failed(2), count: 5)) == ["needs_you@63"])
+    }
+
+    @Test func aBaselineFromABuildThatDidNotCountStopsFiresOnlyForANewStop() throws {
+        let saved = try JSONEncoder().encode(primed(failed(0)))
+        let earlier = try #require(String(data: saved, encoding: .utf8)).replacingOccurrences(of: #""stop""#, with: #""other""#)
+        #expect(earlier.contains("other"))
+        var restored = try JSONDecoder().decode(TaskWebhookEventDetector.self, from: Data(earlier.utf8))
+        #expect(run(&restored, Array(repeating: failed(0), count: 5)) == [])
+        #expect(run(&restored, from: 10, Array(repeating: failed(1), count: 5)) == ["needs_you@13"])
+    }
+
+    /// Two agents failed and the later one closed: the older failure is left,
+    /// which was told before.
+    @Test func anOlderStopFiresNothingAndKeepsThePayloadCurrent() {
+        var detector = primed(failed(5))
+        #expect(run(&detector, Array(repeating: failed(3, title: "Renamed"), count: 5)) == [])
+        #expect(detector.baseline?[task]?.title == "Renamed")
+        #expect(run(&detector, from: 10, Array(repeating: failed(6), count: 5)) == ["needs_you@13"])
+    }
+
+    @Test func anAlertThatCountsFirstDoesNotHideTheNewStop() {
+        var detector = primed(failed(1))
+        _ = detector.observe([task: state("needsYou", "setupFailed", stop: 1, alerts: [.silent])], now: t0.addingTimeInterval(1))
+        let again = state("needsYou", "setupFailed", stop: 2, alerts: [.silent])
+        _ = detector.observe([task: again], now: t0.addingTimeInterval(3))
+        let alert = detector.observe([task: again], now: t0.addingTimeInterval(4))
+        #expect(alert.map(\.events) == [[]])
+        #expect(detector.observe([task: again], now: t0.addingTimeInterval(6)).map(\.events) == [[.needsYou]])
     }
 
     @Test func aSavedBaselineSurvivesARelaunch() throws {

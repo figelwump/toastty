@@ -24,6 +24,9 @@ struct TaskBoardItem: Identifiable, Equatable {
     /// because its child tasks finished: it has no merge to release.
     var finishedThroughChildren = false
     var agent: TaskAgentActivity
+    /// When the latest turn that failed in the task space ended, while its
+    /// agent still shows the error.
+    var agentErrorAt: Date? = nil
     /// A finished turn the user has not looked at yet, as the sidebar marks.
     var hasUnreadTurn = false
     /// The status the sidebar's row for the open task space shows, from its
@@ -52,6 +55,23 @@ struct TaskBoardItem: Identifiable, Equatable {
     var activityAt: Date
 
     var taskID: UUID? { record?.id }
+
+    /// Which stop the task is in, for a stage that a retry can return to
+    /// within the settle time; see `TaskWebhookTaskState.Key.stop`.
+    var stop: Int {
+        guard case .needsYou(let attention) = stage else { return 0 }
+        switch attention {
+        case .pickWorkspace, .setupFailed, .moveFailed:
+            return record?.stopCount ?? 0
+        case .cleanupStopped:
+            return record?.cleanupStopCount ?? 0
+        case .agentError:
+            return agentErrorAt.map { Int($0.timeIntervalSince1970 * 1000) } ?? 0
+        case .taskSpaceClosed, .agentNeedsInput, .startWaitsInTerminal, .awaitingReply, .review, .readyForReview,
+             .agentFinished:
+            return 0
+        }
+    }
 
     /// The task's critical level, next to its stage: set while it has the
     /// production-down mark and is not Done or archived.
@@ -261,11 +281,9 @@ enum TaskBoard {
         let kinds = Set(statuses.map(\.status.kind))
         if kinds.contains(.needsApproval) { return .needsInput }
         if kinds.contains(.error) { return .error }
-        if statuses.contains(where: { !$0.isStartingRestore && ($0.status.kind == .working || $0.projection != .none) }) {
-            return .working
-        }
-        if statuses.contains(where: \.isStartingRestore) { return .starting }
-        return hasUnreadTurn(statuses, in: workspace) ? .finished : .idle
+        if kinds.contains(.working) || statuses.contains(where: { $0.projection != .none }) { return .working }
+        if hasUnreadTurn(statuses, in: workspace) { return .finished }
+        return statuses.contains(where: \.isStartingRestore) ? .starting : .idle
     }
 
     /// Whether an agent in the task space was started with its first prompt
@@ -436,6 +454,7 @@ enum TaskBoard {
             stage: derived.stage,
             finishedThroughChildren: derived.finishedThroughChildren,
             agent: agent,
+            agentErrorAt: statuses.filter { $0.status.kind == .error }.compactMap(\.lastTurnEndedAt).max(),
             hasUnreadTurn: hasUnreadTurn(statuses, in: taskSpace),
             taskSpaceStatus: taskSpaceID.map(isNested) == true
                 ? taskSpaceStatus(statuses, in: taskSpace, stage: derived.stage, waitsOutside: record.waiting != nil) : nil,
@@ -481,10 +500,11 @@ enum TaskBoard {
               record.mergedAt == nil,
               pullRequestState?.state != .merged else { return nil }
         switch agent {
-        case .working, .starting:
+        case .working:
             return .checking
-        case .idle, .finished:
-            let lastStatus = statuses.compactMap(\.statusUpdatedAt).max() ?? .distantPast
+        case .idle, .finished, .starting:
+            // A restored agent that has not reported yet is idle since its start.
+            let lastStatus = statuses.compactMap { $0.isStartingRestore ? $0.startedAt : $0.statusUpdatedAt }.max() ?? .distantPast
             return lastStatus < requestedAt ? .checking : nil
         case .none, .needsInput, .error:
             return nil
@@ -1043,8 +1063,8 @@ final class TaskBoardStore: ObservableObject {
     }
 
     /// Copies what an open task space shows onto its record, so the task
-    /// keeps it after the task space closes: the pull request link, and the
-    /// done mark. A new link drops the old pull request's merge, and a merge
+    /// keeps it after the task space closes: the pull request link, the
+    /// Scratchpads, and the done mark. A new link drops the old pull request's merge, and a merge
     /// GitHub already reported for the link is recorded at once.
     private func syncRecords(state: AppState) {
         guard let records = coordinator?.records else { return }
@@ -1062,6 +1082,8 @@ final class TaskBoardStore: ObservableObject {
                     next.mergeRequestedAt = nil
                     next.mergeFailure = nil
                 }
+                let scratchpads = TaskScratchpad.updated(record.scratchpads ?? [], shown: workspace.scratchpads)
+                next.scratchpads = scratchpads.isEmpty ? nil : scratchpads
                 let request = sessionRuntimeStore?.workspaceMergeRequests[workspaceID]
                 if TaskBoard.isInMergeFlow(next, request: request) == false {
                     next.doneAt = workspace.doneAt

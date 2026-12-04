@@ -911,7 +911,8 @@ with your policy.
 - **Stage.** A stage that lasts under 3 seconds does not move
   `stage.changedAt`: when an agent's status flickers between two tool calls
   and the stage returns, the earlier time stays. [Webhook events](#webhooks-for-task-events)
-  use the same rule. Toastty saves the time with the task record, so a task
+  use the same rule, except that a retry that fails again is a new event.
+  Toastty saves the time with the task record, so a task
   whose stage is the same after a relaunch keeps its earlier time. A linked
   pull request counts as waiting for review until GitHub's first answer, as in
   the first minutes after a relaunch. That guess does not move the time:
@@ -1300,11 +1301,13 @@ you when it is not sure, and creates the task.
   with the paths. The coordinator passes them to the task it creates
   (`task create --file`), which copies them again. Toastty removes a
   message's copies when you remove the waiting message, and otherwise 7 days
-  after it made them, once no waiting message owns or names them. Remove
-  deletes only the folders that the message owns: its own, and the folder
-  of each file that it kept from an Edit. A list of files that you paste or
-  that `coordinator send` brings never makes Remove delete another
-  message's copies. A copy's name keeps only letters, digits, `.`, `_`
+  after it made them, once no waiting message owns or names them, and no
+  message whose turn a quit cut off. Remove
+  deletes only the folders that the message owns: the one that Toastty made
+  for its files, and the folder of each file that it kept from an Edit. A
+  list of files that you paste or that `coordinator send` brings never
+  makes Remove delete another message's copies, and neither does the ID
+  that a paired device gives its message. A copy's name keeps only letters, digits, `.`, `_`
   and `-`.
 - **Nothing is lost.** Toastty saves your message in
   `~/.toastty/coordinator-queue.json` until the coordinator's prompt takes
@@ -1334,6 +1337,18 @@ you when it is not sure, and creates the task.
   not type a message that the file lists as waiting, because a relaunch
   could then type it a second time: the message waits, the chat says that
   Toastty could not save it, and Toastty tries again every 5 seconds.
+- **A phone's queued message.** A message that a paired iPhone queued in the
+  coordinator's chat waits in the conversation's own queue, and Toastty
+  saves a copy of it in `coordinator-queue.json`. When Toastty quits, or the
+  coordinator's agent ends or goes on in another conversation before it took
+  the message, the message waits as **Paused** under the phone's own ID,
+  with the warning "Not sent: Toastty or Claude Code quit before the
+  coordinator took this message". The warning names the coordinator's
+  agent. The Mac's chat shows the message at once; the iPhone shows it once
+  the coordinator's conversation runs again. Toastty does not send the
+  message by itself. Its files are copied into
+  `~/.toastty/coordinator/attachments/<folder>/` under the names you gave
+  them, so they stay while it waits, and Remove deletes them.
 - **Create the task directly** with `Option+Cmd+Return` or **Create**.
   This is the panel without a coordinator: the task goes to the workspace
   and the agent of the pills, and a pill that shows Auto uses the value it
@@ -1564,6 +1579,22 @@ relaunch resumes does not show it.
   `plugins/toastty/skills/toastty-coordinator/SKILL.md` (Question cards).
   A paired iPhone shows the same cards and sends the answers through the
   Mac, which checks the task's question again.
+- <a id="card-scratchpads"></a>**Scratchpads on a card.** A review card, an
+  open question card and a released card show the task's Scratchpads by their
+  titles, such as "Verification report": the newest first, three at most,
+  then **+N more**, which shows the rest. Toastty reads them from the task,
+  not from the coordinator's message. They are the Scratchpads that the
+  task's space shows, and after the space closes, the ones that it showed
+  then. A click opens one without leaving the chat: in the full view as a tab
+  of the coordinator's own right panel, and from the dock as a preview over
+  the workspace beside it. The preview only shows the Scratchpad, and follows
+  each new revision. Esc, Cmd+W or a click beside it closes it, with the
+  workspace and the keyboard as you left them. **Open task** goes to the
+  task's space with the Scratchpad selected, or to the Tasks view when the
+  space is closed. **Merge PR** or **Complete Task** on a card closes what
+  that task's shortcuts opened, once the merge starts or the task is done. A
+  paired iPhone shows the Scratchpad in a sheet. When
+  Toastty no longer has the Scratchpad, the click says so.
 - **Terminal.** The **Terminal** button in the full view's panel header
   shows the terminal in place of the chat, and **Chat** switches back. Use the
   terminal for logins, folder trust, permissions, and unsupported questions.
@@ -1626,11 +1657,14 @@ relaunch resumes does not show it.
   question card ends it. A wake that runs keeps its own line, which shows
   that the coordinator works, and joins the row above when it ends quiet.
 - **Messages from agents.** A message that `coordinator send` brought shows
-  in a neutral card with its sender, time and message text. A long message
-  shows its opening text and **Show full message**; **Show less** returns to
-  the opening. The coordinator's answer stays in the transcript outside
-  the card. It never shows as your message. Wake digests keep their folded
-  line.
+  as one muted line: who sent it, the first line of its text as plain
+  text, and the time, such as "From task Fix the unread dot · Checks
+  passed. · 12:46 PM". When the line is short of room, the text is cut
+  first, then the sender's name. A click opens the full message under the
+  line, as Markdown, and the line then shows only the sender and the time;
+  a second click closes it. Offers and cards in it stay text. The
+  coordinator's answer stays in the transcript under the line. The message
+  never shows as your message.
 - **Task chips.** A link `[title](toastty://task/<id>)` in the coordinator's
   text, or a task you mentioned in your message, shows as a chip with the
   task's stage color, its current title and its
@@ -1806,10 +1840,12 @@ that the coordinator never took has the "Not sent" warning, with Resume and
 Remove. When Claude Code ended by itself, the Coordinator tab gives the
 reason and Resume, which goes on with the conversation as Resume in the
 Mac's chat does; the iPhone cannot restart the coordinator. A message that
-an iPhone queued while a turn ran also waits through a quit of Toastty:
-after the relaunch it is a held "Not sent" message on both devices, and
-Toastty does not send it by itself. The iPhone shows such a message once,
-as that row, also when the Mac brought it back under a new ID.
+an iPhone queued while a turn ran also waits through a quit of Toastty or
+an end of Claude Code: it is a held "Not sent" message on both devices, and
+Toastty does not send it by itself (see
+[A phone's queued message](#quick-entry-with-the-coordinator)). The iPhone
+shows such a message once, as that row, also when the Mac brought it back
+under a new ID.
 
 Limits of the prototype:
 
@@ -2558,7 +2594,8 @@ not wake the coordinator to tell it what you just did.
 The changes come from the detector behind the
 [webhook events](#webhooks-for-task-events): a stage that comes from an
 agent's status counts after it holds for 3 seconds, so a status that
-flickers wakes nothing. The coordinator is told the changes of every task,
+flickers wakes nothing. A retry that fails again wakes the coordinator again,
+also when it fails at once. The coordinator is told the changes of every task,
 with Idle, and also a change that has no webhook event, such as To ship to
 Done after a release. It needs no approval, because nothing leaves the Mac.
 
@@ -2797,7 +2834,8 @@ toastty webhook add grok https://hooks.example.com/wake --auth bearer \
    3 when you deny, and 4 when `--timeout` runs out.
 3. Toastty then POSTs a small JSON event when a task enters Needs you, or
    needs you for a new reason (`task.needs_you`), merges (`task.merged`),
-   finishes (`task.done`), or is archived or deleted. `--events` can also add
+   finishes (`task.done`), or is archived or deleted. A retry that fails
+   again sends `task.needs_you` again, also when it fails at once. `--events` can also add
    `running`, `idle` and `critical` (see below). `--root` and
    `--external-ref-prefix` limit the events to some tasks.
 
@@ -2850,7 +2888,10 @@ can hold a token, and never the secret.
 Delivery:
 
 - A stage that comes from the agent's status counts after it holds for 3
-  seconds, so a passing status sends nothing. Merges, Done, archives,
+  seconds, so a passing status sends nothing. A failed setup, worktree move,
+  cleanup or agent turn that is tried again and fails again is a new stop: it
+  sends one more `task.needs_you`, 3 seconds after the new failure, also when
+  `stage` is the same as in the event before. Merges, Done, archives,
   deletions and changes of the critical level count at once. A review stage and a merge made on GitHub show
   after the next pull request check, up to 2 minutes later.
 - Toastty saves each event before it sends it, sends one at a time to each
@@ -2967,7 +3008,7 @@ stores the stage, so it never goes stale. The first rule that matches wins:
 | Done | it was marked done or shipped, it merged into a feature branch, or its repository has no release tracking |
 | To ship | it merged into the repository's default branch, and release tracking is configured |
 | Needs you | it has no workspace, setup or the move into a worktree failed, its task space closed before it finished, or an agent asked for input or stopped with an error |
-| Starting | setup, a move into a worktree, or a saved agent resume after relaunch is in progress. Messages wait for the resumed agent's prompt. Lists show Starting with Running |
+| Starting | setup or a move into a worktree is in progress. Lists show Starting with Running |
 | Running | an agent that works or waits on its sub-agents; and a merge under way: "Merging…" while its agent checks or Toastty merges, "Waiting for checks" while GitHub's checks run |
 | Needs you | an agent started with the task's first prompt has not reported that it began it, 60 seconds after its launch: "Claude may be waiting in its terminal". It most likely waits for an answer there, such as a login or a folder-trust question. It clears when the agent reports, usually after your answer |
 | Needs you | its agent ended a turn with a question and marked it with `task needs-reply`: "Asks: <question>". Reading the turn does not clear it. It clears when the task's agent starts its next turn, usually your answer, or when the agent runs `task ready-for-review` |
@@ -2975,7 +3016,7 @@ stores the stage, so it never goes stale. The first rule that matches wins:
 | Running | its agent ended its turn to wait on another task through `task watch`, shown as "waiting for <task>" |
 | Needs you | its agent finished a turn you have not read yet: "Claude finished · waiting for you". Once you read the answer, or after a relaunch restores the agent to its prompt, the task is Idle |
 | To ship or Done | it has no pull request and no worktree of its own, it started child tasks, and they all finished: each child is To ship, Done or Archived, and at least one merged. It is To ship while a child waits for a release, shown as "Child tasks merged · waiting for a release", and Done once every child that is not archived is Done. This also applies after its task space closed, unless it still waits for a reply or a review, or its agent marked it with `task waiting` |
-| Idle | anything else: its agent is idle at its prompt, or no agent runs in its task space. With a `task waiting` mark, it shows a clock and what it waits for: "Claude · waiting for email replies · wakes Dec 1"; see [Wait outside Toastty](#wait-outside-toastty) |
+| Idle | anything else: its agent is idle at its prompt, or no agent runs in its task space. After a relaunch, a saved agent that resumes counts as idle, so its task keeps its stage. The task space's row shows "Starting", and messages wait for the agent's prompt. With a `task waiting` mark, it shows a clock and what it waits for: "Claude · waiting for email replies · wakes Dec 1"; see [Wait outside Toastty](#wait-outside-toastty) |
 
 When continuing a task depends on your decision about a proposed change or
 plan, the agent asks a clear question and runs `task needs-reply`, even if its

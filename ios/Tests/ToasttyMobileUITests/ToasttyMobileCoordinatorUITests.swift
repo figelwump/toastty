@@ -589,7 +589,8 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
 
     /// Toastty's messages in the coordinator's chat show as the Mac's
     /// coordinator chat shows them (mockup A): a digest folds to one line, a
-    /// task's message is a card with its sender, a reply names the message
+    /// task's message is one line with its sender and its first line that
+    /// opens to the message, a reply names the message
     /// it answers, and a quick entry message shows the user's text with the
     /// choices and the names of its files. Toastty's first lines never show.
     func testToasttysMessagesShowAsTheMacsCoordinatorChatShowsThem() {
@@ -618,17 +619,40 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertFalse(((reply.value as? String) ?? "").contains(">"))
 
         // The top of the chat, as in mockup A: the digest's line, the
-        // coordinator's answer with chips, and the task's card.
+        // coordinator's answer with chips, and the task's line.
         for _ in 0..<4 { app.swipeDown() }
         // The row's identifier covers the line's own, so the line is found
         // by what it says.
         let digest = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Toastty · 2 updates · ")).firstMatch
         XCTAssertTrue(waitUntilHittable(digest))
         XCTAssertEqual(digest.value as? String, "Collapsed")
-        XCTAssertTrue(app.staticTexts["task early-session-titles"].exists)
-        XCTAssertTrue(textView(containing: "Should the old API stay for one release?", in: app).exists)
+        let fromTask = app.buttons.matching(NSPredicate(
+            format: "label BEGINSWITH %@", "From task early-session-titles · "
+        )).firstMatch
+        XCTAssertTrue(waitUntilHittable(fromTask))
+        let closedLabel = fromTask.label
+        XCTAssertTrue(closedLabel.hasPrefix("From task early-session-titles · Done the first pass. Should the old API"),
+                      closedLabel)
+        XCTAssertEqual(fromTask.value as? String, "Collapsed")
+        XCTAssertFalse(textView(containing: "Should the old API stay for one release?", in: app).exists,
+                       "A closed line shows the message's text only in the line")
         XCTAssertFalse(textView(containing: "[Toastty]", in: app).exists)
         attachScreenshot(named: "coordinator-chat-mockup-a", of: app)
+
+        // The task's line opens to its message, and closes again.
+        fromTask.tap()
+        XCTAssertTrue(waitForValue("Expanded", of: fromTask))
+        XCTAssertTrue(textView(containing: "Should the old API stay for one release?", in: app).waitForExistence(timeout: 5))
+        // Open, the line shows only the sender and the time: the text is
+        // under it, once.
+        XCTAssertFalse(fromTask.label.contains("Done the first pass"), fromTask.label)
+        attachScreenshot(named: "coordinator-chat-sender-open", of: app)
+        // Open, the row's element also covers the message under the line:
+        // the tap goes to the line at its top.
+        fromTask.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: 12)).tap()
+        XCTAssertTrue(waitForValue("Collapsed", of: fromTask))
+        XCTAssertEqual(fromTask.label, closedLabel)
+        XCTAssertTrue(textView(containing: "Should the old API stay for one release?", in: app).waitForNonExistence(timeout: 5))
 
         // The digest's line opens to the whole digest.
         digest.tap()
@@ -1322,7 +1346,7 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
     /// As in the Mac's coordinator chat: Copy under the user's and the
     /// coordinator's messages, Reply under the coordinator's, always shown
     /// on a phone. A long message has them once, under its last row, and
-    /// Copy takes all of it. Digests and sender cards have neither, and
+    /// Copy takes all of it. Digests and senders' lines have neither, and
     /// another session's chat has neither.
     @MainActor
     func testCopyAndReplyAreUnderTheCoordinatorsMessagesOnly() {
@@ -1346,7 +1370,7 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertEqual(replyLong.frame.minY, copyLong.frame.minY, accuracy: 1)
         XCTAssertTrue(app.buttons["toastty-mobile-transcript-copy-9"].exists)
         XCTAssertFalse(app.buttons["toastty-mobile-transcript-reply-9"].exists, "The user's own message has no Reply")
-        // The digest's line and the task's card.
+        // The digest's line and the task's line.
         for row in [1, 3] {
             XCTAssertFalse(app.buttons["toastty-mobile-transcript-copy-\(row)"].exists, "row \(row)")
             XCTAssertFalse(app.buttons["toastty-mobile-transcript-reply-\(row)"].exists, "row \(row)")
@@ -1478,7 +1502,7 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
     /// The coordinator's review cards draw from the tasks on the Mac's
     /// board, as in the Mac's chat. A card shows its task's Merge only while
     /// the task's Merge control offers it; Merge asks first, as the task bar
-    /// does, and the card then shows the merge under way. A task with no
+    /// does, and its button then says that it merges and is disabled. A task with no
     /// pull request gets Complete Task, which also asks first and closes the
     /// card. A merged pull request closes its card to one line, and a task
     /// that the Mac does not have gets a plain card with no buttons. Reply
@@ -1556,12 +1580,20 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         let confirm = app.alerts.buttons["Merge PR #36"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         attachScreenshot(named: "coordinator-review-card-merge-confirm", of: app)
+        // Cancel keeps the button as it was.
+        app.alerts.buttons["Cancel"].tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(merge.label, "Merge PR #36")
+        XCTAssertTrue(merge.isEnabled)
+        merge.tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         confirm.tap()
-        let status = app.staticTexts["toastty-card-review-36-status"]
-        XCTAssertTrue(status.waitForExistence(timeout: 5))
-        XCTAssertEqual(status.label, "Merging PR #36…")
-        XCTAssertFalse(merge.exists, "The merge under way offers no second Merge")
-        XCTAssertTrue(scrollIntoUncoveredTranscript(status, in: app))
+        // The button stays in its place, says that it merges, and takes no
+        // second tap. The header does not say it.
+        XCTAssertTrue(waitForLabel("Merging PR #36…", of: merge))
+        XCTAssertFalse(merge.isEnabled)
+        XCTAssertFalse(app.staticTexts["toastty-card-review-36-status"].exists)
+        XCTAssertTrue(scrollIntoUncoveredTranscript(app.buttons["toastty-card-review-36-task"], in: app))
         attachScreenshot(named: "coordinator-review-card-merging", of: app)
 
         // Complete Task asks first, as the task bar does, then closes the
@@ -1592,6 +1624,51 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["toastty-mobile-coordinator-title"].waitForExistence(timeout: 5))
     }
 
+    // MARK: - Shortcuts to a task's Scratchpads
+
+    /// A card shows its task's Scratchpads by title: the newest three, then
+    /// "+1 more", which shows the rest in place. A tap shows the Scratchpad
+    /// in a sheet over the chat. One that the Mac no longer has says so.
+    func testReviewCardShowsItsTasksScratchpadsInASheet() {
+        let app = launch(coordinator: "quiet", environment: ["TOASTTY_MOBILE_FIXTURE_COORDINATOR_CARDS": "1"])
+        app.tabBars.buttons["Coordinator"].tap()
+        let report = app.buttons["toastty-card-review-36-scratchpad-0"]
+        XCTAssertTrue(report.waitForExistence(timeout: 5))
+        XCTAssertTrue(scrollIntoUncoveredTranscript(report, in: app))
+        XCTAssertEqual(report.label, "Open Scratchpad: Verification report")
+        XCTAssertTrue(app.buttons["toastty-card-review-36-scratchpad-2"].exists)
+        XCTAssertFalse(app.buttons["toastty-card-review-36-scratchpad-3"].exists)
+        // A card whose task has none shows no shortcut.
+        XCTAssertFalse(app.buttons["toastty-card-review-hero-scratchpad-0"].exists)
+        attachScreenshot(named: "coordinator-card-scratchpads", of: app)
+
+        report.tap()
+        let close = app.buttons["toastty-preview-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Verification report"].exists)
+        // The page's own text, not only its empty web view.
+        let counter = app.webViews.buttons["Tap to count"]
+        XCTAssertTrue(counter.waitForExistence(timeout: 15))
+        counter.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Count: 1"].waitForExistence(timeout: 5))
+        attachScreenshot(named: "coordinator-card-scratchpad-sheet", of: app)
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+
+        let more = app.buttons["toastty-card-review-36-scratchpads-more"]
+        XCTAssertTrue(scrollIntoUncoveredTranscript(more, in: app))
+        XCTAssertEqual(more.label, "Show 1 more")
+        more.tap()
+        let removed = app.buttons["toastty-card-review-36-scratchpad-3"]
+        XCTAssertTrue(removed.waitForExistence(timeout: 5))
+        XCTAssertFalse(more.exists)
+        XCTAssertTrue(scrollIntoUncoveredTranscript(removed, in: app))
+        attachScreenshot(named: "coordinator-card-scratchpads-all", of: app)
+        removed.tap()
+        XCTAssertTrue(app.staticTexts["This content is no longer available on your Mac."].waitForExistence(timeout: 5))
+        attachScreenshot(named: "coordinator-card-scratchpad-removed", of: app)
+    }
+
     // MARK: - Stopped and released cards, notes, and the count
 
     /// The coordinator's notes draw as one line each, in one box, and open
@@ -1619,6 +1696,8 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertEqual(tags.label, "Tags: v0.10.1, ios-v0.1.0")
         XCTAssertFalse(app.buttons["toastty-card-released-0101-merge"].exists)
         XCTAssertTrue(app.buttons["toastty-card-released-0101-reply"].exists)
+        // Its task's space is closed; its Scratchpad still shows.
+        XCTAssertEqual(app.buttons["toastty-card-released-0101-scratchpad-0"].label, "Open Scratchpad: Release checks")
         attachScreenshot(named: "coordinator-released-card-and-count", of: app)
 
         // The count shows the oldest card that waits: the failed setup.
@@ -1642,6 +1721,7 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertTrue(scrollIntoUncoveredTranscript(terminalReply, in: app))
         XCTAssertEqual(app.staticTexts["toastty-card-stopped-terminal-stop-reason"].label, "Waits for your input")
         XCTAssertFalse(app.buttons["toastty-card-stopped-terminal-terminal"].exists, "The phone has no terminal to show")
+        XCTAssertFalse(app.buttons["toastty-card-stopped-terminal-scratchpad-0"].exists, "A stopped card shows no Scratchpads")
         XCTAssertEqual(app.staticTexts["toastty-card-stopped-terminal-hint"].label, "Answer in the task's terminal on your Mac.")
         attachScreenshot(named: "coordinator-stopped-cards", of: app)
 

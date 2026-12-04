@@ -1706,6 +1706,76 @@ final class LiveSessionsControllerTests: XCTestCase {
         subject.stopObserving()
     }
 
+    func testReturningHistoryEvictsTheOldestChatAndFencesRemovedOrRestartedChats() async throws {
+        var list = snapshot(titles: ["Alpha", "Zulu"])
+        for title in ["Beta", "Gamma"] {
+            var summary = list.conversations[0]
+            summary.conversationID = RemoteConversationID(rawValue: UUID())
+            summary.title = title
+            list.conversations.append(summary)
+        }
+        let home = HomeScreenController(
+            runtimeMode: .fixture, snapshot: list.presentation(), connectionState: .live
+        )
+        let subject = LiveSessionsController(
+            runtime: LiveRuntimeSpy(), hostName: "toastty.test.ts.net", homeController: home
+        )
+        await subject.updateDeviceScopes([.read])
+        subject.consumeCoordinatorState(.init(connectionGeneration: 1, phase: .live))
+        subject.consumeSessionsState(.init(connectionGeneration: 1, snapshot: list, phase: .live))
+
+        for summary in list.conversations {
+            let id = summary.conversationID
+            await subject.openConversation(id.rawValue)
+            let chat = try XCTUnwrap(subject.activeConversationController)
+            let event = CompatibleConversationEvent.known(ConversationEvent(
+                conversationID: id, sequence: 1, eventID: summary.title, timestamp: Date(),
+                provider: .codex, payload: .assistantMessage(.init(text: summary.title, phase: .final))
+            ))
+            var state = ConversationRuntime.State(
+                conversationID: id, connectionGeneration: 1, projectionRunID: list.projectionRunID,
+                projectionGeneration: summary.projectionGeneration, events: [event], cursor: .init(
+                    projectionRunID: list.projectionRunID, projectionGeneration: summary.projectionGeneration,
+                    afterSequence: 1
+                ), phase: .live, sendReconciliation: SendReconciliation()
+            )
+            state.pageConfirmedAt = Date()
+            chat.consume(state)
+            await subject.closeConversation(id.rawValue)
+        }
+
+        let ids = list.conversations.map { $0.conversationID.rawValue }
+        XCTAssertNil(subject.recentTranscript(for: ids[0]))
+        XCTAssertTrue(ids.dropFirst().allSatisfy { subject.recentTranscript(for: $0) != nil })
+
+        await subject.openConversation(ids[1])
+        let chat = try XCTUnwrap(subject.activeConversationController)
+        let newViewport = ToasttyTranscriptViewport(position: .reading([]), contentOffset: 42)
+        chat.transcriptViewport = newViewport
+        await subject.closeConversation(ids[1])
+        XCTAssertEqual(subject.recentTranscript(for: ids[1])?.viewport, newViewport)
+
+        subject.consumeCoordinatorState(.init(
+            connectionGeneration: 2, phase: .reconnecting(failureCount: 1, showsBanner: false)
+        ))
+        XCTAssertNotNil(subject.recentTranscript(for: ids[1]), "A reconnect keeps already-read rows")
+
+        list.conversations[3].state = .ended
+        subject.consumeSessionsState(.init(connectionGeneration: 2, snapshot: list, phase: .live))
+        XCTAssertNotNil(subject.recentTranscript(for: ids[3]), "An ended session keeps its confirmed journal")
+
+        list.conversations[1].projectionGeneration += 1
+        list.conversations.remove(at: 2)
+        subject.consumeSessionsState(.init(connectionGeneration: 2, snapshot: list, phase: .live))
+        XCTAssertNil(subject.recentTranscript(for: ids[1]), "A restarted journal gets a fresh view")
+        XCTAssertNil(subject.recentTranscript(for: ids[2]), "A closed session cannot open cached history")
+        XCTAssertNotNil(subject.recentTranscript(for: ids[3]))
+
+        await subject.updateDeviceScopes([])
+        XCTAssertNil(subject.recentTranscript(for: ids[3]))
+        subject.stopObserving()
+    }
+
     func testSelectionOwnsOneConversationRuntimeAndDismissClosesIt() async throws {
         let runtime = LiveRuntimeSpy()
         await runtime.holdConversationOpens()
@@ -1967,7 +2037,9 @@ private actor LiveRuntimeSpy: LiveConnectionRuntime {
 
     func restartCount() -> Int { restartRequests }
 
-    func openConversation(_ conversationID: RemoteConversationID) async -> ConversationRuntime {
+    func openConversation(
+        _ conversationID: RemoteConversationID, history: ConversationRuntime.History?
+    ) async -> ConversationRuntime {
         conversationOpenRequests += 1
         startedConversationIDs.insert(conversationID)
         let startedContinuations = conversationOpenStartedContinuations.removeValue(
@@ -1982,7 +2054,7 @@ private actor LiveRuntimeSpy: LiveConnectionRuntime {
         if let runtime = conversationRuntimes[conversationID] {
             return runtime
         }
-        let runtime = ConversationRuntime(conversationID: conversationID)
+        let runtime = ConversationRuntime(conversationID: conversationID, history: history)
         conversationRuntimes[conversationID] = runtime
         return runtime
     }
