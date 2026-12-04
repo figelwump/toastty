@@ -1490,9 +1490,6 @@ final class GhosttyRuntimeManager {
     }
     #endif
 
-    /// Loads the user's configuration, or only `configFile` when it is given.
-    /// Ghostty keeps a pointer to the process environment from its
-    /// initialization, so a test must not choose its file with `setenv`.
     @discardableResult
     func reloadConfiguration(configFile: URL? = nil) -> Bool {
         guard let app else {
@@ -1506,7 +1503,8 @@ final class GhosttyRuntimeManager {
 
         let configSource: GhosttyConfigSource
         if let configFile {
-            Self.loadGhosttyConfigFile(newConfig, path: configFile.path)
+            configFile.path.withCString { ghostty_config_load_file(newConfig, $0) }
+            ghostty_config_load_recursive_files(newConfig)
             configSource = .explicitFile
         } else {
             configSource = Self.loadGhosttyConfig(newConfig)
@@ -1638,7 +1636,10 @@ final class GhosttyRuntimeManager {
             }
 
             if isRegularFile(at: envPath) {
-                loadGhosttyConfigFile(config, path: envPath)
+                envPath.withCString { pathPointer in
+                    ghostty_config_load_file(config, pathPointer)
+                }
+                ghostty_config_load_recursive_files(config)
                 ToasttyLog.info(
                     "Loaded Ghostty config from TOASTTY_GHOSTTY_CONFIG_PATH",
                     category: .ghostty,
@@ -1662,19 +1663,15 @@ final class GhosttyRuntimeManager {
         return loadFallbackGhosttyConfig(config, environment: environment)
     }
 
-    private static func loadGhosttyConfigFile(_ config: ghostty_config_t, path: String) {
-        path.withCString { pathPointer in
-            ghostty_config_load_file(config, pathPointer)
-        }
-        ghostty_config_load_recursive_files(config)
-    }
-
     private static func loadFallbackGhosttyConfig(
         _ config: ghostty_config_t,
         environment: [String: String]
     ) -> GhosttyConfigSource {
         if let userConfigPath = userGhosttyConfigPath(environment: environment) {
-            loadGhosttyConfigFile(config, path: userConfigPath)
+            userConfigPath.withCString { pathPointer in
+                ghostty_config_load_file(config, pathPointer)
+            }
+            ghostty_config_load_recursive_files(config)
             ToasttyLog.info(
                 "Loaded Ghostty config from user path",
                 category: .ghostty,

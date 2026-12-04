@@ -71,6 +71,7 @@ final class GhosttyCopyRoutingTests: TerminalHostViewTestCase {
         clipboard-paste-protection = true
         clipboard-paste-bracketed-safe = false
         """.write(to: configFile, atomically: true, encoding: .utf8)
+        // Ghostty borrows the process environment at initialization.
         XCTAssertTrue(manager.reloadConfiguration(configFile: configFile))
         defer { _ = manager.reloadConfiguration() }
         let quotedScript = "'" + script.path.replacingOccurrences(of: "'", with: "'\\''") + "'"

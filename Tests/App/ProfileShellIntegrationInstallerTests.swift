@@ -686,13 +686,18 @@ final class ProfileShellIntegrationInstallerTests: XCTestCase {
         )
         defer { try? FileManager.default.removeItem(at: snippetURL.deletingLastPathComponent()) }
 
-        // A Mac's /etc/zshenv runs even with `zsh -f` and can change PATH, so
-        // compare PATH before and after the snippet in the same shell.
-        let output = try runProcess(
+        _ = try runProcess(
             executableURL: URL(fileURLWithPath: "/bin/zsh"),
             arguments: [
                 "-fic",
-                "print -r -- \"$PATH\"; source \"$1\"; print -r -- \"$PATH\"",
+                #"""
+                path_before_snippet=$PATH
+                source "$1" || exit $?
+                if [[ "$PATH" != "$path_before_snippet" ]]; then
+                    printf 'PATH before: %s\nPATH after: %s\n' "$path_before_snippet" "$PATH" >&2
+                    exit 1
+                fi
+                """#,
                 "toastty-zsh-test",
                 snippetURL.path,
             ],
@@ -701,10 +706,6 @@ final class ProfileShellIntegrationInstallerTests: XCTestCase {
                 "ZDOTDIR": snippetURL.deletingLastPathComponent().path,
             ]
         )
-
-        let paths = output.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n")
-        XCTAssertEqual(paths.count, 2)
-        XCTAssertEqual(paths.first, paths.last)
     }
 
     func testManagedZshSnippetImportsPaneJournalOnRestore() throws {
