@@ -130,6 +130,12 @@ private struct ReopenFixtureMac: GatewayClientProtocol, EventStreamClientProtoco
     private static let epoch = RemoteInputEpoch(bindingID: UUID(uuidString: "D1000000-0000-0000-0000-000000000099")!, counter: 1)
     private static let timestamp = Date(timeIntervalSince1970: 1_786_406_400)
 
+    private static let traceTaskID = UUID(uuidString: "B1000000-0000-0000-0000-000000000080")!
+    private static let traceTaskWorkspaceID = UUID(uuidString: "B1000000-0000-0000-0000-000000000081")!
+    private var tracesNavigation: Bool {
+        ProcessInfo.processInfo.environment["TOASTTY_MOBILE_NAVIGATION_TRACE"] == "1"
+    }
+
     let mode: ToasttyCoordinatorReopenFixture.Mode
     let activation: ReopenFixtureActivation
 
@@ -150,13 +156,15 @@ private struct ReopenFixtureMac: GatewayClientProtocol, EventStreamClientProtoco
         }
         var hello = RemoteGatewayHelloResponse()
         hello.capabilities += [.coordinatorChatRead, .taskCreate]
+        if tracesNavigation { hello.capabilities += [.conversationBackwardPaging] }
         return hello
     }
 
     func sessions() async throws -> CompatibleSessionListSnapshot { snapshot }
 
     func connect() async throws -> any EventStreamSubscriptionProtocol {
-        ReopenFixtureSubscription(snapshot: snapshot)
+        if tracesNavigation { NSLog("CHAT-REOPEN host stream connected") }
+        return ReopenFixtureSubscription(snapshot: snapshot)
     }
 
     func pair(_ request: RemoteGatewayPairRequest) async throws -> RemoteGatewayPairResponse {
@@ -187,6 +195,25 @@ private struct ReopenFixtureMac: GatewayClientProtocol, EventStreamClientProtoco
         limit: Int?
     ) async throws -> CompatibleGatewayEventsResponse {
         guard let source = events(for: conversationID) else { return .conversationNotFound }
+        if tracesNavigation {
+            NSLog("CHAT-REOPEN events forward id=%@ after=%@", conversationID.rawValue.uuidString,
+                  cursor.map { String($0.afterSequence) } ?? "nil")
+            if let cursor, let last = source.last {
+                // Keep the refresh pending while the test inspects the
+                // retained view. Add one reply for each return.
+                try await Task.sleep(for: .seconds(5))
+                let sequence = cursor.afterSequence + 1
+                let reply = CompatibleConversationEvent.known(ConversationEvent(
+                    conversationID: conversationID, sequence: sequence,
+                    eventID: "new-reply-\(sequence)", timestamp: Self.timestamp.addingTimeInterval(TimeInterval(sequence * 60)),
+                    provider: .claude, payload: .assistantMessage(.init(
+                        text: "New reply \(sequence) while you were away.", phase: .final
+                    ))
+                ))
+                return page(conversationID: conversationID, source: [source[0], reply],
+                            events: sequence > last.sequence ? [reply] : [])
+            }
+        }
         let events = source.filter { $0.sequence > (cursor?.afterSequence ?? 0) }
         return page(conversationID: conversationID, source: source, events: Array(events.prefix(limit ?? events.count)))
     }
@@ -196,6 +223,10 @@ private struct ReopenFixtureMac: GatewayClientProtocol, EventStreamClientProtoco
             return try await events(conversationID: request.conversationID, cursor: request.cursor, limit: request.limit)
         }
         guard let source = events(for: request.conversationID) else { return .conversationNotFound }
+        if tracesNavigation {
+            NSLog("CHAT-REOPEN events backward id=%@ request=%@", request.conversationID.rawValue.uuidString,
+                  String(describing: backward))
+        }
         let events: [CompatibleConversationEvent] = switch backward {
         case .latest: source
         case .before(let cursor): source.filter { $0.sequence < cursor.beforeSequence }
@@ -221,7 +252,8 @@ private struct ReopenFixtureMac: GatewayClientProtocol, EventStreamClientProtoco
             projectionRunID: Self.runID,
             conversations: [
                 summary(Self.coordinatorID, workspaceID: Self.coordinatorWorkspaceID, workspaceTitle: "Coordinator", title: "Toasty"),
-                summary(Self.projectID, workspaceID: Self.projectWorkspaceID, workspaceTitle: "toastty", title: "Release checks"),
+                summary(Self.projectID, workspaceID: tracesNavigation ? Self.traceTaskWorkspaceID : Self.projectWorkspaceID,
+                        workspaceTitle: "toastty", title: "Release checks"),
             ],
             workspaces: [
                 RemoteWorkspaceSummary(
@@ -229,9 +261,20 @@ private struct ReopenFixtureMac: GatewayClientProtocol, EventStreamClientProtoco
                     isCoordinator: true, coordinatorConversationID: Self.coordinatorID
                 ),
                 RemoteWorkspaceSummary(id: Self.projectWorkspaceID, title: "toastty", panels: []),
-            ],
+            ] + (tracesNavigation ? [RemoteWorkspaceSummary(
+                id: Self.traceTaskWorkspaceID, title: "Release checks", panels: [],
+                parentWorkspaceID: Self.projectWorkspaceID
+            )] : []),
             generatedAt: Self.timestamp,
-            tasks: RemoteTaskBoard()
+            tasks: tracesNavigation ? RemoteTaskBoard(
+                tasks: [RemoteTaskSummary(
+                    id: Self.traceTaskID, title: "Release checks", group: .idle,
+                    statusLine: "Idle", stageTitle: "Idle", stageReason: "Fixture",
+                    projectWorkspaceID: Self.projectWorkspaceID, projectTitle: "toastty",
+                    taskSpaceWorkspaceID: Self.traceTaskWorkspaceID, activityAt: Self.timestamp
+                )],
+                idle: [RemoteTaskBoardEntry(taskID: Self.traceTaskID)]
+            ) : RemoteTaskBoard()
         )
     }
 
@@ -268,11 +311,24 @@ private struct ReopenFixtureMac: GatewayClientProtocol, EventStreamClientProtoco
             payloads.append(.assistantMessage(.init(
                 text: "The Mac suite passed. The iPhone check is still running.", phase: .final
             )))
+            if tracesNavigation {
+                payloads.append(.assistantMessage(.init(
+                    text: "Open [Release checks](toastty://task/\(Self.traceTaskID.uuidString)).", phase: .final
+                )))
+            }
             if mode == .returnsOnForeground {
                 payloads.append(.assistantMessage(.init(text: "The iPhone check passed too.", phase: .final)))
             }
         case Self.projectID:
-            payloads.append(.assistantMessage(.init(text: "The release checklist is ready.", phase: .final)))
+            if tracesNavigation {
+                for step in 1...24 {
+                    payloads.append(.assistantMessage(.init(
+                        text: "Checklist item \(step) is ready for review. The fixture keeps the same history every time.", phase: .final
+                    )))
+                }
+            } else {
+                payloads.append(.assistantMessage(.init(text: "The release checklist is ready.", phase: .final)))
+            }
         default:
             return nil
         }

@@ -117,6 +117,17 @@ public actor ConversationRuntime {
             self.sendReconciliation = sendReconciliation
         }
 
+        public var reopenHistory: History? {
+            guard let cursor, pageConfirmedAt != nil, !events.isEmpty,
+                  events.count <= History.maximumEvents,
+                  phase == .live || phase == .catchingUp || phase == .suspended else { return nil }
+            return History(
+                conversationID: conversationID, cursor: cursor, events: events,
+                oldestObservedSequence: oldestObservedSequence, firstAvailableSequence: firstAvailableSequence,
+                historyTruncated: historyTruncated
+            )
+        }
+
         public var hasOlder: Bool {
             guard let oldestObservedSequence,
                   let firstAvailableSequence else {
@@ -124,6 +135,19 @@ public actor ConversationRuntime {
             }
             return oldestObservedSequence > firstAvailableSequence
         }
+    }
+
+    /// A bounded, confirmed journal window. Input authority, in-flight
+    /// pages, live text and send receipts belong to the active runtime.
+    public struct History: Sendable {
+        public static let maximumEvents = 600
+
+        public let conversationID: RemoteConversationID
+        public let cursor: ConversationEventCursor
+        fileprivate let events: [CompatibleConversationEvent]
+        fileprivate let oldestObservedSequence: UInt64?
+        fileprivate let firstAvailableSequence: UInt64?
+        fileprivate let historyTruncated: Bool
     }
 
     public static let maximumBufferedLivePages = 32
@@ -147,11 +171,25 @@ public actor ConversationRuntime {
 
     public init(
         conversationID: RemoteConversationID,
-        sendReconciliation: SendReconciliation = SendReconciliation()
+        sendReconciliation: SendReconciliation? = nil,
+        history: History? = nil
     ) {
+        let history = history?.conversationID == conversationID ? history : nil
+        let sendReconciliation = sendReconciliation ?? SendReconciliation(
+            initialProjectionRunID: history?.cursor.projectionRunID
+        )
         self.sendReconciliation = sendReconciliation
         let initialState = State(
             conversationID: conversationID,
+            projectionRunID: history?.cursor.projectionRunID,
+            projectionGeneration: history?.cursor.projectionGeneration,
+            events: history?.events ?? [],
+            cursor: history?.cursor,
+            oldestObservedSequence: history?.oldestObservedSequence,
+            latestSequence: history?.cursor.afterSequence ?? 0,
+            firstAvailableSequence: history?.firstAvailableSequence,
+            historyTruncated: history?.historyTruncated ?? false,
+            phase: history == nil ? .idle : .suspended,
             sendReconciliation: sendReconciliation
         )
         state = initialState
@@ -622,11 +660,12 @@ public actor ConversationRuntime {
     }
 
     @discardableResult
-    public func suspend(connectionGeneration: UInt64) async -> Bool {
+    public func suspend(connectionGeneration: UInt64, endingVisit: Bool = false) async -> Bool {
         guard connectionGeneration >= state.connectionGeneration else { return false }
         catchUpRevision &+= 1
         state.connectionGeneration = connectionGeneration
         state.phase = .suspended
+        if endingVisit { state.resnapshotCount = 0 }
         state.isLoadingOlder = false
         state.liveText = nil
         bufferedLivePages.removeAll(keepingCapacity: true)

@@ -232,6 +232,9 @@ struct ToasttyMobileRootView: View {
         .onChange(of: coordinatorRootIsVisible) { wasVisible, visible in
             if wasVisible && !visible { forgetCoordinatorVisit() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            sessionController.liveController?.discardRecentTranscripts()
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
             protectedDataAvailable = false
             sessionController.coordinatorPreview.hidePageForProtection()
@@ -974,7 +977,9 @@ struct ToasttyMobileRootView: View {
 
     private func conversationScreen(for conversationID: UUID, isCoordinatorRoot: Bool = false) -> some View {
         let generation = composerDrafts.generation
-        let liveConversation = sessionController.liveController?.activeConversationController
+        let live = sessionController.liveController
+        let liveConversation = live?.activeConversationController
+        let recent = live?.recentTranscript(for: conversationID)
         let supportsAttachments = liveConversation?.conversationID == conversationID
             ? liveConversation?.supportsAttachments == true
             : fixtureScenario == .gatedSend || fixtureScenario == .gatedSendReceipt
@@ -1040,6 +1045,17 @@ struct ToasttyMobileRootView: View {
             cardReveal: conversationCardReveal(for: conversationID),
             showInChat: conversationShowInChatAction(for: conversationID),
             transcriptHandoff: isCoordinatorRoot ? liveViewport : nil,
+            returnViewport: screenConversationID != conversationID && liveConversation?.conversationID == conversationID
+                ? liveConversation?.transcriptViewport : recent?.viewport,
+            onTranscriptViewportChange: live == nil ? nil : { viewport in
+                guard screenConversationID == conversationID,
+                      let chat = live?.activeConversationController,
+                      chat.conversationID == conversationID else { return }
+                chat.transcriptViewport = viewport
+            },
+            isScreenConversation: screenConversationID == conversationID,
+            transcriptResnapshotCount: liveConversation?.conversationID == conversationID
+                ? liveConversation?.resnapshotCount ?? 0 : 0,
             onCoordinatorOverlayChanged: { coordinatorOverlayPresented = $0 }
         )
         .id(conversationID)
@@ -1271,10 +1287,11 @@ struct ToasttyMobileRootView: View {
             break
         }
 #endif
-        guard let controller = sessionController.liveController?.activeConversationController,
-              controller.conversationID == conversationID else {
-            return nil
-        }
+        let live = sessionController.liveController
+        let recent = live?.recentTranscript(for: conversationID)
+        guard let controller = live?.activeConversationController, controller.conversationID == conversationID
+        else { return recent?.presentation }
+        if controller.transcriptPresentation.rows.isEmpty, let recent { return recent.presentation }
         return controller.transcriptPresentation
     }
 
@@ -1384,10 +1401,10 @@ struct ToasttyMobileRootView: View {
             return fixtureCoordinatorNewMessages
         }
 #endif
-        guard let controller = sessionController.liveController?.activeConversationController,
-              controller.conversationID == conversationID else {
-            return nil
-        }
+        let live = sessionController.liveController
+        let recent = live?.recentTranscript(for: conversationID)
+        guard let controller = live?.activeConversationController, controller.conversationID == conversationID,
+              !controller.transcriptPresentation.rows.isEmpty else { return recent?.newMessages }
         return controller.coordinatorNewMessages
     }
 

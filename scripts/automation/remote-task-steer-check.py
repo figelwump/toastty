@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Send to a real task agent with `task send`, whatever the agent does.
 
-Run through scripts/remote/validate.sh --require-remote --validation-command
+Run through scripts/remote/validate.sh --host mini --validation-command
 'python3 scripts/automation/remote-task-steer-check.py [--provider claude|codex] [--gui-session]'.
 
 The check starts its own instance of the wrapper's build, with a throwaway

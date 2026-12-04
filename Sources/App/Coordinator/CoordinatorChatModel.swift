@@ -121,6 +121,11 @@ final class CoordinatorChatModel: ObservableObject {
     /// The user's answers to the coordinator's offers, for the offer cards:
     /// those in the conversation and those of the messages that wait.
     @Published private(set) var offerAnswers = ToasttyOfferAnswers()
+    /// What the user chose and opened on the cards and did not send yet. The
+    /// full view and the dock share it, as they share the draft, and so do
+    /// the transcript and the rows above the field: a choice made in one is
+    /// what Send answers sends in the others.
+    let cardSelections = ToasttyOfferSelections()
     /// The answers in the conversation alone, as of the last change of its
     /// events.
     private var conversationOfferAnswers = ToasttyOfferAnswers()

@@ -2,7 +2,7 @@
 """Check the answer card of a permission request in the Mac's Coordinator chat, for a direct session, with
 the real CLI and the real UI.
 
-Run through scripts/remote/validate.sh --require-remote --validation-command
+Run through scripts/remote/validate.sh --host mini --validation-command
 'python3 scripts/automation/remote-coordinator-permission-card-check.py --gui-session'.
 
 The check starts its own disposable Toastty instance from the wrapper's build, with a throwaway runtime home

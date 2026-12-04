@@ -897,13 +897,16 @@ struct ToasttyOptionalCoordinatorCards: ViewModifier {
     let controller: HomeScreenController?
     let openScratchpad: @MainActor (RemoteTaskScratchpad, RemoteTaskSummary) -> Void
     let waitingCards: ToasttyCoordinatorWaitingCards
+    /// What the user chose on the cards and did not send yet. The chat and
+    /// the rows share it.
+    @State private var cardSelections = ToasttyOfferSelections()
 
     func body(content: Content) -> some View {
         if let controller {
             content
                 .modifier(waitingCards)
                 .modifier(ToasttyCoordinatorMessageCardsModifier(controller: controller, openScratchpad: openScratchpad))
-                .toasttySharedCardSelections()
+                .environment(cardSelections)
         } else {
             content
         }

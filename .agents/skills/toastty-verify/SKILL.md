@@ -15,21 +15,33 @@ on hosted CI (see CI Coverage).
 
 ## Native Verification Hosts
 
-1. **NoMac first.** Use the `nomac` skill and the [Toastty recipe](../../../docs/agents/nomac-verification.md)
-   for routine native builds, the Ghostty-backed Mac suite, focused iOS Simulator
-   tests, smoke, and supported desktop checks. Use a fresh guest for the
-   selected source.
-2. **Mac mini fallback.** Run the same checks with the commands below if NoMac
-   is unavailable or the guest cannot complete them. Go directly to the prepared
-   Mac mini for signed-in provider checks, the live iPhone pairing network, or
-   the managed Computer Use runner when the guest lacks those prerequisites.
+`scripts/remote/test.sh` and `scripts/remote/validate.sh` choose the Mac. Run
+them through `sv exec --`.
+
+1. **NoMac first.** The wrapper starts a fresh [NoMac](../../../docs/agents/nomac-verification.md)
+   Mac for the run and stops it afterward.
+2. **Mac mini fallback.** The wrapper uses the Mac mini by itself when NoMac gives
+   no result: it has no key, credit or free Mac, or the start, a transfer or the
+   setup fails.
 3. **Local Mac fallback.** If the Mac mini also cannot complete the checks, use
    the local commands only when the user explicitly authorizes the specific local
    run. Otherwise keep the checks pending and report the blocker.
 
-Preserve the selected source and required coverage across hosts. Keep evidence
-from failed attempts, and trace a failing test before treating a later pass as
-verification.
+A failed build, test or check is a result. Trace it on the Mac where it ran, and
+do not change Macs to get a pass. `--host nomac` or `--host mini` keeps a run on
+one Mac, for example to reproduce a failure.
+
+NoMac cannot run these checks yet. Run them on the Mac mini:
+
+- Checks that use a signed-in Claude or Codex, such as the live coordinator
+  checks: pass `--host mini`. Never sign in to a provider on a NoMac Mac.
+- Live iPhone pairing, and checks that need Tailscale: pass `--host mini`.
+  `--live-gateway` selects it.
+- The managed Computer Use runner and the release candidate check, which have
+  their own scripts.
+
+Preserve the selected source and required coverage across hosts, and keep the
+evidence from failed attempts.
 
 ## Core Workflow
 
@@ -40,7 +52,7 @@ verification.
    - `ref --ref <rev>`: an explicit branch, tag, or commit.
 3. List the scenarios a user could hit for the changed behavior, not only the main path: state combinations, relaunch and restore, interruption and cancellation, failure and retry paths, concurrent or repeated actions, boundary inputs, and interaction with adjacent features such as other panels, sessions, or the iOS client. Add any "Scenarios to verify" from a second-opinion review.
 4. Choose checks from the decision tree below that together cover each scenario with a real impact. Prefer deterministic tests and smoke scripts; use live GUI checks or Computer Use for scenarios only the real surface shows. When a scenario fails, fix the root cause instead of adding guards.
-5. Use exact-key `sv exec --key NOMAC_API_KEY -- <client>` for the local NoMac API client. Use manifest-scoped `sv exec --` for the Mac mini wrappers. Do not probe `TOASTTY_REMOTE_GUI_HOST` outside `sv exec`.
+5. Use manifest-scoped `sv exec --` for the remote wrappers. Do not probe `TOASTTY_REMOTE_GUI_HOST` outside `sv exec`.
 6. Report the result, and the scenarios that the checks covered and did not cover, in the short form that the user's instructions and `toastty-task-start` give. Put the exact command family, scope, execution target, any explicit local authorization, and artifact paths in the report's collapsed details.
 
 ## CI Coverage
@@ -105,7 +117,7 @@ If the docs change alters build, release, automation, or validation behavior, al
 
 After any code, project, dependency, or merge-related change, ensure the generated Xcode project is current and the app builds cleanly on the selected verification Mac before handoff. The target-side wrapper bootstraps its disposable checkout.
 
-Use the full Ghostty-backed macOS suite when the change is broad or touches generation or build settings. Follow the NoMac recipe first. The Mac mini fallback is:
+Use the full Ghostty-backed macOS suite when the change is broad or touches generation or build settings:
 
 ```bash
 sv exec -- scripts/remote/test.sh --scope working-tree
@@ -113,7 +125,7 @@ sv exec -- scripts/remote/test.sh --scope working-tree
 
 Use narrower remote build/test checks only when the change scope is clearly narrow and the selected checks cover the risk. Set `ARCH=arm64` explicitly for agent/remote runs unless intentionally validating Rosetta; do not derive `ARCH` from `uname -m` inside `sv exec`. The full local gate, `./scripts/automation/check.sh`, is only for an explicit user request for that local run.
 
-For a build without tests, use the NoMac recipe's build-only mode. On the Mac mini, use `sv exec -- scripts/remote/test.sh --build-only --scope working-tree`. Inspect `sv exec -- scripts/remote/status.sh` for active Mac mini work and waits.
+For a build without tests, use `sv exec -- scripts/remote/test.sh --build-only --scope working-tree`. Inspect `sv exec -- scripts/remote/status.sh` for active Mac mini work and waits.
 
 ### After A Base Merge
 
@@ -129,7 +141,7 @@ on the exact `main` commit even when an earlier branch run passed.
 
 ### Unit Or Integration Test Changes
 
-With NoMac, use the recipe's test commands. The Mac mini fallback is:
+Run agent-driven `xcodebuild test` through the remote wrapper:
 
 ```bash
 sv exec -- scripts/remote/test.sh --scope working-tree -- ...
@@ -144,7 +156,7 @@ Use local `xcodebuild test` only when the user explicitly requests that local ru
 Treat `ios/` as a separate Tuist graph from the root macOS project. Choose the tier that matches the change:
 
 - Baseline/dispatcher: cheap dispatcher source checks may run locally if they do not build a native app or start a simulator.
-- Agent-driven simulator: use the NoMac recipe for focused tests. The Mac mini fallback is `sv exec -- scripts/remote/test.sh --platform ios --scope working-tree -- -only-testing:<target>/<class>`. The target-side wrapper generates the iOS graph and selects a compatible Simulator. Run the required full iOS suite on hosted CI (see CI Coverage).
+- Agent-driven simulator: for focused tests, use `sv exec -- scripts/remote/test.sh --platform ios --scope working-tree -- -only-testing:<target>/<class>`. The target-side wrapper generates the iOS graph and selects a compatible Simulator. Run the required full iOS suite on hosted CI (see CI Coverage).
 - User surface: use remote simulator screenshots or a live paired phone check. State explicitly whether evidence came from fixtures, an iOS Simulator, or a physical device.
 
 Changes to `Sources/RemoteProtocol/` or its fixtures must validate both graphs: root macOS generation/build/tests and the native iOS test tier. Do not treat a green iOS run as proof that the macOS host still compiles the shared contract.
@@ -160,7 +172,7 @@ run the live check against each changed provider's real CLI. Synthetic feeds
 do not verify provider transcript formats. See **Remote input control** in
 `docs/agents/automation.md` for commands and prerequisites.
 
-Start with the NoMac recipe for the required smoke check. The Mac mini fallback is:
+Start with the required smoke check:
 
 ```bash
 sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree --smoke-test smoke-ui
@@ -174,7 +186,7 @@ Supported smoke tests:
 - `shortcut-hints`: visible shortcut hints or screenshot/state artifacts.
 - `shortcut-trace`: real AppKit keyboard shortcut tracing.
 
-Always pass `--require-remote` to the Mac mini smoke controller. Follow the host order above if a remote attempt cannot complete.
+Follow the host order above if a remote attempt cannot complete.
 
 Use remote `shortcut-trace` or `shortcut-hints` when the change is about keyboard shortcuts, menu-advertised hints, screenshots, or state artifacts.
 
@@ -227,7 +239,7 @@ State:
 - What scope was validated: `working-tree`, `head`, or `ref`.
 - Which commands or skills ran, with execution targets and any explicit local authorization.
 - Whether generated project/build currency was validated when applicable.
-- For NoMac, the session, image, Xcode version, queue time, charge, and cleanup result. When falling back, include the failed attempt and its evidence.
+- For NoMac, the session, image, Xcode version, charge, and cleanup result, from `nomac/session.json` in the run's artifacts. When a run fell back, the reason and the evidence.
 - Whether a deeper user-perspective check was run, skipped as unnecessary, or blocked, with the reason.
 - What user-visible behaviors were covered.
 - What remains untested or blocked, with the reason.

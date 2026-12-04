@@ -3,7 +3,7 @@
 chat's message field, through the real UI, with the real Claude CLI as the
 coordinator and its shipped instructions.
 
-Run through scripts/remote/validate.sh --require-remote --validation-command
+Run through scripts/remote/validate.sh --host mini --validation-command
 'python3 scripts/automation/remote-coordinator-waiting-cards-check.py --gui-session'.
 Add --direct-session to run the coordinator's Claude Code as a direct
 session (TOASTTY_COORDINATOR_CLAUDE_DIRECT_SESSION=1) instead of in its
@@ -28,6 +28,8 @@ The check proves from the chat's own Accessibility tree, with real clicks:
   card opens from the row, and Approve there goes to the task's agent;
 - an answered card keeps its place, also when its task merges, until the
   pointer leaves the rows;
+- a choice that the user makes on a question's card in the full view is the
+  one that the row's card sends in the dock;
 - eight cards wait in the full view and in the dock; the divider makes the
   rows lower and higher;
 - after a relaunch, the rows list three cards, of which two are in messages
@@ -294,7 +296,34 @@ def run_check(run):
     run.capture('answered-card-gone')
     run.step('the merged card kept its place until the pointer left')
 
-    # 6. Eight cards, in the dock and in the full view, and the divider.
+    # 6. The user chooses in the full view, and sends from the row's card in
+    # the dock.
+    release = run.create_task('Pick the release name', status='working')
+    run.reply(release, 'Which name?\n\nA: Ember\nB: Maple\nC: Cedar\n\nI suggest B.')
+    question.ask_as_task(run, release, '--question', 'Which release name: A: Ember, B: Maple, or C: Cedar?')
+    run.status(release, 'idle')
+    release_row = run.row_of(release, 'question')
+    run.cli('coordinator', 'open')
+    choice = f'toastty-card-{release_row.removeprefix("toastty-waiting-row-")}-q0-c2'
+    wait_for('the question in the full view', lambda: ui.exists(choice), timeout=60)
+    run.press(choice)
+    run.capture('chosen-in-the-full-view')
+    run.show_in_dock(run.workspaces[0]['workspaceID'])
+    wait_for('the question\'s row in the dock', lambda: ui.exists(release_row), timeout=30)
+    run.click_point(run.arrow(release_row))
+    wait_for('the open card\'s Send answer', lambda: 'Send answer' in run.texts(OPEN), timeout=30)
+    run.capture('the-choice-in-the-docks-row')
+    ui.ax('click-in', OPEN, 'Send answer')
+    answered = run.wait_task(release, 'the card\'s answer', lambda t: next(iter(t.get('questionAnswers') or []), None))
+    run.check('the row\'s card in the dock sends the choice of the full view', 'Cedar' in answered['answers'][0]['choice'],
+              answered)
+    wait_for('the answer at the task', lambda: any('Cedar' in m['text'] for m in run.messages(release)), timeout=60)
+    run.cli('task', 'mark-done', release.id)
+    run.leave()
+    run.show_count(3)
+    run.step('a choice of the full view went out from the dock\'s row', answer=answered)
+
+    # 7. Eight cards, in the dock and in the full view, and the divider.
     more = [run.ready(f'Answer {word}') for word in ('one', 'two', 'three', 'four', 'five')]
     run.show_count(8, timeout=1200)
     run.leave()
@@ -318,7 +347,7 @@ def run_check(run):
     run.capture('divider-dragged-full-view')
     run.step('eight cards wait', automatic=automatic, lower=lower, dock=dock)
 
-    # 7. A relaunch with three cards, two of them before the newest page.
+    # 8. A relaunch with three cards, two of them before the newest page.
     for task in more:
         run.cli('task', 'mark-done', task.id)
     run.status(stuck, 'working')

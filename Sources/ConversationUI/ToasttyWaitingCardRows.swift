@@ -88,22 +88,6 @@ public struct ToasttyCardReveal: Equatable, Sendable {
     }
 }
 
-extension View {
-    /// What the user chose and opened on the coordinator's cards is the
-    /// same in the transcript and in the rows above the message field.
-    public func toasttySharedCardSelections() -> some View {
-        modifier(ToasttySharedCardSelections())
-    }
-}
-
-private struct ToasttySharedCardSelections: ViewModifier {
-    @State private var selections = ToasttyOfferSelections()
-
-    func body(content: Content) -> some View {
-        content.environment(selections)
-    }
-}
-
 // MARK: - A row
 
 /// Something that waits for the user and that the host answers itself, as a

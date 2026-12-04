@@ -244,6 +244,7 @@ extension CoordinatorChatViewTests {
         let messages: [ToasttyCardMessage]
         let cards: ToasttyMessageCards
         let transcript: ToasttyConversationPresentationState
+        @State private var selections = ToasttyOfferSelections()
 
         var body: some View {
             GeometryReader { geometry in
@@ -260,7 +261,7 @@ extension CoordinatorChatViewTests {
                 }
             }
             .toasttyMessageCards(cards)
-            .toasttySharedCardSelections()
+            .environment(selections)
         }
     }
 

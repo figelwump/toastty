@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Failures that Toastty finds at launch, as a new user meets them, through the real UI.
 
-Run through scripts/remote/validate.sh --require-remote --validation-command
+Run through scripts/remote/validate.sh --host mini --validation-command
 'python3 scripts/automation/remote-launch-failure-check.py --gui-session'.
 It needs the remote Mac's screen unlocked. No agent takes a turn, so the run
 uses no subscription usage.

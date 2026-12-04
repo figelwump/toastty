@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Use the coordinator's chat through its real UI, with the real Claude CLI.
 
-Run through scripts/remote/validate.sh --require-remote --validation-command
+Run through scripts/remote/validate.sh --host mini --validation-command
 'python3 scripts/automation/remote-coordinator-chat-check.py --gui-session'.
 The run uses subscription usage. It needs the remote Mac's screen unlocked.
 
