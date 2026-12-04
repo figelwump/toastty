@@ -69,6 +69,29 @@ final class ToasttyMobileWaitingCardsUITests: XCTestCase {
         XCTAssertTrue(isAtTheChatsEnd(app))
     }
 
+    /// In rows that the user scrolled to the newest cards, an arrow also keeps
+    /// its place, and the rows are where they were when the card closes.
+    func testAScrolledRowOpensAndClosesInItsPlace() {
+        let app = launch(cards: 8, loaded: 1)
+        let quiet = row("quiet", in: app)
+        XCTAssertTrue(quiet.waitForExistence(timeout: 5))
+        XCTAssertEqual(divider(app).value as? String, "4 more")
+        let lowest = row("lock", in: app).frame
+        quiet.press(forDuration: 0.05, thenDragTo: row("lock", in: app), withVelocity: .slow, thenHoldForDuration: 0.3)
+        let place = quiet.frame
+        XCTAssertGreaterThan(place.minY, lowest.minY - 42, "The rows scrolled")
+        attachScreenshot(named: "waiting-cards-scrolled", of: app)
+        let arrow = quiet.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5))
+        arrow.tap()
+        let card = app.descendants(matching: .any)["toastty-waiting-card-open"]
+        XCTAssertTrue(card.waitForExistence(timeout: 3))
+        XCTAssertEqual(quiet.frame.minY, place.minY, accuracy: 1.5)
+        attachScreenshot(named: "waiting-cards-scrolled-open", of: app)
+        quiet.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5)).tap()
+        XCTAssertTrue(card.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(quiet.frame.minY, place.minY, accuracy: 1.5)
+    }
+
     func testTheRowsAreOneLineWhileTheKeyboardIsUp() {
         let app = launch(cards: 3, loaded: 1)
         let lock = row("lock", in: app)

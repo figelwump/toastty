@@ -44,7 +44,7 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
     @State private var draggedHeight: CGFloat?
     @State private var dragStart: CGFloat?
     @State private var rowsHeight: CGFloat = 0
-    @State private var bottoms = ToasttyWaitingRowBottoms()
+    @State private var places = ToasttyWaitingRowPlaces()
     /// Grows with the text size of an iPhone.
     @ScaledMetric(relativeTo: .subheadline) private var rowHeight = ToasttyWaitingCardMetrics.rowHeight
     #if os(macOS)
@@ -115,7 +115,7 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
             },
             savedHeight: draggedHeight ?? savedHeight,
             openHeight: state.openHeight,
-            hiddenBelow: state.hiddenBelow,
+            hiddenBelow: openID == nil ? places.hiddenBelowClosedRows : state.hiddenBelow,
             hasOneLine: makeRoom != nil
         )
     }
@@ -141,7 +141,7 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
         VStack(spacing: 0) {
             divider(layout)
             rows(layout)
-                .coordinateSpace(name: ToasttyWaitingRowBottoms.space)
+                .coordinateSpace(name: ToasttyWaitingRowPlaces.space)
                 .frame(maxWidth: maximumContentWidth + 2 * ToasttyWaitingCardMetrics.sidePadding)
                 .frame(maxWidth: .infinity)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
@@ -200,6 +200,7 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
             .gesture(drag)
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Height of the waiting cards")
+            .accessibilityValue(layout.hiddenCount > 0 ? "\(layout.hiddenCount) more" : "")
             .accessibilityAdjustableAction { direction in
                 switch direction {
                 case .increment: resize(to: rowsHeight + layout.rowHeight, ends: true)
@@ -276,7 +277,21 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
             // New rows join at the top; the others stay where they are.
             .defaultScrollAnchor(.bottom)
             .defaultScrollAnchor(UnitPoint(x: 0.5, y: layout.closedScrollShare), for: .initialOffset)
+            .onScrollGeometryChange(for: ClosedRowsGeometry.self) { geometry in
+                // On an iPhone, the scroll view reaches under the message field.
+                ClosedRowsGeometry(
+                    content: geometry.contentSize.height, container: geometry.containerSize.height,
+                    visibleBottom: geometry.visibleRect.maxY - geometry.contentInsets.bottom
+                )
+            } action: { old, new in
+                // The user's scroll, not a change of the rows or their height.
+                guard old.content == new.content, old.container == new.container else { return }
+                places.hiddenBelowClosedRows = max(0, new.content - new.visibleBottom)
+            }
             .frame(height: layout.closedHeight)
+            // SwiftUI loses the bottom while a scroll view gets lower. A new
+            // one starts with the rows where they were.
+            .id(layout.closedHeight)
         }
     }
 
@@ -321,8 +336,8 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
         ) {
             toggle(row)
         }
-        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(ToasttyWaitingRowBottoms.space)).maxY } action: {
-            bottoms.values[row.id] = $0
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(ToasttyWaitingRowPlaces.space)).maxY } action: {
+            places.bottoms[row.id] = $0
         }
     }
 
@@ -337,10 +352,12 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
             return makeRoom()
         }
         let place = state.rows.count - 1 - index
-        let fromBottom = bottoms.values[row.id].map { rowsHeight - $0 } ?? 0
+        let fromBottom = places.bottoms[row.id].map { rowsHeight - $0 } ?? 0
         var opened = layout
         opened.openRow = place
         opened.hiddenBelow = max(0, opened.fullHeight(fromRow: place) - opened.rowHeight - fromBottom)
+        // The closed rows start there again.
+        if state.openID != row.id { places.hiddenBelowClosedRows = opened.hiddenBelow }
         state.toggle(
             row.id, hiddenBelow: opened.hiddenBelow,
             arrowMoves: abs(opened.heightFromOpenRow - opened.rowHeight - fromBottom) > 2
@@ -642,11 +659,21 @@ struct ToasttyShowCardInChatButton: View {
     }
 }
 
-/// Where each row ends on screen, for a click on it. No view draws from it.
+/// Where the rows are on screen. A click on a row reads it, and the closed rows
+/// when they are drawn anew; no change of it draws anything.
 @MainActor
-final class ToasttyWaitingRowBottoms {
+final class ToasttyWaitingRowPlaces {
     nonisolated static let space = "toastty-waiting-rows"
-    var values: [ToasttyWaitingCardRow.ID: CGFloat] = [:]
+    /// Where each row ends.
+    var bottoms: [ToasttyWaitingCardRow.ID: CGFloat] = [:]
+    /// What the user scrolled out of view below the closed rows.
+    var hiddenBelowClosedRows: CGFloat = 0
+}
+
+private struct ClosedRowsGeometry: Equatable {
+    var content: CGFloat
+    var container: CGFloat
+    var visibleBottom: CGFloat
 }
 
 /// A view as high as it wants to be, up to a maximum: a scroll view that

@@ -321,10 +321,8 @@ public final class ToasttyWaitingCardRowsState {
     private(set) var openID: ToasttyWaitingCardRow.ID?
     /// How high the user made the rows while this card is open.
     var openHeight: CGFloat?
-    /// How much of the rows is out of view below, since a card opened last: so
-    /// much that the arrow stayed under the pointer. It stays out of view
-    /// while the card is open, also when all rows would fit, and the closed
-    /// rows start there again.
+    /// How much of the rows is out of view below while a card is open: so much
+    /// that its arrow stayed under the pointer, also when all rows would fit.
     private(set) var hiddenBelow: CGFloat = 0
     /// The open card takes clicks. It takes none for a moment when its arrow
     /// could not stay under the pointer, as when the user goes from an open
@@ -449,8 +447,7 @@ struct ToasttyWaitingCardRowsLayout: Equatable {
     var savedHeight: CGFloat?
     /// The height that the user gave the rows while this card is open.
     var openHeight: CGFloat?
-    /// What is scrolled out of view below the rows
-    /// (`ToasttyWaitingCardRowsState.hiddenBelow`).
+    /// What is out of view below the rows.
     var hiddenBelow: CGFloat = 0
     /// The host has room for one line only. The user's height stays as it is.
     var hasOneLine = false
