@@ -841,6 +841,8 @@ final class ConversationUIRenderTests: XCTestCase {
         let chips = ConversationLinkPresenter.taskChips([task.id: ConversationLinkChip(
             markColor: ConversationChipColor(red: 232 / 255, green: 166 / 255, blue: 53 / 255), title: task.title
         )])
+        var options = Self.coordinatorOptions
+        options.maximumContentWidth = 760
         for (name, size) in [("dock", CGSize(width: 360, height: 720)), ("full-view", CGSize(width: 1180, height: 660))] {
             let waiting = ToasttyWaitingCardRowsState()
             var replies: [String] = []
@@ -860,11 +862,11 @@ final class ConversationUIRenderTests: XCTestCase {
                             rows: [row], phase: .live, revision: .initial, historyTruncated: false
                         ),
                         isSubmitting: false, readAcknowledgementEpoch: nil, jumpToLiveEdgeRequest: .constant(0),
-                        canAcknowledgeRead: false, options: Self.coordinatorOptions, replyToMessage: { _ in }
+                        canAcknowledgeRead: false, options: options, replyToMessage: { _ in }
                     )
                     ToasttyWaitingCardRowsView(
                         state: waiting, messages: [message], requests: [], requestEnding: { _ in nil },
-                        chatHeight: size.height, savedHeight: nil, saveHeight: { _ in }, maximumContentWidth: 792,
+                        chatHeight: size.height, savedHeight: nil, saveHeight: { _ in }, maximumContentWidth: 760,
                         showsQuestions: size.width > 600, reply: { replies.append($0.text) }, showInChat: { _, _ in {} },
                         requestCard: { _ in EmptyView() }
                     )
