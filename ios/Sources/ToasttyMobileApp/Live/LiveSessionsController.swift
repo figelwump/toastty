@@ -89,6 +89,7 @@ protocol LiveConnectionRuntime: Sendable {
     func coordinatorQuietDigests() async throws -> RemoteCoordinatorQuietDigests?
     func coordinatorQueue() async throws -> RemoteCoordinatorQueue?
     func finishedTasks() async throws -> RemoteFinishedTasks?
+    func coordinatorCardMessages() async throws -> RemoteCoordinatorCardMessages?
 }
 
 extension LiveConnectionRuntime {
@@ -185,6 +186,10 @@ extension LiveConnectionRuntime {
     }
 
     func finishedTasks() async throws -> RemoteFinishedTasks? {
+        nil
+    }
+
+    func coordinatorCardMessages() async throws -> RemoteCoordinatorCardMessages? {
         nil
     }
 
@@ -396,6 +401,10 @@ struct ConnectionCoordinatorLiveRuntime: LiveConnectionRuntime {
     func finishedTasks() async throws -> RemoteFinishedTasks? {
         try await coordinator.finishedTasks()
     }
+
+    func coordinatorCardMessages() async throws -> RemoteCoordinatorCardMessages? {
+        try await coordinator.coordinatorCardMessages()
+    }
 }
 
 /// Main-actor presentation bridge over the domain actors.
@@ -491,6 +500,10 @@ final class LiveSessionsController {
     /// chat draws chips for links to them.
     private var finishedTaskReads = ToasttyMacRevisionedRead<RemoteFinishedTasks>()
     private var finishedTasksReadTask: Task<Void, Never>?
+    /// The coordinator's messages with cards, as the Mac last answered. Its
+    /// chat lists the cards in them that wait.
+    private var cardMessageReads = ToasttyMacRevisionedRead<RemoteCoordinatorCardMessages>()
+    private var cardMessagesReadTask: Task<Void, Never>?
 
     init(
         runtime: any LiveConnectionRuntime,
@@ -996,6 +1009,10 @@ final class LiveSessionsController {
         finishedTasksReadTask = nil
         finishedTaskReads = ToasttyMacRevisionedRead()
         publishFinishedTasks()
+        cardMessagesReadTask?.cancel()
+        cardMessagesReadTask = nil
+        cardMessageReads = ToasttyMacRevisionedRead()
+        publishCoordinatorCardMessages()
         if let activeConversationID {
             conversationRuntimeOwners[RemoteConversationID(rawValue: activeConversationID)] = nil
         }
@@ -1048,6 +1065,7 @@ final class LiveSessionsController {
         updateQuietDigests()
         updateCoordinatorQueue()
         updateFinishedTasks()
+        updateCoordinatorCardMessages()
         // Terminal admission/authorization state must be the final callback.
         // In particular, the stale projection presented for a retained 403
         // must not overwrite the paired authorization-denied explanation.
@@ -1079,6 +1097,42 @@ final class LiveSessionsController {
         updateQuietDigests()
         updateCoordinatorQueue()
         updateFinishedTasks()
+        updateCoordinatorCardMessages()
+    }
+
+    /// Reads the coordinator's messages with cards when the snapshot names a
+    /// revision this phone does not have. Without one, the phone keeps its
+    /// list: the Mac names none while it reads the coordinator's transcript,
+    /// as after its relaunch. A card in the list still shows only what the
+    /// task board says of its task.
+    private func updateCoordinatorCardMessages() {
+        if let revision = homeController.snapshot.coordinatorCardMessagesRevision,
+           cardMessageReads.consume(revision: revision) {
+            readCoordinatorCardMessages()
+        }
+        publishCoordinatorCardMessages()
+    }
+
+    private func readCoordinatorCardMessages() {
+        cardMessageReads.willRead()
+        cardMessagesReadTask = Task { @MainActor [weak self, runtime] in
+            let answer = try? await runtime.coordinatorCardMessages()
+            guard let self, Task.isCancelled == false else { return }
+            cardMessagesReadTask = nil
+            let readsAgain = cardMessageReads.didRead(answer)
+            publishCoordinatorCardMessages()
+            if readsAgain { readCoordinatorCardMessages() }
+        }
+    }
+
+    /// A task that finished leaves the Mac's list with its messages. The list
+    /// waits until the phone knows how the task ended, so that its row can say
+    /// it.
+    private func publishCoordinatorCardMessages() {
+        let answer = cardMessageReads.answer
+        guard answer == nil || homeController.tasksLeavingBoard.isEmpty else { return }
+        guard homeController.coordinatorCardMessages.revision != answer?.revision else { return }
+        homeController.coordinatorCardMessages = ToasttyCoordinatorCardMessages(answer)
     }
 
     /// Reads the Mac's finished tasks when its task board names a revision
@@ -1100,6 +1154,7 @@ final class LiveSessionsController {
             finishedTasksReadTask = nil
             let readsAgain = finishedTaskReads.didRead(answer)
             publishFinishedTasks()
+            publishCoordinatorCardMessages()
             if readsAgain { readFinishedTasks() }
         }
     }

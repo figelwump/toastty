@@ -307,7 +307,10 @@ public struct GatewayCompatibilityDecoder: Sendable {
             coordinatorQuietDigestsRevision: object.lossyString("coordinatorQuietDigestsRevision"),
             // Absent from an older Mac, whose coordinator chat then lists
             // only the conversation's own waiting messages, as before.
-            coordinatorQueueRevision: object.lossyString("coordinatorQueueRevision"))
+            coordinatorQueueRevision: object.lossyString("coordinatorQueueRevision"),
+            // Absent from an older Mac, whose coordinator chat then lists
+            // only the cards of the loaded messages, as before.
+            coordinatorCardMessagesRevision: object.lossyString("coordinatorCardMessagesRevision"))
     }
 
     /// Annotations are display-only, so a malformed chip is dropped rather

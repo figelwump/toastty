@@ -41,6 +41,7 @@ enum RemoteGatewayRoute: CaseIterable, Hashable, Sendable {
     case coordinatorQueue
     case coordinatorAttachmentImage
     case finishedTasks
+    case coordinatorCardMessages
 
     var path: String {
         switch self {
@@ -81,6 +82,7 @@ enum RemoteGatewayRoute: CaseIterable, Hashable, Sendable {
         case .coordinatorQueue: RemoteCoordinatorQueuePolicy.path
         case .coordinatorAttachmentImage: RemoteCoordinatorAttachmentImagePolicy.path
         case .finishedTasks: RemoteFinishedTasksPolicy.path
+        case .coordinatorCardMessages: RemoteCoordinatorCardMessagesPolicy.path
         }
     }
 }
@@ -188,6 +190,10 @@ struct RemoteGatewayRoutePolicy: Equatable, Sendable {
         // task board's titles are, so reading them needs the read scope
         // that the board needs. Only the native app draws chips from them.
         .finishedTasks: .init(route: .finishedTasks, method: "GET", origin: .optionalAllowed, authentication: .nativeBearer, scope: .read),
+        // The coordinator's messages with cards are part of its chat, so
+        // reading them needs the read scope that showing the chat needs.
+        // Only the native app draws cards from them.
+        .coordinatorCardMessages: .init(route: .coordinatorCardMessages, method: "GET", origin: .optionalAllowed, authentication: .nativeBearer, scope: .read),
     ]
 
     static func policy(for path: String) -> RemoteGatewayRoutePolicy? {

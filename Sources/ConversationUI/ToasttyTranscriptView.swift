@@ -338,16 +338,6 @@ public struct ToasttyTranscriptView: View {
                         return blockID
                     }
                 }
-                #if os(iOS)
-                // The coordinator's cards that wait for the user, over the
-                // transcript's bottom, so the chat's size does not change.
-                // It moves up while Jump to latest shows under it. The Mac's
-                // chat lists the cards above its message field.
-                .overlay(alignment: .bottom) {
-                    ToasttyWaitingCardsPill(transcript: state.preparedTranscript)
-                        .padding(.bottom, showsJumpToLatest ? 56 : 14)
-                }
-                #endif
                 .overlay(alignment: .bottomTrailing) {
                     if showsJumpToLatest {
                         Button {
@@ -547,8 +537,8 @@ public struct ToasttyTranscriptView: View {
             .environment(\.toasttyOfferCards, offers)
             .environment(\.toasttyDrawsOfferCards, offers != nil)
             .environment(sharedSelections ?? offerSelections)
-            .environment(\.toasttyRevealRow, ToasttyRevealRowAction { blockID, card in
-                revealBlock(blockID, card: card, using: proxy)
+            .environment(\.toasttyRevealRow, ToasttyRevealRowAction { rowID in
+                revealBlock(ToasttyTranscriptBlockID(rowID: rowID), using: proxy)
             })
             .onAppear { isVisible = true }
             .onDisappear { isVisible = false }
@@ -681,12 +671,6 @@ public struct ToasttyTranscriptView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 44)
         }
-
-        #if os(iOS)
-        // Room for the count of the coordinator's cards that wait, which
-        // floats over the transcript's bottom.
-        ToasttyWaitingCardsRoom(transcript: state.preparedTranscript)
-        #endif
 
         // The preceding 12-point stack spacing plus this target's height
         // preserve the original 14-point bottom inset while making that inset

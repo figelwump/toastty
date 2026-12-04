@@ -90,6 +90,18 @@ final class LiveConversationController {
     /// has not read, on the Mac or here, start. `nil` in other chats and
     /// with a Mac that does not share the chat's read point.
     private(set) var coordinatorNewMessages: ToasttyNewMessagesMarker?
+    /// A card that the coordinator's chat scrolls to.
+    private(set) var cardReveal: ToasttyCardReveal?
+    /// The card whose message the chat still loads for Show in chat.
+    private var pendingCardReveal: PendingCardReveal?
+
+    private struct PendingCardReveal {
+        var card: ToasttyCardReveal
+        /// The oldest event when the chat last asked for older ones.
+        var askedBefore: UInt64?
+        /// The page that it asked for is on its way.
+        var isLoading = false
+    }
     private(set) var chatReading = ToasttyCoordinatorChatReading()
     /// The Mac shares the coordinator chat's read point with this phone.
     private var supportsCoordinatorChatRead = false
@@ -802,6 +814,7 @@ final class LiveConversationController {
         // takes the live text's place.
         updateLiveMessage()
         reconcileInteractionAnswerStates()
+        continueCardReveal()
         if isCoveredBySavedPage, phase == .live, pageConfirmedAt != nil {
             onCoveredHistoryReady()
         }
@@ -829,6 +842,59 @@ final class LiveConversationController {
             && dismissedRecoveredSendIDs.insert(record.clientRequestID).inserted {
             let clientRequestID = record.clientRequestID
             Task { [dismissSendReceiptAction] in await dismissSendReceiptAction(clientRequestID) }
+        }
+    }
+
+    // MARK: - Show in chat
+
+    /// Scrolls the chat to a card of `message`, and loads the older messages
+    /// that it needs. `nil` for a message that the chat cannot show: the Mac
+    /// no longer keeps it with the conversation, or read its transcript again
+    /// since.
+    func showInChat(_ message: ToasttyCardMessage, cardID: String) -> (@MainActor () -> Void)? {
+        guard canShow(message.rowID) else { return nil }
+        return { [weak self] in
+            guard let self, canShow(message.rowID) else { return }
+            let id = max(cardReveal?.id ?? 0, pendingCardReveal?.card.id ?? 0) + 1
+            pendingCardReveal = PendingCardReveal(card: ToasttyCardReveal(id: id, rowID: message.rowID, cardID: cardID))
+            continueCardReveal()
+        }
+    }
+
+    private func canShow(_ rowID: ToasttyTranscriptRowID) -> Bool {
+        guard rowID.conversationID == conversationID, rowID.projectionRunID == projectionRunID?.rawValue,
+              rowID.projectionGeneration == projectionGeneration, let oldest = oldestSequence else { return false }
+        return rowID.sequence >= oldest
+            || (hasOlder && phase == .live && rowID.sequence >= firstAvailableSequence ?? 0)
+    }
+
+    private var oldestSequence: UInt64? {
+        eventIdentities(events.prefix(1)).first?.sequence
+    }
+
+    /// Scrolls to the card once its message is loaded, one older page at a
+    /// time. A page that does not come ends it.
+    private func continueCardReveal() {
+        guard let pending = pendingCardReveal else { return }
+        guard isLoadingOlder == false else {
+            pendingCardReveal?.isLoading = true
+            return
+        }
+        guard let oldest = oldestSequence, canShow(pending.card.rowID) else {
+            pendingCardReveal = nil
+            return
+        }
+        if pending.card.rowID.sequence >= oldest {
+            // The Mac's list can have a message before the chat does.
+            guard transcriptPresentation.rows.contains(where: { $0.id == pending.card.rowID }) else { return }
+            pendingCardReveal = nil
+            cardReveal = pending.card
+        } else if pending.askedBefore != oldest {
+            pendingCardReveal?.askedBefore = oldest
+            pendingCardReveal?.isLoading = false
+            Task { @MainActor [weak self] in await self?.loadOlder() }
+        } else if pending.isLoading {
+            pendingCardReveal = nil
         }
     }
 

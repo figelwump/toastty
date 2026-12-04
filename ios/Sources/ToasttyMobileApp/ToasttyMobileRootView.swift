@@ -64,6 +64,8 @@ struct ToasttyMobileRootView: View {
     /// The fixture coordinator chat finished loading since it last opened,
     /// with `TOASTTY_MOBILE_FIXTURE_COORDINATOR_REOPENS=1`.
     @State private var fixtureCoordinatorIsLoaded = false
+    /// The card that Show in chat last asked the fixture chat for.
+    @State private var fixtureCardReveal: ToasttyCardReveal?
 #endif
     @State private var fixtureInteractionAnswerState: ToasttyInteractionAnswerState?
     @State private var fixtureInteractionAcceptedAnswers: [RemoteInteractionAnswer]?
@@ -1035,6 +1037,8 @@ struct ToasttyMobileRootView: View {
             retryConnection: sessionController.refreshLiveSessions,
             liveMessage: liveConversation?.conversationID == conversationID
                 && liveConversation?.showsLiveMessage == true ? liveConversation?.liveMessage : nil,
+            cardReveal: conversationCardReveal(for: conversationID),
+            showInChat: conversationShowInChatAction(for: conversationID),
             transcriptHandoff: isCoordinatorRoot ? liveViewport : nil,
             onCoordinatorOverlayChanged: { coordinatorOverlayPresented = $0 }
         )
@@ -1440,6 +1444,37 @@ struct ToasttyMobileRootView: View {
             return nil
         }
         return controller.sendFeedback
+    }
+
+    private func conversationCardReveal(for conversationID: UUID) -> ToasttyCardReveal? {
+#if DEBUG
+        if fixtureScenario != nil { return fixtureCardReveal }
+#endif
+        guard let controller = sessionController.liveController?.activeConversationController,
+              controller.conversationID == conversationID else { return nil }
+        return controller.cardReveal
+    }
+
+    private func conversationShowInChatAction(
+        for conversationID: UUID
+    ) -> @MainActor (ToasttyCardMessage, String) -> (@MainActor () -> Void)? {
+#if DEBUG
+        if fixtureScenario != nil {
+            return { message, cardID in
+                // The fixture chat loads no older messages.
+                guard conversationPresentation(for: conversationID)?.rows.contains(where: { $0.id == message.rowID }) == true
+                else { return nil }
+                return {
+                    fixtureCardReveal = ToasttyCardReveal(
+                        id: (fixtureCardReveal?.id ?? 0) + 1, rowID: message.rowID, cardID: cardID
+                    )
+                }
+            }
+        }
+#endif
+        guard let controller = sessionController.liveController?.activeConversationController,
+              controller.conversationID == conversationID else { return { _, _ in nil } }
+        return { [weak controller] message, cardID in controller?.showInChat(message, cardID: cardID) }
     }
 
     private func conversationLoadOlderAction(

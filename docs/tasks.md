@@ -1591,8 +1591,9 @@ relaunch resumes does not show it.
   need, up to 30% of the chat. Drag the bar above them for more or less, down
   to one line that says how many cards wait; a double-click goes back to
   automatic. Toastty keeps the height of the dock and of the full view apart.
-  With no card waiting there are no rows. A paired iPhone still shows **N cards
-  wait for you** over the bottom of its chat.
+  With no card waiting there are no rows. A paired iPhone shows the same rows,
+  without the permission requests; see
+  [Remote access](remote-access.md#waiting-cards).
 - <a id="card-scratchpads"></a>**Scratchpads on a card.** A review card, an
   open question card and a released card show the task's Scratchpads by their
   titles, such as "Verification report": the newest first, three at most,

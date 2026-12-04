@@ -1037,6 +1037,14 @@ public actor ConnectionCoordinator {
         return try await gateway.finishedTasks()
     }
 
+    /// Reads the coordinator's messages with cards, only while live. A Mac
+    /// shares them when the coordinator's workspace names their revision, so
+    /// no capability gates the read. `nil` means nothing was asked.
+    public func coordinatorCardMessages() async throws -> RemoteCoordinatorCardMessages? {
+        guard state.phase == .live else { return nil }
+        return try await gateway.coordinatorCardMessages()
+    }
+
     /// Loads one bounded retained-history slice for an open conversation.
     /// Unknown-only pages may be skipped in a small bounded loop so one user
     /// action normally reveals content without permitting unbounded work.

@@ -886,6 +886,43 @@ enum ToasttyConversationFixture {
         ```
         """
 
+    /// `TOASTTY_MOBILE_FIXTURE_WAITING_CARDS=<n>`: n cards wait for the user
+    /// (`ToasttyMobileFixture.withWaitingCards`). The chat has the messages of
+    /// the newest ones, as many as
+    /// `TOASTTY_MOBILE_FIXTURE_WAITING_CARDS_LOADED` says, all without it. The
+    /// fixture Mac shares the others, which the phone has not loaded.
+    static let waitingCards: (count: Int, loaded: Int) = {
+        let environment = ProcessInfo.processInfo.environment
+        func number(_ key: String) -> Int? { environment[key].flatMap(Int.init) }
+        let count = min(max(0, number("TOASTTY_MOBILE_FIXTURE_WAITING_CARDS") ?? 0), ToasttyMobileFixture.waitingCardCount)
+        return (count, min(max(0, number("TOASTTY_MOBILE_FIXTURE_WAITING_CARDS_LOADED") ?? count), count))
+    }()
+
+    /// The coordinator's messages with cards that the phone has not loaded.
+    static var unloadedCardMessages: RemoteCoordinatorCardMessages? {
+        guard waitingCards.loaded < waitingCards.count else { return nil }
+        return RemoteCoordinatorCardMessages(
+            revision: "ca2d5",
+            conversationID: RemoteConversationID(rawValue: ToasttyMobileFixture.coordinatorConversationID),
+            projectionRunID: RemoteProjectionRunID(rawValue: projectionRunID),
+            projectionGeneration: projectionGeneration,
+            messages: (0..<(waitingCards.count - waitingCards.loaded)).map { index in
+                RemoteCoordinatorCardMessage(
+                    sequence: 10_000 + UInt64(index),
+                    timestamp: Date(timeIntervalSince1970: 1_786_300_000 + TimeInterval(index)),
+                    text: ToasttyMobileFixture.waitingCardMessage(index)
+                )
+            }
+        )
+    }
+
+    /// What the coordinator wrote after the cards.
+    static let coordinatorClosingMessages = [
+        "The nightly build passed. It is 4 minutes faster than yesterday, because the package cache works again.",
+        "The phone's queue order also covers the case that you found this morning: a message that you send while the "
+            + "Mac sleeps keeps its place.",
+    ]
+
     /// The fixture coordinator chat's quiet wake turns.
     enum CoordinatorQuietTurns: Equatable {
         case none
@@ -1052,6 +1089,14 @@ enum ToasttyConversationFixture {
         }
         if fixtureCoordinatorQuestionCards {
             payloads.append(.assistantMessage(.init(text: coordinatorQuestionCardsMessage, phase: .final)))
+        }
+        if waitingCards.loaded > 0 {
+            for index in (waitingCards.count - waitingCards.loaded)..<waitingCards.count {
+                payloads.append(.assistantMessage(.init(text: ToasttyMobileFixture.waitingCardMessage(index), phase: .final)))
+            }
+        }
+        if waitingCards.count > 0 {
+            payloads += coordinatorClosingMessages.map { .assistantMessage(.init(text: $0, phase: .final)) }
         }
         payloads += (0..<max(0, responses)).map { index -> ConversationEventPayload in
             .assistantMessage(.init(text: incomingResponseText(index + 1), phase: .final))

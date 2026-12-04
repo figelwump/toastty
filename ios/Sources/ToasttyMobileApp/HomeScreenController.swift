@@ -175,7 +175,16 @@ final class HomeScreenController {
     /// The Mac's recent Done and archived tasks, for the chips of links to
     /// them in a chat. Kept apart from the snapshot's task board, so no list
     /// or count shows them.
-    var finishedTasks: ToasttyFinishedTasks
+    var finishedTasks: ToasttyFinishedTasks {
+        didSet { noteTasksLeavingBoard(from: nil, to: hostSnapshot.taskBoard) }
+    }
+    /// The tasks that left the board and that the phone has not read as
+    /// finished yet, as the board last had them: a task's card keeps its task
+    /// until it can say how the task ended.
+    private(set) var tasksLeavingBoard: [UUID: RemoteTaskSummary] = [:]
+    /// The coordinator's messages with cards that can wait for the user, from
+    /// the whole conversation.
+    var coordinatorCardMessages = ToasttyCoordinatorCardMessages()
     /// A task whose detail Home should show, as a tapped task alert asks.
     /// Home clears it once the detail is open.
     var requestedTaskDetailID: UUID?
@@ -257,6 +266,11 @@ final class HomeScreenController {
         coordinatorEndedAgent = runtimeMode == .fixture ? Self.fixtureCoordinatorEndedAgent : nil
         hostSupportsTaskActions = runtimeMode == .fixture
         finishedTasks = runtimeMode == .fixture ? Self.fixtureFinishedTasks : ToasttyFinishedTasks()
+#if DEBUG
+        if runtimeMode == .fixture {
+            coordinatorCardMessages = ToasttyCoordinatorCardMessages(ToasttyConversationFixture.unloadedCardMessages)
+        }
+#endif
         self.connectionState = connectionState
         let initialFreshness = freshness ?? Self.freshness(for: connectionState)
         self.freshness = initialFreshness
@@ -353,6 +367,7 @@ final class HomeScreenController {
             hostSnapshotOrdinal += 1
         }
         self.hostSnapshotStamp = hostSnapshotStamp
+        noteTasksLeavingBoard(from: hostSnapshot.taskBoard, to: newSnapshot.taskBoard)
         hostSnapshot = newSnapshot
         reconcilePendingSubspaceDone()
         reconcilePendingConversationFlag()
@@ -822,6 +837,16 @@ final class HomeScreenController {
 #else
         true
 #endif
+    }
+
+    private func noteTasksLeavingBoard(from old: MobileTaskBoard?, to new: MobileTaskBoard?) {
+        var leaving: [UUID: RemoteTaskSummary] = [:]
+        if let new, let revision = new.finishedTasksRevision, revision != finishedTasks.revision {
+            leaving = tasksLeavingBoard
+            for task in old?.tasks ?? [] where task.hasRecord { leaving[task.id] = task }
+            for task in new.tasks { leaving[task.id] = nil }
+        }
+        if leaving != tasksLeavingBoard { tasksLeavingBoard = leaving }
     }
 
     func setHostSupportsCoordinatorSend(_ isSupported: Bool) {

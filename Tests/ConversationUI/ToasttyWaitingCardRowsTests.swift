@@ -14,7 +14,9 @@ import XCTest
 /// moves under the pointer or under an open card; an answered card that goes
 /// while the pointer is over the rows, or that never goes; a row that stays
 /// after its conversation is gone; an open card whose arrow moves because
-/// the rows below it do not fit.
+/// the rows below it do not fit; a card twice, or none, when a device has it
+/// from the Mac's list and from the loaded chat; an open card, or more than one
+/// line, while an iPhone's keyboard is up.
 @MainActor
 final class ToasttyWaitingCardRowsTests: XCTestCase {
     private static let runID = RemoteProjectionRunID(rawValue: UUID(uuidString: "0B9C8D4E-1F00-4A5B-9C6D-7E8F90A1B2C3")!)
@@ -292,7 +294,53 @@ final class ToasttyWaitingCardRowsTests: XCTestCase {
         XCTAssertNil(chat.state.openID)
     }
 
+    // MARK: - The whole conversation on a device
+
+    /// A device has the Mac's list, also of messages that it has not loaded,
+    /// and the messages of the loaded chat, which can be newer than the list.
+    func testTheListAndTheLoadedChatAreOneList() throws {
+        let tasks = (1 ... 4).map { Self.task("Task \($0)", pullRequest: $0) }
+        let messages = try tasks.enumerated().map { index, task in
+            try Self.message(UInt64(index + 1), [Self.card("card-\(index + 1)", task, "review")])
+        }
+        let merged = ToasttyCardMessage.merging(listed: Array(messages[0 ..< 3]), loaded: Array(messages[2...]))
+        XCTAssertEqual(merged, messages)
+        // An older Mac shares no list.
+        XCTAssertEqual(ToasttyCardMessage.merging(listed: [], loaded: Array(messages[2...])), Array(messages[2...]))
+        // The chat is closed, or loads.
+        XCTAssertEqual(ToasttyCardMessage.merging(listed: messages, loaded: []), messages)
+
+        // After a relaunch of the Mac, the loaded chat has a new projection,
+        // and the list can still name the old one: the card has one row, from
+        // the message that the chat can show.
+        let old = try XCTUnwrap(ToasttyCardMessage(
+            rowID: ToasttyTranscriptRowID(
+                projectionRunID: UUID(), projectionGeneration: 1, conversationID: Self.conversationID.rawValue, sequence: 9
+            ),
+            timestamp: messages[0].timestamp, text: messages[0].text
+        ))
+        let rows = Self.cards(tasks).waitingRows(in: ToasttyCardMessage.merging(listed: [old], loaded: [messages[0]]))
+        XCTAssertEqual(rows.map(\.card?.message.rowID), [messages[0].rowID])
+    }
+
     // MARK: - The height
+
+    /// While an iPhone's keyboard is up: one line, whatever the user's height
+    /// is, and no open card.
+    func testAHostWithRoomForOneLineShowsOneLine() {
+        for saved in [nil, 30, 300] as [CGFloat?] {
+            var layout = layout(rows: 8, saved: saved, chat: 260)
+            layout.hasOneLine = true
+            XCTAssertTrue(layout.showsSummary)
+            XCTAssertEqual(layout.closedHeight, 30)
+            XCTAssertEqual(layout.hiddenCount, 0)
+        }
+        // One card is one line as it is.
+        var one = layout(rows: 1)
+        one.hasOneLine = true
+        XCTAssertFalse(one.showsSummary)
+        XCTAssertEqual(one.closedHeight, 30)
+    }
 
     private func layout(rows: Int, open: Int? = nil, saved: CGFloat? = nil, openHeight: CGFloat? = nil, chat: CGFloat = 618) -> ToasttyWaitingCardRowsLayout {
         ToasttyWaitingCardRowsLayout(

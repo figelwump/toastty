@@ -474,7 +474,7 @@ final class ConversationUIRenderTests: XCTestCase {
         }
     }
 
-    // MARK: - Stopped and released cards, notes, and the count
+    // MARK: - Stopped and released cards, and notes
 
     private static let setupFailedTaskID = UUID(uuidString: "6A1C0A52-1F0E-4C55-9C3B-4B7E4B0D1A11")!
     private static let terminalTaskID = UUID(uuidString: "6A1C0A52-1F0E-4C55-9C3B-4B7E4B0D1A12")!
@@ -533,9 +533,8 @@ final class ConversationUIRenderTests: XCTestCase {
     }
 
     /// The coordinator's notes, stopped cards and released card draw from
-    /// the tasks' records, and the count over the transcript's bottom
-    /// counts the cards that wait. The images are the evidence at the full
-    /// view's and the dock's widths.
+    /// the tasks' records, and each card that waits has a row. The images are
+    /// the evidence at the full view's and the dock's widths.
     func testTheCoordinatorsStoppedAndReleasedCardsAndNotesDraw() throws {
         guard #available(macOS 15.0, *) else {
             throw XCTSkip("The shared transcript uses scroll APIs from macOS 15.")
@@ -551,7 +550,7 @@ final class ConversationUIRenderTests: XCTestCase {
         )
         // The review that can merge, the one with no pull request, the one
         // that GitHub holds, and the two stops.
-        XCTAssertEqual(cards.waitingCards(in: state.preparedTranscript.cardBlocks)?.count, 5)
+        XCTAssertEqual(cards.waitingRows(in: state.preparedTranscript.cardMessages).count, 5)
 
         // The stage colors of the sidebar: review, stopped, to ship, done.
         let chips = Self.stoppedCardTasks().mapValues { task in
@@ -675,9 +674,8 @@ final class ConversationUIRenderTests: XCTestCase {
         let tasks = Self.questionCardTasks()
         let cards = ToasttyMessageCards(tasks: tasks, canActOnTasks: true, actions: ToasttyMessageCardActions(run: { _, _ in }))
         // Only the open card waits; the closed lines above it do not count.
-        let waiting = cards.waitingCards(in: state.preparedTranscript.cardBlocks)
-        XCTAssertEqual(waiting?.count, 1)
-        XCTAssertEqual(waiting?.oldestCardID, "q-open")
+        let waiting = cards.waitingRows(in: state.preparedTranscript.cardMessages)
+        XCTAssertEqual(waiting.map(\.card?.card.id), ["q-open"])
         let chips = ConversationLinkPresenter.taskChips(tasks.mapValues { task in
             ConversationLinkChip(
                 markColor: task.group == .needsYou
