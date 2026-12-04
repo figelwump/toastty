@@ -822,6 +822,12 @@ if [[ "$GHOSTTY_INTEGRATION_DISABLED" != "1" && -d "$GHOSTTY_XCFRAMEWORK_PATH" ]
 
   DROP_FILE_PATH="$(mktemp "/tmp/toastty drop ${RUN_ID} XXXXXX.txt")"
   DROP_FILE_PATH_TO_CLEANUP="$DROP_FILE_PATH"
+  # Verify the path becomes one argument for the expected file. A terminal
+  # viewport can wrap the echoed path or scroll part of the edit line away.
+  DROP_CHECK_SCRIPT='test "$#" -eq 1 && test "$1" -ef "$0" && printf "%s%s\n" TOASTTY_DROP_ VERIFIED'
+  DROP_CHECK_PREFIX="$(printf "/bin/sh -c '%s' %q " "$DROP_CHECK_SCRIPT" "$DROP_FILE_PATH")"
+  DROP_CHECK_PREFIX_JSON="$(json_escape_string "$DROP_CHECK_PREFIX")"
+  send_request "automation.terminal_send_text" "{\"text\":\"${DROP_CHECK_PREFIX_JSON}\",\"submit\":false,\"allowUnavailable\":false,\"panelID\":\"${TERMINAL_TARGET_PANEL_ID}\"}" >/dev/null
   DROP_FILE_PATH_JSON="$(json_escape_string "$DROP_FILE_PATH")"
   DROP_FILE_RESPONSE="$(send_request "automation.terminal_drop_image_files" "{\"files\":[\"${DROP_FILE_PATH_JSON}\"],\"panelID\":\"${TERMINAL_TARGET_PANEL_ID}\",\"allowUnavailable\":false}")"
   if [[ "$(extract_bool_field "$DROP_FILE_RESPONSE" "available")" != "true" ]]; then
@@ -842,12 +848,12 @@ if [[ "$GHOSTTY_INTEGRATION_DISABLED" != "1" && -d "$GHOSTTY_XCFRAMEWORK_PATH" ]
     exit 1
   fi
 
-  DROP_EXPECTED_INPUT="'${DROP_FILE_PATH}'"
-  DROP_EXPECTED_INPUT_JSON="$(json_escape_string "$DROP_EXPECTED_INPUT")"
+  send_request "automation.terminal_send_text" "{\"text\":\"\",\"submit\":true,\"allowUnavailable\":false,\"panelID\":\"${TERMINAL_TARGET_PANEL_ID}\"}" >/dev/null
+  DROP_EXPECTED_OUTPUT="TOASTTY_DROP_VERIFIED"
   DROP_FOUND=0
   DROP_VISIBLE_RESPONSE=""
   for _ in $(seq 1 30); do
-    DROP_VISIBLE_RESPONSE="$(send_request "automation.terminal_visible_text" "{\"contains\":\"${DROP_EXPECTED_INPUT_JSON}\",\"panelID\":\"${TERMINAL_TARGET_PANEL_ID}\"}")"
+    DROP_VISIBLE_RESPONSE="$(send_request "automation.terminal_visible_text" "{\"contains\":\"${DROP_EXPECTED_OUTPUT}\",\"panelID\":\"${TERMINAL_TARGET_PANEL_ID}\"}")"
     if echo "$DROP_VISIBLE_RESPONSE" | grep -qE '"contains"[[:space:]]*:[[:space:]]*true'; then
       DROP_FOUND=1
       break
@@ -856,9 +862,9 @@ if [[ "$GHOSTTY_INTEGRATION_DISABLED" != "1" && -d "$GHOSTTY_XCFRAMEWORK_PATH" ]
   done
 
   if [[ "$DROP_FOUND" -ne 1 ]]; then
-    echo "error: dropped file path not observed in terminal viewport during smoke run" >&2
+    echo "error: dropped file did not reach the shell as one argument" >&2
     echo "target panel id: ${TERMINAL_TARGET_PANEL_ID}" >&2
-    echo "expected input: ${DROP_EXPECTED_INPUT}" >&2
+    echo "expected output: ${DROP_EXPECTED_OUTPUT}" >&2
     echo "last terminal response: ${DROP_VISIBLE_RESPONSE}" >&2
     exit 1
   fi
