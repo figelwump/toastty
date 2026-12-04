@@ -575,6 +575,9 @@ def stopped_setup(run):
     run.press(f'toastty-card-{second["id"]}-retry')
     run.wait_task(task, 'a setup that passes', lambda t: t['setup']['state'] == 'started', timeout=120)
     wait_for('the retried task\'s agent', lambda: run.agent_start(run.session_of(task)), timeout=60)
+    # An agent that never worked looks like a start that waits in its
+    # terminal, after a minute.
+    run.status(task, 'working')
     run.status(task, 'idle')
     run.look('Stopped, retried and resolved', second, has=('closed',), lacks=('retry',), says=('Resolved',))
 
