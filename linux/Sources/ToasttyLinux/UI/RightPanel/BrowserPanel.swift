@@ -67,6 +67,7 @@ public final class BrowserPanelController: WebPanelController {
             panelID: panelID, webState: webState, windowID: windowID, services: services,
             session: WebKitEnvironment.shared.browserSession, settings: settings, classes: ["browser-panel"]
         )
+        installGettingStartedAppearance()
         buildChrome()
         connectWebView()
         #if TOASTTY_LINUX_APP_LOGIC
@@ -419,7 +420,7 @@ public final class BrowserPanelController: WebPanelController {
         lastRequestedURLString = nil
         guard isShowingStartPage == false else { return }
         isShowingStartPage = true
-        loadInternalPage(Self.startPageHTML(isDark: LinuxTheme.isDark))
+        loadInternalPage(Self.startPageHTML)
         resetLocationField()
     }
 
@@ -586,12 +587,6 @@ public final class BrowserPanelController: WebPanelController {
         }
     }
 
-    override func applyTheme(isDark: Bool) {
-        if isShowingStartPage {
-            loadInternalPage(Self.startPageHTML(isDark: isDark))
-        }
-    }
-
     override func close() {
         #if TOASTTY_LINUX_APP_LOGIC
         annotation?.close()
@@ -661,25 +656,65 @@ public final class BrowserPanelController: WebPanelController {
 
     // MARK: Pages
 
-    static func startPageHTML(isDark: Bool) -> String {
-        let background = isDark ? "#242424" : "#fafafb"
-        let foreground = isDark ? "#ffffffde" : "#000000cc"
-        let muted = isDark ? "#ffffff80" : "#00000080"
-        return """
-        <!doctype html><html><head><meta charset="utf-8"><title></title>
-        <style>
-        html,body{height:100%;margin:0;background:\(background);color:\(foreground);font-family:system-ui,sans-serif}
-        main{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px}
-        h1{font-size:15px;font-weight:600;margin:0}p{font-size:13px;color:\(muted);margin:0}
-        kbd{font-family:inherit;border:1px solid \(muted);border-radius:4px;padding:0 4px}
-        </style></head><body><main><h1>Browser</h1><p>Press <kbd>Ctrl</kbd>+<kbd>L</kbd> to enter an address.</p></main></body></html>
-        """
-    }
+    // WebKitGTK follows GtkSettings as libadwaita updates the effective
+    // color scheme. Use its media query so an open page changes in place.
+    private static let internalPageStyle = """
+    :root{color-scheme:light dark;--bg:#fafafb;--fg:#242424;--muted:#5e5e62}
+    @media(prefers-color-scheme:dark){:root{--bg:#242424;--fg:#ededed;--muted:#b4b4b7}}
+    html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,sans-serif}
+    """
+
+    static let startPageHTML = """
+    <!doctype html><html><head><meta charset="utf-8"><title></title>
+    <style>
+    \(internalPageStyle)
+    main{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px}
+    h1{font-size:15px;font-weight:600;margin:0}p{font-size:13px;color:var(--muted);margin:0}
+    kbd{font-family:inherit;border:1px solid var(--muted);border-radius:4px;padding:0 4px}
+    </style></head><body><main><h1>Browser</h1><p>Press <kbd>Ctrl</kbd>+<kbd>L</kbd> to enter an address.</p></main></body></html>
+    """
 
     static func invalidURLHTML(_ value: String) -> String {
         let escaped = value.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
-        return "<!doctype html><html><head><meta charset=\"utf-8\"><title>Browser</title></head><body style=\"font-family:system-ui;padding:2rem\"><h1>Invalid Browser URL</h1><p>Toastty could not load <code>\(escaped)</code>.</p></body></html>"
+        return """
+        <!doctype html><html><head><meta charset="utf-8"><title>Browser</title>
+        <style>\(internalPageStyle)</style></head><body><main style="padding:2rem">
+        <h1>Invalid Browser URL</h1><p>Toastty could not load <code>\(escaped)</code>.</p></main></body></html>
+        """
+    }
+
+    /// The shared Getting Started bundle is dark on macOS. Override its
+    /// palette only for the Linux guide, never for other pages or subframes.
+    private func installGettingStartedAppearance() {
+        let css = """
+        @media (prefers-color-scheme: light) {
+          :root {
+            color-scheme: light !important;
+            --page-bg: #fcfaf7 !important;
+            --text: #27201a !important;
+            --body: #45392d !important;
+            --muted: #605244 !important;
+            --code: #3f3225 !important;
+            --accent: #875009 !important;
+            --accent-dark: #fff !important;
+            --accent-soft: #f6e8cf !important;
+            --card: #f6f1e9 !important;
+            --border: #d8cbb9 !important;
+            --border-soft: #e3d8c9 !important;
+          }
+          body { background: #eee8df !important; }
+          pre { background: #f0ebe3 !important; }
+        }
+        """
+        let pattern = strdup("toastty://getting-started/*")
+        defer { free(pattern) }
+        let allowlist: [UnsafePointer<CChar>?] = [pattern.map { UnsafePointer($0) }, nil]
+        guard let sheet = allowlist.withUnsafeBufferPointer({ rules in
+            webkit_user_style_sheet_new(css, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_STYLE_LEVEL_USER, rules.baseAddress, nil)
+        }) else { return }
+        webkit_user_content_manager_add_style_sheet(contentManager, sheet)
+        webkit_user_style_sheet_unref(sheet)
     }
 }
 

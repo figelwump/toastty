@@ -42,6 +42,7 @@ final class WorkspaceTaskControl {
         self.ui = ui
         self.controller = controller
         Gtk.setName(root, "workspace.task-control")
+        gtk_widget_set_margin_start(root, 12)
         gtk_widget_set_valign(root, GTK_ALIGN_CENTER)
         Gtk.setVisible(root, false)
         controller.onContentWidthChanged.append { [weak self] _ in
@@ -140,6 +141,7 @@ final class WorkspaceTaskControl {
 
         if let blocker = next.blocker {
             let status = Gtk.hbox(spacing: 6, classes: ["workspace-task-status"])
+            gtk_widget_set_margin_end(status, 2)
             let dot = Gtk.hbox(classes: ["workspace-task-status-dot"])
             gtk_widget_set_valign(dot, GTK_ALIGN_CENTER)
             Gtk.append(status, dot)

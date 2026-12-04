@@ -28,6 +28,7 @@ public final class ScratchpadPanelController: WebPanelController {
             settings: WebKitEnvironment.settings(developerExtras: WebKitEnvironment.developerExtrasEnabled),
             classes: ["scratchpad-panel"]
         )
+        useHostBackground()
         Gtk.append(root, webViewWidget)
 
         registerMessageHandler(ScratchpadBridgeScript.handlerName) { [weak self] json in

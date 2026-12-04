@@ -41,6 +41,7 @@ public final class LocalDocumentPanelController: WebPanelController {
             classes: ["local-document-panel"]
         )
         Gtk.append(root, searchBar.root)
+        useHostBackground()
         Gtk.append(root, webViewWidget)
         searchBar.onQuery = { [weak self] query in self?.runSearch(query.isEmpty ? .clear : .setQuery(query)) }
         searchBar.onNext = { [weak self] in _ = self?.findNext() }
