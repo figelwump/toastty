@@ -120,15 +120,15 @@ enum MessageCardWidgets {
         context: MessageCardContext,
         copies: Bool
     ) -> WidgetPtr {
-        var details: [String] = [review.pullRequest.map { "PR #\($0.number)" } ?? "No pull request"]
+        var details = [CardDetail(review.pullRequest.map { "PR #\($0.number)" } ?? "No pull request")]
         switch review.checks {
-        case .passing?: details.append("<span foreground=\"\(Palette.green)\">✓ checks</span>")
-        case .running?: details.append("checks running")
-        case .failing?: details.append("<span foreground=\"\(Palette.red)\">✗ checks</span>")
+        case .passing?: details.append(CardDetail("✓ checks", style: "passing"))
+        case .running?: details.append(CardDetail("checks running"))
+        case .failing?: details.append(CardDetail("✗ checks", style: "failing"))
         case nil: break
         }
         if let status = review.status {
-            details.append("<span foreground=\"\(Palette.amberText)\" weight=\"600\">\(MarkdownWidgets.escape(status))</span>")
+            details.append(CardDetail(status, style: "status"))
         }
         let frame = frame(card, task: review.task, tone: "review", badge: "◆", label: "Review", details: details, context: context)
         append(frame.body, cardText(card.text, key: key, context: context, folds: true))
@@ -161,7 +161,7 @@ enum MessageCardWidgets {
     ) -> WidgetPtr {
         let frame = frame(
             card, task: stopped.task, tone: "stopped", badge: "!", label: "Stopped",
-            details: [MarkdownWidgets.escape(stopped.reason)], context: context
+            details: [CardDetail(stopped.reason)], context: context
         )
         append(frame.body, cardText(card.text, key: key, context: context, folds: true))
         if let hint = stopped.hint {
@@ -202,7 +202,7 @@ enum MessageCardWidgets {
         context: MessageCardContext,
         copies: Bool
     ) -> WidgetPtr {
-        let details = released.tags.isEmpty ? [] : [MarkdownWidgets.escape(released.tags.joined(separator: " · "))]
+        let details = released.tags.isEmpty ? [] : [CardDetail(released.tags.joined(separator: " · "))]
         let frame = frame(card, task: released.task, tone: "released", badge: "▲", label: "Released", details: details, context: context)
         append(frame.body, cardText(card.text, key: key, context: context, folds: true))
         append(frame.body, shortcuts(card, task: released.task, actions: actions, key: key, context: context))
@@ -240,7 +240,7 @@ enum MessageCardWidgets {
         let count = content.questions.count
         let frame = frame(
             card, task: question.task, tone: "question", badge: "?", label: "Question",
-            details: count > 1 ? ["\(count) questions"] : [], context: context
+            details: count > 1 ? [CardDetail("\(count) questions")] : [], context: context
         )
         if let taskQuestion = question.taskQuestion {
             let line = MarkdownWidgets.label(
@@ -525,6 +525,16 @@ enum MessageCardWidgets {
 
     // MARK: - Parts
 
+    private struct CardDetail {
+        let text: String
+        let style: String?
+
+        init(_ text: String, style: String? = nil) {
+            self.text = text
+            self.style = style
+        }
+    }
+
     /// A card with a band: the kind's badge and label, the task's chip and
     /// the details, and the neutral body under it.
     private static func frame(
@@ -533,7 +543,7 @@ enum MessageCardWidgets {
         tone: String,
         badge: String,
         label: String,
-        details: [String],
+        details: [CardDetail],
         context: MessageCardContext
     ) -> (root: WidgetPtr, body: WidgetPtr) {
         let root = Gtk.vbox(classes: ["message-card", "tone-\(tone)"])
@@ -549,16 +559,24 @@ enum MessageCardWidgets {
         gtk_widget_set_valign(chip, GTK_ALIGN_CENTER)
         Gtk.append(band, chip)
         if details.isEmpty == false {
-            let detail = gtk_label_new(nil)!
-            gtk_label_set_markup(cast(detail), details.joined(separator: "   "))
-            gtk_label_set_xalign(cast(detail), 0)
-            gtk_label_set_wrap(cast(detail), 1)
-            gtk_label_set_wrap_mode(cast(detail), PANGO_WRAP_WORD_CHAR)
-            Gtk.addClasses(detail, ["message-card-detail"])
-            gtk_widget_set_valign(detail, GTK_ALIGN_CENTER)
-            gtk_widget_set_hexpand(detail, 1)
-            Gtk.setName(detail, "coordinator.card.\(card.id).details")
-            Gtk.append(band, detail)
+            let field = gtk_flow_box_new()!
+            Gtk.addClasses(field, ["message-card-details"])
+            gtk_flow_box_set_column_spacing(cast(field), 8)
+            gtk_flow_box_set_row_spacing(cast(field), 2)
+            gtk_flow_box_set_selection_mode(cast(field), GTK_SELECTION_NONE)
+            gtk_widget_set_focusable(field, 0)
+            gtk_widget_set_valign(field, GTK_ALIGN_CENTER)
+            gtk_widget_set_halign(field, GTK_ALIGN_START)
+            gtk_widget_set_hexpand(field, 1)
+            Gtk.setName(field, "coordinator.card.\(card.id).details")
+            for detail in details {
+                var classes = ["message-card-detail"]
+                if let style = detail.style { classes.append(style) }
+                let label = wrapped(detail.text, classes: classes)
+                gtk_flow_box_insert(cast(field), label, -1)
+                if let child = gtk_widget_get_parent(label) { gtk_widget_set_focusable(child, 0) }
+            }
+            Gtk.append(band, field)
         }
         Gtk.append(root, band)
         let body = Gtk.vbox(spacing: 10, classes: ["message-card-body"])
@@ -737,13 +755,6 @@ enum MessageCardWidgets {
 
     private static func append(_ box: WidgetPtr, _ child: WidgetPtr?) {
         if let child { Gtk.append(box, child) }
-    }
-
-    /// Colors in Pango markup, which cannot read the theme's CSS.
-    enum Palette {
-        static let green = "#4fa58a"
-        static let red = "#e55c5c"
-        static let amberText = "#d08a1f"
     }
 }
 

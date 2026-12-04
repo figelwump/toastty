@@ -161,6 +161,13 @@ loaded before the first window is built:
 | Shortcut Hints (Linux only) | `toastty.linux.showsShortcutHintsWithAlt` |
 | Tab bar autohide (Linux only, no dialog row yet) | `toastty.linux.tabBarAutohide` |
 
+Choose **Preferences → General → Style** to use **Follow System** (the
+default), **Light**, or **Dark**. Changes apply immediately to the sidebar,
+task and coordinator views, dialogs, and Toastty's web panels. Scratchpad
+documents can use `data-toastty-theme` on their root to adapt their own HTML.
+Terminal colors still come from Ghostty: a fixed theme stays fixed, and a
+`light:…,dark:…` Ghostty theme pair continues to respond to appearance.
+
 All of these follow runtime isolation (the isolated suite and config file)
 and, like `AppStore`'s own settings, are neither loaded nor saved in
 automation sessions, so scripted runs start from defaults. The reducer-only

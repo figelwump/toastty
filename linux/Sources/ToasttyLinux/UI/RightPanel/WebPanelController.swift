@@ -112,6 +112,13 @@ public class WebPanelController {
 
     // MARK: Helpers
 
+    /// Let the themed GTK surface show while the app-owned document's own
+    /// background is loading. Browser pages keep their usual WebKit canvas.
+    func useHostBackground() {
+        var transparent = GdkRGBA(red: 0, green: 0, blue: 0, alpha: 0)
+        webkit_web_view_set_background_color(webView, &transparent)
+    }
+
     func setDecoration(icon: OpaquePointer?, isLoading: Bool) {
         decoration = PanelTabDecoration(icon: icon, isLoading: isLoading)
     }

@@ -91,6 +91,7 @@ public final class LinuxUIPreferences {
             "prefShortcutHints": String(showsShortcutHintsWithAlt),
             "prefTabBarAutohide": String(tabBarAutohide),
             "appliedStyle": LinuxTheme.appliedPreference.rawValue,
+            "effectiveStyle": LinuxTheme.isDark ? "dark" : "light",
         ]
     }
 
