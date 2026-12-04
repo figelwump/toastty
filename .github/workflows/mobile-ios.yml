@@ -94,7 +94,8 @@ jobs:
     needs: workflow
     if: github.event_name == 'workflow_dispatch'
     runs-on: macos-26
-    timeout-minutes: 45
+    # Leave room for setup and result upload after budgeting for both Xcode steps.
+    timeout-minutes: 65
     env:
       ARCH: arm64
       TUIST_DISABLE_GHOSTTY: 1
@@ -126,6 +127,7 @@ jobs:
         run: TUIST_TOASTTY_DISABLE_PUSH=1 ./scripts/dev/bootstrap-worktree.sh
 
       - name: Test macOS contract
+        timeout-minutes: 45
         run: |
           xcodebuild \
             -workspace toastty.xcworkspace \
@@ -139,6 +141,7 @@ jobs:
             test
 
       - name: Build unsigned macOS Release app
+        timeout-minutes: 15
         run: |
           xcodebuild \
             -workspace toastty.xcworkspace \
