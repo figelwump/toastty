@@ -26,9 +26,13 @@ own Accessibility tree that:
   block data;
 - the rows above the message field say that two cards wait, and Show in chat
   in the stopped card's row scrolls the chat to that card;
-- the coordinator reports the new task as a `note` card, which the chat
-  draws as one line that opens to its text; the line stays after the task
-  is done;
+- the coordinator reports the new task in the text of its message, with no
+  `note` card: the task's link, project, agent, model and effort, which the
+  chat draws as text, not as a collapsed line;
+- a correction that the user asks the coordinator to pass on to that task
+  comes as a `note` card or as a sentence with the task's link; a note draws
+  as one line that opens to its text, and the line stays after the task is
+  done;
 - Show Terminal opens the stopped task's space, with the chat in the dock,
   which draws the same cards, and the terminal of the agent that did not
   start has the focus;
@@ -58,6 +62,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -80,6 +85,9 @@ quick, skill = review.quick, review.skill
 require, wait_for = skill.require, skill.wait_for
 cards_in, CARD_ID, UUID_FORM = review.cards_in, review.CARD_ID, review.UUID_FORM
 WAITING = 'toastty-waiting-cards'
+# The outline that marks the card the chat scrolled to reaches 3 pt past
+# the card's own frame (ToasttyMessageCards.swift: stroke 3, padding -1.5).
+MARK = 3
 
 
 def say(*parts):
@@ -262,14 +270,15 @@ def run_check(run):
     run.show_in_chat(stopped[0]['id'])
     transcript = run.frame('toastty-mobile-transcript')
     card = run.frame(stopped_prefix)
-    shown = bool(transcript and card and transcript[1] - 2 <= card[1] <= transcript[1] + transcript[3] / 2)
+    shown = bool(transcript and card and transcript[1] - MARK <= card[1] <= transcript[1] + transcript[3] / 2)
     run.check('Show in chat in the card\'s row shows the card, near the chat\'s top', shown,
               dict(transcript=transcript, card=card))
     run.capture('row-shows-the-card-in-the-chat')
     run.step('the row showed the card in the chat', transcript=transcript, card=card)
 
-    # 5. A task that the user asks for comes as a note: one line, which
-    # opens to the coordinator's text.
+    # 5. A task that the user asks for comes as text in the message, with no
+    # note card: its link (the chat's chip), project, agent, model and
+    # effort, not collapsed.
     before = {t['taskID'] for t in run.cli('task', 'list')['tasks']}
     turns = run.tell_in_chat('New task in app: fix "instalation" in the README. Use Claude Code with Opus 5.5 at high.')
     said = run.said(turns)
@@ -277,10 +286,50 @@ def run_check(run):
     run.check('the coordinator creates the task', len(created) == 1, created)
     require(len(created) == 1, f'The coordinator made no task: {said[-2000:]}')
     new_id = created[0]['taskID']
-    notes = card_for(cards_in(said), new_id, 'note')
-    run.check('the coordinator reports the new task as a note card', len(notes) == 1 and valid(notes[0], 'note'),
+    new_title = created[0]['title']
+    # Its fake agent reports no status: without one, Toastty would call it a
+    # start that waits in its terminal after 60 s, and bring a stopped card.
+    # Idle, not working: a message to a working agent waits for its turn's end.
+    new_task = skill.Task(run, wait_for('the new task to start', lambda: (lambda r: r if r['setup']['state'] == 'started' else None)(
+        run.cli('task', 'get', new_id)), timeout=120), 'app')
+    run.tasks.append(new_task)
+    wait_for('the new task\'s agent', lambda: run.agent_start(new_task.session), timeout=60)
+    run.status(new_task, 'idle')
+    run.check('the coordinator sends no note card for the new task', card_for(cards_in(said), new_id, 'note') == [],
               said[-2000:])
+    text = said.split('```toastty-cards')[0]
+    run.check('the message\'s text has the task\'s link, project, agent, model and effort',
+              f'toastty://task/{new_id}'.lower() in text.lower() and re.search(r'\bapp\b', text)
+              and re.search(r'claude', text, re.I) and re.search(r'opus', text, re.I) and re.search(r'\bhigh\b', text)
+              and re.search(r'started|created', text), text[-2000:])
+    wait_for('the new task\'s message in the chat', lambda: new_title in ui.chat(), timeout=60)
+    chat = ui.chat()
+    run.check('the chat draws the facts as text, not as a collapsed line',
+              new_title in chat and re.search(r'opus', chat[chat.rfind(new_title):], re.I) is not None, chat[-1500:])
+    run.capture('new-task-message')
+    run.still('new-task-message')
+    run.step('the new task came as text in the message', said=text[-1500:])
+
+    # 5b. A correction that the coordinator passes on to the new task comes
+    # as a note (one line, which opens to the coordinator's text) or as a
+    # sentence with the task's link. Its first prompt made the fake agent
+    # busy; idle again, it takes the correction at once.
+    run.status(new_task, 'idle')
+    turns = run.tell_in_chat(f'Tell [{new_title}](toastty://task/{new_id}) to also fix "recieve" in the same README.')
+    said = run.said(turns)
+    deadline = time.time() + 60
+    while time.time() < deadline and not any('recieve' in m.get('text', '') for m in run.messages(new_task)):
+        time.sleep(1)
+    run.check('the coordinator passes the correction on to the task',
+              any('recieve' in m.get('text', '') for m in run.messages(new_task)),
+              [m.get('text', '')[:200] for m in run.messages(new_task)])
+    notes = card_for(cards_in(said), new_id, 'note')
+    form = 'note' if notes else 'text' if f'toastty://task/{new_id}'.lower() in said.split('```toastty-cards')[0].lower() else None
+    run.check('the coordinator reports the correction, as a note or as text with the task\'s link', form is not None,
+              said[-2000:])
+    run.step('the correction came as', form=form, said=said[-1500:])
     if notes:
+        run.check('the correction\'s note is valid', len(notes) == 1 and valid(notes[0], 'note'), notes)
         note_prefix = f'toastty-card-{notes[0]["id"]}'
         wait_for('the note\'s line', lambda: ui.exists(f'{note_prefix}-note'), timeout=60)
         line = run.texts(f'{note_prefix}-note')
@@ -291,15 +340,15 @@ def run_check(run):
         time.sleep(0.8)
         run.capture('note-open')
         run.step('the note drew as a line and opened', card=notes[0], line=line, open=run.texts(note_prefix)[:800])
-        # The task finishes: the line stays, with the task's stage.
-        new_task = next(t for t in run.cli('task', 'list')['tasks'] if t['taskID'] == new_id)
-        done = run.run_cli('task', 'mark-done', new_id)
-        run.check('the new task is marked done', done.returncode == 0, done.stdout + done.stderr, required=False)
+    # The task finishes: the note's line stays, with the task's stage.
+    done = run.run_cli('task', 'mark-done', new_id)
+    run.check('the new task is marked done', done.returncode == 0, done.stdout + done.stderr, required=False)
+    if notes:
         time.sleep(2)
         run.check('the note stays a line after its task is done', ui.exists(f'{note_prefix}-note'),
                   run.texts(note_prefix)[:600])
         run.capture('note-after-done')
-        run.step('the finished task\'s note stays', task=new_task.get('title'))
+        run.step('the finished task\'s note stays', task=new_title)
 
     # 6. Show Terminal opens the stopped task's space, with the chat in the
     # dock, which draws the same cards. Later messages pushed the card up:
@@ -308,7 +357,7 @@ def run_check(run):
     card = run.frame(stopped_prefix)
     transcript = run.frame('toastty-mobile-transcript')
     run.check('after more messages, the row shows the stopped card in the chat again',
-              bool(transcript and card and transcript[1] - 2 <= card[1] <= transcript[1] + transcript[3] / 2),
+              bool(transcript and card and transcript[1] - MARK <= card[1] <= transcript[1] + transcript[3] / 2),
               dict(transcript=transcript, card=card))
     run.capture('row-shows-the-card-again')
     ui.ax('press', f'{stopped_prefix}-terminal')

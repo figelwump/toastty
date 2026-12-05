@@ -34,7 +34,9 @@ frame under frames/. A section that fails stops there; the next one runs.
 - questions: two questions on one card, chosen in the full view and sent in
   the dock.
 - words: the user answers a question card in their own words, with Reply.
-- note: a task that the user asks for in the chat.
+- note: a task that the user asks for in the chat comes as text, and a
+  correction that the coordinator passes on to it as a note, or as text;
+  a note's line is looked at on each surface.
 - setup: a setup that fails, a retry on the phone that fails again at once,
   and a retry on the Mac that passes.
 - agent, error: an agent that never started, and one whose turn ended with an
@@ -563,8 +565,47 @@ def note(run):
     turns = run.tell_in_chat('New task in app: fix "instalation" in the README. Use Claude Code with Opus 5.5 at high.')
     created = skill.created_since(run, before)
     require(len(created) == 1, f'The coordinator made no task: {run.said(turns)[-1500:]}')
-    notes = card_for(cards_in(run.said(turns)), created[0]['taskID'], 'note')
-    require(notes, f'No note for the new task: {run.said(turns)[-1500:]}')
+    new_id, new_title = created[0]['taskID'], created[0]['title']
+    # Its fake agent reports no status: without one, Toastty would bring a
+    # stopped card for a start that waits in its terminal after 60 s. Idle,
+    # not working: a message to a working agent waits for its turn's end.
+    new_task = skill.Task(run, wait_for('the new task to start', lambda: (lambda r: r if r['setup']['state'] == 'started' else None)(
+        run.cli('task', 'get', new_id)), timeout=120), 'app')
+    run.tasks.append(new_task)
+    wait_for('the new task\'s agent', lambda: run.agent_start(new_task.session), timeout=60)
+    run.status(new_task, 'idle')
+    # A new task comes as text in the message, with no note card.
+    said = run.said(turns)
+    text = said.split('```toastty-cards')[0]
+    run.check('the new task comes with no note card', card_for(cards_in(said), new_id, 'note') == [], said[-1500:])
+    run.check('the message\'s text has the new task\'s link, project, model and effort',
+              f'toastty://task/{new_id}'.lower() in text.lower() and re.search(r'\bapp\b', text)
+              and re.search(r'opus', text, re.I) and re.search(r'\bhigh\b', text)
+              and re.search(r'started|created', text), text[-1500:])
+    wait_for('the new task\'s message in the chat', lambda: new_title in run.ui.chat(), timeout=60)
+    chat = run.ui.chat()
+    run.check('the full view draws the new task\'s facts as text',
+              re.search(r'opus', chat[chat.rfind(new_title):], re.I) is not None, chat[-1500:])
+    run.capture('new-task-message')
+    # A correction that the coordinator passes on to the task: a note, or a
+    # sentence with the task's link. Its first prompt made the fake agent
+    # busy; idle again, it takes the correction at once.
+    run.status(new_task, 'idle')
+    turns = run.tell_in_chat(f'Tell [{new_title}](toastty://task/{new_id}) to also fix "recieve" in the same README.')
+    deadline = time.time() + 60
+    while time.time() < deadline and not any('recieve' in m.get('text', '') for m in run.messages(new_task)):
+        time.sleep(1)
+    run.check('the correction reaches the task', any('recieve' in m.get('text', '') for m in run.messages(new_task)),
+              [m.get('text', '')[:200] for m in run.messages(new_task)])
+    said = run.said(turns)
+    notes = card_for(cards_in(said), new_id, 'note')
+    form = 'note' if notes else 'text' if f'toastty://task/{new_id}'.lower() in said.split('```toastty-cards')[0].lower() else None
+    run.check('the coordinator reports the correction, as a note or as text with the task\'s link', form is not None,
+              said[-1500:])
+    run.step('the correction came as', form=form, said=said[-1500:])
+    if not notes:
+        run.run_cli('task', 'mark-done', new_id)
+        return
     card = notes[-1]
     run.look('Note, one line', card, has=('note', 'toggle'), lacks=('reply', 'merge'))
     prefix = f'toastty-card-{card["id"]}'

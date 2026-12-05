@@ -56,7 +56,8 @@ stops, so nothing else keeps that work.
      the answer it suggests. A release, a deployment or another production
      step still needs the user's approval, as always.
    - Report the new task as New tasks says under Report the handoff. If this
-     reply also gives the daily list, put its handoff only in Moving. When
+     reply also gives the daily list, write that handoff only as the task's
+     item in Moving. When
      the task needs the user, follow Cards in Talk to the user and leave it
      out of Moving in that reply.
 4. **Then replace the `followup` line with a `merged` line** that names the

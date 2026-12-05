@@ -1537,9 +1537,10 @@ relaunch resumes does not show it.
   the task again when you click. When the task no longer stops, the card
   closes to one line, "Resolved". A finished release shows as a card with a
   violet band and the tags that the release reported. A note, which only
-  tells you something about a task, such as a merge or a new task, shows as
-  one line with an icon from the task's stage; a click opens the
-  coordinator's words. One-line cards next to each other share one box.
+  tells you something about a task, such as a merge, shows as one line with
+  an icon from the task's stage; a click opens the coordinator's words. A
+  new task is no note: the coordinator writes its project, agent, model and
+  effort in the text of its message, after the task's chip. One-line cards next to each other share one box.
 - <a id="question-cards"></a>**Question cards.** When a task asks you to
   choose, such as "A, B or C?" or a yes or no that approves nothing, the
   coordinator can pass the question on as a card with an amber band. The
