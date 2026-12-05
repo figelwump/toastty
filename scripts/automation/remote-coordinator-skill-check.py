@@ -1216,10 +1216,10 @@ def first_run(run):
     turns = run.tell('Yes, let the rules build up.')
     said = run.said(turns)
     check_saved_so_far(run, ['Agents', 'Projects'], 3, 'the second yes saves its part at once')
-    run.check('the chat shows the next question in the answer', '?' in shown(turns), shown(turns) or said)
     run.check('Projects holds the drafted rules', any('marketing' in line.lower() for line in run.section('Projects')),
               run.section('Projects'))
-    run.check('it asks about Talking next', re.search(r'talking|how i answer', said.lower()), said, required=False)
+    run.check('it asks about Talking next, in the answer that the chat shows',
+              re.search(r'talking|how i answer', shown(turns).lower()), shown(turns) or said)
     shows_saved(run, run.said(run.tell('Defaults for the rest.')))
     check_first_run_saved(run, 1, answers=3)
 
