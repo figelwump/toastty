@@ -393,9 +393,9 @@ def run_check(run):
     run.check('Merge in the open card asks the task\'s agent once', merge_requests() == 1)
     # The merge is the user's action: the row asks nothing more at once, and
     # says so until the pointer leaves the rows.
-    run.check('the row of a review whose merge runs says so and no longer waits',
-              'Merging PR #23' in run.texts(second_row) and run.waiting_count() == waiting - 1,
-              dict(before=waiting, now=run.waiting_count(), row=run.texts(second_row)))
+    run.check('the review whose merge runs no longer waits: its open card says so',
+              'Merging PR #23' in run.texts(OPEN) and run.waiting_count() == waiting - 1,
+              dict(before=waiting, now=run.waiting_count(), card=run.texts(OPEN)[:300]))
     run.capture('merge-started')
     # The Tasks view covers the workspace for a moment, and not the dock.
     ui.ax('move-at', *point)
@@ -523,6 +523,10 @@ def replies(run, others):
     wait_for('the rows of both reviews', lambda: ui.exists(left_row) and ui.exists(right_row), timeout=60)
     run.leave()
     run.show_count(waiting + 2)
+    # Step 8 made the rows low: the newest, at the top, would need a scroll.
+    run.drag_divider(-(max(0, 31 * (waiting + 3) - run.rows_height()) + 20))
+    area, row = run.frame(AREA), run.frame(right_row)
+    require(area and row and row[1] >= area[1], f'The newest row is out of view: {area} {row}')
     run.capture('two-reviews-of-one-message')
 
     excerpt = run.reply_from_row(right_row, lambda: ui.ax('click-in', OPEN, 'Reply'),
