@@ -404,6 +404,44 @@ struct TaskBoardTests {
         #expect(jump() == reviewPanelID)
     }
 
+    @Test(arguments: [false, true])
+    func hiddenWebPanelReleasesWhenTaskRecordFinishes(archive: Bool) async throws {
+        let fixture = try TaskCoordinatorTests.Fixture()
+        let board = makeBoard(fixture, gitHub: FakeGitHub())
+        fixture.coordinator.board = board
+        let task = try await startTask(fixture, text: "Finish with an offscreen browser")
+        let workspaceID = try #require(task.taskSpaceWorkspaceID)
+        let store = fixture.store
+        let registry = WebPanelRuntimeRegistry()
+        registry.bind(store: store)
+        registry.bind(taskBoard: board, coordinator: fixture.coordinator)
+        let workspace = try #require(store.state.workspacesByID[workspaceID])
+        let existing = Set(workspace.allPanelsByID.keys)
+        #expect(store.createBrowserPanel(
+            workspaceID: workspaceID,
+            request: BrowserPanelCreateRequest(initialURL: "https://example.test/", placementOverride: .rightPanel)
+        ))
+        let withBrowser = try #require(store.state.workspacesByID[workspaceID])
+        let browserID = try #require(Set(withBrowser.allPanelsByID.keys).subtracting(existing).first)
+        let windowID = try #require(store.state.workspaceSelection(containingWorkspaceID: workspaceID)?.windowID)
+        if store.selectedWorkspaceID(in: windowID) == workspaceID {
+            #expect(store.send(.selectWorkspace(windowID: windowID, workspaceID: fixture.workspaceID)))
+        }
+        _ = registry.browserRuntime(for: browserID, forAutomation: true)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        #expect(registry.loadedBrowserRuntime(for: browserID) != nil)
+
+        try fixture.coordinator.records.save(id: task.id) {
+            if archive { $0.archivedAt = Date() } else { Self.merge(&$0) }
+        }
+        await fixture.waitUntil("finished task releases the offscreen browser") {
+            registry.loadedBrowserRuntime(for: browserID) == nil
+        }
+        #expect(store.state.workspacesByID[workspaceID]?.doneAt == nil)
+    }
+
     @Test(arguments: [TaskStage.done, .archived, .toShip])
     func jumpSkipsQuietUnreadInCompletedTasks(stage: TaskStage) async throws {
         let fixture = try TaskCoordinatorTests.Fixture()

@@ -587,7 +587,7 @@ final class AppControlExecutor {
 
         case .panelLocalDocumentSearchStart:
             let resolved = try resolveLocalDocumentTarget(payload: args)
-            let runtime = webPanelRuntimeRegistry.localDocumentRuntime(for: resolved.panelID)
+            let runtime = webPanelRuntimeRegistry.localDocumentRuntime(for: resolved.panelID, forAutomation: true)
             runtime.apply(webState: resolved.webState)
             return .init(
                 didMutateState: runtime.startSearch(),
@@ -599,7 +599,7 @@ final class AppControlExecutor {
                 throw AutomationSocketError.invalidPayload("query is required")
             }
             let resolved = try resolveLocalDocumentTarget(payload: args)
-            let runtime = webPanelRuntimeRegistry.localDocumentRuntime(for: resolved.panelID)
+            let runtime = webPanelRuntimeRegistry.localDocumentRuntime(for: resolved.panelID, forAutomation: true)
             runtime.apply(webState: resolved.webState)
             let before = runtime.searchState()
             runtime.updateSearchQuery(query)
@@ -610,7 +610,7 @@ final class AppControlExecutor {
 
         case .panelLocalDocumentSearchNext:
             let resolved = try resolveLocalDocumentTarget(payload: args)
-            let runtime = webPanelRuntimeRegistry.localDocumentRuntime(for: resolved.panelID)
+            let runtime = webPanelRuntimeRegistry.localDocumentRuntime(for: resolved.panelID, forAutomation: true)
             runtime.apply(webState: resolved.webState)
             return .init(
                 didMutateState: runtime.findNext(),
@@ -619,7 +619,7 @@ final class AppControlExecutor {
 
         case .panelLocalDocumentSearchPrevious:
             let resolved = try resolveLocalDocumentTarget(payload: args)
-            let runtime = webPanelRuntimeRegistry.localDocumentRuntime(for: resolved.panelID)
+            let runtime = webPanelRuntimeRegistry.localDocumentRuntime(for: resolved.panelID, forAutomation: true)
             runtime.apply(webState: resolved.webState)
             return .init(
                 didMutateState: runtime.findPrevious(),
@@ -628,7 +628,7 @@ final class AppControlExecutor {
 
         case .panelLocalDocumentSearchHide:
             let resolved = try resolveLocalDocumentTarget(payload: args)
-            let runtime = webPanelRuntimeRegistry.localDocumentRuntime(for: resolved.panelID)
+            let runtime = webPanelRuntimeRegistry.localDocumentRuntime(for: resolved.panelID, forAutomation: true)
             runtime.apply(webState: resolved.webState)
             return .init(
                 didMutateState: runtime.endSearch(),
@@ -662,7 +662,7 @@ final class AppControlExecutor {
             guard target.webState.restorableURL != nil else {
                 throw AutomationSocketError.invalidPayload("browser panel has no URL to reload")
             }
-            let runtime = webPanelRuntimeRegistry.browserRuntime(for: target.panelID)
+            let runtime = webPanelRuntimeRegistry.browserRuntime(for: target.panelID, forAutomation: true)
             runtime.reload(webState: target.webState)
             return .init(didMutateState: false, result: [
                 "workspaceID": .string(target.workspaceID.uuidString),
@@ -1076,7 +1076,7 @@ final class AppControlExecutor {
 
         case .panelLocalDocumentState:
             let resolved = try resolveLocalDocumentTarget(payload: args)
-            let runtime = webPanelRuntimeRegistry.localDocumentRuntime(for: resolved.panelID)
+            let runtime = webPanelRuntimeRegistry.localDocumentRuntime(for: resolved.panelID, forAutomation: true)
             runtime.apply(webState: resolved.webState)
             return localDocumentPanelStateSnapshot(
                 workspaceID: resolved.workspaceID,
@@ -1087,7 +1087,7 @@ final class AppControlExecutor {
 
         case .panelBrowserState:
             let resolved = try resolveBrowserTarget(payload: args)
-            let runtime = webPanelRuntimeRegistry.browserRuntime(for: resolved.panelID)
+            let runtime = webPanelRuntimeRegistry.browserRuntime(for: resolved.panelID, forAutomation: true)
             runtime.apply(webState: resolved.webState)
             return browserPanelStateSnapshot(
                 workspaceID: resolved.workspaceID,
@@ -1124,7 +1124,7 @@ final class AppControlExecutor {
 
         case .panelScratchpadState:
             let resolved = try resolveScratchpadTarget(payload: args)
-            let runtime = webPanelRuntimeRegistry.scratchpadRuntime(for: resolved.panelID)
+            let runtime = webPanelRuntimeRegistry.scratchpadRuntime(for: resolved.panelID, forAutomation: true)
             runtime.apply(webState: resolved.webState)
             return scratchpadPanelStateSnapshot(
                 workspaceID: resolved.workspaceID,

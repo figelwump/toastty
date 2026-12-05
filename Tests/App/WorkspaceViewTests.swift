@@ -2956,18 +2956,18 @@ final class WorkspaceViewTests: XCTestCase {
     }
 
     @MainActor
-    func testRestoredInactiveWorkspaceBrowserRemainsUnloaded() throws {
+    func testRestoredInactiveWorkspaceBrowserLoadsOnlyWhileItsWorkspaceIsShown() async throws {
         let panelID = UUID()
+        var backgroundWorkspaceID: UUID?
         let harness = try makeWorkspaceHarness { state, windowID, _ in
             var workspace = WorkspaceState.bootstrap(title: "Restored background")
+            backgroundWorkspaceID = workspace.id
             var tab = try XCTUnwrap(workspace.selectedTab)
             tab.rightAuxPanel = RightAuxPanelState(
                 isVisible: true, activeTabID: panelID, tabIDs: [panelID],
                 tabsByID: [panelID: RightAuxPanelTabState(
                     id: panelID, identity: .browserSession(panelID), panelID: panelID,
-                    panelState: .web(WebPanelState(
-                        definition: .browser, initialURL: "https://example.com/restored"
-                    ))
+                    panelState: .web(WebPanelState(definition: .browser))
                 )]
             )
             workspace.tabsByID[tab.id] = tab
@@ -2976,15 +2976,37 @@ final class WorkspaceViewTests: XCTestCase {
             state.windows[windowIndex].workspaceIDs.append(workspace.id)
         }
         defer { harness.window.orderOut(nil) }
-        pumpMainRunLoop(duration: 0.1)
-        harness.hostingView.layoutSubtreeIfNeeded()
 
-        // Obtaining a runtime without applying the destination must still find
-        // an idle browser: restoring an inactive workspace has not loaded it.
-        let runtime = harness.webPanelRuntimeRegistry.browserRuntime(for: panelID)
-        XCTAssertEqual(runtime.automationState().navigationState, .idle)
-        XCTAssertNil(runtime.automationState().observedURL)
-        XCTAssertEqual(runtime.automationState().lifecycleState, .detached)
+        func waitForLayout(until condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(5)
+            repeat {
+                // Give the registry's main-queue reconciliation a turn. A
+                // nested RunLoop inside a synchronous XCTest cannot do that.
+                try await Task.sleep(for: .milliseconds(20))
+                harness.hostingView.layoutSubtreeIfNeeded()
+            } while !condition() && ContinuousClock.now < deadline
+        }
+
+        let registry = harness.webPanelRuntimeRegistry
+        // The restored tab's chrome must not allocate a WKWebView.
+        try await waitForLayout { true }
+        XCTAssertNil(registry.loadedBrowserRuntime(for: panelID))
+
+        let workspaceID = try XCTUnwrap(backgroundWorkspaceID)
+        XCTAssertTrue(harness.store.send(.selectWorkspace(windowID: harness.windowID, workspaceID: workspaceID)))
+        try await waitForLayout { registry.loadedBrowserRuntime(for: panelID) != nil }
+        weak var first = registry.loadedBrowserRuntime(for: panelID)
+        XCTAssertNotNil(first)
+
+        XCTAssertTrue(harness.store.send(.selectWorkspace(windowID: harness.windowID, workspaceID: harness.workspaceID)))
+        try await waitForLayout { registry.loadedBrowserRuntime(for: panelID) == nil }
+        XCTAssertEqual(harness.store.selectedWorkspaceID(in: harness.windowID), harness.workspaceID)
+        XCTAssertNil(registry.loadedBrowserRuntime(for: panelID))
+
+        XCTAssertTrue(harness.store.send(.selectWorkspace(windowID: harness.windowID, workspaceID: workspaceID)))
+        try await waitForLayout { registry.loadedBrowserRuntime(for: panelID) != nil }
+        let reopened = try XCTUnwrap(registry.loadedBrowserRuntime(for: panelID))
+        XCTAssertFalse(reopened === first)
     }
 
     @MainActor
