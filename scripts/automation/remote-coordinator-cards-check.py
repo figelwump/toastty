@@ -566,12 +566,13 @@ def note(run):
     require(len(created) == 1, f'The coordinator made no task: {run.said(turns)[-1500:]}')
     new_id, new_title = created[0]['taskID'], created[0]['title']
     # Its fake agent reports no status: without one, Toastty would bring a
-    # stopped card for a start that waits in its terminal after 60 s.
+    # stopped card for a start that waits in its terminal after 60 s. Idle,
+    # not working: a message to a working agent waits for its turn's end.
     new_task = skill.Task(run, wait_for('the new task to start', lambda: (lambda r: r if r['setup']['state'] == 'started' else None)(
         run.cli('task', 'get', new_id)), timeout=120), 'app')
     run.tasks.append(new_task)
     wait_for('the new task\'s agent', lambda: run.agent_start(new_task.session), timeout=60)
-    run.status(new_task, 'working')
+    run.status(new_task, 'idle')
     # A new task comes as text in the message, with no note card.
     said = run.said(turns)
     text = said.split('```toastty-cards')[0]
