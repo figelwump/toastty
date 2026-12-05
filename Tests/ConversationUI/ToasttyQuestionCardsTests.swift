@@ -139,6 +139,35 @@ final class ToasttyQuestionCardsTests: XCTestCase {
         XCTAssertEqual(Self.presentation(approval, card: card), .plain(task: approval))
     }
 
+    /// A question that the user answers in their own words has only Reply:
+    /// it offers the task's Archive Task… while the task offers it. A card
+    /// with choices has Send answers, so it does not. After the archive the
+    /// card is the line "Archived".
+    func testAnOwnWordsCardOffersTheTasksArchiveTask() {
+        let archive = RemoteTaskActionItem(action: .archive, title: "Archive…")
+        let ownWords = CoordinatorMessageCard(
+            id: "q-1", taskID: Self.taskID, kindName: "question", text: "Type a name.",
+            question: CoordinatorQuestionCardContent(requestID: Self.requestID, questions: [])
+        )
+        var task = Self.task()
+        task.actions = [archive]
+        XCTAssertEqual(ToasttyMessageCards.replyCardArchive(ownWords, task: task, canActOnTasks: true), archive)
+        XCTAssertNil(ToasttyMessageCards.replyCardArchive(ownWords, task: task, canActOnTasks: false))
+        XCTAssertNil(ToasttyMessageCards.replyCardArchive(Self.card, task: task, canActOnTasks: true))
+        XCTAssertEqual(
+            ToasttyMessageCards.replyCardArchiveRefusal(Self.card, current: task, canActOnTasks: true),
+            "The card now offers Send answers instead. Nothing was archived."
+        )
+        XCTAssertNil(ToasttyMessageCards.replyCardArchive(ownWords, task: Self.task(), canActOnTasks: true))
+
+        var archived = Self.task(group: .archived, question: nil)
+        archived.actions = []
+        guard case .question(let closed) = Self.presentation(archived, card: ownWords) else { return XCTFail("not a question") }
+        XCTAssertEqual(closed.closedText, "Archived")
+        XCTAssertFalse(closed.isOpen)
+        XCTAssertNil(closed.archive)
+    }
+
     func testABrokenOrUnknownCardDrawsPlain() {
         let broken = CoordinatorMessageCard(id: "q-1", taskID: Self.taskID, kindName: "question", text: "A or B?")
         XCTAssertEqual(Self.presentation(Self.task(), card: broken), .plain(task: Self.task()))

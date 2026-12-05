@@ -223,6 +223,29 @@ struct CoordinatorScratchpadTests {
         )
     }
 
+    /// A task with no pull request that is not ready for review: its review
+    /// card has only Reply, and the Mac's own record offers the archive.
+    /// Its linked pull request with no blocker gives the card Merge instead.
+    @Test func aReviewCardWithOnlyReplyOffersTheMacsArchive() throws {
+        let fixture = try Fixture()
+        defer { fixture.tearDown() }
+        _ = try reviewTask(fixture)
+        let card = CoordinatorMessageCard(id: "review", taskID: fixture.taskID, kindName: "review", text: "")
+        func shown() throws -> RemoteTaskSummary {
+            let cards = CoordinatorMessageCardHost.cards(
+                taskIDs: [fixture.taskID], items: fixture.board.items(), board: fixture.board, store: fixture.store,
+                sessionRuntimeStore: fixture.chat.conversations.sessionRuntimeStore,
+                openTaskSpace: { _ in }, showTerminalPanel: { _ in false }, openScratchpad: { _, _ in }, closeScratchpads: { _ in }
+            )
+            return try #require(cards.tasks[fixture.taskID])
+        }
+        let noPullRequest = try shown()
+        #expect(ToasttyMessageCards.mainAction(for: noPullRequest) == nil)
+        #expect(ToasttyMessageCards.replyCardArchive(card, task: noPullRequest, canActOnTasks: true)?.action == .archive)
+        try linkPullRequest(fixture)
+        #expect(ToasttyMessageCards.replyCardArchive(card, task: try shown(), canActOnTasks: true) == nil)
+    }
+
     private func coordinatorTabs(_ fixture: Fixture) -> [UUID] {
         fixture.store.state.workspacesByID[fixture.location.workspaceID]?.selectedTab?.rightAuxPanel.orderedTabs
             .compactMap(\.panelState.scratchpadDocumentID) ?? []

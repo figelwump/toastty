@@ -61,7 +61,7 @@ final class ToasttyWaitingCardRowsTests: XCTestCase {
     private static func cards(_ tasks: [RemoteTaskSummary]) -> ToasttyMessageCards {
         ToasttyMessageCards(
             tasks: Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0) }), canActOnTasks: true,
-            actions: ToasttyMessageCardActions(run: { _, _ in })
+            actions: ToasttyMessageCardActions(run: { _, _, _ in })
         )
     }
 

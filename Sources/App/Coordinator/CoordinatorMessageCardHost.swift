@@ -44,9 +44,9 @@ enum CoordinatorMessageCardHost {
             tasks: tasks,
             canActOnTasks: true,
             actions: ToasttyMessageCardActions(
-                run: { [weak board, weak store, weak sessionRuntimeStore] item, shown in
+                run: { [weak board, weak store, weak sessionRuntimeStore] item, shown, card in
                     guard let board, let store, let sessionRuntimeStore else { return }
-                    run(item, shown: shown, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore,
+                    run(item, shown: shown, card: card, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore,
                         closeScratchpads: closeScratchpads)
                 },
                 answer: { [weak board] request in
@@ -142,15 +142,16 @@ enum CoordinatorMessageCardHost {
         }
     }
 
-    /// The card's main button: the task's own action, after the task's
-    /// record, read again now, still offers that action for the pull
-    /// request that the card showed. The card follows the record, so a
+    /// The card's main button, or its Archive Task…: the task's own action,
+    /// after the task's record, read again now, still offers that action on
+    /// `card` for the pull request that the card showed. The card follows the record, so a
     /// refusal is rare: the record changed between the card's drawing and
     /// the click. Once the task's merge starts, or the task is marked done,
     /// the user is finished with its reports (`closeScratchpads`).
     static func run(
         _ item: RemoteTaskActionItem,
         shown: RemoteTaskSummary,
+        card: CoordinatorMessageCard? = nil,
         board: TaskBoardStore,
         store: AppStore,
         sessionRuntimeStore: SessionRuntimeStore,
@@ -158,7 +159,7 @@ enum CoordinatorMessageCardHost {
         closeScratchpads: @escaping @MainActor (_ taskID: UUID) -> Void
     ) {
         let current = currentSummary(of: shown.id, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore)
-        switch actionCheck(item, shown: shown, current: current) {
+        switch actionCheck(item, shown: shown, current: current, card: card) {
         case .merge(let workspaceID):
             ToasttyLog.info("Merging a task from a review card in the coordinator chat", category: .tasks, metadata: [
                 "task_id": shown.id.uuidString,
@@ -202,11 +203,13 @@ enum CoordinatorMessageCardHost {
                 // As the task menu's Archive: it asks first. The task can
                 // move on while the question shows, so the archive checks
                 // the card's rule again before it changes anything, as it
-                // does for a phone's Archive.
+                // does for a phone's Archive. That holds for a stopped
+                // card's Archive and for Archive Task… on a card with only
+                // Reply.
                 TaskActions.archive(taskID: taskID, coordinator: coordinator) { [weak board, weak store, weak sessionRuntimeStore] in
                     guard let board, let store, let sessionRuntimeStore else { throw TaskError("Toastty no longer has this task.") }
                     let current = currentSummary(of: shown.id, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore)
-                    if case .refuse(let message) = actionCheck(item, shown: shown, current: current) {
+                    if case .refuse(let message) = actionCheck(item, shown: shown, current: current, card: card) {
                         throw TaskError(message)
                     }
                 }
@@ -242,13 +245,15 @@ enum CoordinatorMessageCardHost {
     /// Whether the card's main button may run, from the task as the card
     /// showed it and as its record is now: the card's own rule
     /// (`ToasttyMessageCards.mainAction` for a review card,
-    /// `ToasttyMessageCards.stoppedAction` for a stopped card) must offer
-    /// the same action now, for the same pull request, as for a phone's
-    /// action (`RemoteTaskActionRunner`).
+    /// `ToasttyMessageCards.stoppedAction` for a stopped card, and
+    /// `ToasttyMessageCards.replyCardArchive` for Archive Task… on `card`)
+    /// must offer the same action now, for the same pull request, as for a
+    /// phone's action (`RemoteTaskActionRunner`).
     static func actionCheck(
         _ item: RemoteTaskActionItem,
         shown: RemoteTaskSummary,
-        current: RemoteTaskSummary?
+        current: RemoteTaskSummary?,
+        card: CoordinatorMessageCard? = nil
     ) -> ActionCheck {
         guard let current, current.hasRecord else {
             return .refuse("Toastty no longer has this task.")
@@ -269,6 +274,12 @@ enum CoordinatorMessageCardHost {
                 return .refuse("The task does not offer Complete Task now: \(current.statusLine)")
             }
             return .complete(taskID: current.id)
+        case .archive where ToasttyMessageCards.stoppedAction(for: current)?.action != .archive && card != nil:
+            // Archive Task… on a card whose only other button is Reply.
+            if let card, let message = ToasttyMessageCards.replyCardArchiveRefusal(card, current: current, canActOnTasks: true) {
+                return .refuse(message)
+            }
+            return .stopped(.archive, taskID: current.id)
         case .retry, .cleanUp, .archive:
             guard ToasttyMessageCards.stoppedAction(for: current)?.action == item.action else {
                 let name = item.title.trimmingCharacters(in: CharacterSet(charactersIn: "…"))

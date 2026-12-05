@@ -315,6 +315,127 @@ final class ToasttyMessageCardsTests: XCTestCase {
         XCTAssertEqual(closed.text, "Done")
     }
 
+    // MARK: - Archive Task… on a card with only Reply
+
+    /// A card that shows no other button for its task offers the task's
+    /// own Archive, while the record offers it and the device may act: a
+    /// review of a task with no pull request that is not ready, or one whose
+    /// pull request cannot merge yet, and a stop with no action of its own.
+    func testACardWithOnlyReplyOffersTheTasksArchive() throws {
+        let notReady = Self.task(pullRequest: nil, mergeControl: RemoteTaskMergeControl(
+            kind: .archive, title: "Archive Task…", action: Self.archive
+        ))
+        let failing = Self.task(
+            pullRequest: RemoteTaskPullRequest(number: 506, url: Self.pullRequestURL, state: .open, checks: .failing),
+            mergeControl: RemoteTaskMergeControl(
+                kind: .openPullRequest, title: "Open PR #506", detail: "Checks failing", menu: [Self.merge, Self.archive]
+            )
+        )
+        for task in [notReady, failing] {
+            guard case .review(let review) = Self.presentation(task) else { return XCTFail("not a review") }
+            XCTAssertNil(review.buttonTitle)
+            XCTAssertEqual(review.archive, Self.archive)
+            XCTAssertEqual(ToasttyMessageCards.replyCardArchive(Self.card, task: task, canActOnTasks: true), Self.archive)
+            // A device that may not act on tasks shows no button.
+            XCTAssertNil(ToasttyMessageCards.replyCardArchive(Self.card, task: task, canActOnTasks: false))
+            // The task's menu is the record's own word for the archive.
+            var inMenu = task
+            inMenu.mergeControl = nil
+            inMenu.actions = [Self.archiveItem]
+            XCTAssertEqual(ToasttyMessageCards.replyCardArchive(Self.card, task: inMenu, canActOnTasks: true), Self.archiveItem)
+            // A record that offers no archive gets no button.
+            var noArchive = task
+            noArchive.mergeControl?.menu.removeAll { $0.action == .archive }
+            if noArchive.mergeControl?.action?.action == .archive { noArchive.mergeControl?.action = nil }
+            XCTAssertNil(ToasttyMessageCards.replyCardArchive(Self.card, task: noArchive, canActOnTasks: true))
+        }
+
+        // A stop with no action of its own and no terminal to show.
+        let stop = Self.stoppedTask(attention: .setupFailed, taskSpace: nil, actions: [Self.archiveItem])
+        XCTAssertEqual(ToasttyMessageCards.replyCardArchive(Self.stoppedCard, task: stop, canActOnTasks: true), Self.archiveItem)
+        // A stop that waits in the terminal: the Mac shows Show Terminal,
+        // and the phone, which has no terminal to show, offers the archive.
+        let inTerminal = Self.stoppedTask(attention: .agentNeedsInput, actions: [Self.archiveItem])
+        #if os(macOS)
+        XCTAssertNil(ToasttyMessageCards.replyCardArchive(Self.stoppedCard, task: inTerminal, canActOnTasks: true))
+        #else
+        XCTAssertEqual(ToasttyMessageCards.replyCardArchive(Self.stoppedCard, task: inTerminal, canActOnTasks: true), Self.archiveItem)
+        #endif
+
+        // The hosts check a click with the same rule, for the card clicked.
+        XCTAssertEqual(ToasttyMessageCards.cardAction(.archive, for: notReady, card: Self.card), Self.archive)
+        XCTAssertNil(ToasttyMessageCards.cardAction(.archive, for: notReady))
+    }
+
+    /// A card with another button for its task keeps that button alone.
+    func testACardWithAnotherButtonOffersNoArchiveTask() {
+        let merging = Self.task(mergeControl: RemoteTaskMergeControl(kind: .merging, title: "Merging PR #506…", menu: [Self.archive]))
+        let cases: [(RemoteTaskSummary, CoordinatorMessageCard)] = [
+            (Self.task(), Self.card),
+            (merging, Self.card),
+            (Self.readyWithoutPullRequest(), Self.card),
+            (Self.stoppedTask(attention: .setupFailed, actions: [Self.retry, Self.archiveItem]), Self.stoppedCard),
+            (Self.stoppedTask(attention: .taskSpaceClosed, actions: [Self.archiveItem]), Self.stoppedCard),
+        ]
+        for (task, card) in cases {
+            XCTAssertNil(ToasttyMessageCards.replyCardArchive(card, task: task, canActOnTasks: true), "\(task.mergeControl?.title ?? task.statusLine)")
+        }
+        // The stopped card's own Archive stays its amber button.
+        guard case .stopped(let closedSpace) = Self.presentation(
+            Self.stoppedTask(attention: .taskSpaceClosed, actions: [Self.archiveItem]), card: Self.stoppedCard
+        ) else { return XCTFail("not stopped") }
+        XCTAssertEqual(closedSpace.action, Self.archiveItem)
+        XCTAssertNil(closedSpace.archive)
+
+        // Released cards, notes, closed lines and plain cards have none.
+        let archivable = Self.task(pullRequest: nil, mergeControl: RemoteTaskMergeControl(
+            kind: .archive, title: "Archive Task…", action: Self.archive
+        ))
+        for kind in ["released", "note", "poll"] {
+            let card = CoordinatorMessageCard(id: kind, taskID: Self.taskID, kindName: kind, text: "Text.")
+            XCTAssertNil(ToasttyMessageCards.replyCardArchive(card, task: archivable, canActOnTasks: true), kind)
+        }
+        XCTAssertNil(ToasttyMessageCards.replyCardArchive(Self.card, task: Self.task(group: .done), canActOnTasks: true))
+        // A card for another task never archives this one.
+        let other = CoordinatorMessageCard(id: "other", taskID: UUID(), kindName: "review", text: "")
+        XCTAssertNil(ToasttyMessageCards.replyCardArchive(other, task: archivable, canActOnTasks: true))
+    }
+
+    /// The host reads the record again on a click and on the archive's
+    /// confirm: a card that now shows another button does not archive,
+    /// and the user reads why. After the archive the card is one line.
+    func testALateArchiveTaskClickIsRefusedAndTheArchiveClosesTheCard() throws {
+        let failing = Self.task(
+            pullRequest: RemoteTaskPullRequest(number: 506, url: Self.pullRequestURL, state: .open, checks: .failing),
+            mergeControl: RemoteTaskMergeControl(
+                kind: .openPullRequest, title: "Open PR #506", detail: "Checks failing", menu: [Self.merge, Self.archive]
+            )
+        )
+        XCTAssertNil(ToasttyMessageCards.replyCardArchiveRefusal(Self.card, current: failing, canActOnTasks: true))
+        // The checks passed: the card offers Merge now.
+        XCTAssertEqual(
+            ToasttyMessageCards.replyCardArchiveRefusal(Self.card, current: Self.task(), canActOnTasks: true),
+            "The card now offers Merge PR #506 instead. Nothing was archived."
+        )
+        XCTAssertEqual(
+            ToasttyMessageCards.replyCardArchiveRefusal(Self.card, current: nil, canActOnTasks: true),
+            "Toastty no longer has this task."
+        )
+        XCTAssertEqual(
+            ToasttyMessageCards.replyCardArchiveRefusal(Self.card, current: failing, canActOnTasks: false),
+            "The task does not offer Archive Task now: Ready for review"
+        )
+
+        guard case .closed(let closed) = Self.presentation(Self.task(group: .archived, pullRequest: nil, mergeControl: nil)) else {
+            return XCTFail("open after the archive")
+        }
+        XCTAssertEqual(closed.text, "Archived")
+        guard case .closed(let stopped) = Self.presentation(
+            Self.stoppedTask(group: .archived, attention: nil), card: Self.stoppedCard
+        ) else { return XCTFail("open after the archive") }
+        XCTAssertEqual(stopped.text, "Archived")
+    }
+
     // MARK: - The message's buttons
 
     /// The message's Copy and Reply go in its last card only when the block
