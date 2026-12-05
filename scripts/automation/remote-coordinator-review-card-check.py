@@ -195,7 +195,7 @@ class Run(skill.Run):
         self.captures.append(dict(step=label, ok=response.get('ok'), path=(response.get('result') or {}).get('path'),
                                   error=None if response.get('ok') else response.get('error')))
 
-    def screen(self, name):
+    def still(self, name):
         """A still of the whole screen, for a modal alert, which a window
         capture draws blank. `screencapture -x` needs no consent in the GUI
         session; never use `-v` on the mini."""
@@ -413,7 +413,7 @@ def archive_alert(run, identifier, key):
     except AssertionError:
         asked = False
     time.sleep(1)
-    run.screen(f'archive-alert-{key}')
+    run.still(f'archive-alert-{key}')
     run.ui.ax('key', key)
     time.sleep(1)
     return asked and not before
@@ -469,7 +469,7 @@ def check_archive_task(run):
     except AssertionError:
         asked = False
     time.sleep(1)
-    run.screen('archive-alert-from-the-row')
+    run.still('archive-alert-from-the-row')
     ui.ax('key', 'escape')
     time.sleep(1)
     run.check('the opened row\'s Archive Task… asks the same question', asked and not before)
