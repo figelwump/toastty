@@ -59,12 +59,17 @@ struct ToasttyCoordinatorWaitingCards: ViewModifier {
     private static let keyboardMotion = Animation.interpolatingSpring(
         mass: 3, stiffness: 1000, damping: 500, initialVelocity: 0
     )
+    private enum KeyboardPhase {
+        case hidden, visible, dismissing
+    }
+
     static let heightPreferenceKey = "toastty.mobile.coordinator.waitingCardsHeight"
     /// The height that the user dragged the rows to; 0 is automatic.
     @AppStorage(Self.heightPreferenceKey) private var savedHeight = 0.0
     @State private var rows = ToasttyWaitingCardRowsState()
     @State private var chatHeight: CGFloat = 0
-    @State private var isKeyboardUp = false
+    @State private var keyboardPhase = KeyboardPhase.hidden
+    private var isKeyboardUp: Bool { keyboardPhase != .hidden }
 
     func body(content: Content) -> some View {
         content
@@ -100,13 +105,23 @@ struct ToasttyCoordinatorWaitingCards: ViewModifier {
                 Task { if isKeyboardUp == false { chatHeight = height } }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-                withAnimation(Self.keyboardMotion) { isKeyboardUp = true }
+                withAnimation(Self.keyboardMotion) { keyboardPhase = .visible }
             }
-            // Expanding this inset during keyboard dismissal also resizes the
-            // transcript during UIKit's safe-area animation. Wait for UIKit to
-            // finish before animating the rows back.
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                guard keyboardPhase == .visible else { return }
+                if rows.rowCount > 1 {
+                    // Keep the multi-card summary while UIKit changes the safe
+                    // area. Expanding the inset now would also resize the
+                    // transcript during the keyboard animation.
+                    keyboardPhase = .dismissing
+                } else {
+                    // A lone row can open directly as the keyboard moves.
+                    withAnimation(Self.keyboardMotion) { keyboardPhase = .hidden }
+                }
+            }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
-                withAnimation(Self.keyboardMotion) { isKeyboardUp = false }
+                guard keyboardPhase == .dismissing else { return }
+                withAnimation(Self.keyboardMotion) { keyboardPhase = .hidden }
             }
     }
 }

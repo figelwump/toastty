@@ -203,6 +203,7 @@ final class ToasttyMobileWaitingCardsUITests: XCTestCase {
         let app = launch(cards: 3, loaded: 1, environment: ["TOASTTY_MOBILE_FIXTURE_COORDINATOR_WAKE_TURNS": "60"])
         let lock = row("lock", in: app)
         XCTAssertTrue(lock.waitForExistence(timeout: 5))
+        let closedHeight = height(app)
         let transcript = app.scrollViews["toastty-mobile-transcript"]
         let upper = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
         let lower = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
@@ -234,6 +235,7 @@ final class ToasttyMobileWaitingCardsUITests: XCTestCase {
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5), "Tapping the summary dismisses the keyboard")
         XCTAssertTrue(summary.waitForNonExistence(timeout: 5), "The waiting rows replace the summary")
         XCTAssertTrue(wait { lock.isHittable })
+        XCTAssertTrue(wait { abs(self.height(app) - closedHeight) <= 1 }, "The waiting rows return to their full height")
         expectStill("the keyboard went")
         attachScreenshot(named: "waiting-cards-reader-restored", of: app)
         lock.tap()
