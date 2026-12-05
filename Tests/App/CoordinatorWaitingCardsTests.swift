@@ -245,9 +245,11 @@ struct CoordinatorWaitingCardsTests {
         }
         try await fixture.waitUntil("the reply in the conversation on a device") { onTheDevice() == [[], ["b"]] }
 
+        // As a quit: nothing reads the conversation, also not for a device.
+        fixture.conversations.service.setEnabled(false, persist: false)
         fixture.chat.hide()
         fixture.controller.conversationAccess = nil
-        try #require(!fixture.isReadingConversations)
+        try await fixture.waitUntil("no reader of the conversation") { !fixture.isReadingConversations }
         fixture.relaunch()
         let subscription = fixture.conversations.service.subscribeToConversation(inPanel: fixture.panelID)
         defer { subscription.cancel() }
