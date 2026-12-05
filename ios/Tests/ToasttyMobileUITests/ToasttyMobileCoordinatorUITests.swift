@@ -5,6 +5,7 @@ import XCTest
 /// a coordinator: the second tab, its badge, its chat as the tab's own
 /// screen, what shows while the coordinator does not run, Home without the
 /// coordinator's workspace, and notifications from the coordinator.
+@MainActor
 final class ToasttyMobileCoordinatorUITests: XCTestCase {
     private let coordinatorWorkspaceID = "A1000000-0000-0000-0000-000000000090"
     private let coordinatorConversationID = "B1000000-0000-0000-0000-000000000090"
@@ -1765,6 +1766,8 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["toastty-mobile-coordinator-title"].waitForExistence(timeout: 5))
         let send = app.buttons["toastty-card-q-badge-send"]
         XCTAssertTrue(send.waitForExistence(timeout: 5))
+        let waitingCards = app.descendants(matching: .any)["toastty-waiting-cards"]
+        XCTAssertTrue(waitingCards.waitForExistence(timeout: 5))
         XCTAssertFalse(textView(containing: "\"cards\"", in: app).exists, "The block shows as cards, not as its text")
         XCTAssertTrue(scrollIntoUncoveredTranscript(send, in: app))
         let taskQuestion = app.staticTexts["toastty-card-q-badge-task-question"]
@@ -1801,6 +1804,7 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertFalse(send.exists, "An answered card takes no second answer")
         XCTAssertFalse(app.alerts.firstMatch.exists, "Send answers asks nothing first")
         XCTAssertTrue(scrollIntoUncoveredTranscript(closed, in: app))
+        XCTAssertTrue(waitingCards.waitForNonExistence(timeout: 5), "The last waiting row leaves after the answer")
         attachScreenshot(named: "coordinator-question-card-answered", of: app)
     }
 
@@ -2075,16 +2079,31 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         return false
     }
 
-    /// The top of the composer: the reply bar, the attach line or the field,
-    /// whichever shows highest.
+    /// Read all composer bounds from one snapshot. The last waiting row can
+    /// disappear between separate `exists` and `frame` queries.
     private func composerTop(in app: XCUIApplication) -> CGFloat {
-        let parts = [
-            app.descendants(matching: .any)["toastty-waiting-cards"],
-            app.descendants(matching: .any)["toastty-mobile-composer-reply"],
-            app.staticTexts["Update Toastty on your Mac to attach files."],
-            app.descendants(matching: .any)["toastty-mobile-composer-input"],
+        let partIDs = [
+            "toastty-waiting-cards",
+            "toastty-mobile-composer-reply",
+            "toastty-mobile-composer-input",
         ]
-        return parts.filter { $0.exists }.map { $0.frame.minY }.min() ?? app.frame.maxY
+        do {
+            let snapshot = try app.snapshot()
+            var bottom = snapshot.frame.maxY
+            var elements = snapshot.children
+            while let element = elements.popLast() {
+                elements.append(contentsOf: element.children)
+                let isAttachNotice = element.elementType == .staticText
+                    && element.label == "Update Toastty on your Mac to attach files."
+                if partIDs.contains(element.identifier) || isAttachNotice {
+                    bottom = min(bottom, element.frame.minY)
+                }
+            }
+            return bottom
+        } catch {
+            XCTFail("Could not read the composer bounds from the accessibility snapshot: \(error)")
+            return .nan
+        }
     }
 
     private func quote(containing text: String, in app: XCUIApplication) -> XCUIElement {
