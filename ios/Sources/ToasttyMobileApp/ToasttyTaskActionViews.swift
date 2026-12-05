@@ -110,6 +110,12 @@ final class ToasttyTaskActionPresentation {
         cardCheck: ToasttyTaskActionCardCheck? = nil
     ) {
         if item.action == .archive {
+            if let refusal = cardCheck?() {
+                failure = ToasttyTaskActionFailure(
+                    title: "Couldn\u{2019}t archive \u{201C}\(task.title)\u{201D}", message: refusal, sentNothing: true
+                )
+                return
+            }
             archive = ToasttyTaskArchiveSelection(item: item, task: task, cardCheck: cardCheck)
         } else if let confirmation = ToasttyTaskActionConfirmation.make(item, task: task) {
             self.confirmation = confirmation
@@ -243,19 +249,23 @@ struct ToasttyCoordinatorMessageCardsModifier: ViewModifier {
             actions: ToasttyMessageCardActions(
                 run: { [runner, controller] item, shown, card in
                     let task = Self.currentTask(shown.id, controller: controller) ?? shown
-                    guard let offered = ToasttyMessageCards.cardAction(item.action, for: task, card: card) else { return }
-                    // Archive Task… on a card with only Reply: the archive's
-                    // sheet checks the card's rule again on confirm.
-                    var cardCheck: ToasttyTaskActionCardCheck?
-                    if offered.action == .archive, ToasttyMessageCards.stoppedAction(for: task) == nil {
-                        let taskID = shown.id
-                        cardCheck = { @MainActor @Sendable () -> String? in
-                            let current = Self.currentTask(taskID, controller: controller)
-                            return ToasttyMessageCards.replyCardArchiveRefusal(
-                                card, current: current, canActOnTasks: controller.canActOnTasks
-                            )
-                        }
+                    guard item.action == .archive else {
+                        guard let offered = ToasttyMessageCards.cardAction(item.action, for: task, card: card) else { return }
+                        runner?.run(offered, shown, nil)
+                        return
                     }
+                    // The card's Archive or its Archive Task…: the card's
+                    // rule is checked on the tap, which shows why when the
+                    // card no longer offers it, and again on the sheet's
+                    // confirm.
+                    let taskID = shown.id
+                    let cardCheck: ToasttyTaskActionCardCheck = { @MainActor @Sendable () -> String? in
+                        let current = Self.currentTask(taskID, controller: controller)
+                        return ToasttyMessageCards.cardArchiveRefusal(
+                            card, current: current, canActOnTasks: controller.canActOnTasks
+                        )
+                    }
+                    let offered = ToasttyMessageCards.cardAction(.archive, for: task, card: card) ?? item
                     runner?.run(offered, shown, cardCheck)
                 },
                 answer: { [runner] request in

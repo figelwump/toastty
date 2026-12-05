@@ -411,18 +411,18 @@ final class ToasttyMessageCardsTests: XCTestCase {
                 kind: .openPullRequest, title: "Open PR #506", detail: "Checks failing", menu: [Self.merge, Self.archive]
             )
         )
-        XCTAssertNil(ToasttyMessageCards.replyCardArchiveRefusal(Self.card, current: failing, canActOnTasks: true))
+        XCTAssertNil(ToasttyMessageCards.cardArchiveRefusal(Self.card, current: failing, canActOnTasks: true))
         // The checks passed: the card offers Merge now.
         XCTAssertEqual(
-            ToasttyMessageCards.replyCardArchiveRefusal(Self.card, current: Self.task(), canActOnTasks: true),
+            ToasttyMessageCards.cardArchiveRefusal(Self.card, current: Self.task(), canActOnTasks: true),
             "The card now offers Merge PR #506 instead. Nothing was archived."
         )
         XCTAssertEqual(
-            ToasttyMessageCards.replyCardArchiveRefusal(Self.card, current: nil, canActOnTasks: true),
+            ToasttyMessageCards.cardArchiveRefusal(Self.card, current: nil, canActOnTasks: true),
             "Toastty no longer has this task."
         )
         XCTAssertEqual(
-            ToasttyMessageCards.replyCardArchiveRefusal(Self.card, current: failing, canActOnTasks: false),
+            ToasttyMessageCards.cardArchiveRefusal(Self.card, current: failing, canActOnTasks: false),
             "The task does not offer Archive Task now: Ready for review"
         )
 

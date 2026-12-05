@@ -197,6 +197,17 @@ enum ToasttyMessageCardPresentation: Equatable {
         }
     }
 
+    /// The task's actions that the card's buttons run now: its main
+    /// button's and its Archive Task….
+    var offeredActions: [RemoteTaskActionItem] {
+        switch self {
+        case .review(let review): [review.action, review.archive].compactMap { $0 }
+        case .stopped(let stopped): [stopped.action, stopped.archive].compactMap { $0 }
+        case .question(let question): [question.archive].compactMap { $0 }
+        case .released, .note, .closed, .plain: []
+        }
+    }
+
     /// The title of the task's button that the card shows, other than
     /// Archive Task…, Reply, Copy and the shortcuts.
     var otherButtonTitle: String? {
@@ -333,15 +344,15 @@ extension ToasttyMessageCards {
         return task.actions.first { $0.action == action } ?? task.mergeControl?.menu.first { $0.action == action }
     }
 
-    /// The action of a card's rule that runs `action` for `task` now, for
-    /// a host that checks a click on `card`: the review card's, the stopped
-    /// card's, or the Archive Task… of `card` when it shows no other
-    /// button (`replyCardArchive`).
+    /// The action that runs `action` for `task` now, for a host that checks
+    /// a click: one of the buttons that `card` shows for the task now, or,
+    /// without a card, the review or the stopped card's rule.
     public static func cardAction(
         _ action: RemoteTaskAction, for task: RemoteTaskSummary, card: CoordinatorMessageCard? = nil
     ) -> RemoteTaskActionItem? {
-        let reply = card.flatMap { replyCardArchive($0, task: task, canActOnTasks: true) }
-        return [mainAction(for: task), stoppedAction(for: task), reply].compactMap { $0 }.first { $0.action == action }
+        let offered = card.map { ToasttyMessageCardPresentation.make($0, task: task, canActOnTasks: true).offeredActions }
+            ?? [mainAction(for: task), stoppedAction(for: task)].compactMap { $0 }
+        return offered.first { $0.action == action }
     }
 
     /// The title of the Archive button on a card whose only other button
@@ -370,14 +381,15 @@ extension ToasttyMessageCards {
         ToasttyMessageCardPresentation.make(card, task: task, canActOnTasks: canActOnTasks).archiveAction
     }
 
-    /// Why a click on `card`'s Archive Task… does not archive the task as
-    /// its record is now, `current`; `nil` while the card still offers it.
-    public static func replyCardArchiveRefusal(
+    /// Why a click on `card`'s Archive, or its Archive Task…, does not
+    /// archive the task as its record is now, `current`; `nil` while the
+    /// card still shows a button that archives it.
+    public static func cardArchiveRefusal(
         _ card: CoordinatorMessageCard, current: RemoteTaskSummary?, canActOnTasks: Bool
     ) -> String? {
         guard let current, current.hasRecord else { return "Toastty no longer has this task." }
         let presentation = ToasttyMessageCardPresentation.make(card, task: current, canActOnTasks: canActOnTasks)
-        if presentation.archiveAction != nil { return nil }
+        if presentation.offeredActions.contains(where: { $0.action == .archive }) { return nil }
         if let other = presentation.otherButtonTitle {
             return "The card now offers \(other) instead. Nothing was archived."
         }

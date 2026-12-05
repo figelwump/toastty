@@ -155,10 +155,23 @@ final class ToasttyQuestionCardsTests: XCTestCase {
         XCTAssertNil(ToasttyMessageCards.replyCardArchive(ownWords, task: task, canActOnTasks: false))
         XCTAssertNil(ToasttyMessageCards.replyCardArchive(Self.card, task: task, canActOnTasks: true))
         XCTAssertEqual(
-            ToasttyMessageCards.replyCardArchiveRefusal(Self.card, current: task, canActOnTasks: true),
+            ToasttyMessageCards.cardArchiveRefusal(Self.card, current: task, canActOnTasks: true),
             "The card now offers Send answers instead. Nothing was archived."
         )
         XCTAssertNil(ToasttyMessageCards.replyCardArchive(ownWords, task: Self.task(), canActOnTasks: true))
+
+        // A click counts only for a button that the clicked card shows: the
+        // task's space closed and its question ended, so the task's own
+        // Archive is the stopped card's, not this closed card's.
+        var closedSpace = Self.task(question: nil)
+        closedSpace.attention = .taskSpaceClosed
+        closedSpace.actions = [archive]
+        XCTAssertEqual(ToasttyMessageCards.stoppedAction(for: closedSpace), archive)
+        XCTAssertNil(ToasttyMessageCards.cardAction(.archive, for: closedSpace, card: ownWords))
+        XCTAssertEqual(
+            ToasttyMessageCards.cardArchiveRefusal(ownWords, current: closedSpace, canActOnTasks: true),
+            "The task does not offer Archive Task now: Asks"
+        )
 
         var archived = Self.task(group: .archived, question: nil)
         archived.actions = []

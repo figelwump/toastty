@@ -205,8 +205,11 @@ enum CoordinatorMessageCardHost {
                 // the card's rule again before it changes anything, as it
                 // does for a phone's Archive. That holds for a stopped
                 // card's Archive and for Archive Task… on a card with only
-                // Reply.
-                TaskActions.archive(taskID: taskID, coordinator: coordinator) { [weak board, weak store, weak sessionRuntimeStore] in
+                // Reply. A second click while the first one's question is
+                // on its way or shows asks nothing more.
+                guard archivesAsking.insert(taskID).inserted else { return }
+                TaskActions.archive(taskID: taskID, coordinator: coordinator, onEnd: { archivesAsking.remove(taskID) }) {
+                    [weak board, weak store, weak sessionRuntimeStore] in
                     guard let board, let store, let sessionRuntimeStore else { throw TaskError("Toastty no longer has this task.") }
                     let current = currentSummary(of: shown.id, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore)
                     if case .refuse(let message) = actionCheck(item, shown: shown, current: current, card: card) {
@@ -220,6 +223,10 @@ enum CoordinatorMessageCardHost {
             WorkspaceMergeCoordinator.presentAlert(title: refusalTitle(item, shown: shown), message: message)
         }
     }
+
+    /// The tasks whose archive a card started and whose question has not
+    /// ended yet.
+    private static var archivesAsking: Set<UUID> = []
 
     private static func refusalTitle(_ item: RemoteTaskActionItem, shown: RemoteTaskSummary) -> String {
         switch item.action {
@@ -274,9 +281,10 @@ enum CoordinatorMessageCardHost {
                 return .refuse("The task does not offer Complete Task now: \(current.statusLine)")
             }
             return .complete(taskID: current.id)
-        case .archive where ToasttyMessageCards.stoppedAction(for: current)?.action != .archive && card != nil:
-            // Archive Task… on a card whose only other button is Reply.
-            if let card, let message = ToasttyMessageCards.replyCardArchiveRefusal(card, current: current, canActOnTasks: true) {
+        case .archive where card != nil:
+            // The card's Archive, or its Archive Task… when Reply is its
+            // only other button: the clicked card must still show it.
+            if let card, let message = ToasttyMessageCards.cardArchiveRefusal(card, current: current, canActOnTasks: true) {
                 return .refuse(message)
             }
             return .stopped(.archive, taskID: current.id)
