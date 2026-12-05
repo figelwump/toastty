@@ -84,6 +84,9 @@ quick, skill = review.quick, review.skill
 require, wait_for = skill.require, skill.wait_for
 cards_in, CARD_ID, UUID_FORM = review.cards_in, review.CARD_ID, review.UUID_FORM
 WAITING = 'toastty-waiting-cards'
+# The outline that marks the card the chat scrolled to reaches 3 pt past
+# the card's own frame (ToasttyMessageCards.swift: stroke 3, padding -1.5).
+MARK = 3
 
 
 def say(*parts):
@@ -266,7 +269,7 @@ def run_check(run):
     run.show_in_chat(stopped[0]['id'])
     transcript = run.frame('toastty-mobile-transcript')
     card = run.frame(stopped_prefix)
-    shown = bool(transcript and card and transcript[1] - 2 <= card[1] <= transcript[1] + transcript[3] / 2)
+    shown = bool(transcript and card and transcript[1] - MARK <= card[1] <= transcript[1] + transcript[3] / 2)
     run.check('Show in chat in the card\'s row shows the card, near the chat\'s top', shown,
               dict(transcript=transcript, card=card))
     run.capture('row-shows-the-card-in-the-chat')
@@ -347,7 +350,7 @@ def run_check(run):
     card = run.frame(stopped_prefix)
     transcript = run.frame('toastty-mobile-transcript')
     run.check('after more messages, the row shows the stopped card in the chat again',
-              bool(transcript and card and transcript[1] - 2 <= card[1] <= transcript[1] + transcript[3] / 2),
+              bool(transcript and card and transcript[1] - MARK <= card[1] <= transcript[1] + transcript[3] / 2),
               dict(transcript=transcript, card=card))
     run.capture('row-shows-the-card-again')
     ui.ax('press', f'{stopped_prefix}-terminal')
