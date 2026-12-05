@@ -485,7 +485,7 @@ extension CoordinatorChatViewTests {
             cards = ToasttyMessageCards(
                 tasks: Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0) }), canActOnTasks: true,
                 actions: ToasttyMessageCardActions(
-                    run: { _, _ in run() }, answer: { _ in run(); return nil }, openScratchpad: { _, _ in run() }
+                    run: { _, _, _ in run() }, answer: { _ in run(); return nil }, openScratchpad: { _, _ in run() }
                 )
             )
             let candidate = UUID()

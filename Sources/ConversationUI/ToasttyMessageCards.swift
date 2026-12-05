@@ -10,11 +10,13 @@ public struct ToasttyMessageCardActions: Sendable {
     /// Runs a card's task action, `item`, as the task's own control does:
     /// Merge or Complete Task on a review card
     /// (`ToasttyMessageCards.mainAction`), Retry, Clean Up or Archive on a
-    /// stopped card (`ToasttyMessageCards.stoppedAction`). `task` is the
-    /// task as the card showed it: the host reads the task's record again
-    /// and runs nothing when the record no longer offers that action, or
-    /// when its pull request is another one.
-    public var run: @MainActor (_ item: RemoteTaskActionItem, _ task: RemoteTaskSummary) -> Void
+    /// stopped card (`ToasttyMessageCards.stoppedAction`), and Archive Task…
+    /// on a card whose only other button is Reply
+    /// (`ToasttyMessageCards.replyCardArchive`). `task` is the task as
+    /// `card` showed it: the host reads the task's record again and runs
+    /// nothing when the card would no longer offer that action, or when
+    /// its pull request is another one.
+    public var run: @MainActor (_ item: RemoteTaskActionItem, _ task: RemoteTaskSummary, _ card: CoordinatorMessageCard) -> Void
     /// Sends a question card's answers to the task that asked
     /// (`ToasttyQuestionCards.swift`). The host checks again that the task
     /// waits for the card's question. Returns a note for the card to show
@@ -31,7 +33,7 @@ public struct ToasttyMessageCardActions: Sendable {
     public var openScratchpad: (@MainActor (_ scratchpad: RemoteTaskScratchpad, _ task: RemoteTaskSummary) -> Void)?
 
     public init(
-        run: @escaping @MainActor (_ item: RemoteTaskActionItem, _ task: RemoteTaskSummary) -> Void,
+        run: @escaping @MainActor (_ item: RemoteTaskActionItem, _ task: RemoteTaskSummary, _ card: CoordinatorMessageCard) -> Void,
         answer: @escaping @MainActor (_ answer: ToasttyQuestionCardAnswerRequest) async -> String? = { _ in nil },
         showTerminal: (@MainActor (_ task: RemoteTaskSummary) -> Void)? = nil,
         openScratchpad: (@MainActor (_ scratchpad: RemoteTaskScratchpad, _ task: RemoteTaskSummary) -> Void)? = nil
@@ -184,6 +186,39 @@ enum ToasttyMessageCardPresentation: Equatable {
         }
     }
 
+    /// The Archive Task… of a card that shows no other button for its task
+    /// (`ToasttyMessageCards.replyCardArchive`).
+    var archiveAction: RemoteTaskActionItem? {
+        switch self {
+        case .review(let review): review.archive
+        case .stopped(let stopped): stopped.archive
+        case .question(let question): question.archive
+        case .released, .note, .closed, .plain: nil
+        }
+    }
+
+    /// The task's actions that the card's buttons run now: its main
+    /// button's and its Archive Task….
+    var offeredActions: [RemoteTaskActionItem] {
+        switch self {
+        case .review(let review): [review.action, review.archive].compactMap { $0 }
+        case .stopped(let stopped): [stopped.action, stopped.archive].compactMap { $0 }
+        case .question(let question): [question.archive].compactMap { $0 }
+        case .released, .note, .closed, .plain: []
+        }
+    }
+
+    /// The title of the task's button that the card shows, other than
+    /// Archive Task…, Reply, Copy and the shortcuts.
+    var otherButtonTitle: String? {
+        switch self {
+        case .review(let review): review.buttonTitle
+        case .stopped(let stopped): stopped.action?.title ?? (stopped.showsTerminal ? "Show Terminal" : nil)
+        case .question(let question): question.sendTitle
+        case .released, .note, .closed, .plain: nil
+        }
+    }
+
     /// The card draws as one line. Lines next to each other in a block
     /// share one box.
     var isRow: Bool {
@@ -217,6 +252,9 @@ struct ToasttyReviewCard: Equatable {
     var mergingTitle: String?
     /// The main button's title. Without an `action` the button is disabled.
     var buttonTitle: String? { mergingTitle ?? action?.title }
+    /// Archive Task…, while the card has no main button and the task
+    /// offers its archive (`ToasttyMessageCards.replyCardArchive`).
+    var archive: RemoteTaskActionItem?
 
     init(task: RemoteTaskSummary, canActOnTasks: Bool) {
         self.task = task
@@ -248,6 +286,7 @@ struct ToasttyReviewCard: Equatable {
         }
         self.checks = statusSaysChecks ? nil : checks
         action = canActOnTasks ? ToasttyMessageCards.mainAction(for: task) : nil
+        archive = canActOnTasks && mergingTitle == nil && action == nil ? ToasttyMessageCards.offeredArchive(for: task) : nil
     }
 
     /// The Mac's words for a blocker of the checks, as its Merge control
@@ -305,10 +344,56 @@ extension ToasttyMessageCards {
         return task.actions.first { $0.action == action } ?? task.mergeControl?.menu.first { $0.action == action }
     }
 
-    /// The action of either card's rule that runs `action` for `task` now,
-    /// for a host that checks a click.
-    public static func cardAction(_ action: RemoteTaskAction, for task: RemoteTaskSummary) -> RemoteTaskActionItem? {
-        [mainAction(for: task), stoppedAction(for: task)].compactMap { $0 }.first { $0.action == action }
+    /// The action that runs `action` for `task` now, for a host that checks
+    /// a click: one of the buttons that `card` shows for the task now, or,
+    /// without a card, the review or the stopped card's rule.
+    public static func cardAction(
+        _ action: RemoteTaskAction, for task: RemoteTaskSummary, card: CoordinatorMessageCard? = nil
+    ) -> RemoteTaskActionItem? {
+        let offered = card.map { ToasttyMessageCardPresentation.make($0, task: task, canActOnTasks: true).offeredActions }
+            ?? [mainAction(for: task), stoppedAction(for: task)].compactMap { $0 }
+        return offered.first { $0.action == action }
+    }
+
+    /// The title of the Archive button on a card whose only other button
+    /// is Reply.
+    static let archiveTaskTitle = "Archive Task…"
+
+    /// The task's own Archive while its record offers one, as the task's
+    /// menu or its Merge control does.
+    static func offeredArchive(for task: RemoteTaskSummary) -> RemoteTaskActionItem? {
+        guard task.hasRecord else { return nil }
+        if let item = task.actions.first(where: { $0.action == .archive }) { return item }
+        guard let control = task.mergeControl else { return nil }
+        return ([control.action].compactMap { $0 } + control.menu).first { $0.action == .archive }
+    }
+
+    /// The Archive Task… that `card` offers for `task` as its record is
+    /// now: on a review, stopped or open question card that shows no other
+    /// button for the task, such as Merge, Complete Task, a merge that
+    /// runs, Retry, Clean Up, Archive, Show Terminal or choices to send,
+    /// while the task offers its archive and this device may act on tasks.
+    /// Reply, Copy and the shortcuts do not count. A host applies the same
+    /// rule again when the user clicks.
+    public static func replyCardArchive(
+        _ card: CoordinatorMessageCard, task: RemoteTaskSummary, canActOnTasks: Bool
+    ) -> RemoteTaskActionItem? {
+        ToasttyMessageCardPresentation.make(card, task: task, canActOnTasks: canActOnTasks).archiveAction
+    }
+
+    /// Why a click on `card`'s Archive, or its Archive Task…, does not
+    /// archive the task as its record is now, `current`; `nil` while the
+    /// card still shows a button that archives it.
+    public static func cardArchiveRefusal(
+        _ card: CoordinatorMessageCard, current: RemoteTaskSummary?, canActOnTasks: Bool
+    ) -> String? {
+        guard let current, current.hasRecord else { return "Toastty no longer has this task." }
+        let presentation = ToasttyMessageCardPresentation.make(card, task: current, canActOnTasks: canActOnTasks)
+        if presentation.offeredActions.contains(where: { $0.action == .archive }) { return nil }
+        if let other = presentation.otherButtonTitle {
+            return "The card now offers \(other) instead. Nothing was archived."
+        }
+        return "The task does not offer Archive Task now: \(current.statusLine)"
     }
 }
 
@@ -328,6 +413,10 @@ struct ToasttyStoppedCard: Equatable {
     /// Where the user answers a stop that waits in the task's terminal, on
     /// a device that cannot show that terminal.
     var hint: String?
+    /// Archive Task…, while the card shows neither `action` nor Show
+    /// Terminal and the task offers its archive
+    /// (`ToasttyMessageCards.replyCardArchive`).
+    var archive: RemoteTaskActionItem?
 
     /// `nil` while the task does not stop.
     init?(task: RemoteTaskSummary, canActOnTasks: Bool) {
@@ -342,6 +431,7 @@ struct ToasttyStoppedCard: Equatable {
         showsTerminal = false
         hint = Self.hint(for: attention)
         #endif
+        archive = canActOnTasks && action == nil && showsTerminal == false ? ToasttyMessageCards.offeredArchive(for: task) : nil
     }
 
     /// The phone's words for a stop that waits in the task's terminal.
@@ -921,24 +1011,28 @@ struct ToasttyMessageCardButtons<Primary: View>: View {
     let hasPrimary: Bool
     /// What Reply quotes. `nil` quotes the whole message.
     let replyQuote: String?
+    /// Runs the card's Archive Task…, after Reply, on a card with no main
+    /// button (`ToasttyMessageCards.replyCardArchive`).
+    let archive: (() -> Void)?
     let primary: Primary
     @Environment(\.toasttyMessageReply) private var messageReply
     @Environment(\.toasttyOpenedCard) private var opened
 
     init(
         card: CoordinatorMessageCard, row: ToasttyOfferRow, copiesMessage: Bool, hasPrimary: Bool,
-        replyQuote: String? = nil, @ViewBuilder primary: () -> Primary
+        replyQuote: String? = nil, archive: (() -> Void)? = nil, @ViewBuilder primary: () -> Primary
     ) {
         self.card = card
         self.row = row
         self.copiesMessage = copiesMessage
         self.hasPrimary = hasPrimary
         self.replyQuote = replyQuote
+        self.archive = archive
         self.primary = primary()
     }
 
     var body: some View {
-        if hasPrimary || messageReply != nil || copiesMessage || opened != nil {
+        if hasPrimary || archive != nil || messageReply != nil || copiesMessage || opened != nil {
             HStack(alignment: .bottom, spacing: 8) {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) { buttonRow }
@@ -979,6 +1073,15 @@ struct ToasttyMessageCardButtons<Primary: View>: View {
             .help("Reply to this message")
             .accessibilityIdentifier("toastty-card-\(card.id)-reply")
         }
+        if let archive {
+            // Not amber: amber marks the step that takes the task forward.
+            // The host asks the archive's own question first.
+            ToasttyMessageCardButton(
+                title: ToasttyMessageCards.archiveTaskTitle, systemImage: "archivebox", style: .secondary, action: archive
+            )
+            .help("Archive the task. Toastty asks first.")
+            .accessibilityIdentifier("toastty-card-\(card.id)-archive-task")
+        }
     }
 }
 
@@ -1002,13 +1105,16 @@ private struct ToasttyReviewCardView: View {
             ToasttyMessageCardText(cardID: card.id, text: card.text, showsAll: showsAll, toggle: toggleShowsAll, tone: tone)
             ToasttyMessageCardShortcuts(card: card, task: review.task, row: row)
         } buttons: {
-            ToasttyMessageCardButtons(card: card, row: row, copiesMessage: copiesMessage, hasPrimary: review.buttonTitle != nil) {
+            ToasttyMessageCardButtons(
+                card: card, row: row, copiesMessage: copiesMessage, hasPrimary: review.buttonTitle != nil,
+                archive: review.archive.map { item in { actions.run(item, review.task, card) } }
+            ) {
                 if let title = review.buttonTitle {
                     // One button for the merge before and while it runs, so
                     // that it stays in its place.
                     ToasttyMessageCardButton(title: title, style: review.action == nil ? .busy : .primary) {
                         guard let action = review.action else { return }
-                        actions.run(action, review.task)
+                        actions.run(action, review.task, card)
                     }
                     .disabled(review.action == nil)
                     .accessibilityIdentifier("toastty-card-\(card.id)-\(review.action?.action == .markDone ? "complete" : "merge")")
@@ -1083,11 +1189,12 @@ private struct ToasttyStoppedCardView: View {
         } buttons: {
             ToasttyMessageCardButtons(
                 card: card, row: row, copiesMessage: copiesMessage,
-                hasPrimary: stopped.action != nil || stopped.showsTerminal
+                hasPrimary: stopped.action != nil || stopped.showsTerminal,
+                archive: stopped.archive.map { item in { actions.run(item, stopped.task, card) } }
             ) {
                 if let action = stopped.action {
                     ToasttyMessageCardButton(title: action.title, style: .primary) {
-                        actions.run(action, stopped.task)
+                        actions.run(action, stopped.task, card)
                     }
                     .accessibilityIdentifier("toastty-card-\(card.id)-\(Self.identifier(action.action))")
                 } else if stopped.showsTerminal {

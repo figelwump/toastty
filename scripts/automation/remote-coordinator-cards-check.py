@@ -25,7 +25,9 @@ frame under frames/. A section that fails stops there; the next one runs.
 - reviews: three tasks that get ready while the coordinator works come as
   cards of one message: two with a pull request, one without.
 - shortcuts: a review card's Scratchpads, with more than three.
-- states: checks that fail and run, a draft and a closed pull request.
+- states: checks that fail and run, a draft and a closed pull request; a
+  card with only Reply offers Archive Task…, whose sheet on the phone
+  opens and cancels.
 - merge: Merge on the phone, until the pull request merges.
 - question: one question, answered on the phone, also after the task's space
   closed, and its Scratchpad.
@@ -405,15 +407,41 @@ def states(run):
     corner, card = run.review['corner']
     passing = [dict(name='CI gate', conclusion='SUCCESS')]
     run.update_pr(corner, checks=[dict(name='CI gate', conclusion='FAILURE')], mergeStateStatus='BLOCKED')
-    run.look('Review, checks failing', card, has=('reply',), lacks=('merge',), says=('Checks failing',))
+    # A card with only Reply also offers the task's Archive Task….
+    run.look('Review, checks failing', card, has=('reply', 'archive-task'), lacks=('merge',), says=('Checks failing',))
+    archive_sheet_on_phone(run, card)
     run.update_pr(corner, checks=[dict(name='CI gate', status='IN_PROGRESS', conclusion=None)])
-    run.look('Review, checks running', card, has=('reply',), says=('hecks running',))
+    run.look('Review, checks running', card, has=('reply', 'archive-task'), says=('hecks running',))
     run.update_pr(corner, checks=passing, mergeStateStatus='CLEAN', isDraft=True)
     run.look('Review, draft', card, has=('reply',), lacks=('merge',), says=('Draft',))
     run.update_pr(corner, isDraft=False, state='CLOSED')
     run.look('Review, pull request closed', card, lacks=('merge',), says=('Closed',))
     run.update_pr(corner, state='OPEN')
-    run.look('Review, open again', card, has=('merge',), surfaces=('full', 'phone'))
+    run.look('Review, open again', card, has=('merge',), lacks=('archive-task',), surfaces=('full', 'phone'))
+
+
+def archive_sheet_on_phone(run, card):
+    """Archive Task… on the phone opens the archive's own sheet, from the
+    Mac's check; Cancel archives nothing and leaves the button."""
+    identifier = f'toastty-card-{card["id"]}-archive-task'
+    found = []
+    try:
+        run.show('phone')
+        run.phone.tap(identifier)
+        run.phone.wait('toastty-task-archive-title', timeout=20)
+        deadline = time.time() + 20
+        while time.time() < deadline and not run.phone.exists('toastty-task-archive-checks'):
+            time.sleep(1)
+        if not run.phone.exists('toastty-task-archive-checks'):
+            found.append('the sheet shows no check from the Mac')
+        run.phone.shot('archive-task-sheet-phone')
+        run.phone.tap('toastty-task-archive-cancel')
+        run.phone.wait_gone('toastty-task-archive-title', timeout=15)
+        if not run.phone.exists(identifier):
+            found.append('Archive Task… left after Cancel')
+    except Exception as error:  # noqa: BLE001 - a failure is a cell that fails
+        found.append(repr(error)[:600])
+    run.cell('Review, Archive Task… sheet, then Cancel', 'phone', found)
 
 
 def merge_requests(run, task):

@@ -39,11 +39,17 @@ struct ToasttyQuestionCard: Equatable {
         case newerQuestion
         /// The task does not wait for this question any more.
         case noLongerWaits
+        /// The task was archived before the question had an answer.
+        case archived
     }
 
     var task: RemoteTaskSummary
     var content: CoordinatorQuestionCardContent
     var state: State
+    /// Archive Task…, on an open card that the user answers in their own
+    /// words, while the task offers its archive
+    /// (`ToasttyMessageCards.replyCardArchive`).
+    var archive: RemoteTaskActionItem?
 
     /// `nil` for a card that draws plain: its questions break a rule, or
     /// the task's question is an approval, which its approval card answers.
@@ -57,12 +63,21 @@ struct ToasttyQuestionCard: Equatable {
             case .inTask: state = .answeredInTask
             case .unknown: state = .noLongerWaits
             }
+        } else if task.group == .archived {
+            state = .archived
         } else if let question = task.question {
             guard question.isApproval == false || question.id != content.requestID else { return nil }
             state = question.id == content.requestID ? .open(canAnswer: canActOnTasks) : .newerQuestion
         } else {
             state = .noLongerWaits
         }
+        archive = state == .open(canAnswer: true) && content.takesOwnWords ? ToasttyMessageCards.offeredArchive(for: task) : nil
+    }
+
+    /// The title of the card's Send button while it takes a click.
+    var sendTitle: String? {
+        guard state == .open(canAnswer: true), content.takesOwnWords == false else { return nil }
+        return content.questions.count == 1 ? "Send answer" : "Send answers"
     }
 
     var isOpen: Bool {
@@ -94,6 +109,7 @@ struct ToasttyQuestionCard: Equatable {
         case .answeredInTask: "Answered in the task"
         case .newerQuestion: "The task asked a newer question"
         case .noLongerWaits: "No longer waits for this answer"
+        case .archived: "Archived"
         }
     }
 
@@ -199,7 +215,8 @@ private struct ToasttyOpenQuestionCardView: View {
         } buttons: {
             ToasttyMessageCardButtons(
                 card: card, row: row, copiesMessage: copiesMessage,
-                hasPrimary: canAnswer && question.content.takesOwnWords == false, replyQuote: question.replyQuote
+                hasPrimary: question.sendTitle != nil, replyQuote: question.replyQuote,
+                archive: question.archive.map { item in { actions.run(item, question.task, card) } }
             ) {
                 sendButton
             }
@@ -415,8 +432,7 @@ private struct ToasttyOpenQuestionCardView: View {
     @ViewBuilder
     private var sendButton: some View {
         let answers = pendingAnswers
-        let title = question.content.questions.count == 1 ? "Send answer" : "Send answers"
-        ToasttyMessageCardButton(title: title, style: .primary) {
+        ToasttyMessageCardButton(title: question.sendTitle ?? "", style: .primary) {
             guard let answers else { return }
             send(answers)
         }
@@ -461,6 +477,7 @@ private struct ToasttyClosedQuestionCardView: View {
         case .answered(_, .cancelled?): ("xmark", ConversationDesignTokens.mutedText)
         case .answered(_, .sentUnconfirmed?): ("exclamationmark", ConversationDesignTokens.amberText)
         case .answered, .answeredInTask: ("checkmark", ConversationDesignTokens.green)
+        case .archived: ("archivebox", ConversationDesignTokens.mutedText)
         case .open, .newerQuestion, .noLongerWaits: ("minus", ConversationDesignTokens.mutedText)
         }
     }

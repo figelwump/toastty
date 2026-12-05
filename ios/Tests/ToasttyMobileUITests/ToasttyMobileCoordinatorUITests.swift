@@ -1621,6 +1621,65 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["toastty-mobile-coordinator-title"].waitForExistence(timeout: 5))
     }
 
+    /// A review card whose pull request GitHub holds has only Reply, so it
+    /// also offers the task's Archive Task…, after Reply. Cards with Merge
+    /// or Complete Task do not. A tap opens the archive's own sheet, from
+    /// the Mac's check; Cancel changes nothing. Archive archives the task:
+    /// the card closes to "Archived".
+    func testAReviewCardWithOnlyReplyArchivesItsTaskAfterTheSheet() {
+        let app = launch(coordinator: "quiet", environment: ["TOASTTY_MOBILE_FIXTURE_COORDINATOR_CARDS": "1"])
+        app.tabBars.buttons["Coordinator"].tap()
+        XCTAssertTrue(app.staticTexts["toastty-mobile-coordinator-title"].waitForExistence(timeout: 5))
+        let archive = app.buttons["toastty-card-review-45-archive-task"]
+        XCTAssertTrue(archive.waitForExistence(timeout: 5))
+        XCTAssertTrue(scrollIntoUncoveredTranscript(archive, in: app))
+        XCTAssertEqual(archive.label, "Archive Task…")
+        let reply = app.buttons["toastty-card-review-45-reply"]
+        XCTAssertTrue(reply.exists)
+        XCTAssertLessThan(reply.frame.minX, archive.frame.minX, "Archive Task… follows Reply")
+        XCTAssertEqual(reply.frame.height, archive.frame.height, accuracy: 0.5, "Archive Task… has Reply's size")
+        XCTAssertFalse(app.buttons["toastty-card-review-36-archive-task"].exists, "A card with Merge has no Archive Task…")
+        XCTAssertFalse(app.buttons["toastty-card-review-hero-archive-task"].exists, "A card with Complete Task has none")
+        XCTAssertFalse(app.buttons["toastty-card-review-gone-archive-task"].exists, "A plain card has none")
+        attachScreenshot(named: "coordinator-review-card-archive-task", of: app)
+
+        archive.tap()
+        let title = app.staticTexts["toastty-task-archive-title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertEqual(title.label, "Archive \u{201C}early-session-titles\u{201D}?")
+        XCTAssertTrue(app.descendants(matching: .any)["toastty-task-archive-checks"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.switches["toastty-task-archive-close-pull-request"].exists)
+        attachScreenshot(named: "coordinator-review-card-archive-sheet", of: app)
+        // Cancel changes nothing.
+        app.buttons["toastty-task-archive-cancel"].tap()
+        XCTAssertTrue(title.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(archive.exists)
+        XCTAssertFalse(app.staticTexts["toastty-card-review-45-closed"].exists)
+
+        archive.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        let confirm = app.buttons["toastty-task-archive-confirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForEnabled(confirm))
+        confirm.tap()
+        XCTAssertTrue(title.waitForNonExistence(timeout: 5))
+        let closed = app.staticTexts["toastty-card-review-45-closed"]
+        XCTAssertTrue(closed.waitForExistence(timeout: 5))
+        XCTAssertEqual(closed.label, "Archived")
+        XCTAssertFalse(archive.exists)
+        XCTAssertTrue(scrollIntoUncoveredTranscript(closed, in: app))
+        attachScreenshot(named: "coordinator-review-card-archived", of: app)
+    }
+
+    private func waitForEnabled(_ element: XCUIElement, timeout: TimeInterval = 5) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if element.isEnabled { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        return element.isEnabled
+    }
+
     // MARK: - Shortcuts to a task's Scratchpads
 
     /// A card shows its task's Scratchpads by title: the newest three, then

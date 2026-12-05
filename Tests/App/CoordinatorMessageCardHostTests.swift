@@ -17,7 +17,10 @@ import Testing
 /// pull request or is no longer ready; checks of a closed or merged pull
 /// request shown; a stopped card's Retry, Clean Up or Archive that runs
 /// for a task that no longer stops, no longer offers it, or stops for
-/// another reason, or that runs another card's action; a task's reason or
+/// another reason, or that runs another card's action; an Archive Task…
+/// on a card with only Reply that runs once the card shows another button,
+/// once the record no longer offers the archive, or for another task; a
+/// task's reason or
 /// a release's tags left out of the summary that cards and phones read; a
 /// release that has not reported its tags drawn as released.
 @MainActor
@@ -201,6 +204,48 @@ struct CoordinatorMessageCardHostTests {
             == .refuse("The task does not offer Clean Up now: ⚠ setup failed"))
         #expect(CoordinatorMessageCardHost.actionCheck(Self.archive, shown: Self.task(), current: Self.task())
             == .refuse("The task does not offer Archive now: Merging PR #506…"))
+    }
+
+    // MARK: - Archive Task… on a card with only Reply
+
+    private static let archiveTask = RemoteTaskActionItem(action: .archive, title: "Archive Task…")
+    private static let reviewCard = CoordinatorMessageCard(id: "review-dot", taskID: taskID, kindName: "review", text: "")
+
+    @Test func archiveTaskRunsWhileTheCardStillShowsOnlyReply() {
+        let failing = Self.task(mergeControl: RemoteTaskMergeControl(
+            kind: .openPullRequest, title: "Open PR #506", detail: "Checks failing", menu: [Self.merge, Self.archiveTask]
+        ))
+        #expect(CoordinatorMessageCardHost.actionCheck(Self.archiveTask, shown: failing, current: failing, card: Self.reviewCard)
+            == .stopped(.archive, taskID: Self.taskID))
+        let noPullRequest = Self.task(pullRequest: nil, mergeControl: RemoteTaskMergeControl(
+            kind: .archive, title: "Archive Task…", action: Self.archiveTask
+        ))
+        #expect(CoordinatorMessageCardHost.actionCheck(Self.archiveTask, shown: noPullRequest, current: noPullRequest, card: Self.reviewCard)
+            == .stopped(.archive, taskID: Self.taskID))
+
+        let refusals: [(RemoteTaskSummary?, String)] = [
+            (nil, "Toastty no longer has this task."),
+            // The checks passed: the card offers Merge now.
+            (Self.task(mergeControl: RemoteTaskMergeControl(kind: .merge, title: "Merge PR #506", action: Self.merge, menu: [Self.archiveTask])),
+             "The card now offers Merge PR #506 instead. Nothing was archived."),
+            (Self.task(pullRequest: 507), "The task's pull request is now PR #507."),
+            // The record no longer offers the archive.
+            (Self.task(mergeControl: RemoteTaskMergeControl(kind: .openPullRequest, title: "Open PR #506", menu: [Self.merge])),
+             "The task does not offer Archive Task now: Merging PR #506…"),
+        ]
+        for (current, message) in refusals {
+            #expect(CoordinatorMessageCardHost.actionCheck(Self.archiveTask, shown: failing, current: current, card: Self.reviewCard)
+                == .refuse(message))
+        }
+        // A card of another task never archives this one.
+        let other = CoordinatorMessageCard(id: "other", taskID: UUID(), kindName: "review", text: "")
+        #expect(CoordinatorMessageCardHost.actionCheck(Self.archiveTask, shown: failing, current: failing, card: other)
+            == .refuse("The task does not offer Archive Task now: Merging PR #506…"))
+        // A stopped card's own Archive keeps its rule.
+        let closed = Self.stopped(.taskSpaceClosed, actions: [Self.archive])
+        let stoppedCard = CoordinatorMessageCard(id: "stopped-dot", taskID: Self.taskID, kindName: "stopped", text: "")
+        #expect(CoordinatorMessageCardHost.actionCheck(Self.archive, shown: closed, current: closed, card: stoppedCard)
+            == .stopped(.archive, taskID: Self.taskID))
     }
 
     /// Cards and phones read why a task needs the user, and a release task's
