@@ -60,6 +60,16 @@ enum ToasttyConversationPresentationAdapter {
         }).adding(waitingMessages: waitingMessages)
     }
 
+    /// The user's replies to the coordinator's messages in `events`, for
+    /// the rows of the coordinator's cards that wait. The caller adds those
+    /// of the messages that wait, as for the offers.
+    static func cardReplies(events: [CompatibleConversationEvent]) -> ToasttyCardReplies {
+        ToasttyCardReplies(events: events.compactMap { event -> ConversationEvent? in
+            guard case .known(let value) = event else { return nil }
+            return value
+        })
+    }
+
     /// How the coordinator's chat on this phone shows the messages that
     /// Toastty typed: times as the phone writes them, the wake turns that
     /// the coordinator marked quiet folded under their digest's line, as on

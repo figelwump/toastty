@@ -164,11 +164,21 @@ struct CoordinatorChatView: View {
         // Without webhooks, no permission request can be answered here.
         let coordinator = sessionRuntimeStore.taskCoordinator.flatMap { $0.webhooks == nil ? nil : $0 }
         let record = { (taskID: UUID) in items.lazy.compactMap(\.record).first { $0.id == taskID } }
+        // A request whose question got the user's reply waits no more.
+        let replies = model.cardReplies
+        let isReplied = { (request: ToasttyWaitingRequest) in
+            CoordinatorTaskApprovals.isReplied(request, record: record(request.taskID), replies: replies)
+        }
         return ToasttyWaitingCardRowsView(
             state: waitingCardRows,
             messages: model.cardMessages,
-            requests: coordinator.map { CoordinatorTaskApprovals.requests(items: items, coordinator: $0) } ?? [],
-            requestEnding: { CoordinatorTaskApprovals.ending(of: $0, record: record($0.taskID)) },
+            requests: (coordinator.map { CoordinatorTaskApprovals.requests(items: items, coordinator: $0) } ?? [])
+                .filter { isReplied($0) == false },
+            requestEnding: { request in
+                isReplied(request)
+                    ? ToasttyMessageCards.repliedEnding
+                    : CoordinatorTaskApprovals.ending(of: request, record: record(request.taskID))
+            },
             chatHeight: chatHeight,
             savedHeight: model.waitingCardsHeights[host].map { CGFloat($0) },
             saveHeight: { [model, host] height in model.setWaitingCardsHeight(height.map(Double.init), host: host) },
@@ -183,8 +193,9 @@ struct CoordinatorChatView: View {
                     requestID: request.id, record: record, coordinator: coordinator, webhooks: webhooks,
                     sessionRuntimeStore: sessionRuntimeStore
                 ) { record, request in
-                    let question = request.fleetChecks.map { "\($0.question) \($0.detail)" } ?? request.question ?? ""
-                    model.reply(toApprovalOf: record.id, title: record.title, question: question)
+                    model.reply(
+                        toApprovalOf: record.id, title: record.title, question: CoordinatorTaskApprovals.replyQuestion(of: request)
+                    )
                 }
             }
         }

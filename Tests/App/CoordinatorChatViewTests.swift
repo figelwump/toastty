@@ -1033,6 +1033,21 @@ final class CoordinatorChatViewTests: XCTestCase {
         XCTAssertEqual(asked.map(\.taskID), [merge.id, signing.id])
         XCTAssertEqual(asked.map(\.detail), ["Permission", "Permission"])
         XCTAssertEqual(asked.first?.id, mergeQuestion)
+        // A sent Reply on a request's card ends that request's row, also while
+        // it waits for the coordinator's prompt: the reply quotes the task
+        // and its question, as the card's Reply writes them.
+        let mergeRequest = try XCTUnwrap(fixture.record(merge.id)?.replyRequest)
+        let replyText = CoordinatorReplyTarget(
+            text: CoordinatorMessageHeader.quoteText(CoordinatorMessageHeader.taskQuestionQuote(
+                taskID: merge.id, title: mergeTitle, question: CoordinatorTaskApprovals.replyQuestion(of: mergeRequest)
+            )),
+            time: nil
+        ).message(text: "Only after the checks pass.")
+        func replied(_ replies: ToasttyCardReplies) -> [Bool] {
+            asked.map { CoordinatorTaskApprovals.isReplied($0, record: fixture.record($0.taskID), replies: replies) }
+        }
+        XCTAssertEqual(replied(ToasttyCardReplies().adding(waitingMessages: [replyText])), [true, false])
+        XCTAssertEqual(replied(ToasttyCardReplies()), [false, false], "A reply taken back gives the row back")
         let short = try render(items([(merge, mergeTitle), (signing, signingTitle)]), name: "task-approval-short")
         XCTAssertTrue(short.texts.contains { $0.hasPrefix("from") && $0.contains(mergeTitle) },
                       "The card must name the task that asks: \(short.texts)")

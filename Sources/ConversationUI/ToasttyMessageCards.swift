@@ -175,10 +175,13 @@ enum ToasttyMessageCardPresentation: Equatable {
     }
 
     /// The card still asks the user for something: it has a row above the
-    /// message field.
+    /// message field. A review asks nothing while a merge that the user
+    /// started runs; it asks again when the merge stops without a merged
+    /// pull request.
     var isWaiting: Bool {
         switch self {
-        case .review, .stopped: true
+        case .review(let review): ToasttyMessageCards.mergingTitle(for: review.task) == nil
+        case .stopped: true
         case .question(let question): question.isOpen
         case .released, .note, .closed, .plain: false
         }
@@ -1002,7 +1005,10 @@ private struct ToasttyReviewCardView: View {
             ToasttyMessageCardText(cardID: card.id, text: card.text, showsAll: showsAll, toggle: toggleShowsAll, tone: tone)
             ToasttyMessageCardShortcuts(card: card, task: review.task, row: row)
         } buttons: {
-            ToasttyMessageCardButtons(card: card, row: row, copiesMessage: copiesMessage, hasPrimary: review.buttonTitle != nil) {
+            ToasttyMessageCardButtons(
+                card: card, row: row, copiesMessage: copiesMessage, hasPrimary: review.buttonTitle != nil,
+                replyQuote: ToasttyMessageCards.replyQuote(for: card, task: review.task, messageText: row.text)
+            ) {
                 if let title = review.buttonTitle {
                     // One button for the merge before and while it runs, so
                     // that it stays in its place.
@@ -1083,7 +1089,8 @@ private struct ToasttyStoppedCardView: View {
         } buttons: {
             ToasttyMessageCardButtons(
                 card: card, row: row, copiesMessage: copiesMessage,
-                hasPrimary: stopped.action != nil || stopped.showsTerminal
+                hasPrimary: stopped.action != nil || stopped.showsTerminal,
+                replyQuote: ToasttyMessageCards.replyQuote(for: card, task: stopped.task, messageText: row.text)
             ) {
                 if let action = stopped.action {
                     ToasttyMessageCardButton(title: action.title, style: .primary) {

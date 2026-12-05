@@ -199,7 +199,10 @@ private struct ToasttyOpenQuestionCardView: View {
         } buttons: {
             ToasttyMessageCardButtons(
                 card: card, row: row, copiesMessage: copiesMessage,
-                hasPrimary: canAnswer && question.content.takesOwnWords == false, replyQuote: question.replyQuote
+                hasPrimary: canAnswer && question.content.takesOwnWords == false,
+                replyQuote: question.replyQuote ?? ToasttyMessageCards.replyQuote(
+                    for: card, task: question.task, taskQuestion: question.taskQuestion, messageText: row.text
+                )
             ) {
                 sendButton
             }

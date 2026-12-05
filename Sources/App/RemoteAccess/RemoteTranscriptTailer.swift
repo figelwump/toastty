@@ -263,8 +263,7 @@ final class RemoteTranscriptTailer {
             case .transcript, .interactionPresented:
                 let id = ConversationProjector.eventID(provider: provider, fingerprint: observation.fingerprint)
                 ids.insert(id)
-                if case .transcript(.assistantMessage(let message)) = observation.payload,
-                   message.text.contains(CoordinatorMessageCardGroup.fenceMarker) {
+                if case .transcript(let payload) = observation.payload, RemoteConversationProjectionStore.isCardEvent(payload) {
                     cards.insert(id)
                 }
             default: continue

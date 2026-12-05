@@ -449,8 +449,12 @@ def run_check(run):
     run.step('the merge closed the review card; nothing waits')
 
 
-def main():
+def main(add_arguments=None, finish=None):
+    """`add_arguments` adds a check's own options to the parser, and
+    `finish` ends what the check started beside the app, such as a phone."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    if add_arguments:
+        add_arguments(parser)
     parser.add_argument('--direct-session', action='store_true', help='run the coordinator as a direct session')
     parser.add_argument('--model', default='claude-opus-5-5', help='the [coordinator] model; empty for the profile default')
     parser.add_argument('--effort', default='high', help='the [coordinator] effort; empty for the profile default')
@@ -492,6 +496,8 @@ def main():
             run.notes.append(dict(chatAtFailure=run.ui.chat()[-3000:] if run.ui else ''))
         except Exception:  # noqa: BLE001 - the first error matters
             pass
+    if finish:
+        finish(run)
     passed = review.finish(run, failure)
     skill.steer.set_directory_trust(run.folder, False)
     for check in run.checks:

@@ -1122,7 +1122,7 @@ text:
 | `[Toastty] From a terminal command: Toastty cannot tell who ran it.` | `coordinator send` from a caller that names no running session, such as your own shell. |
 | `[Toastty] From …: … Message ID <uuid>.` | The same `From` line for a message from outside a task (an agent session outside a task, a named caller or a terminal command) ends with the message's ID, which the coordinator [replies](#coordinator-replies) to. A task's message and the coordinator's own have none. |
 | `[Toastty] Quick entry from the user \| …` | You, in the quick entry panel. |
-| `[Toastty] Reply from the user \| quotes your message of <time>, <n> lines` | You, with **Reply** in the coordinator's chat, on the Mac or a paired iPhone. The next `<n>` lines quote the coordinator's message. **Ask…** on an offer's card sends the same line, with one quoted line that names the offer. |
+| `[Toastty] Reply from the user \| quotes your message of <time>, <n> lines` | You, with **Reply** in the coordinator's chat, on the Mac or a paired iPhone. The next `<n>` lines quote the coordinator's message. **Ask…** on an offer's card sends the same line, with one quoted line that names the offer. **Reply** on a card in a message with more than one card that can wait quotes that card: `Review card for [<task>](toastty://task/<id>): <the card's text>`, or the task's question for a question card. |
 | `[Toastty] Answers from the user \| to your offers of <time>, <n> answers` | You, with **Send answers** on the [offer cards](#offer-cards) of the coordinator's chat. The next `<n>` lines are one answer each: `yes` or `skip`, the offer's ID and its title. |
 | no `[Toastty]` line | You, in the chat or in the terminal. |
 
@@ -1587,9 +1587,18 @@ relaunch resumes does not show it.
   end opens the card above the row, and the same arrow in the same place closes
   it. One card is open at a time. A row answers nothing itself: the card's own buttons do.
   The card also stays at its own place in the chat, an answer to either one
-  closes both, and **Show in chat** scrolls there. A new card joins at the top,
-  a task's permission request stands above its review, and an answered card
-  keeps its place until the pointer leaves the rows. The rows take what they
+  closes both, and **Show in chat** scrolls there. A row leaves after any
+  action on its card: an answer, **Merge PR** (while the merge runs; the row
+  comes back if the merge stops without a merged pull request), or a sent
+  **Reply**, also one that waits for the coordinator's prompt. A reply that
+  you take back before the coordinator gets it brings the row back, and so
+  does a new card from the coordinator for the same task and kind. Opening a
+  row, **Show in chat**, Copy, a Scratchpad, the task's chip and **Show
+  Terminal** only show something: the row stays. The card in the chat stays
+  as it is. A new card joins at the top,
+  a task's permission request stands above its review, and a row that left
+  keeps its place, with what happened, such as "Replied" or "Merging PR
+  #506…", until the pointer leaves the rows. The rows take what they
   need, up to 30% of the chat. Drag the bar above them for more or less, down
   to one line that says how many cards wait; a double-click goes back to
   automatic. Toastty keeps the height of the dock and of the full view apart.

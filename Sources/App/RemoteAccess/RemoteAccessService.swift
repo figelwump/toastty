@@ -719,6 +719,10 @@ final class RemoteAccessService: ObservableObject {
     /// without the coordinator, which does not advertise the queue.
     private weak var coordinatorQueueController: CoordinatorController?
     private var coordinatorQueueObserver: AnyCancellable?
+    private var coordinatorTypedObserver: AnyCancellable?
+    /// The replies that the coordinator's controller typed lately
+    /// (`noteCoordinatorTyped`).
+    private var coordinatorTypedReplies: [(text: String, typedAt: Date)] = []
     private var coordinator = RemoteInputCoordinator()
     /// Messages held for the next open prompt, per conversation.
     private var sendQueue = RemoteSendQueue() {
@@ -2015,15 +2019,43 @@ final class RemoteAccessService: ObservableObject {
         let unfinished = items.compactMap { item in
             CoordinatorMessageCardHost.isFinished(item) ? nil : item.record?.id
         }
+        let messages = coordinatorCardMessageIndex.messages(
+            in: projectionStore.cardMessages(for: conversationID), unfinishedTaskIDs: Set(unfinished),
+            waitingMessages: coordinatorWaitingMessages(conversationID: conversationID)
+        )
         return RemoteCoordinatorCardMessages(
             conversationID: conversationID,
             projectionRunID: projectionStore.runID,
             projectionGeneration: projector.generation,
-            events: coordinatorCardMessageIndex.messages(
-                in: projectionStore.cardMessages(for: conversationID), unfinishedTaskIDs: Set(unfinished)
-            )
+            events: messages.events,
+            repliedCardIDs: messages.repliedCardIDs
         )
     }
+
+    /// The coordinator's messages that the conversation does not show yet,
+    /// as Toastty types them: those that wait in either queue, and the
+    /// replies that the coordinator's controller typed a moment ago. A
+    /// reply among them ends its card's wait on a device too.
+    private func coordinatorWaitingMessages(conversationID: RemoteConversationID) -> [String] {
+        var waiting = coordinatorQueueController.map { ($0.pausedEntries + $0.queuedEntries).map(\.text) } ?? []
+        waiting += sendQueue.entries(for: conversationID).map(\.queuedMessage.text)
+        let now = Date()
+        return waiting + coordinatorTypedReplies.filter { now.timeIntervalSince($0.typedAt) <= Self.typedReplyTime }.map(\.text)
+    }
+
+    /// Notes a reply that the coordinator's controller typed: between the
+    /// queue and the conversation, its card does not wait on a device.
+    private func noteCoordinatorTyped(_ entry: CoordinatorController.TypedEntry) {
+        guard entry.text.hasPrefix(CoordinatorMessageHeader.replyPrefix) else { return }
+        let now = Date()
+        coordinatorTypedReplies.removeAll { now.timeIntervalSince($0.typedAt) > Self.typedReplyTime }
+        coordinatorTypedReplies.append((entry.text, now))
+        scheduleSessionListBroadcast()
+    }
+
+    /// How long a typed reply counts by itself: the conversation shows a
+    /// typed message within seconds, and then the reply counts from there.
+    private static let typedReplyTime: TimeInterval = 30
 
     /// An agent with a transcript file has it read to the end. Another agent
     /// reports its messages itself.
@@ -2544,6 +2576,9 @@ final class RemoteAccessService: ObservableObject {
             self.attachmentStore.renew(self.uploadsNamedByCoordinatorMessages())
             guard self.isEnabled else { return }
             self.scheduleSessionListBroadcast()
+        }
+        coordinatorTypedObserver = controller.typedEntries.sink { [weak self] entry in
+            self?.noteCoordinatorTyped(entry)
         }
     }
 
@@ -4307,7 +4342,7 @@ final class RemoteAccessService: ObservableObject {
                 )))
             }
             notifyLocalSubscribers(of: conversationID)
-            if events.contains(where: RemoteConversationProjectionStore.hasCards) {
+            if events.contains(where: RemoteConversationProjectionStore.isCardEvent) {
                 coordinatorCardMessagesChanged(in: conversationID)
             }
         }

@@ -103,7 +103,8 @@ final class ToasttyWaitingCardRowsTests: XCTestCase {
         XCTAssertEqual(rows.map(\.question), [nil, nil, "Send a\nsecond alert?", nil])
     }
 
-    /// A row names what the user chooses from, and a merge that runs.
+    /// A row names what the user chooses from. A review whose merge runs
+    /// asks nothing: it has no row (`ToasttyCardRepliesTests`).
     func testARowsDetailSaysWhatTheCardAsks() throws {
         let request = UUID()
         func row(_ fields: String, isApproval: Bool = false) throws -> ToasttyWaitingCardRow? {
@@ -128,8 +129,7 @@ final class ToasttyWaitingCardRowsTests: XCTestCase {
         let merging = Self.task(
             "Merging", pullRequest: 611, mergeControl: RemoteTaskMergeControl(kind: .merging, title: "Merging PR #611…")
         )
-        let row = try XCTUnwrap(Self.cards([merging]).waitingRows(in: [Self.message(1, [Self.card("r", merging, "review")])]).first)
-        XCTAssertEqual(row.detail, "Merging PR #611…")
+        XCTAssertEqual(Self.cards([merging]).waitingRows(in: [try Self.message(1, [Self.card("r", merging, "review")])]).count, 0)
     }
 
     /// The row of a repeated card keeps the first card's place, so no other

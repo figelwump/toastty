@@ -4,7 +4,8 @@ import Foundation
 import RemoteProtocol
 
 /// The newest page of the coordinator's conversation, and the messages with
-/// its cards in the whole conversation: the chat lists every card that waits.
+/// its cards in the whole conversation with the user's replies: the chat
+/// lists every card that waits.
 struct CoordinatorTranscriptPage: Sendable {
     var events: ConversationEventPage
     var cardMessages: [ConversationEvent]
@@ -27,10 +28,14 @@ struct CoordinatorTranscriptPageCache: Sendable {
         let digest: Data
         let page: ConversationEventPage
         /// Absent in a file from before the chat listed its waiting cards.
+        /// Version 2 keeps the user's replies with them.
         let cardMessages: [ConversationEvent]?
     }
 
     private static let maximumBytes = 8 * 1024 * 1024
+    /// A page from version 1 has no replies with its messages with cards:
+    /// its rows of cards would show cards that the user replied to.
+    static let version = 2
 
     /// Verify the bytes that produced the page. New records may have been
     /// appended since quit. A rewrite, shrink or replacement is a cache miss.
@@ -41,7 +46,7 @@ struct CoordinatorTranscriptPageCache: Sendable {
         defer { try? cached.close() }
         guard let data = try? cached.read(upToCount: Self.maximumBytes + 1), data.count <= Self.maximumBytes,
               let entry = try? JSONDecoder().decode(Entry.self, from: data),
-              entry.version == 1, entry.nativeSessionID == nativeSessionID,
+              entry.version == Self.version, entry.nativeSessionID == nativeSessionID,
               entry.path == path, entry.page.conversationID == conversationID, entry.provider == provider,
               let file = Self.fileStatus(handle), file.st_dev == entry.device, file.st_ino == entry.inode,
               file.st_size >= 0, UInt64(file.st_size) >= entry.length else { return nil }
@@ -75,7 +80,7 @@ struct CoordinatorTranscriptPageCache: Sendable {
     ) {
         guard !Task.isCancelled, let file = Self.fileStatus(handle) else { return }
         let entry = Entry(
-            version: 1, nativeSessionID: nativeSessionID, path: path, provider: provider,
+            version: Self.version, nativeSessionID: nativeSessionID, path: path, provider: provider,
             device: file.st_dev, inode: file.st_ino, length: length, digest: Data(digest.finalize()), page: page.events,
             cardMessages: page.cardMessages
         )

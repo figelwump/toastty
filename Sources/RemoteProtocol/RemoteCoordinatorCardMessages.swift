@@ -50,11 +50,17 @@ public struct RemoteCoordinatorCardMessage: Codable, Equatable, Sendable {
     public var timestamp: Date
     /// The whole message, as the conversation has it.
     public var text: String
+    /// The cards of the message that the user replied to, by the card's ID:
+    /// a reply in the conversation, or one that waits for the coordinator's
+    /// prompt on the Mac. Their rows do not wait any more. Absent from an
+    /// older Mac, and when no card got a reply.
+    public var repliedCardIDs: [String]?
 
-    public init(sequence: UInt64, timestamp: Date, text: String) {
+    public init(sequence: UInt64, timestamp: Date, text: String, repliedCardIDs: [String]? = nil) {
         self.sequence = sequence
         self.timestamp = timestamp
         self.text = text
+        self.repliedCardIDs = repliedCardIDs
     }
 }
 

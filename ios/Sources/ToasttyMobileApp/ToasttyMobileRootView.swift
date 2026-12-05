@@ -1041,6 +1041,7 @@ struct ToasttyMobileRootView: View {
                 reconcileAttachmentDrafts()
             },
             offerAnswers: conversationOfferAnswers(for: conversationID),
+            cardReplies: conversationCardReplies(for: conversationID),
             sendOfferAnswers: conversationOfferAnswersSendAction(for: conversationID),
             newMessages: conversationNewMessages(for: conversationID),
             retryConnection: sessionController.refreshLiveSessions,
@@ -1363,6 +1364,25 @@ struct ToasttyMobileRootView: View {
         )
     }
 
+    /// The fixture coordinator chat's replies to its messages, for its rows
+    /// of cards: those in its events, then those of the messages that wait,
+    /// as the live chat reads them.
+    private var fixtureCoordinatorCardReplies: ToasttyCardReplies {
+        let events = ToasttyConversationFixture.coordinatorEvents(
+            for: ToasttyMobileFixture.coordinatorConversationID,
+            hasLongMessage: ProcessInfo.processInfo.environment["TOASTTY_MOBILE_FIXTURE_COORDINATOR_LONG_MESSAGE"] == "1",
+            quietTurns: fixtureCoordinatorQuietTurns,
+            attachedImages: fixtureCoordinatorAttachedImages != .none,
+            wakeTurns: Self.fixtureCoordinatorWakeTurns,
+            offers: Self.fixtureCoordinatorOffers,
+            cards: Self.fixtureCoordinatorCards,
+            stoppedCards: Self.fixtureCoordinatorStoppedCards,
+            responses: fixtureIncoming?.responses ?? 0
+        )
+        return ToasttyConversationPresentationAdapter.cardReplies(events: events.map(CompatibleConversationEvent.known))
+            .adding(waitingMessages: fixtureSendItems.map(\.text) + fixtureQueuedMessages.map(\.text))
+    }
+
     /// `TOASTTY_MOBILE_FIXTURE_COORDINATOR_REOPENS=1`: the fixture
     /// coordinator chat has no transcript while it is closed and loads for a
     /// moment each time it opens, as the live app's does.
@@ -1425,6 +1445,21 @@ struct ToasttyMobileRootView: View {
             return ToasttyOfferAnswers()
         }
         return controller.offerAnswers
+    }
+
+    /// The user's replies to the coordinator's messages, for the rows of
+    /// cards that wait in the coordinator's chat.
+    private func conversationCardReplies(for conversationID: UUID) -> ToasttyCardReplies {
+#if DEBUG
+        if conversationID == ToasttyMobileFixture.coordinatorConversationID, fixtureScenario != nil {
+            return fixtureCoordinatorCardReplies
+        }
+#endif
+        guard let controller = sessionController.liveController?.activeConversationController,
+              controller.conversationID == conversationID else {
+            return ToasttyCardReplies()
+        }
+        return controller.cardReplies
     }
 
     /// Send answers on the coordinator's offer cards: the answers go as one

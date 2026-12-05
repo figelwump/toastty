@@ -123,9 +123,10 @@ public final class RemoteConversationProjectionStore {
     // MARK: - Messages with cards
 
     /// The agent's messages with a block of the coordinator's cards
-    /// (`CoordinatorMessageCardGroup`), oldest first. They outlive event
-    /// trimming: a card can wait for the user for longer than the Mac keeps
-    /// the events around it.
+    /// (`CoordinatorMessageCardGroup`), and the user's replies, which can
+    /// name a card, oldest first. They outlive event trimming: a card can
+    /// wait for the user for longer than the Mac keeps the events around it,
+    /// and a reply to it ends its wait.
     public func cardMessages(for conversationID: RemoteConversationID) -> [ConversationEvent] {
         cardMessagesByID[conversationID] ?? []
     }
@@ -136,8 +137,22 @@ public final class RemoteConversationProjectionStore {
         return payload.text.contains(CoordinatorMessageCardGroup.fenceMarker)
     }
 
+    /// Whether `event` is kept with the messages with cards: one of them, or
+    /// a user's message that replies to one of the agent's messages.
+    public static func isCardEvent(_ event: ConversationEvent) -> Bool {
+        isCardEvent(event.payload)
+    }
+
+    public static func isCardEvent(_ payload: ConversationEventPayload) -> Bool {
+        switch payload {
+        case .assistantMessage(let message): message.text.contains(CoordinatorMessageCardGroup.fenceMarker)
+        case .userMessage(let message): message.text.hasPrefix(CoordinatorMessageHeader.replyPrefix)
+        default: false
+        }
+    }
+
     private func noteCardMessages(_ emitted: [ConversationEvent], for conversationID: RemoteConversationID) {
-        let new = emitted.filter(Self.hasCards)
+        let new = emitted.filter(Self.isCardEvent)
         guard new.isEmpty == false else { return }
         // A transcript file that is read again can give an old message once
         // more, when the projector no longer knows its fingerprint.

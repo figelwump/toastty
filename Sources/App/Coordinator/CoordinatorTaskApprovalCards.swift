@@ -42,6 +42,21 @@ enum CoordinatorTaskApprovals {
         }
     }
 
+    /// The question that Reply on a request's card quotes
+    /// (`CoordinatorMessageHeader.taskQuestionQuote`).
+    static func replyQuestion(of request: TaskReplyRequest) -> String {
+        request.fleetChecks.map { "\($0.question) \($0.detail)" } ?? request.question ?? ""
+    }
+
+    /// The user sent a reply to the request's open question: the request
+    /// waits no more, though the task still does. It waits again when the
+    /// user takes the reply back before the coordinator gets it.
+    static func isReplied(_ request: ToasttyWaitingRequest, record: TaskRecord?, replies: ToasttyCardReplies) -> Bool {
+        guard request.isAnswered == false, replies.isEmpty == false,
+              let pending = record?.pendingApprovalRequest, pending.approvalID == request.id else { return false }
+        return replies.repliedToQuestion(of: request.taskID, question: replyQuestion(of: pending), askedAt: pending.askedAt)
+    }
+
     /// What became of a request that does not wait any more.
     static func ending(of request: ToasttyWaitingRequest, record: TaskRecord?) -> String {
         guard let answer = record?.lastApprovalAnswer, answer.questionID == request.id, answer.delivery != .cancelled else {

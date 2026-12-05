@@ -29,7 +29,8 @@ struct ToasttyCoordinatorCardMessages: Equatable {
                         sequence: message.sequence
                     ),
                     timestamp: message.timestamp,
-                    text: message.text
+                    text: message.text,
+                    repliedCardIDs: Set(message.repliedCardIDs ?? [])
                 )
             }
         } ?? []
@@ -50,6 +51,10 @@ struct ToasttyCoordinatorWaitingCards: ViewModifier {
     let conversationID: UUID
     /// The messages with cards that the chat has loaded.
     let loadedMessages: [ToasttyCardMessage]
+    /// The user's replies in the loaded chat and among this phone's sends: a
+    /// card that got one waits no more. The Mac's list names those that
+    /// the phone has not loaded, and those that wait on the Mac.
+    let cardReplies: ToasttyCardReplies
     let reply: @MainActor (ToasttyMessageReplyRequest) -> Void
     /// Scrolls the chat to a card, or `nil` for a message that it cannot show.
     let showInChat: @MainActor (_ message: ToasttyCardMessage, _ cardID: String) -> (@MainActor () -> Void)?
@@ -76,9 +81,9 @@ struct ToasttyCoordinatorWaitingCards: ViewModifier {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 ToasttyWaitingCardRowsView(
                     state: rows,
-                    messages: ToasttyCardMessage.merging(
+                    messages: cardReplies.marking(ToasttyCardMessage.merging(
                         listed: controller.coordinatorCardMessages.messages(in: conversationID), loaded: loadedMessages
-                    ),
+                    )),
                     // A task's permission request is answered on the Mac.
                     requests: [],
                     requestEnding: { _ in nil },
