@@ -558,13 +558,8 @@ def replies(run, others):
     wait_for('the reply in the coordinator\'s transcript', lambda: any(sent in m.upper() for m in run.user_messages()),
              timeout=120)
     reply = next(m for m in run.user_messages() if sent in m.upper())
-    # The coordinator's words on one card can name the other task: compare
-    # the cards' own words.
-    def first_line(card):
-        return next((line.strip() for line in card['text'].splitlines() if line.strip()), '')
-    run.check('the reply quotes the card, not the whole message',
-              f'{sent}: {first_line(right_card)}'.upper() in reply.upper() and first_line(left_card) not in reply
-              and 'toastty-cards' not in reply, reply[:800])
+    quote = quoted_text(reply)
+    run.check('the reply quotes the card, not the whole message', quote_names_card(quote, right, right_card), reply[:800])
     run.check('the reply bar named the card', f'Review card for {right.title}' in excerpt
               and 'toastty-cards' not in excerpt, excerpt)
     run.leave()
@@ -629,6 +624,27 @@ def replies(run, others):
               and all(ui.exists(row) for row in others), run.texts(AREA)[:800])
     run.capture('relaunch-after-replies')
     run.step('the replied rows stayed away after a relaunch')
+
+
+def quoted_text(reply):
+    """The quote of a reply as Toastty typed it: the lines that its first
+    line counts, without their `> `."""
+    lines = reply.strip().splitlines()
+    start = next((i for i, line in enumerate(lines) if line.startswith('[Toastty] Reply from the user')), None)
+    if start is None:
+        return ''
+    count = int(lines[start].rsplit(', ', 1)[1].split()[0])
+    return '\n'.join(line[2:] if line.startswith('> ') else '' for line in lines[start + 1:start + 1 + count])
+
+
+def quote_names_card(quote, task, card):
+    """The quote is the card's quote: its kind, its task as a link, and its
+    own words, and nothing of the message around it. The coordinator's
+    words on two cards can be alike, so the task's link decides."""
+    head = f'Review card for [{task.title}](toastty://task/{task.id})'.upper()
+    words = ' '.join(card['text'].split())
+    return (quote.upper().startswith(head) and ' '.join(quote.split()).endswith(words)
+            and 'toastty-cards' not in quote and quote.count('toastty://task/') <= 1 + card['text'].count('toastty://task/'))
 
 
 def phone_rows(run, replied, waits):
