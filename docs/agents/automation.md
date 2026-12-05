@@ -1253,7 +1253,9 @@ session, where the Claude login is readable.
   coordinator saves nothing. `first-run-request`
   runs Claude with `--disallowedTools AskUserQuestion`, so the coordinator asks
   in plain text, as it does with Codex or pi. The result counts the cards that
-  each run answered (`cardsAnswered`).
+  each run answered (`cardsAnswered`). Every scenario fails when the
+  coordinator asks with the question tool outside the first-run setup, or in
+  a turn that a wake digest started: such a question holds its turn open.
 - GitHub is a fake `gh`, first on the PATH of the app and of the
   coordinator. It serves pull requests from a state file, records each call
   with the calling session, and refuses every call that changes something.
