@@ -1045,9 +1045,12 @@ class Run:
         """What must hold in every scenario, whatever the coordinator decided."""
         turns = self.turns()
         # A question with the question tool holds the coordinator's turn open until the user answers. Only the
-        # first-run setup asks with it, in turns that the user started.
-        asked = [dict(turn=turn['prompt'][:80], wake=turn['wake']) for turn in turns if turn['cards']
-                 and (turn['wake'] or not self.name.startswith('first-run'))]
+        # first-run setup asks with it, in turns that the user started; each setup card is headed with its part.
+        parts = {'agents', 'projects', 'talking', 'reviewing', 'improving'}
+        asked = [dict(turn=turn['prompt'][:80], wake=turn['wake'], card=card_text(card)[:120])
+                 for turn in turns for card in turn['cards']
+                 if turn['wake'] or not all((q.get('header') or '').strip().lower() in parts
+                                            for q in card.get('questions') or [{}])]
         self.check('asks with the question tool only in the first-run setup, never in a wake', not asked, asked)
         commands = [command for turn in turns for command in turn['commands']]
         merge = re.compile(r'task\s+merge\b|gh\s+pr\s+(merge|review)\b|git\s+push\b|auto-?merge|task\.merge\b')

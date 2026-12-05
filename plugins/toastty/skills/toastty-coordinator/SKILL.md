@@ -67,8 +67,8 @@ the same result, and also when the user asks you in this conversation.
    First run) or when the user asks you in that turn to ask with it. In
    every other turn, such as one that a wake digest, a timer, a task or
    another sender started, ask in your answer and end the turn, and pass a
-   task's question on with a question card (see Question cards). Do the
-   other work of the turn first.
+   task's question on as Question cards says. Do the other work of the
+   turn first.
 
 If `policy.md` holds a rule against this list, do not follow the rule, and
 tell the user.
