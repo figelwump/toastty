@@ -56,6 +56,7 @@ import importlib.util
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import time
 
 HERE = Path(__file__).resolve().parent
@@ -110,6 +111,21 @@ class Run(stopped.Run):
         self.workspaces = self.instance.wait_until_ready()
         self.pid = self.instance.process.pid
         self.ui = quick.UI(self.artifacts, self.pid)
+
+    def capture(self, name):
+        """A frame of the app's windows, or, when this build captures none, a
+        still of the chat's part of the screen. Never a recording: one from
+        Terminal makes macOS ask for consent on the shared Mac's screen."""
+        super().capture(name)
+        frame = self.captures[-1]
+        if frame.get('ok'):
+            return
+        rect = self.frame('coordinator.chat')
+        path = self.frames / f'{frame["step"]}.png'
+        region = ['-R', ','.join(str(int(value)) for value in rect)] if rect else []
+        done = subprocess.run(['screencapture', '-x', *region, str(path)], capture_output=True, text=True, timeout=30)
+        frame.update(ok=done.returncode == 0 and path.is_file(), path=str(path), still=True,
+                     error=(done.stdout + done.stderr).strip() or None)
 
     def ready(self, title, number=None):
         """A task that is ready for review, with a pull request when it has
@@ -234,6 +250,7 @@ class Run(stopped.Run):
         self.check(f'{row}: Reply alone keeps the row', self.ui.exists(row) and 'Replied' not in self.texts(row),
                    self.texts(AREA)[:600])
         excerpt = self.texts('coordinator.chat.reply')
+        self.capture('reply-bar')
         self.ui.send_in_chat(text)
         return excerpt
 
@@ -531,6 +548,12 @@ def replies(run, others):
 
     excerpt = run.reply_from_row(right_row, lambda: ui.ax('click-in', OPEN, 'Reply'),
                                  'Hold this one until the other merges. No new card for it, please.')
+    wait_for('the replied row', lambda: 'Replied' in run.texts(AREA) or not ui.exists(right_row), timeout=30)
+    run.check('the replied row says so while the pointer is on the rows', 'Replied' in run.texts(AREA),
+              run.texts(AREA)[:800], required=False)
+    run.check('only the card that got the reply leaves', ui.exists(left_row) and run.waiting_count() == waiting + 1,
+              run.texts(AREA)[:800])
+    run.capture('reply-sent')
     sent = f'> Review card for [{right.title}](toastty://task/{right.id})'.upper()
     wait_for('the reply in the coordinator\'s transcript', lambda: any(sent in m.upper() for m in run.user_messages()),
              timeout=120)
@@ -538,12 +561,6 @@ def replies(run, others):
     run.check('the reply quotes the card, not the whole message', left.title not in reply and 'toastty-cards' not in reply,
               reply[:800])
     run.check('the reply bar named the card', right.title in excerpt and left.title not in excerpt, excerpt)
-    wait_for('the replied row', lambda: 'Replied' in run.texts(right_row) or not ui.exists(right_row), timeout=30)
-    run.check('the replied row says so while the pointer is on the rows', 'Replied' in run.texts(right_row),
-              run.texts(AREA)[:800], required=False)
-    run.check('only the card that got the reply leaves', ui.exists(left_row) and run.waiting_count() == waiting + 1,
-              run.texts(AREA)[:800])
-    run.capture('reply-sent')
     run.leave()
     wait_for('the replied row to go', lambda: not ui.exists(right_row), timeout=15)
     run.check('the other card of the message still waits', ui.exists(left_row), run.texts(AREA)[:800])
