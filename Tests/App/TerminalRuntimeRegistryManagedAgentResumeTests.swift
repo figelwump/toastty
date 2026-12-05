@@ -943,11 +943,6 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
                         runsInCoordinatorFolder,
                         "\(label): \(command)"
                     )
-                    XCTAssertEqual(
-                        try claudePermissionsDenyList(inCommand: command).contains("AskUserQuestion"),
-                        runsInCoordinatorFolder,
-                        "\(label): \(command)"
-                    )
                 }
             }
         }

@@ -509,9 +509,7 @@ where offered, or enter a custom answer, then submit the complete form. The
 desktop question remains available. The phone waits for Claude's completion
 event before showing the accepted answers, including when you answer on the Mac
 first. Once the hook receives a phone answer, Toastty allows up to five minutes
-for Claude to confirm it before closing the mobile response channel. The
-coordinator's session does not have the tool: a question with it would hold
-the coordinator's turn open, so the coordinator asks in its answer.
+for Claude to confirm it before closing the mobile response channel.
 
 Question answers require a native paired device with send access and remote
 replies enabled for that session. A question can be answered remotely for up to

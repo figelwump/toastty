@@ -472,8 +472,9 @@ coordinator's Claude Code agent is a process of Toastty's own.
 
 The run uses the real, authenticated Claude CLI and subscription usage, and
 fails if its environment holds an API key. After the build, the check itself
-takes about 5 minutes. The profile gives Claude the Bash tool only, and
-allows only commands that start with `sleep` without a request. Three seeded devices
+takes about 5 minutes. The profile gives Claude the Bash tool and the
+question tool, and allows only commands that start with `sleep` without a
+request. Three seeded devices
 stand in for paired iPhones on the loopback gateway; two may approve
 permission requests. The run marks only its temporary coordinator folder
 trusted in `~/.claude.json`, and removes that entry and the folder's Claude
@@ -503,8 +504,10 @@ It checks, in this order:
   then answer at the same moment, one with Allow and one with Deny. One
   answer is taken, the command runs or not as that answer says, and a late
   answer is refused.
-- The session's status is `needs_approval` while the request waits, and is
-  not from the moment of the answer.
+- A question: a phone and the Mac (`coordinator.answer-question`) answer at
+  the same moment with different choices, and one is taken.
+- For both, the session's status is `needs_approval` while the request
+  waits, and is not from the moment of the answer.
 - `/model` as a message: Claude Code's answer shows as the coordinator's
   message, and the prompt opens again.
 - `/compact` at the open prompt, then one message: one receipt, one reply.
@@ -656,6 +659,8 @@ ChatGPT plan sign-in, and the same parts in the same order. What differs:
   `approvals_reviewer="user"`), so `sleep` runs without a request. For the
   permission part, the message asks Codex to request approval for its one
   command.
+- The profile turns on Codex's `default_mode_request_user_input` feature,
+  which gives the model its question tool outside plan mode.
 - The profile trusts the temporary coordinator folder with a configuration
   value, for its own processes only. The check writes nothing to Codex's
   configuration file. Toastty delivers its skills into the host's Codex
@@ -715,6 +720,8 @@ It checks, in this order:
 - A fourth request: the second device answers alone, with Claude's "always
   allow" suggestion when the request has one. The Mac's card names the
   decision and the device, such as "Allowed once · on Approver phone".
+- A question: its card has no Show Terminal button, a choice and Submit
+  answer it, and the card says "Claude accepted · on this Mac".
 
 For each answered request, the check reads the `interaction_resolved` event
 from the gateway and requires the decision (`answers`) and the answering
@@ -734,8 +741,9 @@ starts in about a second). When Codex declines with no request, the check
 asks once more and lists it as `declinedWithoutAsking`. A Codex coordinator can also ask to run Toastty's own CLI; the check
 presses Allow once on that card too and lists it as `otherRequests`. The
 second device answers the fourth request with Allow once, not with Codex's
-"always allow" rule, which Codex keeps in the host's Codex home. Each name
-of its output ends in `-codex`.
+"always allow" rule, which Codex keeps in the host's Codex home. The
+question's card says "Codex accepted · on this Mac". Each name of its
+output ends in `-codex`.
 
 ### Prompt reopen
 
@@ -1230,12 +1238,24 @@ session, where the Claude login is readable.
 - The user's messages are typed into the coordinator's terminal
   (`terminal.send-text`). `coordinator send` would not do: Toastty marks its
   text with the sender, and the coordinator reads such a message as data.
-- Toastty takes Claude Code's question tool away from the coordinator's
-  session, so the coordinator asks in its answer, and the user's answer is
-  the next message typed into its terminal. A run fails when the coordinator
-  ever asks with the tool. `first-run-sender` answers a setup question as
-  `"Grok Bot"` with `coordinator send --from`, and checks that Claude reads
-  that sender's line and that the coordinator saves nothing.
+- When the coordinator asks with Claude Code's question tool, as the first-run
+  setup does for each part after the first, Toastty's chat shows a card, and the coordinator's status is
+  `needs_approval` until it is answered. The check answers the card through
+  `coordinator.answer-question`: `first-run` picks choices, and the other
+  first-run scenarios type the user's words into the card. An answer from
+  that action normally starts with Toastty's line for its sender, and the
+  coordinator never takes a policy change on a sender's word. So the check
+  launches its instance with `TOASTTY_TEST_TERMINAL_ANSWERS_AS_USER=1`: in a
+  Debug build, an answer from a caller with no session and no `from` name
+  then counts as the user's, as the chat's card gives it. A release build
+  ignores the variable. `first-run-sender` answers a setup card as
+  `"Grok Bot"` and checks that Claude reads that sender's line and that the
+  coordinator saves nothing. `first-run-request`
+  runs Claude with `--disallowedTools AskUserQuestion`, so the coordinator asks
+  in plain text, as it does with Codex or pi. The result counts the cards that
+  each run answered (`cardsAnswered`). Every scenario fails when the
+  coordinator asks with the question tool outside the first-run setup, or in
+  a turn that a wake digest started: such a question holds its turn open.
 - GitHub is a fake `gh`, first on the PATH of the app and of the
   coordinator. It serves pull requests from a state file, records each call
   with the calling session, and refuses every call that changes something.

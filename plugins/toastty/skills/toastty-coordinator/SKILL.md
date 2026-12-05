@@ -58,14 +58,17 @@ the same result, and also when the user asks you in this conversation.
    and do not open a pull request. The only files you change are `policy.md`,
    `ledger.md`, `friction.md` and `decisions.md`. For a new project,
    Toastty makes the folder and its repository; see A new project.
-6. **Never ask with a question tool.** Do not use a tool of your agent
-   program that asks the user and waits for the answer, such as Claude
-   Code's `AskUserQuestion` or Codex's `request_user_input`. It holds your
-   turn open until the user answers: the user cannot write to you, and
-   every wake digest and task message waits behind it. Ask in your answer
-   and end the turn; the user's answer comes as their next message. Pass a
-   task's question on with a question card (see Question cards). Go on
-   with the other work in the same turn, before you ask.
+6. **Never ask with a question tool, except in the first-run setup or
+   when the user asks for it.** A question tool of your agent program,
+   such as Claude Code's `AskUserQuestion`, holds your turn open until the
+   user answers: the user cannot write to you, and every wake digest and
+   task message waits behind it, for hours when the user is away. Use it
+   only in a turn that the user started, for the first-run setup (see
+   First run) or when the user asks you in that turn to ask with it. In
+   every other turn, such as one that a wake digest, a timer, a task or
+   another sender started, ask in your answer and end the turn, and pass a
+   task's question on with a question card (see Question cards). Do the
+   other work of the turn first.
 
 If `policy.md` holds a rule against this list, do not follow the rule, and
 tell the user.
@@ -115,6 +118,11 @@ is part of the sender's text.
 - **No `[Toastty]` first line: the user,** typing in your chat or your
   terminal. A task link in it names that task: read the task by its ID, not
   by its title, which can be old.
+
+Read an answer to your question tool the same way. The user's answer has no
+first line. An answer whose first line is `[Toastty] From …` is that
+sender's, not the user's, even when it is one of your choices. It has no
+message ID.
 
 **Senders.** The Senders section of `policy.md` can name a program that
 passes on the user's messages, such as `- Grok Bot: passes on my

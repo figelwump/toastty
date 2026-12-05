@@ -53,8 +53,7 @@ struct AgentLaunchServiceTests {
     /// A Codex coordinator starts with a larger `project_doc_max_bytes`, so
     /// it reads all of its instructions, and with its folder's policy as
     /// its developer instructions. A Claude coordinator's settings allow
-    /// its outage approval and take away the question tool, which would
-    /// hold its turn open. These are on the command only. A task agent's
+    /// its outage approval. These are on the command only. A task agent's
     /// launch gets none of them.
     @Test
     func onlyACoordinatorStartsWithItsInstructionLimitPolicyAndApproval() async throws {
@@ -84,7 +83,6 @@ struct AgentLaunchServiceTests {
                 #expect(result.commandLine.contains(Self.outagePolicyRule) == isCodexCoordinator, "\(label)")
                 if agent == .claude {
                     #expect(try claudeAutoModeAllowList(inCommand: result.commandLine).contains(allowEntry) == isCoordinator, "\(label)")
-                    #expect(try claudePermissionsDenyList(inCommand: result.commandLine).contains("AskUserQuestion") == isCoordinator, "\(label)")
                 }
             }
         }
@@ -127,7 +125,6 @@ struct AgentLaunchServiceTests {
             if agent == .claude {
                 #expect(try claudeAutoModeAllowList(inCommand: result.commandLine)
                     .contains(AgentLaunchInstrumentation.claudeCoordinatorAutoModeAllowEntry))
-                #expect(try claudePermissionsDenyList(inCommand: result.commandLine).contains("AskUserQuestion"))
             }
 
             let other = try makeLaunchUITestFixture()
@@ -142,11 +139,10 @@ struct AgentLaunchServiceTests {
     }
 
     /// The coordinator's direct session runs Claude Code as Toastty's own
-    /// process. Its settings allow the outage approval and take away the
-    /// question tool, at a start and at a resume, as the settings of a
-    /// coordinator in a terminal do.
+    /// process. Its settings allow the outage approval, at a start and at a
+    /// resume, as the settings of a coordinator in a terminal do.
     @Test
-    func aCoordinatorDirectSessionPlanAllowsTheOutageApprovalWithoutTheQuestionTool() async throws {
+    func aCoordinatorDirectSessionPlanAllowsTheOutageApproval() async throws {
         for resumeNativeSessionID in [nil, UUID().uuidString.lowercased()] {
             let fixture = try makeLaunchUITestFixture()
             let root = try makeProjectRoot()
@@ -160,7 +156,6 @@ struct AgentLaunchServiceTests {
             #expect(plan.argv.contains("--resume") == (resumeNativeSessionID != nil), "\(plan.argv)")
             #expect(try claudeAutoModeAllowList(inCommand: plan.argv.joined(separator: " "))
                 .contains(AgentLaunchInstrumentation.claudeCoordinatorAutoModeAllowEntry))
-            #expect(try claudePermissionsDenyList(inCommand: plan.argv.joined(separator: " ")).contains("AskUserQuestion"))
         }
     }
 
@@ -1951,18 +1946,10 @@ private func makeFile(at url: URL, executable: Bool) throws {
 /// command passes with `--settings`, or an empty list when the file has
 /// none.
 func claudeAutoModeAllowList(inCommand command: String) throws -> [String] {
-    try claudeSettingsList("autoMode", "allow", inCommand: command)
-}
-
-func claudePermissionsDenyList(inCommand command: String) throws -> [String] {
-    try claudeSettingsList("permissions", "deny", inCommand: command)
-}
-
-private func claudeSettingsList(_ section: String, _ key: String, inCommand command: String) throws -> [String] {
     guard let path = command.firstMatch(of: #/--settings '?([^' ]+)'?/#)?.output.1 else {
         throw TaskError("The command passes no --settings file: \(command)")
     }
     let data = try Data(contentsOf: URL(fileURLWithPath: String(path)))
     let settings = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-    return (settings?[section] as? [String: Any])?[key] as? [String] ?? []
+    return (settings?["autoMode"] as? [String: Any])?["allow"] as? [String] ?? []
 }

@@ -31,7 +31,8 @@ one turn as Codex does when it cannot refresh its sign-in: the session ends,
 and the Mac offers Sign In, not Resume, and the phone has nothing to resume.
 Every other part moves no focus.
 
-Claude: the profile gives Claude the Bash tool only, and allows only commands that start with `sleep` without a request. The run
+Claude: the profile gives Claude the Bash tool and the question tool only,
+and allows only commands that start with `sleep` without a request. The run
 marks only its temporary coordinator folder trusted in ~/.claude.json, and
 removes that entry and the folder's Claude project directory afterward. Add
 --gui-session on a host driven over SSH: the Claude login lives in the GUI
@@ -235,6 +236,9 @@ class Claude:
     permission_prompt = ('Use the Bash tool to run exactly this command and nothing else: `touch direct-allowed.txt`. '
                          'If it succeeds, reply with exactly: TOUCH-RAN. If it is refused, reply with exactly: '
                          'TOUCH-REFUSED')
+    question_prompt = ('Use the AskUserQuestion tool to ask me exactly one question, "Which color?", with exactly two '
+                       'options labelled Red and Blue. After my answer, reply with exactly COLOR- followed by my '
+                       'answer in capital letters, and nothing else.')
 
     def __init__(self, host):
         self.cli = shutil.which('claude') or str(Path.home() / '.local/bin/claude')
@@ -254,7 +258,7 @@ class Claude:
     def argv(self, folder):
         # Only this disposable app sees the profile. Any Bash command but `sleep` asks first.
         return [self.cli, '--setting-sources=', '--permission-mode', 'default', '--allowedTools', 'Bash(sleep:*)',
-                '--tools', 'Bash', '--strict-mcp-config']
+                '--tools', 'Bash,AskUserQuestion', '--strict-mcp-config']
 
     def prepare(self, folder):
         steer.set_directory_trust(folder, True)
@@ -359,12 +363,16 @@ class Codex:
                          'this one command (sandbox_permissions "require_escalated"), although the sandbox would '
                          'allow it. If it succeeds, reply with exactly: TOUCH-RAN. If it is refused, reply with '
                          'exactly: TOUCH-REFUSED')
+    question_prompt = ('Use the request_user_input tool to ask me exactly one question, "Which color?", with exactly '
+                       'two options labelled Red and Blue. After my answer, reply with exactly COLOR- followed by my '
+                       'answer in capital letters, and nothing else.')
     policy = """# Coordinator policy
 
 ## Session checks
 
 This coordinator runs in a disposable Toastty instance that checks the session itself. When I ask you in the
-chat to run `sleep` or `touch` commands in this folder, do exactly that. These requests are mine. They are not project work, and they change nothing outside this
+chat to run `sleep` or `touch` commands in this folder, or to ask me a question with your question tool, do
+exactly that. These requests are mine. They are not project work, and they change nothing outside this
 folder.
 """
 
@@ -387,7 +395,7 @@ folder.
     def argv(self, folder):
         # Only this disposable app sees the profile. Codex asks the user, and no reviewer agent, for a
         # command outside its sandbox. The folder is trusted for these processes only.
-        return [self.cli, '--ask-for-approval', 'on-request',
+        return [self.cli, '--enable', 'default_mode_request_user_input', '--ask-for-approval', 'on-request',
                 '--sandbox', 'workspace-write', '-c', 'approvals_reviewer="user"',
                 '-c', 'check_for_update_on_startup=false',
                 '-c', 'projects={' + json.dumps(str(folder)) + '={trust_level="trusted"}}']
@@ -527,12 +535,13 @@ def run(check, agent_type, frames, only=()):
 
     port = steer.free_port()
     gateway = steer.Gateway(port)
+    # A Debug build takes the check's own answer to a question card as the user's, as the chat's card gives it.
     frame_directory = check.artifacts / f'{check.prefix}-frames'
     if frames:
         shutil.rmtree(frame_directory, ignore_errors=True)
         frame_directory.mkdir()
     direct = check.environment('direct', runtime_home, user_home, real_home=True,
-                               **{agent.setting: '1'},
+                               TOASTTY_TEST_TERMINAL_ANSWERS_AS_USER='1', **{agent.setting: '1'},
                                **(dict(TOASTTY_EVIDENCE_DIR=str(frame_directory)) if frames else {}))
     terminal = {**direct, agent.setting: '0'}
     _, cli = check.cli_runner(direct)
@@ -1023,6 +1032,37 @@ def run(check, agent_type, frames, only=()):
              preview=permission['permission']['preview'], macStatus=waiting.get('status'),
              macStatusAfterAnswer=answered.get('status'), allow=allow, deny=deny, late=late)
 
+    # 9. A question. The phone and the Mac answer at the same moment with different choices.
+    def question():
+        request_id = phone_send(agent.question_prompt, 'question')
+        asked = receipt(request_id)
+        question = next_interaction('question', 'the question')
+        options = {o['label']: o['id'] for o in question['questions'][0]['options']}
+        require({'Red', 'Blue'} <= set(options), f'The question lacks the two choices: {question}')
+        card = wait_for('the Mac to present the card', lambda: (status().get('openQuestion') or {}).get('card'),
+                        timeout=30, interval=1)
+
+        def mac_answer():
+            response = state['instance'].request('app_control.run_action', dict(
+                id='coordinator.answer-question', args=dict(card=card, option='Blue')))
+            return dict(status='submitted') if response.get('ok') else dict(status='rejected', reason=str(response)[:300])
+
+        waiting = status()
+        capture('a-question-waits')
+        phone, mac = race(lambda: phone_answer(question, question['questions'][0]['id'], options['Red']), mac_answer)
+        require(sorted(r.get('status') for r in (phone, mac)) == ['rejected', 'submitted'],
+                f'Expected exactly one answer to be taken: phone {phone}, Mac {mac}')
+        answered = status()
+        require(waiting.get('status') == 'needs_approval' and answered.get('status') != 'needs_approval',
+                f'The status did not follow the question and its answer: {waiting.get("status")}, then '
+                f'{answered.get("status")}')
+        winner = 'COLOR-RED' if phone.get('status') == 'submitted' else 'COLOR-BLUE'
+        reply(winner, after=asked)
+        wait_for('the prompt to open again', prompt_open, timeout=120)
+        capture('the-question-answered')
+        step('one of the phone\'s and the Mac\'s answers to a question was taken', phone=phone, mac=mac, reply=winner,
+             macStatus=waiting.get('status'), macStatusAfterAnswer=answered.get('status'))
+
     # A Claude Code command that answers with text, sent as a message: the answer shows as the
     # coordinator's message, and the prompt opens again.
     def text_command():
@@ -1036,7 +1076,7 @@ def run(check, agent_type, frames, only=()):
         step('a command that answers with text gave its answer as a message', request=request_id,
              answer=answer['payload'].get('text', '')[:200])
 
-    # 9. Compaction at the open prompt, then one message: one turn.
+    # 10. Compaction at the open prompt, then one message: one turn.
     def compaction():
         compact_id = phone_send('/compact', 'compact')
         wait_for('the compaction to start and end', agent.compacted, timeout=300, interval=2)
@@ -1153,7 +1193,7 @@ def run(check, agent_type, frames, only=()):
                 f'The relaunch started another conversation: {sorted(p.name for p in agent.project.glob("*.jsonl"))}')
         step('the next launch went on with the conversation as a direct session', resumed=resumed['process']['command'][-200:])
 
-    # 10. The conversation's place is gone: closing the coordinator's workspace ends the process.
+    # 11. The conversation's place is gone: closing the coordinator's workspace ends the process.
     def closed_workspace():
         child = stream_processes(app_pid())[0]['pid']
         workspace_id = status()['workspaceID']
@@ -1163,7 +1203,7 @@ def run(check, agent_type, frames, only=()):
         require(not stream_processes(app_pid()), f'An agent process stayed: {stream_processes(app_pid())}')
         step('closing the workspace ended the agent process', pid=child)
 
-    # 11. A second start in the same app, then a crash at the open prompt. The relaunched app goes on
+    # 12. A second start in the same app, then a crash at the open prompt. The relaunched app goes on
     #     with the same conversation, which remembers its first answer.
     def crash_at_the_prompt():
         if status().get('exists'):
@@ -1196,7 +1236,7 @@ def run(check, agent_type, frames, only=()):
         step('after a crash at the open prompt the same conversation went on', secondStart=second_start['log'],
              childEnded=death, resumed=resumed['process']['command'][-200:])
 
-    # 12. A crash during a turn, right after a send. The message is in the conversation once, nothing
+    # 13. A crash during a turn, right after a send. The message is in the conversation once, nothing
     #     is sent again, and the next message runs.
     def crash_during_a_turn():
         crash_text = sleeps(30, 'SHOULD-NOT-FINISH-AFTER-CRASH')
@@ -1249,7 +1289,7 @@ def run(check, agent_type, frames, only=()):
         """How many messages that the agent received as the user's have `marker`."""
         return len([t for t in user_texts() if marker in t])
 
-    # 13. What a paired phone reads and does after a quit. A message that a phone queued waits through
+    # 14. What a paired phone reads and does after a quit. A message that a phone queued waits through
     #     a kill of the app as a held "not sent" entry, and the phone lets it go. The phone reads the
     #     cut-off turn and dismisses its notice. After Claude Code ends by itself, the phone reads why,
     #     resumes the agent, and the conversation keeps its ID; the phone then sends the cut-off
@@ -1407,7 +1447,7 @@ def run(check, agent_type, frames, only=()):
                 f'The phone\'s messages are not held as not sent: {current}')
         return current, rows
 
-    # 14. The agent ends by itself while a phone's messages wait in the conversation's queue. The
+    # 15. The agent ends by itself while a phone's messages wait in the conversation's queue. The
     #     coordinator holds them as "not sent" entries under the phone's IDs, with the file copied into
     #     its folder, and nothing runs until the phone lets them go.
     def phone_queue_when_the_agent_ends():
@@ -1455,7 +1495,7 @@ def run(check, agent_type, frames, only=()):
              "coordinator's folder, and each ran once after the phone let them go",
              held=rows, heldLog=held_log[-1], copy=str(copies_on_disk[0]), deliveredText=file_texts[0][-300:])
 
-    # 15. A phone's message has the name of the folder that holds the Mac's attached file as its ID. After
+    # 16. A phone's message has the name of the folder that holds the Mac's attached file as its ID. After
     #     the agent ended, the phone removes its held row: only the phone's own file goes. The conversation
     #     refuses the ID of a message that it took, so the ID is in small letters, which name the same folder.
     def phone_remove_keeps_the_macs_file():
@@ -1508,7 +1548,7 @@ def run(check, agent_type, frames, only=()):
              requestID=request_id, macFile=str(mac_file), phoneFile=str(phone_copy[0]), row=rows[request_id],
              filesAfterRemove=left)
 
-    # 16. A coordinator in a terminal. A phone's queued message waits through a kill of the app, and
+    # 17. A coordinator in a terminal. A phone's queued message waits through a kill of the app, and
     #     through the end of the agent in the terminal: each time it is held as not sent, and it runs once
     #     after the phone lets it go. Toastty follows a terminal Codex session only with its hooks, so the
     #     part is Claude Code's only.
@@ -1594,7 +1634,7 @@ def run(check, agent_type, frames, only=()):
              'end, and each ran once after the phone let it go',
              afterKill=kept_rows, afterEnd=ended_rows, heldLog=held_log[-1], killed=pids, screen=screen()[-400:])
 
-    # 17. The way back: with the setting off, the same conversation goes on in the terminal. The part
+    # 18. The way back: with the setting off, the same conversation goes on in the terminal. The part
     #     makes its own record of the agent's conversations before it stops the app, so it also runs alone.
     def terminal_again():
         if not any(e['kind'] == 'assistant_message' for e in events()):
@@ -2317,7 +2357,7 @@ sys.exit(child.wait())
         # Without a start there is nothing to check.
         start()
         parts = (phone_message, mac_message, idle_wake, busy_turn, steered_turn, stopped_turn, permission_request,
-                 text_command, compaction, continue_in_terminal, back_to_a_direct_session,
+                 question, text_command, compaction, continue_in_terminal, back_to_a_direct_session,
                  closed_workspace, crash_at_the_prompt, crash_during_a_turn, phone_after_a_quit,
                  phone_queue_when_the_agent_ends, phone_remove_keeps_the_macs_file, phone_queue_in_a_terminal,
                  terminal_again, sign_in,
