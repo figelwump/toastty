@@ -195,6 +195,16 @@ class Run(skill.Run):
         self.captures.append(dict(step=label, ok=response.get('ok'), path=(response.get('result') or {}).get('path'),
                                   error=None if response.get('ok') else response.get('error')))
 
+    def screen(self, name):
+        """A still of the whole screen, for a modal alert, which a window
+        capture draws blank. `screencapture -x` needs no consent in the GUI
+        session; never use `-v` on the mini."""
+        self.frame_count += 1
+        path = self.frames / f'{self.frame_count:02d}-{name}-screen.png'
+        done = subprocess.run(['screencapture', '-x', str(path)], capture_output=True, text=True, timeout=30)
+        self.captures.append(dict(step=path.stem, ok=done.returncode == 0, path=str(path),
+                                  error=None if done.returncode == 0 else done.stderr[-400:]))
+
     def selected_workspace(self):
         return next((w['workspaceID'] for w in self.instance.query('workspace.list')['workspaces'] if w['isSelected']), None)
 
@@ -403,7 +413,7 @@ def archive_alert(run, identifier, key):
     except AssertionError:
         asked = False
     time.sleep(1)
-    run.capture(f'archive-alert-{key}')
+    run.screen(f'archive-alert-{key}')
     run.ui.ax('key', key)
     time.sleep(1)
     return asked and not before
@@ -458,7 +468,8 @@ def check_archive_task(run):
         asked = wait_for('the archive\'s alert from the row', lambda: run.ui.has_label('Cancel'), timeout=30)
     except AssertionError:
         asked = False
-    run.capture('archive-alert-from-the-row')
+    time.sleep(1)
+    run.screen('archive-alert-from-the-row')
     ui.ax('key', 'escape')
     time.sleep(1)
     run.check('the opened row\'s Archive Task… asks the same question', asked and not before)
