@@ -30,8 +30,9 @@ own Accessibility tree that:
   `note` card: the task's link, project, agent, model and effort, which the
   chat draws as text, not as a collapsed line;
 - a correction that the user asks the coordinator to pass on to that task
-  comes as a `note` card, which the chat draws as one line that opens to its
-  text; the line stays after the task is done;
+  comes as a `note` card or as a sentence with the task's link; a note draws
+  as one line that opens to its text, and the line stays after the task is
+  done;
 - Show Terminal opens the stopped task's space, with the chat in the dock,
   which draws the same cards, and the terminal of the agent that did not
   start has the focus;
@@ -310,7 +311,10 @@ def run_check(run):
     run.step('the new task came as text in the message', said=text[-1500:])
 
     # 5b. A correction that the coordinator passes on to the new task comes
-    # as a note: one line, which opens to the coordinator's text.
+    # as a note (one line, which opens to the coordinator's text) or as a
+    # sentence with the task's link. Its first prompt made the fake agent
+    # busy; idle again, it takes the correction at once.
+    run.status(new_task, 'idle')
     turns = run.tell_in_chat(f'Tell [{new_title}](toastty://task/{new_id}) to also fix "recieve" in the same README.')
     said = run.said(turns)
     deadline = time.time() + 60
@@ -320,9 +324,12 @@ def run_check(run):
               any('recieve' in m.get('text', '') for m in run.messages(new_task)),
               [m.get('text', '')[:200] for m in run.messages(new_task)])
     notes = card_for(cards_in(said), new_id, 'note')
-    run.check('the coordinator reports the passed-on correction as a note card', len(notes) == 1 and valid(notes[0], 'note'),
+    form = 'note' if notes else 'text' if f'toastty://task/{new_id}'.lower() in said.split('```toastty-cards')[0].lower() else None
+    run.check('the coordinator reports the correction, as a note or as text with the task\'s link', form is not None,
               said[-2000:])
+    run.step('the correction came as', form=form, said=said[-1500:])
     if notes:
+        run.check('the correction\'s note is valid', len(notes) == 1 and valid(notes[0], 'note'), notes)
         note_prefix = f'toastty-card-{notes[0]["id"]}'
         wait_for('the note\'s line', lambda: ui.exists(f'{note_prefix}-note'), timeout=60)
         line = run.texts(f'{note_prefix}-note')

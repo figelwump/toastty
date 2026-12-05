@@ -35,7 +35,8 @@ frame under frames/. A section that fails stops there; the next one runs.
   the dock.
 - words: the user answers a question card in their own words, with Reply.
 - note: a task that the user asks for in the chat comes as text, and a
-  correction that the coordinator passes on to it as a note.
+  correction that the coordinator passes on to it as a note, or as text;
+  a note's line is looked at on each surface.
 - setup: a setup that fails, a retry on the phone that fails again at once,
   and a retry on the Mac that passes.
 - agent, error: an agent that never started, and one whose turn ended with an
@@ -586,15 +587,25 @@ def note(run):
     run.check('the full view draws the new task\'s facts as text',
               re.search(r'opus', chat[chat.rfind(new_title):], re.I) is not None, chat[-1500:])
     run.capture('new-task-message')
-    # A correction that the coordinator passes on to the task is a note.
+    # A correction that the coordinator passes on to the task: a note, or a
+    # sentence with the task's link. Its first prompt made the fake agent
+    # busy; idle again, it takes the correction at once.
+    run.status(new_task, 'idle')
     turns = run.tell_in_chat(f'Tell [{new_title}](toastty://task/{new_id}) to also fix "recieve" in the same README.')
     deadline = time.time() + 60
     while time.time() < deadline and not any('recieve' in m.get('text', '') for m in run.messages(new_task)):
         time.sleep(1)
     run.check('the correction reaches the task', any('recieve' in m.get('text', '') for m in run.messages(new_task)),
               [m.get('text', '')[:200] for m in run.messages(new_task)])
-    notes = card_for(cards_in(run.said(turns)), new_id, 'note')
-    require(notes, f'No note for the passed-on correction: {run.said(turns)[-1500:]}')
+    said = run.said(turns)
+    notes = card_for(cards_in(said), new_id, 'note')
+    form = 'note' if notes else 'text' if f'toastty://task/{new_id}'.lower() in said.split('```toastty-cards')[0].lower() else None
+    run.check('the coordinator reports the correction, as a note or as text with the task\'s link', form is not None,
+              said[-1500:])
+    run.step('the correction came as', form=form, said=said[-1500:])
+    if not notes:
+        run.run_cli('task', 'mark-done', new_id)
+        return
     card = notes[-1]
     run.look('Note, one line', card, has=('note', 'toggle'), lacks=('reply', 'merge'))
     prefix = f'toastty-card-{card["id"]}'

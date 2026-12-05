@@ -932,7 +932,8 @@ says why and offers Show Terminal and no task action; the rows above the
 message field say that two cards wait, and Show in chat in the stopped card's
 row scrolls to it; the new task's link, project, agent, model and effort show
 as text; a correction that the coordinator passes on to that task comes as a
-`note` card, which is one line that opens and stays after its task is done; Show Terminal opens the task's space with
+`note` card or as a sentence with the task's link, and a note is one line
+that opens and stays after its task is done; Show Terminal opens the task's space with
 the chat in the dock; the task's start closes the stopped card to
 "Resolved" and the count to one; a relaunch draws the same; and the ready
 task's merge closes its card and hides the count. It writes `result.json`,
