@@ -541,6 +541,25 @@ struct RemoteConversationProjectionStoreTests {
         say(first, 0)
         #expect(texts() == [first, reply, second])
 
+        // Replies to other messages push out no message with cards, and a
+        // reply before the oldest one names none of them.
+        let card = ConversationEvent(
+            conversationID: Self.conversationID, sequence: 1, eventID: "card", timestamp: Self.startDate, provider: .claude,
+            payload: .assistantMessage(ConversationAssistantMessagePayload(text: first, phase: .final))
+        )
+        let replies = (0 ..< RemoteConversationProjectionStore.cardReplyRetentionLimit + 5).map { index in
+            ConversationEvent(
+                conversationID: Self.conversationID, sequence: UInt64(index + 2), eventID: "reply-\(index)",
+                timestamp: Self.startDate, provider: .claude,
+                payload: .userMessage(ConversationUserMessagePayload(text: reply))
+            )
+        }
+        let retained = RemoteConversationProjectionStore.retainedCardEvents(Array(replies.prefix(3)) + [card] + replies)
+        #expect(retained.first?.eventID == "card")
+        #expect(retained.count == 1 + RemoteConversationProjectionStore.cardReplyRetentionLimit)
+        #expect(retained.last?.eventID == replies.last?.eventID)
+        #expect(RemoteConversationProjectionStore.retainedCardEvents(replies).isEmpty)
+
         store.forceResnapshot(for: Self.conversationID, bindingID: UUID(), at: Self.startDate)
         #expect(texts().isEmpty)
         say(second, 20)

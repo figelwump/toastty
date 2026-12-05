@@ -303,23 +303,73 @@ final class ToasttyCardRepliesTests: XCTestCase {
 
     // MARK: - Permission requests
 
-    /// A permission request's Reply quotes the task and its question with no
-    /// time. It ends the request that the task asked before it, and no other.
+    /// A permission request's Reply quotes the task and its question, with
+    /// the time that the task asked it. It ends that request, and not the same
+    /// question asked again while the reply waits. A reply from an earlier
+    /// build has no time: it ends the request that the task asked before it.
     func testAReplyToAPermissionRequestEndsOnlyThatQuestion() throws {
         let question = Self.task("Old worktrees", question: RemoteTaskQuestion(id: UUID(), text: "Remove `old`?"))
         let taskID = question.id
         let askedAt = Self.time(1)
         let quote = CoordinatorMessageHeader.taskQuestionQuote(taskID: taskID, title: "Old worktrees", question: "Remove\n`old`?")
-        let reply = CoordinatorReplyTarget(text: CoordinatorMessageHeader.quoteText(quote), time: nil).message(text: "Only one.")
-        let sent = ToasttyCardReplies(events: [Self.userEvent(2, reply)])
+        func reply(askedAt: Date?) -> String {
+            CoordinatorReplyTarget(
+                text: CoordinatorMessageHeader.quoteText(quote),
+                time: askedAt.map { CoordinatorMessageHeader.replyTime(CoordinatorChatTranscript.timeText($0)) }
+            ).message(text: "Only one.")
+        }
+        let sent = ToasttyCardReplies(events: [Self.userEvent(2, reply(askedAt: askedAt))])
         XCTAssertTrue(sent.repliedToQuestion(of: taskID, question: "Remove  `old`?", askedAt: askedAt))
         XCTAssertFalse(sent.repliedToQuestion(of: taskID, question: "Remove `new`?", askedAt: askedAt))
         XCTAssertFalse(sent.repliedToQuestion(of: UUID(), question: "Remove `old`?", askedAt: askedAt))
         XCTAssertFalse(sent.repliedToQuestion(of: taskID, question: "Remove `old`?", askedAt: Self.time(3)), "asked again")
-        XCTAssertTrue(ToasttyCardReplies().adding(waitingMessages: [reply]).repliedToQuestion(of: taskID, question: "Remove `old`?", askedAt: Self.time(9)))
-        // It answers no question card: it writes no time.
+        let waiting = ToasttyCardReplies().adding(waitingMessages: [reply(askedAt: askedAt)])
+        XCTAssertTrue(waiting.repliedToQuestion(of: taskID, question: "Remove `old`?", askedAt: askedAt))
+        XCTAssertFalse(waiting.repliedToQuestion(of: taskID, question: "Remove `old`?", askedAt: Self.time(9)),
+                       "The same question asked again while the reply waits")
+
+        let older = ToasttyCardReplies(events: [Self.userEvent(2, reply(askedAt: nil))])
+        XCTAssertTrue(older.repliedToQuestion(of: taskID, question: "Remove `old`?", askedAt: askedAt))
+        XCTAssertFalse(older.repliedToQuestion(of: taskID, question: "Remove `old`?", askedAt: Self.time(3)))
+        // Without a time, it answers no question card.
         let message = try Self.message(1, [Self.card("q", question, "question")])
-        XCTAssertEqual(sent.marking([message]).map(\.repliedCardIDs), [[]])
+        XCTAssertEqual(older.marking([message]).map(\.repliedCardIDs), [[]])
+    }
+
+    /// The coordinator repeats a card with the same words in the same minute:
+    /// the reply's quote cannot tell them apart, so it names neither.
+    func testARepeatedCardInTheSameMinuteNamesNoCard() throws {
+        let first = Self.task("Saved-state lock", pullRequest: 611)
+        let second = Self.task("Sign-in retry", pullRequest: 612)
+        let cards = [Self.card("a", first, "review", text: "Ready."), Self.card("b", second, "review")]
+        let older = try Self.message(1, cards)
+        let repeated = try XCTUnwrap(ToasttyCardMessage(
+            event: ConversationEvent(
+                conversationID: Self.conversationID, sequence: 2, eventID: "event-2", timestamp: older.timestamp + 20,
+                provider: .claude, payload: .assistantMessage(ConversationAssistantMessagePayload(text: older.text, phase: .final))
+            ),
+            projectionRunID: Self.runID, projectionGeneration: 1
+        ))
+        let reply = try Self.replyText(to: "a", in: older, task: first)
+        XCTAssertEqual(
+            ToasttyCardReplies().adding(waitingMessages: [reply]).marking([older, repeated]).map(\.repliedCardIDs), [[], []]
+        )
+        XCTAssertEqual(Self.titles(ToasttyCardReplies().adding(waitingMessages: [reply]).marking([older, repeated]), [first, second]),
+                       ["Saved-state lock", "Sign-in retry"])
+    }
+
+    /// Toastty types an image name in a code span, and the conversation keeps
+    /// the reply so: the card's words still name it.
+    func testACardsWordsWithAnImageNameStillNameIt() throws {
+        let first = Self.task("Saved-state lock", pullRequest: 611)
+        let second = Self.task("Sign-in retry", pullRequest: 612)
+        let message = try Self.message(1, [
+            Self.card("a", first, "review", text: "I replaced logo.png"), Self.card("b", second, "review"),
+        ])
+        let reply = try Self.replyText(to: "a", in: message, task: first)
+        let typed = AgentPasteText.keepingImagePathsAsText(reply)
+        XCTAssertNotEqual(typed, reply, "The name is typed in a code span")
+        XCTAssertEqual(ToasttyCardReplies(events: [Self.userEvent(2, typed)]).marking([message]).map(\.repliedCardIDs), [["a"]])
     }
 
     // MARK: - The quote in the chat

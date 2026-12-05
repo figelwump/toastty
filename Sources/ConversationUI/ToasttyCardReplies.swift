@@ -91,16 +91,23 @@ public struct ToasttyCardReplies: Equatable, Sendable {
     // MARK: Permission requests
 
     /// Whether the user replied to a task's permission request: a reply that
-    /// quotes the task's question (`taskQuestionQuote`), sent after the task
-    /// asked it. A request's Reply writes no time, so the question's words
-    /// tell it from the task's later questions.
-    public func repliedToQuestion(of taskID: UUID, question: String, askedAt: Date) -> Bool {
+    /// quotes the task's question (`taskQuestionQuote`) with the time that
+    /// the task asked it, as the request's Reply writes it. So a reply that
+    /// waits names this request, and not the same question that the task
+    /// asks again later. A reply without a time counts when it came after
+    /// the question.
+    public func repliedToQuestion(
+        of taskID: UUID, question: String, askedAt: Date,
+        timeText: (Date) -> String = CoordinatorChatTranscript.timeText
+    ) -> Bool {
         let words = Self.words(CoordinatorMessageHeader.quoteText(question))
+        let asked = CoordinatorMessageHeader.replyTime(timeText(askedAt))
         return replies.contains { reply in
             guard let quoted = CoordinatorMessageHeader.cardQuoteParts(of: reply.quote),
                   quoted.form == .taskQuestion, quoted.taskID == taskID,
-                  reply.sentAt.map({ $0 > askedAt }) ?? true else { return false }
-            return Self.words(quoted.text) == words
+                  Self.words(quoted.text) == words else { return false }
+            if let time = reply.time { return time == asked }
+            return reply.sentAt.map { $0 > askedAt } ?? true
         }
     }
 
@@ -134,18 +141,21 @@ public struct ToasttyCardReplies: Equatable, Sendable {
         /// reply names.
         mutating func target(of reply: Reply) -> (message: Int, cardIDs: [String])? {
             if let quoted = CoordinatorMessageHeader.cardQuoteParts(of: reply.quote) {
-                // A permission request's Reply quotes the task's question
-                // with no time: it answers no card.
+                // A quote of the task's question with no time is a
+                // permission request's, from an earlier build: it answers no
+                // card.
                 guard quoted.form == .card || reply.time != nil else { return nil }
                 let key = CardKey(taskID: quoted.taskID, kind: quoted.kind)
                 var candidates = cards()[key, default: []].filter { isBefore($0, reply) }
                 // A card's quote has the card's words: only a message whose
-                // card has them is the one.
+                // card has them is the one. Toastty types image names in
+                // code spans, which the conversation keeps.
                 if quoted.form == .card {
                     candidates = candidates.filter { index in
                         messages[index].cards.contains { card in
                             card.taskID == key.taskID && card.kind == key.kind
-                                && CoordinatorMessageHeader.quoteText(card.text) == quoted.text
+                                && (CoordinatorMessageHeader.quoteText(card.text) == quoted.text
+                                    || CoordinatorMessageHeader.typedQuoteText(card.text) == quoted.text)
                         }
                     }
                 }
@@ -162,11 +172,15 @@ public struct ToasttyCardReplies: Equatable, Sendable {
             return (message, [asking[0].id])
         }
 
-        /// The newest of the messages with the reply's time, else the one
-        /// candidate. The time is the replying device's: another device can
-        /// write it in another form.
+        /// The one message with the reply's time, else the one candidate.
+        /// Two with that time name none: the coordinator can repeat a card
+        /// in the minute after the user pressed Reply. The time is the
+        /// replying device's: another device can write it in another form.
         private mutating func choose(_ candidates: [Int], time: String?) -> Int? {
-            if let time, let newest = candidates.last(where: { self.time(of: $0) == time }) { return newest }
+            if let time {
+                let timed = candidates.filter { self.time(of: $0) == time }
+                if timed.isEmpty == false { return timed.count == 1 ? timed[0] : nil }
+            }
             return candidates.count == 1 ? candidates[0] : nil
         }
 

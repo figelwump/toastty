@@ -45,6 +45,10 @@ public final class RemoteConversationProjectionStore {
     /// The newest messages with cards that each conversation keeps: two weeks
     /// of a busy coordinator.
     static let cardMessageRetentionLimit = 1_000
+    /// The newest of the user's replies that each conversation keeps with
+    /// them, apart from the messages with cards, so that replies to other
+    /// messages push out no card.
+    static let cardReplyRetentionLimit = 5_000
 
     public init(
         runID: RemoteProjectionRunID = RemoteProjectionRunID(),
@@ -159,7 +163,24 @@ public final class RemoteConversationProjectionStore {
         let kept = cardMessagesByID[conversationID] ?? []
         let knownIDs = Set(kept.map(\.eventID))
         let messages = kept + new.filter { knownIDs.contains($0.eventID) == false }
-        cardMessagesByID[conversationID] = Array(messages.suffix(Self.cardMessageRetentionLimit))
+        cardMessagesByID[conversationID] = Self.retainedCardEvents(messages)
+    }
+
+    /// The newest messages with cards, and the replies after the oldest of
+    /// them: a reply names a message before it. Of those replies, the newest.
+    static func retainedCardEvents(_ events: [ConversationEvent]) -> [ConversationEvent] {
+        let cards = events.indices.filter { hasCards(events[$0]) }
+        guard let start = cards.dropFirst(max(0, cards.count - cardMessageRetentionLimit)).first else { return [] }
+        var retained = Array(events[start...])
+        var excess = retained.count - min(cards.count, cardMessageRetentionLimit) - cardReplyRetentionLimit
+        if excess > 0 {
+            retained.removeAll { event in
+                guard excess > 0, hasCards(event) == false else { return false }
+                excess -= 1
+                return true
+            }
+        }
+        return retained
     }
 
     // MARK: - Linked file references

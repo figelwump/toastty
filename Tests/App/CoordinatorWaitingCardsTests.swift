@@ -200,6 +200,7 @@ struct CoordinatorWaitingCardsTests {
         let fixture = try CoordinatorChatFixture(pairsNativeDevice: true, tasks: [first, second])
         defer { fixture.tearDown() }
         fixture.conversations.enableGateway()
+        fixture.conversations.service.installCoordinatorQueue(from: fixture.controller)
         fixture.chat.show(panelID: fixture.panelID)
         try fixture.startTurn(1, userText: "What waits?")
         try fixture.recordAgentMessage("One.\n\n```toastty-cards\n[\(card("one", first))]\n```")
@@ -225,11 +226,13 @@ struct CoordinatorWaitingCardsTests {
         fixture.chat.reply(to: request)
         fixture.chat.draft = "Wait for the second review."
         fixture.chat.send(queueing: true)
-        try await fixture.waitUntil("the waiting reply") { replied() == [[], ["b"]] && onTheDevice() == [[], ["b"]] }
+        try await fixture.waitUntil("the waiting reply on the Mac") { replied() == [[], ["b"]] }
+        try await fixture.waitUntil("the waiting reply on a device") { onTheDevice() == [[], ["b"]] }
 
         let entry = try #require(fixture.controller.queuedEntries.first)
         fixture.chat.perform(.edit(clientRequestID: entry.id, text: ""))
-        try await fixture.waitUntil("the reply taken back") { replied() == [[], []] && onTheDevice() == [[], []] }
+        try await fixture.waitUntil("the reply taken back on the Mac") { replied() == [[], []] }
+        try await fixture.waitUntil("the reply taken back on a device") { onTheDevice() == [[], []] }
 
         fixture.chat.send(queueing: true)
         try fixture.endTurn(1)
@@ -238,8 +241,9 @@ struct CoordinatorWaitingCardsTests {
         try fixture.startTurn(2, userText: typed)
         try fixture.endTurn(2)
         try await fixture.waitUntil("the reply in the conversation") {
-            fixture.controller.queuedEntries.isEmpty && replied() == [[], ["b"]] && onTheDevice() == [[], ["b"]]
+            fixture.controller.queuedEntries.isEmpty && replied() == [[], ["b"]]
         }
+        try await fixture.waitUntil("the reply in the conversation on a device") { onTheDevice() == [[], ["b"]] }
 
         fixture.chat.hide()
         fixture.controller.conversationAccess = nil

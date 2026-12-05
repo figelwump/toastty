@@ -194,7 +194,8 @@ struct CoordinatorChatView: View {
                     sessionRuntimeStore: sessionRuntimeStore
                 ) { record, request in
                     model.reply(
-                        toApprovalOf: record.id, title: record.title, question: CoordinatorTaskApprovals.replyQuestion(of: request)
+                        toApprovalOf: record.id, title: record.title,
+                        question: CoordinatorTaskApprovals.replyQuestion(of: request), askedAt: request.askedAt
                     )
                 }
             }

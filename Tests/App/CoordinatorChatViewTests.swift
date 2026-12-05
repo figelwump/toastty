@@ -1037,17 +1037,23 @@ final class CoordinatorChatViewTests: XCTestCase {
         // it waits for the coordinator's prompt: the reply quotes the task
         // and its question, as the card's Reply writes them.
         let mergeRequest = try XCTUnwrap(fixture.record(merge.id)?.replyRequest)
-        let replyText = CoordinatorReplyTarget(
-            text: CoordinatorMessageHeader.quoteText(CoordinatorMessageHeader.taskQuestionQuote(
-                taskID: merge.id, title: mergeTitle, question: CoordinatorTaskApprovals.replyQuestion(of: mergeRequest)
-            )),
-            time: nil
-        ).message(text: "Only after the checks pass.")
+        func replyText(askedAt: Date) -> String {
+            CoordinatorReplyTarget(
+                text: CoordinatorMessageHeader.quoteText(CoordinatorMessageHeader.taskQuestionQuote(
+                    taskID: merge.id, title: mergeTitle, question: CoordinatorTaskApprovals.replyQuestion(of: mergeRequest)
+                )),
+                time: CoordinatorMessageHeader.replyTime(CoordinatorChatTranscript.timeText(askedAt))
+            ).message(text: "Only after the checks pass.")
+        }
         func replied(_ replies: ToasttyCardReplies) -> [Bool] {
             asked.map { CoordinatorTaskApprovals.isReplied($0, record: fixture.record($0.taskID), replies: replies) }
         }
-        XCTAssertEqual(replied(ToasttyCardReplies().adding(waitingMessages: [replyText])), [true, false])
+        let waiting = ToasttyCardReplies().adding(waitingMessages: [replyText(askedAt: mergeRequest.askedAt)])
+        XCTAssertEqual(replied(waiting), [true, false])
         XCTAssertEqual(replied(ToasttyCardReplies()), [false, false], "A reply taken back gives the row back")
+        // The same question, asked again later, is another request.
+        let earlier = ToasttyCardReplies().adding(waitingMessages: [replyText(askedAt: mergeRequest.askedAt - 3_600)])
+        XCTAssertEqual(replied(earlier), [false, false], "A reply to an earlier ask does not end this one")
         let short = try render(items([(merge, mergeTitle), (signing, signingTitle)]), name: "task-approval-short")
         XCTAssertTrue(short.texts.contains { $0.hasPrefix("from") && $0.contains(mergeTitle) },
                       "The card must name the task that asks: \(short.texts)")

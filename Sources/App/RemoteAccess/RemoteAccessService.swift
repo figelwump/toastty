@@ -2034,22 +2034,31 @@ final class RemoteAccessService: ObservableObject {
 
     /// The coordinator's messages that the conversation does not show yet,
     /// as Toastty types them: those that wait in either queue, and the
-    /// replies that the coordinator's controller typed a moment ago. A
-    /// reply among them ends its card's wait on a device too.
+    /// replies that Toastty typed a moment ago. A reply among them ends its
+    /// card's wait on a device too.
     private func coordinatorWaitingMessages(conversationID: RemoteConversationID) -> [String] {
         var waiting = coordinatorQueueController.map { ($0.pausedEntries + $0.queuedEntries).map(\.text) } ?? []
         waiting += sendQueue.entries(for: conversationID).map(\.queuedMessage.text)
-        let now = Date()
-        return waiting + coordinatorTypedReplies.filter { now.timeIntervalSince($0.typedAt) <= Self.typedReplyTime }.map(\.text)
+        return waiting + coordinatorTypedRepliesNow()
     }
 
-    /// Notes a reply that the coordinator's controller typed: between the
-    /// queue and the conversation, its card does not wait on a device.
+    /// The replies that Toastty typed into the coordinator a moment ago,
+    /// from its controller's queue or a device: between the queue and the
+    /// conversation, their cards do not wait.
+    fileprivate func coordinatorTypedRepliesNow() -> [String] {
+        let now = Date()
+        return coordinatorTypedReplies.filter { now.timeIntervalSince($0.typedAt) <= Self.typedReplyTime }.map(\.text)
+    }
+
     private func noteCoordinatorTyped(_ entry: CoordinatorController.TypedEntry) {
-        guard entry.text.hasPrefix(CoordinatorMessageHeader.replyPrefix) else { return }
+        noteCoordinatorTypedReply(entry.text)
+    }
+
+    private func noteCoordinatorTypedReply(_ text: String) {
+        guard text.hasPrefix(CoordinatorMessageHeader.replyPrefix) else { return }
         let now = Date()
         coordinatorTypedReplies.removeAll { now.timeIntervalSince($0.typedAt) > Self.typedReplyTime }
-        coordinatorTypedReplies.append((entry.text, now))
+        coordinatorTypedReplies.append((text, now))
         scheduleSessionListBroadcast()
     }
 
@@ -5461,6 +5470,9 @@ final class RemoteAccessService: ObservableObject {
         consumedPromptEpoch: RemoteInputEpoch? = nil
     ) {
         precondition(request.conversationID == conversationID)
+        if conversationID == store.state.coordinator?.panelID.flatMap({ conversationIDByPanelID[$0] }) {
+            noteCoordinatorTypedReply(deliveredText ?? request.text)
+        }
         let confirmationTimeout = confirmationTimeout ?? sendConfirmationTimeout
         // Claude's file timestamps share the local clock at millisecond
         // precision. The resumed prompt can open while its file still replays
@@ -6246,6 +6258,8 @@ private final class ServiceConversationSubscription: LocalConversationSubscripti
     var verifiedInitialPage: CoordinatorTranscriptPage? { service?.verifiedPage(subscriptionID: id) }
 
     var cardMessages: [ConversationEvent] { service?.cardMessages(subscriptionID: id) ?? [] }
+
+    var typedReplies: [String] { service?.coordinatorTypedRepliesNow() ?? [] }
 
     var isReadingInitialTranscript: Bool {
         service?.isReadingInitialTranscript(subscriptionID: id) ?? false

@@ -751,7 +751,7 @@ final class CoordinatorChatModel: ObservableObject {
         waiting += summary?.inputControl?.queuedMessages.map(\.text) ?? []
         let next = conversationOfferAnswers.adding(waitingMessages: waiting)
         if next != offerAnswers { offerAnswers = next }
-        let replies = conversationCardReplies.adding(waitingMessages: waiting)
+        let replies = conversationCardReplies.adding(waitingMessages: waiting + (subscription?.typedReplies ?? []))
         if replies != cardReplies { cardReplies = replies }
         let messages = replies.marking(conversationCardMessages, timeText: Self.timeText)
         if messages != cardMessages { cardMessages = messages }
@@ -1211,8 +1211,11 @@ final class CoordinatorChatModel: ObservableObject {
 
     /// Reply on a task's approval card: the composer's message answers
     /// the task's question, which the reply quotes with the task's link, so
-    /// the coordinator reads which task and question the user means.
-    func reply(toApprovalOf taskID: UUID, title: String, question: String) {
+    /// the coordinator reads which task and question the user means. The
+    /// reply's time is when the task asked: it names this request, also
+    /// when the task asks the same question again while the reply waits
+    /// (`ToasttyCardReplies.repliedToQuestion`).
+    func reply(toApprovalOf taskID: UUID, title: String, question: String, askedAt: Date) {
         guard isSendingFiles == false else { return }
         guard CoordinatorMessageHeader.hasOtherHeader(draft) == false else {
             transientNotice = .failure(Self.otherHeaderReplyRefusal)
@@ -1222,7 +1225,7 @@ final class CoordinatorChatModel: ObservableObject {
             text: CoordinatorMessageHeader.quoteText(
                 CoordinatorMessageHeader.taskQuestionQuote(taskID: taskID, title: title, question: question)
             ),
-            time: nil
+            time: CoordinatorMessageHeader.replyTime(Self.timeText(askedAt))
         )
         requestComposerFocus()
     }
