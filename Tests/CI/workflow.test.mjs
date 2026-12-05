@@ -8,6 +8,11 @@ import { parse } from 'yaml';
 const root = new URL('../../', import.meta.url);
 const read = (path) => readFileSync(new URL(path, root), 'utf8');
 const workflow = parse(read('.github/workflows/mobile-ios.yml'));
+const jobResults = {
+  ios: 'IOS_RESULT', ios_fixture: 'IOS_FIXTURE_RESULT', ios_release: 'IOS_RELEASE_RESULT',
+  macos: 'MACOS_RESULT', scripts: 'SCRIPTS_RESULT', web: 'WEB_RESULT',
+};
+const iosJobIDs = ['ios', 'ios_fixture', 'ios_release'];
 test('only PR runs cancel superseded runs', () => {
   assert.equal(workflow.concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' }}");
   // run_id rather than sha: two runs of one commit must not replace each other while pending.
@@ -25,70 +30,79 @@ test('pull requests run only the workflow tests and the gate; test jobs run by h
   assert.equal(workflow.jobs.gate.if, 'always()');
   assert.equal(workflow.jobs.workflow.if, undefined);
   assert.equal(workflow.jobs.workflow['runs-on'], 'ubuntu-latest');
-  for (const name of ['ios', 'macos', 'scripts', 'web']) {
+  for (const name of Object.keys(jobResults)) {
     assert.equal(workflow.jobs[name].if, "github.event_name == 'workflow_dispatch'", name);
     assert.equal(workflow.jobs[name].needs, 'workflow', name);
   }
-  assert.equal(workflow.jobs.ios.permissions.contents, 'read');
-  assert.deepEqual([...workflow.jobs.gate.needs].sort(), ['ios', 'macos', 'scripts', 'web', 'workflow']);
+  for (const id of iosJobIDs) assert.equal(workflow.jobs[id].permissions.contents, 'read');
+  assert.deepEqual([...workflow.jobs.gate.needs].sort(), [...Object.keys(jobResults), 'workflow'].sort());
 });
 
 const gateStep = workflow.jobs.gate.steps[0];
-const gate = (overrides = {}) => spawnSync('bash', ['-e', '-o', 'pipefail', '-c', gateStep.run], {
-  env: { ...process.env, WORKFLOW_RESULT: 'success', FULL_RUN: 'false',
-    IOS_RESULT: 'skipped', MACOS_RESULT: 'skipped', SCRIPTS_RESULT: 'skipped', WEB_RESULT: 'skipped', ...overrides },
-  encoding: 'utf8',
-});
+function gate(overrides = {}) {
+  const fullRun = overrides.FULL_RUN === 'true';
+  const results = Object.fromEntries(Object.values(jobResults).map((key) => [key, fullRun ? 'success' : 'skipped']));
+  return spawnSync('bash', ['-e', '-o', 'pipefail', '-c', gateStep.run], {
+    env: { ...process.env, WORKFLOW_RESULT: 'success', FULL_RUN: 'false', ...results, ...overrides },
+    encoding: 'utf8',
+  });
+}
 
 test('PR gate requires the workflow tests and rejects any test job that ran', () => {
   assert.equal(gate().status, 0);
   for (const state of ['failure', 'cancelled', 'skipped', '']) {
     assert.notEqual(gate({ WORKFLOW_RESULT: state }).status, 0);
   }
-  for (const name of ['IOS', 'MACOS', 'SCRIPTS', 'WEB']) {
+  for (const name of Object.values(jobResults)) {
     for (const state of ['success', 'failure', 'cancelled', '']) {
-      assert.notEqual(gate({ [`${name}_RESULT`]: state }).status, 0);
+      assert.notEqual(gate({ [name]: state }).status, 0);
     }
   }
 });
 
 test('release evidence job names match the full manual workflow', () => {
-  const names = Object.entries(workflow.jobs).filter(([id]) => id !== 'workflow').flatMap(([, job]) => {
-    const configurations = job.strategy?.matrix.configuration;
-    return configurations ? configurations.map((configuration) =>
-      job.name.replace('${{ matrix.configuration }}', configuration)) : [job.name];
-  });
+  const names = Object.entries(workflow.jobs).filter(([id]) => id !== 'workflow').map(([, job]) => job.name);
   assert.deepEqual(JSON.parse(read('.github/ios-release-ci-jobs.json')).sort(), names.sort());
 });
 
 test('manual full validation requires every job to pass', () => {
-  assert.notEqual(gate({ FULL_RUN: 'true' }).status, 0);
-  assert.notEqual(gate({ FULL_RUN: 'true', MACOS_RESULT: 'success' }).status, 0);
-  assert.equal(gate({ FULL_RUN: 'true', IOS_RESULT: 'success',
-    MACOS_RESULT: 'success', SCRIPTS_RESULT: 'success', WEB_RESULT: 'success' }).status, 0);
-  assert.notEqual(gate({ FULL_RUN: 'true', WORKFLOW_RESULT: 'failure', IOS_RESULT: 'success',
-    MACOS_RESULT: 'success', SCRIPTS_RESULT: 'success', WEB_RESULT: 'success' }).status, 0);
+  assert.equal(gate({ FULL_RUN: 'true' }).status, 0);
+  assert.notEqual(gate({ FULL_RUN: 'true', WORKFLOW_RESULT: 'failure' }).status, 0);
+  for (const [id, variable] of Object.entries(jobResults)) {
+    assert.equal(gateStep.env[variable], `\${{ needs.${id}.result }}`);
+  }
 });
 
 test('manual native validation retains both configurations, full UI, and performance budgets', () => {
-  const iosJob = workflow.jobs.ios;
-  assert.deepEqual(iosJob.strategy.matrix.configuration, ['Debug', 'Release']);
-  const full = iosJob.steps.find((step) => step.name === 'Test native client');
-  assert.equal(full.if, undefined);
-  assert.equal(full.run, 'node ios/scripts/toastty-ios.mjs test --retry-tests-on-failure');
-  for (const configuration of ['Debug', 'Release']) {
-    const result = spawnSync(process.execPath, [
-      new URL('ios/scripts/toastty-ios.mjs', root).pathname,
-      'test', '--retry-tests-on-failure', '--dry-run',
-    ], {
-      env: { ...process.env, TOASTTY_IOS_CONFIGURATION: configuration }, encoding: 'utf8',
+  const fixture = 'ToasttyMobileUITests/ToasttyMobileFixtureUITests';
+  const testJobs = [
+    ['ios', 'Debug', 'Debug', 150, [`-skip-testing:${fixture}`]],
+    ['ios_fixture', 'Debug Fixture UI', 'Debug', 150, [`-only-testing:${fixture}`]],
+    ['ios_release', 'Release', 'Release', 45, [
+      '-only-testing:ToasttyMobileAppTests', '-only-testing:ToasttyMobileDomainTests',
+    ]],
+  ];
+  const artifactVariants = [];
+  for (const [id, variant, configuration, timeout, selectors] of testJobs) {
+    const job = workflow.jobs[id];
+    assert.equal(job.name, `iOS tests (${variant})`);
+    assert.equal(job['timeout-minutes'], timeout);
+    const step = job.steps.find((step) => step.name === 'Test native client');
+    assert.equal(step.if, undefined);
+    const result = spawnSync('bash', ['-e', '-c', `${step.run.trimEnd()} --dry-run`], {
+      cwd: root, env: { ...process.env, ...job.env }, encoding: 'utf8',
     });
     assert.equal(result.status, 0, result.stderr);
     const args = JSON.parse(result.stdout).steps.at(-1).args;
-    assert.ok(!args.some((arg) => arg.startsWith('-skip-testing:')));
-    assert.ok(!args.some((arg) => arg.startsWith('-only-testing:ToasttyMobileUITests/')));
+    assert.equal(args[args.indexOf('-configuration') + 1], configuration);
+    assert.equal(args[args.indexOf('-parallel-testing-enabled') + 1], 'NO');
+    assert.deepEqual(args.filter((arg) => /^-(?:only|skip)-testing:/.test(arg)), selectors);
     assert.deepEqual(args.slice(-4), ['-retry-tests-on-failure', '-test-iterations', '2', 'test']);
+    const upload = job.steps.find((step) => step.name === 'Upload iOS test artifacts');
+    assert.match(upload.with.name, /\$\{\{ env\.IOS_TEST_ARTIFACT_VARIANT \}\}/);
+    artifactVariants.push(job.env.IOS_TEST_ARTIFACT_VARIANT);
   }
+  assert.deepEqual(artifactVariants, ['Debug', 'Debug-Fixture-UI', 'Release']);
 });
 
 test('script fixtures run on Linux or manual Mac without losing test files', () => {
@@ -183,7 +197,7 @@ test('TestFlight builds a main commit with exact-source CI or a recorded overrid
 });
 
 test('iOS CI and archiving select the same pinned Xcode before generation', () => {
-  for (const job of [workflow.jobs.ios, releaseWorkflow.jobs.testflight]) {
+  for (const job of [...iosJobIDs.map((id) => workflow.jobs[id]), releaseWorkflow.jobs.testflight]) {
     assert.equal(job['runs-on'], 'macos-26');
     const pin = job.steps.findIndex((step) => step.run === 'bash scripts/ci/select-ios-xcode.sh');
     const install = job.steps.findIndex((step) => step.name === 'Install pinned Tuist');
@@ -192,10 +206,9 @@ test('iOS CI and archiving select the same pinned Xcode before generation', () =
 });
 
 test('full CI gate blocks every non-success graph result, including abandoned runners', () => {
-  for (const name of ['IOS', 'MACOS', 'SCRIPTS', 'WEB']) {
+  for (const name of Object.values(jobResults)) {
     for (const result of ['skipped', 'failure', 'cancelled', 'abandoned', '', 'pending']) {
-      assert.notEqual(gate({ FULL_RUN: 'true', IOS_RESULT: 'success', MACOS_RESULT: 'success',
-        SCRIPTS_RESULT: 'success', WEB_RESULT: 'success', [`${name}_RESULT`]: result }).status, 0);
+      assert.notEqual(gate({ FULL_RUN: 'true', [name]: result }).status, 0, `${name} ${result}`);
     }
   }
 });

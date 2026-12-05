@@ -1,6 +1,7 @@
 [
   "CI gate",
   "iOS tests (Debug)",
+  "iOS tests (Debug Fixture UI)",
   "iOS tests (Release)",
   "macOS contract tests",
   "Web panel tests",
