@@ -46,6 +46,14 @@ struct ToasttyComposerTextView: UIViewRepresentable {
         textView.showsVerticalScrollIndicator = false
         textView.keyboardDismissMode = .none
         textView.autocapitalizationType = .sentences
+        #if DEBUG
+        let environment = ProcessInfo.processInfo.environment
+        if environment["TOASTTY_MOBILE_USE_FIXTURE"] == "1",
+           environment["TOASTTY_MOBILE_FIXTURE_LITERAL_COMPOSER_TYPING"] == "1" {
+            textView.autocorrectionType = .no
+            textView.inlinePredictionType = .no
+        }
+        #endif
         textView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         textView.setContentHuggingPriority(.defaultLow, for: .horizontal)
         configureMentions(textView)
