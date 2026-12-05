@@ -2666,6 +2666,26 @@ private extension AppControlExecutor {
         return try resolveWorkspaceID(args: args)
     }
 
+    /// Why a task space's `github-pr` annotation cannot change: its task is
+    /// finished, and the new URL names another pull request than the one the
+    /// task links. Setting the same pull request again is allowed.
+    private func finishedTaskPullRequestRefusal(workspace: WorkspaceState, newURL: String?) -> String? {
+        guard let record = taskCoordinator?.records.record(taskSpaceWorkspaceID: workspace.id) else { return nil }
+        // The workspace's done mark reaches the record on the next sync.
+        guard let reason = TaskFinishedWork.reason(
+            mergedAt: record.mergedAt,
+            doneAt: record.doneAt ?? workspace.doneAt,
+            archivedAt: record.archivedAt,
+            isRelease: record.release != nil
+        ) else { return nil }
+        let linked = TaskBoard.pullRequestLink(for: record, in: workspace)
+        let requested = WorkspacePullRequestLink(annotationURL: newURL)
+        if let linked, let requested, linked.url.lowercased() == requested.url.lowercased() {
+            return nil
+        }
+        return TaskFinishedWork.linkRefusal(reason, pullRequestURL: linked?.url ?? record.pullRequestURL)
+    }
+
     /// Validates the whole request, claims or verifies the key's global color,
     /// then mutates the workspace. A live key's claim cannot be replaced; a
     /// key becomes replaceable only after its usage reaches zero across the
@@ -2705,6 +2725,10 @@ private extension AppControlExecutor {
         let releasePullRequest = WorkspacePullRequestLink(annotationURL: url)
         if release != nil, releasePullRequest == nil {
             throw AutomationSocketError.invalidPayload("A release preparation pull request requires a GitHub pull request URL")
+        }
+        if key == SidebarSubspacePresentation.annotationKeyPullRequest, release == nil,
+           let refusal = finishedTaskPullRequestRefusal(workspace: workspace, newURL: url) {
+            throw AutomationSocketError.invalidPayload(refusal)
         }
 
         var colorToken: AnnotationColorToken?
