@@ -215,7 +215,10 @@ private struct ToasttyOpenQuestionCardView: View {
         } buttons: {
             ToasttyMessageCardButtons(
                 card: card, row: row, copiesMessage: copiesMessage,
-                hasPrimary: question.sendTitle != nil, replyQuote: question.replyQuote,
+                hasPrimary: question.sendTitle != nil,
+                replyQuote: question.replyQuote ?? ToasttyMessageCards.replyQuote(
+                    for: card, task: question.task, taskQuestion: question.taskQuestion, messageText: row.text
+                ),
                 archive: question.archive.map { item in { actions.run(item, question.task, card) } }
             ) {
                 sendButton

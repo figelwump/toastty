@@ -181,6 +181,91 @@ struct CoordinatorWaitingCardsTests {
         #expect(named() == again.revision)
     }
 
+    /// Reply on a card ends its row once the reply is sent: while it waits for
+    /// the coordinator's prompt, and after Toastty typed it. A Reply that the
+    /// user cancels, or a reply that the user takes back, leaves the row. A
+    /// paired device reads the same, and after a relaunch the row stays away.
+    @MainActor
+    @Test func aSentReplyEndsItsCardsRowOnTheMacAndOnADeviceAlsoAfterARelaunch() async throws {
+        func task(_ title: String) -> TaskRecord {
+            TaskRecord(
+                createdAt: Date(), text: title, title: title, slug: title.lowercased(), source: .cli,
+                resolved: TaskFields(agent: "codex"), setup: .started
+            )
+        }
+        let first = task("First"), second = task("Second")
+        func card(_ id: String, _ task: TaskRecord) -> String {
+            #"{"id": "\#(id)", "task": "\#(task.id.uuidString)", "kind": "review", "text": "Words."}"#
+        }
+        let fixture = try CoordinatorChatFixture(pairsNativeDevice: true, tasks: [first, second])
+        defer { fixture.tearDown() }
+        fixture.conversations.enableGateway()
+        fixture.conversations.service.installCoordinatorQueue(from: fixture.controller)
+        fixture.chat.show(panelID: fixture.panelID)
+        try fixture.startTurn(1, userText: "What waits?")
+        try fixture.recordAgentMessage("One.\n\n```toastty-cards\n[\(card("one", first))]\n```")
+        try fixture.recordAgentMessage("Two.\n\n```toastty-cards\n[\(card("a", first)), \(card("b", second))]\n```")
+        try await fixture.waitUntil("the messages") { fixture.chat.cardMessages.count == 2 }
+        try await fixture.waitUntil("the running turn") { fixture.chat.canStop }
+        func replied() -> [Set<String>] { fixture.chat.cardMessages.map(\.repliedCardIDs) }
+        func onTheDevice() -> [[String]] {
+            fixture.conversations.service.currentCoordinatorCardMessages()?.messages.map { $0.repliedCardIDs ?? [] } ?? []
+        }
+        // Reply on the second card of the second message, as the card asks.
+        let message = fixture.chat.cardMessages[1]
+        let request = ToasttyMessageReplyRequest(
+            rowID: message.rowID,
+            text: CoordinatorMessageHeader.cardQuote(kind: .review, taskID: second.id, title: "Second", text: "Words."),
+            timestamp: message.timestamp
+        )
+
+        fixture.chat.reply(to: request)
+        fixture.chat.cancelReply()
+        #expect(replied() == [[], []])
+
+        fixture.chat.reply(to: request)
+        fixture.chat.draft = "Wait for the second review."
+        fixture.chat.send(queueing: true)
+        try await fixture.waitUntil("the waiting reply on the Mac") { replied() == [[], ["b"]] }
+        try await fixture.waitUntil("the waiting reply on a device") { onTheDevice() == [[], ["b"]] }
+
+        let entry = try #require(fixture.controller.queuedEntries.first)
+        fixture.chat.perform(.edit(clientRequestID: entry.id, text: ""))
+        try await fixture.waitUntil("the reply taken back on the Mac") { replied() == [[], []] }
+        try await fixture.waitUntil("the reply taken back on a device") { onTheDevice() == [[], []] }
+
+        fixture.chat.send(queueing: true)
+        try fixture.endTurn(1)
+        let typed = try await fixture.waitFor("the typed reply") { fixture.delivered.texts.first }
+        #expect(typed.contains("> Review card for [Second](toastty://task/\(second.id.uuidString)): Words."))
+        try fixture.startTurn(2, userText: typed)
+        try fixture.endTurn(2)
+        try await fixture.waitUntil("the reply in the conversation") {
+            fixture.controller.queuedEntries.isEmpty && replied() == [[], ["b"]]
+        }
+        try await fixture.waitUntil("the reply in the conversation on a device") { onTheDevice() == [[], ["b"]] }
+
+        // As a quit: nothing reads the conversation, also not for a device.
+        fixture.conversations.service.setEnabled(false, persist: false)
+        fixture.chat.hide()
+        fixture.controller.conversationAccess = nil
+        try await fixture.waitUntil("no reader of the conversation") { !fixture.isReadingConversations }
+        fixture.relaunch()
+        let subscription = fixture.conversations.service.subscribeToConversation(inPanel: fixture.panelID)
+        defer { subscription.cancel() }
+        // The saved page and the file read again both hold the reply: the row
+        // never comes back.
+        var lists: Set<[Set<String>]> = []
+        let observer = fixture.chat.$cardMessages.sink { lists.insert($0.map(\.repliedCardIDs)) }
+        defer { observer.cancel() }
+        fixture.chat.show(panelID: fixture.panelID)
+        try await fixture.waitUntil("the newest page after the relaunch") {
+            subscription.isReadingInitialTranscript == false && fixture.chat.cardMessages.count == 2
+        }
+        #expect(replied() == [[], ["b"]])
+        #expect(lists.subtracting([[]]) == [[[], ["b"]]])
+    }
+
     /// A direct session reports its messages itself. They reach the devices
     /// as a terminal agent's do.
     @MainActor

@@ -719,6 +719,10 @@ final class RemoteAccessService: ObservableObject {
     /// without the coordinator, which does not advertise the queue.
     private weak var coordinatorQueueController: CoordinatorController?
     private var coordinatorQueueObserver: AnyCancellable?
+    private var coordinatorTypedObserver: AnyCancellable?
+    /// The replies that the coordinator's controller typed lately
+    /// (`noteCoordinatorTyped`).
+    private var coordinatorTypedReplies: [(text: String, typedAt: Date)] = []
     private var coordinator = RemoteInputCoordinator()
     /// Messages held for the next open prompt, per conversation.
     private var sendQueue = RemoteSendQueue() {
@@ -2015,15 +2019,52 @@ final class RemoteAccessService: ObservableObject {
         let unfinished = items.compactMap { item in
             CoordinatorMessageCardHost.isFinished(item) ? nil : item.record?.id
         }
+        let messages = coordinatorCardMessageIndex.messages(
+            in: projectionStore.cardMessages(for: conversationID), unfinishedTaskIDs: Set(unfinished),
+            waitingMessages: coordinatorWaitingMessages(conversationID: conversationID)
+        )
         return RemoteCoordinatorCardMessages(
             conversationID: conversationID,
             projectionRunID: projectionStore.runID,
             projectionGeneration: projector.generation,
-            events: coordinatorCardMessageIndex.messages(
-                in: projectionStore.cardMessages(for: conversationID), unfinishedTaskIDs: Set(unfinished)
-            )
+            events: messages.events,
+            repliedCardIDs: messages.repliedCardIDs
         )
     }
+
+    /// The coordinator's messages that the conversation does not show yet,
+    /// as Toastty types them: those that wait in either queue, and the
+    /// replies that Toastty typed a moment ago. A reply among them ends its
+    /// card's wait on a device too.
+    private func coordinatorWaitingMessages(conversationID: RemoteConversationID) -> [String] {
+        var waiting = coordinatorQueueController.map { ($0.pausedEntries + $0.queuedEntries).map(\.text) } ?? []
+        waiting += sendQueue.entries(for: conversationID).map(\.queuedMessage.text)
+        return waiting + coordinatorTypedRepliesNow()
+    }
+
+    /// The replies that Toastty typed into the coordinator a moment ago,
+    /// from its controller's queue or a device: between the queue and the
+    /// conversation, their cards do not wait.
+    fileprivate func coordinatorTypedRepliesNow() -> [String] {
+        let now = Date()
+        return coordinatorTypedReplies.filter { now.timeIntervalSince($0.typedAt) <= Self.typedReplyTime }.map(\.text)
+    }
+
+    private func noteCoordinatorTyped(_ entry: CoordinatorController.TypedEntry) {
+        noteCoordinatorTypedReply(entry.text)
+    }
+
+    private func noteCoordinatorTypedReply(_ text: String) {
+        guard text.hasPrefix(CoordinatorMessageHeader.replyPrefix) else { return }
+        let now = Date()
+        coordinatorTypedReplies.removeAll { now.timeIntervalSince($0.typedAt) > Self.typedReplyTime }
+        coordinatorTypedReplies.append((text, now))
+        scheduleSessionListBroadcast()
+    }
+
+    /// How long a typed reply counts by itself: the conversation shows a
+    /// typed message within seconds, and then the reply counts from there.
+    private static let typedReplyTime: TimeInterval = 30
 
     /// An agent with a transcript file has it read to the end. Another agent
     /// reports its messages itself.
@@ -2544,6 +2585,9 @@ final class RemoteAccessService: ObservableObject {
             self.attachmentStore.renew(self.uploadsNamedByCoordinatorMessages())
             guard self.isEnabled else { return }
             self.scheduleSessionListBroadcast()
+        }
+        coordinatorTypedObserver = controller.typedEntries.sink { [weak self] entry in
+            self?.noteCoordinatorTyped(entry)
         }
     }
 
@@ -4307,7 +4351,7 @@ final class RemoteAccessService: ObservableObject {
                 )))
             }
             notifyLocalSubscribers(of: conversationID)
-            if events.contains(where: RemoteConversationProjectionStore.hasCards) {
+            if events.contains(where: RemoteConversationProjectionStore.isCardEvent) {
                 coordinatorCardMessagesChanged(in: conversationID)
             }
         }
@@ -5426,6 +5470,9 @@ final class RemoteAccessService: ObservableObject {
         consumedPromptEpoch: RemoteInputEpoch? = nil
     ) {
         precondition(request.conversationID == conversationID)
+        if conversationID == store.state.coordinator?.panelID.flatMap({ conversationIDByPanelID[$0] }) {
+            noteCoordinatorTypedReply(deliveredText ?? request.text)
+        }
         let confirmationTimeout = confirmationTimeout ?? sendConfirmationTimeout
         // Claude's file timestamps share the local clock at millisecond
         // precision. The resumed prompt can open while its file still replays
@@ -6211,6 +6258,8 @@ private final class ServiceConversationSubscription: LocalConversationSubscripti
     var verifiedInitialPage: CoordinatorTranscriptPage? { service?.verifiedPage(subscriptionID: id) }
 
     var cardMessages: [ConversationEvent] { service?.cardMessages(subscriptionID: id) ?? [] }
+
+    var typedReplies: [String] { service?.coordinatorTypedRepliesNow() ?? [] }
 
     var isReadingInitialTranscript: Bool {
         service?.isReadingInitialTranscript(subscriptionID: id) ?? false

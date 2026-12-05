@@ -46,6 +46,9 @@ public enum ToasttyTranscriptRows {
         // is the Mac's, written in the Mac's format, which can differ from
         // this device's: then a text that only one message has finds it.
         var assistantRowIDsByText: [String: [ToasttyTranscriptRowID]] = [:]
+        // The agent's messages with cards so far, for a reply that quotes
+        // one card: read only for such a reply.
+        var cardMessages = CardMessages()
         return events.compactMap { event -> ToasttyTranscriptRow? in
             let rowID = ToasttyTranscriptRowID(
                 projectionRunID: projectionRunID,
@@ -62,6 +65,11 @@ public enum ToasttyTranscriptRows {
                         at: event.timestamp,
                         messages: coordinatorMessages,
                         quotedRowID: { text, time in
+                            if CoordinatorMessageHeader.cardQuoteParts(of: text) != nil {
+                                return cardMessages.rowID(
+                                    quoting: text, time: time, sentAt: event.timestamp, timeText: coordinatorMessages.timeText
+                                )
+                            }
                             if let time, let rowID = assistantRowIDs[.init(text: text, time: time)] { return rowID }
                             guard let rows = assistantRowIDsByText[text], rows.count == 1 else { return nil }
                             return rows.first
@@ -83,6 +91,7 @@ public enum ToasttyTranscriptRows {
                         assistantRowIDs[CoordinatorChatTranscript.QuotedMessage(text: quoted, time: time)] = rowID
                         assistantRowIDsByText[quoted, default: []].append(rowID)
                     }
+                    cardMessages.note(rowID: rowID, timestamp: event.timestamp, text: payload.text)
                 }
                 content = .assistantMessage(text: payload.text, phase: payload.phase)
             case .toolStarted(let payload):
@@ -147,6 +156,39 @@ public enum ToasttyTranscriptRows {
                 content: content,
                 eventID: event.eventID
             )
+        }
+    }
+
+    /// The agent's messages with cards, to find the one that a reply's card
+    /// quote names (`CoordinatorMessageHeader.cardQuote`). A message is
+    /// parsed only when a reply's quote names a task that its text names.
+    private struct CardMessages {
+        private var messages: [(rowID: ToasttyTranscriptRowID, timestamp: Date, text: String)] = []
+        private var parsed: [ToasttyTranscriptRowID: ToasttyCardMessage?] = [:]
+
+        mutating func note(rowID: ToasttyTranscriptRowID, timestamp: Date, text: String) {
+            guard text.contains(CoordinatorMessageCardGroup.fenceMarker) else { return }
+            messages.append((rowID, timestamp, text))
+        }
+
+        mutating func rowID(
+            quoting quote: String, time: String?, sentAt: Date, timeText: @escaping (Date) -> String
+        ) -> ToasttyTranscriptRowID? {
+            guard let quoted = CoordinatorMessageHeader.cardQuoteParts(of: quote) else { return nil }
+            let taskID = quoted.taskID.uuidString
+            var candidates: [ToasttyCardMessage] = []
+            for message in messages where message.text.range(of: taskID, options: .caseInsensitive) != nil {
+                if parsed[message.rowID] == nil {
+                    parsed[message.rowID] = ToasttyCardMessage(
+                        rowID: message.rowID, timestamp: message.timestamp, text: message.text,
+                        blocks: ToasttyMarkdownParser.parse(message.text)
+                    )
+                }
+                if let card = parsed[message.rowID] ?? nil { candidates.append(card) }
+            }
+            return ToasttyCardReplies.quotedMessage(
+                quote: quote, time: time, sentAt: sentAt, among: candidates, timeText: timeText
+            )?.rowID
         }
     }
 

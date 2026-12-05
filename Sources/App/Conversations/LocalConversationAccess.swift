@@ -60,8 +60,14 @@ protocol LocalConversationSubscription: AnyObject {
     var verifiedInitialPage: CoordinatorTranscriptPage? { get }
 
     /// The messages with the coordinator's cards in the whole conversation,
-    /// oldest first, also those whose events the Mac no longer keeps.
+    /// oldest first, also those whose events the Mac no longer keeps, and
+    /// the user's replies, which can name one of the cards.
     var cardMessages: [ConversationEvent] { get }
+
+    /// The user's replies that Toastty typed into the coordinator a moment
+    /// ago, also a device's from its queue, which the conversation may not
+    /// show yet: their cards do not wait.
+    var typedReplies: [String] { get }
 
     /// Yields after the conversation changed: new events, a different
     /// summary (state, input availability, queue), or a restarted event

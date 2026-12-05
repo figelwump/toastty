@@ -15,6 +15,10 @@ public struct ToasttyCardMessage: Equatable, Sendable, Identifiable {
     public let text: String
     /// The cards of the message's blocks, in order.
     public let cards: [CoordinatorMessageCard]
+    /// The cards that the user replied to (`ToasttyCardReplies`), by ID:
+    /// their rows do not wait any more, until the coordinator sends a new
+    /// card for the same task and kind.
+    public var repliedCardIDs: Set<String> = []
 
     public var id: ToasttyTranscriptRowID { rowID }
 
@@ -36,11 +40,18 @@ public struct ToasttyCardMessage: Equatable, Sendable, Identifiable {
     }
 
     /// An agent's message, or `nil` for one without a valid block of cards.
-    /// It parses the message.
+    /// It parses the message. `repliedCardIDs` are the cards that the Mac
+    /// says the user replied to.
     @MainActor
-    public init?(rowID: ToasttyTranscriptRowID, timestamp: Date, text: String) {
+    public init?(rowID: ToasttyTranscriptRowID, timestamp: Date, text: String, repliedCardIDs: Set<String> = []) {
         guard text.contains(CoordinatorMessageCardGroup.fenceMarker) else { return nil }
-        let cards = ToasttyMarkdownText.blocks(text).flatMap { block -> [CoordinatorMessageCard] in
+        self.init(rowID: rowID, timestamp: timestamp, text: text, blocks: ToasttyMarkdownText.blocks(text))
+        self.repliedCardIDs = repliedCardIDs
+    }
+
+    /// The message from its parsed blocks, for a reader off the main actor.
+    init?(rowID: ToasttyTranscriptRowID, timestamp: Date, text: String, blocks: [ToasttyMarkdownBlock]) {
+        let cards = blocks.flatMap { block -> [CoordinatorMessageCard] in
             if case .cards(let group) = block.style { return group.cards }
             return []
         }
@@ -55,21 +66,37 @@ public struct ToasttyCardMessage: Equatable, Sendable, Identifiable {
     /// the conversation's messages with cards, and those in the messages that
     /// the transcript has. The transcript can have a message before the list
     /// does.
+    /// A message in both keeps the cards that the list says got a reply: the
+    /// Mac reads the whole conversation and the messages that wait.
     public static func merging(listed: [Self], loaded: [Self]) -> [Self] {
         guard listed.isEmpty == false else { return loaded }
+        let listedReplies = Dictionary(listed.map { ($0.rowID, $0.repliedCardIDs) }, uniquingKeysWith: { $0.union($1) })
+        let loaded = loaded.map { message in
+            var message = message
+            message.repliedCardIDs.formUnion(listedReplies[message.rowID] ?? [])
+            return message
+        }
         let loadedIDs = Set(loaded.map(\.rowID))
         return (listed.filter { loadedIDs.contains($0.rowID) == false } + loaded)
             .sorted { $0.timestamp < $1.timestamp }
     }
 
+    /// The cards that can ask the user for something: a review, a stop or a
+    /// question.
+    public var askingCards: [CoordinatorMessageCard] {
+        cards.filter { $0.kind.map(Self.asks) ?? false }
+    }
+
     /// The tasks of the cards that can ask the user for something, for a
     /// host that gives only those tasks.
     public var askingTaskIDs: [UUID] {
-        cards.compactMap { card in
-            switch card.kind {
-            case .review?, .stopped?, .question?: card.taskID
-            case .released?, .note?, nil: nil
-            }
+        askingCards.map(\.taskID)
+    }
+
+    static func asks(_ kind: CoordinatorMessageCard.Kind) -> Bool {
+        switch kind {
+        case .review, .stopped, .question: true
+        case .released, .note: false
         }
     }
 }
@@ -260,34 +287,61 @@ extension ToasttyMessageCards {
     /// their tasks' records are now, oldest first. A card that the
     /// coordinator repeats keeps the place of the first one.
     func waitingRows(in messages: [ToasttyCardMessage]) -> [ToasttyWaitingCardRow] {
-        var rows: [ToasttyWaitingCardRow] = []
+        cardRows(in: messages).waiting
+    }
+
+    /// The rows of `messages` whose newest card got a reply: they wait no
+    /// more, and say "Replied" until they go.
+    func repliedRowIDs(in messages: [ToasttyCardMessage]) -> Set<ToasttyWaitingCardRow.ID> {
+        cardRows(in: messages).replied
+    }
+
+    /// The words that end a row whose card got a reply.
+    public static let repliedEnding = "Replied"
+
+    /// The rows of the cards that wait, and those of the cards whose newest
+    /// one got a reply. A card that comes after the reply asks again: its row
+    /// joins as a new one.
+    private func cardRows(
+        in messages: [ToasttyCardMessage]
+    ) -> (waiting: [ToasttyWaitingCardRow], replied: Set<ToasttyWaitingCardRow.ID>) {
+        var rows: [ToasttyWaitingCardRow?] = []
         var indexes: [ToasttyWaitingCardRow.ID: Int] = [:]
+        var replied: Set<ToasttyWaitingCardRow.ID> = []
         for message in messages {
             for card in message.cards {
                 guard let task = tasks[card.taskID] else { continue }
                 let presentation = ToasttyMessageCardPresentation.make(card, task: task, canActOnTasks: canActOnTasks)
                 guard presentation.isWaiting else { continue }
                 var row = ToasttyWaitingCardRow(.init(card: card, message: message, presentation: presentation))
-                if let index = indexes[row.id] {
-                    row.since = rows[index].since
+                if let index = indexes[row.id], let earlier = rows[index], replied.contains(row.id) == false {
+                    row.since = earlier.since
                     rows[index] = row
                 } else {
+                    if let index = indexes[row.id] { rows[index] = nil }
                     indexes[row.id] = rows.count
                     rows.append(row)
                 }
+                if message.repliedCardIDs.contains(card.id) {
+                    replied.insert(row.id)
+                } else {
+                    replied.remove(row.id)
+                }
             }
         }
-        return rows
+        return (rows.compactMap { $0 }.filter { replied.contains($0.id) == false }, replied)
     }
 
-    /// What ended the ask of a card that waited, from its task's record now.
-    /// `nil` when the record does not say, as when the conversation with the
-    /// card is gone.
+    /// What ended the ask of a card that waited, from its task's record now:
+    /// such as "PR #506 merged", or "Merging PR #506…" while a merge that
+    /// the user started runs. `nil` when the record does not say, as when
+    /// the conversation with the card is gone.
     func ending(of card: ToasttyWaitingCardRow.Card) -> String? {
         switch ToasttyMessageCardPresentation.make(card.card, task: tasks[card.card.taskID], canActOnTasks: canActOnTasks) {
         case .closed(let closed): closed.text
         case .question(let question) where question.isOpen == false: question.closedText
-        case .review, .stopped, .question, .released, .note, .plain: nil
+        case .review(let review): Self.mergingTitle(for: review.task)
+        case .stopped, .question, .released, .note, .plain: nil
         }
     }
 }

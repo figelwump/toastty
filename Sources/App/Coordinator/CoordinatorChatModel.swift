@@ -133,8 +133,16 @@ final class CoordinatorChatModel: ObservableObject {
     /// chat reads only these tasks' records for the cards.
     @Published private(set) var cardTaskIDs: Set<UUID> = []
     /// The messages with cards in the whole conversation, oldest first, for
-    /// the rows of cards that wait. See "The cards that wait".
+    /// the rows of cards that wait, with the cards that the user replied
+    /// to. See "The cards that wait".
     @Published private(set) var cardMessages: [ToasttyCardMessage] = []
+    /// The user's replies, in the whole conversation and among the messages
+    /// that wait: a task's permission request that got one waits no more.
+    @Published private(set) var cardReplies = ToasttyCardReplies()
+    /// The messages with cards and the replies in the conversation alone,
+    /// as of the last change of its messages with cards.
+    private var conversationCardMessages: [ToasttyCardMessage] = []
+    private var conversationCardReplies = ToasttyCardReplies()
     private var cardMessagesVersion: CardMessagesVersion?
     /// A card that the transcript scrolls to.
     @Published private(set) var cardReveal: ToasttyCardReveal?
@@ -732,7 +740,9 @@ final class CoordinatorChatModel: ObservableObject {
     /// An answer counts from the click on Send answers: its message can
     /// wait for the coordinator's prompt, and the conversation shows it
     /// only after Toastty typed it. A waiting message that the user removes
-    /// gives the card its buttons back.
+    /// gives the card its buttons back. A reply to a card counts from its
+    /// Send in the same way: its row leaves, and comes back when the user
+    /// takes the message back.
     private func updateOfferAnswers() {
         var waiting = pendingSends.map(\.text)
         if let controller {
@@ -741,6 +751,10 @@ final class CoordinatorChatModel: ObservableObject {
         waiting += summary?.inputControl?.queuedMessages.map(\.text) ?? []
         let next = conversationOfferAnswers.adding(waitingMessages: waiting)
         if next != offerAnswers { offerAnswers = next }
+        let replies = conversationCardReplies.adding(waitingMessages: waiting + (subscription?.typedReplies ?? []))
+        if replies != cardReplies { cardReplies = replies }
+        let messages = replies.marking(conversationCardMessages, timeText: Self.timeText)
+        if messages != cardMessages { cardMessages = messages }
     }
 
     /// How the chat shows a time, such as a digest line's.
@@ -1197,8 +1211,11 @@ final class CoordinatorChatModel: ObservableObject {
 
     /// Reply on a task's approval card: the composer's message answers
     /// the task's question, which the reply quotes with the task's link, so
-    /// the coordinator reads which task and question the user means.
-    func reply(toApprovalOf taskID: UUID, title: String, question: String) {
+    /// the coordinator reads which task and question the user means. The
+    /// reply's time is when the task asked: it names this request, also
+    /// when the task asks the same question again while the reply waits
+    /// (`ToasttyCardReplies.repliedToQuestion`).
+    func reply(toApprovalOf taskID: UUID, title: String, question: String, askedAt: Date) {
         guard isSendingFiles == false else { return }
         guard CoordinatorMessageHeader.hasOtherHeader(draft) == false else {
             transientNotice = .failure(Self.otherHeaderReplyRefusal)
@@ -1208,7 +1225,7 @@ final class CoordinatorChatModel: ObservableObject {
             text: CoordinatorMessageHeader.quoteText(
                 CoordinatorMessageHeader.taskQuestionQuote(taskID: taskID, title: title, question: question)
             ),
-            time: nil
+            time: CoordinatorMessageHeader.replyTime(Self.timeText(askedAt))
         )
         requestComposerFocus()
     }
@@ -1571,16 +1588,19 @@ final class CoordinatorChatModel: ObservableObject {
         )
     }
 
+    /// `events` are the conversation's messages with cards and the user's
+    /// replies.
     private func updateCardMessages(_ events: [ConversationEvent], runID: RemoteProjectionRunID?, generation: UInt64) {
         let version = CardMessagesVersion(
             runID: runID, generation: generation, count: events.count, lastSequence: events.last?.sequence
         )
         guard version != cardMessagesVersion else { return }
         cardMessagesVersion = version
-        let messages = runID.map { runID in
+        conversationCardMessages = runID.map { runID in
             events.compactMap { ToasttyCardMessage(event: $0, projectionRunID: runID, projectionGeneration: generation) }
         } ?? []
-        if messages != cardMessages { cardMessages = messages }
+        conversationCardReplies = runID == nil ? ToasttyCardReplies() : ToasttyCardReplies(events: events)
+        updateOfferAnswers()
     }
 
     /// Scrolls the transcript to a card of `message`, and reads the older

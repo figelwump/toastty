@@ -1162,7 +1162,8 @@ final class LiveSessionsControllerTests: XCTestCase {
                 messages: sequences.map { sequence in
                     RemoteCoordinatorCardMessage(
                         sequence: sequence, timestamp: Date(timeIntervalSince1970: TimeInterval(sequence)),
-                        text: "```toastty-cards\n[{\"id\": \"card-\(sequence)\", \"task\": \"\(UUID().uuidString)\", \"kind\": \"review\"}]\n```"
+                        text: "```toastty-cards\n[{\"id\": \"card-\(sequence)\", \"task\": \"\(UUID().uuidString)\", \"kind\": \"review\"}]\n```",
+                        repliedCardIDs: sequence == 8 ? ["card-8"] : nil
                     )
                 }
             )
@@ -1206,6 +1207,10 @@ final class LiveSessionsControllerTests: XCTestCase {
         announce(first.revision)
         try await waitForRevision(first.revision)
         XCTAssertEqual(sequences(in: conversation.rawValue), [3, 8])
+        XCTAssertEqual(
+            home.coordinatorCardMessages.messages(in: conversation.rawValue).map(\.repliedCardIDs), [[], ["card-8"]],
+            "The Mac names the cards that got a reply"
+        )
         XCTAssertEqual(home.coordinatorCardMessages.messages(in: conversation.rawValue).first?.rowID.projectionRunID, run.rawValue)
         XCTAssertEqual(sequences(in: UUID()), [], "The coordinator started a new conversation")
         announce(first.revision)

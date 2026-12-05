@@ -360,6 +360,7 @@ private extension RemoteProtocolGoldenTests {
             try fixture("coordinator-quiet-digests-response.json", quietDigests),
             try fixture("finished-tasks-response.json", finishedTasks),
             try fixture("coordinator-card-messages-response.json", coordinatorCardMessages),
+            try fixture("coordinator-card-messages-replied-response.json", coordinatorCardMessagesReplied),
             try fixture(
                 "coordinator-attachment-image-request.json",
                 RemoteCoordinatorAttachmentImageRequest(
@@ -807,7 +808,13 @@ private extension RemoteProtocolGoldenTests {
         """)])
 
     /// The coordinator's message with the review card of a task that waits.
-    static let coordinatorCardMessages: RemoteCoordinatorCardMessages = {
+    static let coordinatorCardMessages = coordinatorCardMessages(repliedCardIDs: [:])
+
+    /// The same message, after the user replied to its card: its row waits
+    /// no more.
+    static let coordinatorCardMessagesReplied = coordinatorCardMessages(repliedCardIDs: ["claude:msg_cards": ["lock"]])
+
+    private static func coordinatorCardMessages(repliedCardIDs: [String: Set<String>]) -> RemoteCoordinatorCardMessages {
         let conversationID = RemoteConversationID(rawValue: numberedUUID(220))
         return RemoteCoordinatorCardMessages(
             conversationID: conversationID, projectionRunID: projectionRunID, projectionGeneration: 3,
@@ -820,9 +827,10 @@ private extension RemoteProtocolGoldenTests {
                     {"cards": [{"id": "lock", "task": "\(numberedUUID(302).uuidString)", "kind": "review"}]}
                     ```
                     """, phase: .final))
-            )]
+            )],
+            repliedCardIDs: repliedCardIDs
         )
-    }()
+    }
 
     /// A Done task whose task space closed, and an archived one: the chips
     /// of links to them, and the mention list's tasks, with when each

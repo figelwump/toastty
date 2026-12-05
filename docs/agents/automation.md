@@ -957,10 +957,16 @@ eight cards; the arrow that opens and closes a card at the same point, while
 the field keeps the keyboard; a card that arrives while one is open; a
 permission request above its task's review; an answered card that keeps its
 place until the pointer leaves; a question's choice that the user makes in the
-full view and sends from the dock's row; the divider in both places; and a
+full view and sends from the dock's row; the divider in both places; a
 relaunch that keeps the heights and lists cards from before the newest 200
-events. It writes the same evidence under
-`remote-coordinator-waiting-cards-check` (or `…-direct`).
+events; and a row that leaves after an action on its card: Merge while the
+merge runs, a sent Reply on one of two review cards of one message, a
+Reply on a permission request, and Archive Task… on a card with only Reply,
+which ends the row with "Archived", also after a relaunch. Add `--phone` to pair an
+iPhone simulator with the check's Mac (`live_phone.py`, as the cards check
+does): after the Mac's reply, the phone has no row for that card. It writes
+the same evidence under `remote-coordinator-waiting-cards-check` (or
+`…-direct`).
 
 ### Coordinator chat: a sender's message as one line
 

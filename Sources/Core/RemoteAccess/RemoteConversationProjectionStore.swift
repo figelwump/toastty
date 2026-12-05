@@ -45,6 +45,10 @@ public final class RemoteConversationProjectionStore {
     /// The newest messages with cards that each conversation keeps: two weeks
     /// of a busy coordinator.
     static let cardMessageRetentionLimit = 1_000
+    /// The newest of the user's replies that each conversation keeps with
+    /// them, apart from the messages with cards, so that replies to other
+    /// messages push out no card.
+    static let cardReplyRetentionLimit = 5_000
 
     public init(
         runID: RemoteProjectionRunID = RemoteProjectionRunID(),
@@ -123,9 +127,10 @@ public final class RemoteConversationProjectionStore {
     // MARK: - Messages with cards
 
     /// The agent's messages with a block of the coordinator's cards
-    /// (`CoordinatorMessageCardGroup`), oldest first. They outlive event
-    /// trimming: a card can wait for the user for longer than the Mac keeps
-    /// the events around it.
+    /// (`CoordinatorMessageCardGroup`), and the user's replies, which can
+    /// name a card, oldest first. They outlive event trimming: a card can
+    /// wait for the user for longer than the Mac keeps the events around it,
+    /// and a reply to it ends its wait.
     public func cardMessages(for conversationID: RemoteConversationID) -> [ConversationEvent] {
         cardMessagesByID[conversationID] ?? []
     }
@@ -136,15 +141,46 @@ public final class RemoteConversationProjectionStore {
         return payload.text.contains(CoordinatorMessageCardGroup.fenceMarker)
     }
 
+    /// Whether `event` is kept with the messages with cards: one of them, or
+    /// a user's message that replies to one of the agent's messages.
+    public static func isCardEvent(_ event: ConversationEvent) -> Bool {
+        isCardEvent(event.payload)
+    }
+
+    public static func isCardEvent(_ payload: ConversationEventPayload) -> Bool {
+        switch payload {
+        case .assistantMessage(let message): message.text.contains(CoordinatorMessageCardGroup.fenceMarker)
+        case .userMessage(let message): message.text.hasPrefix(CoordinatorMessageHeader.replyPrefix)
+        default: false
+        }
+    }
+
     private func noteCardMessages(_ emitted: [ConversationEvent], for conversationID: RemoteConversationID) {
-        let new = emitted.filter(Self.hasCards)
+        let new = emitted.filter(Self.isCardEvent)
         guard new.isEmpty == false else { return }
         // A transcript file that is read again can give an old message once
         // more, when the projector no longer knows its fingerprint.
         let kept = cardMessagesByID[conversationID] ?? []
         let knownIDs = Set(kept.map(\.eventID))
         let messages = kept + new.filter { knownIDs.contains($0.eventID) == false }
-        cardMessagesByID[conversationID] = Array(messages.suffix(Self.cardMessageRetentionLimit))
+        cardMessagesByID[conversationID] = Self.retainedCardEvents(messages)
+    }
+
+    /// The newest messages with cards, and the replies after the oldest of
+    /// them: a reply names a message before it. Of those replies, the newest.
+    static func retainedCardEvents(_ events: [ConversationEvent]) -> [ConversationEvent] {
+        let cards = events.indices.filter { hasCards(events[$0]) }
+        guard let start = cards.dropFirst(max(0, cards.count - cardMessageRetentionLimit)).first else { return [] }
+        var retained = Array(events[start...])
+        var excess = retained.count - min(cards.count, cardMessageRetentionLimit) - cardReplyRetentionLimit
+        if excess > 0 {
+            retained.removeAll { event in
+                guard excess > 0, hasCards(event) == false else { return false }
+                excess -= 1
+                return true
+            }
+        }
+        return retained
     }
 
     // MARK: - Linked file references

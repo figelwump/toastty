@@ -72,6 +72,9 @@ struct ToasttyConversationScreen: View {
     /// The user's answers to the coordinator's offers, for the offer cards
     /// of the coordinator's chat.
     let offerAnswers: ToasttyOfferAnswers
+    /// The user's replies to the coordinator's messages, for the rows of
+    /// cards that wait: a card that got one waits no more.
+    let cardReplies: ToasttyCardReplies
     /// Send answers on the offer cards: the answers go to the coordinator
     /// as one message, apart from the draft. False when nothing was sent.
     let sendOfferAnswers: ([CoordinatorOfferAnswer], _ offeredAt: Date) -> Bool
@@ -133,6 +136,7 @@ struct ToasttyConversationScreen: View {
         replyToMessage: @escaping (CoordinatorReplyTarget) -> Bool = { _ in false },
         cancelReply: @escaping () -> Void = {},
         offerAnswers: ToasttyOfferAnswers = ToasttyOfferAnswers(),
+        cardReplies: ToasttyCardReplies = ToasttyCardReplies(),
         sendOfferAnswers: @escaping ([CoordinatorOfferAnswer], _ offeredAt: Date) -> Bool = { _, _ in false },
         newMessages: ToasttyNewMessagesMarker? = nil,
         retryConnection: @escaping () async -> Void = {},
@@ -175,6 +179,7 @@ struct ToasttyConversationScreen: View {
         self.replyToMessage = replyToMessage
         self.cancelReply = cancelReply
         self.offerAnswers = offerAnswers
+        self.cardReplies = cardReplies
         self.sendOfferAnswers = sendOfferAnswers
         self.newMessages = newMessages
         self.retryConnection = retryConnection
@@ -286,6 +291,7 @@ struct ToasttyConversationScreen: View {
                         controller: controller,
                         conversationID: conversationID,
                         loadedMessages: isCoordinatorRoot ? resolvedPresentation.preparedTranscript.cardMessages : [],
+                        cardReplies: cardReplies,
                         reply: reply,
                         showInChat: showInChat,
                         dismissKeyboard: dismissKeyboard

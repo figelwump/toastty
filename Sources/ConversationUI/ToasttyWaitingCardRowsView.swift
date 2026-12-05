@@ -96,9 +96,13 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
         let waiting = ToasttyWaitingCardRow.merging(cards.waitingRows(in: messages), requests)
         let waitingIDs = Set(waiting.map(\.id))
         var endings: [ToasttyWaitingCardRow.ID: String] = [:]
-        for row in state.rows where waitingIDs.contains(row.id) == false {
+        let gone = state.rows.filter { waitingIDs.contains($0.id) == false }
+        let replied = gone.contains { $0.card != nil } ? cards.repliedRowIDs(in: messages) : []
+        for row in gone {
             endings[row.id] = switch row.content {
-            case .card(let card): cards.ending(of: card)
+            case .card(let card):
+                // The record's words first: "PR #506 merged" says more.
+                cards.ending(of: card) ?? (replied.contains(row.id) ? ToasttyMessageCards.repliedEnding : nil)
             case .request(let request): requestEnding(request)
             }
         }

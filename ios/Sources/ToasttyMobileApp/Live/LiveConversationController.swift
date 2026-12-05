@@ -142,6 +142,14 @@ final class LiveConversationController {
     /// The answers in the conversation alone, as of the last change of its
     /// events.
     private var conversationOfferAnswers = ToasttyOfferAnswers()
+    /// The user's replies to the coordinator's messages, for the rows of
+    /// cards that wait: those in the loaded conversation and those of the
+    /// messages that wait. A card that got one waits no more. Empty in other
+    /// chats.
+    private(set) var cardReplies = ToasttyCardReplies()
+    /// The replies in the conversation alone, as of the last change of its
+    /// events.
+    private var conversationCardReplies = ToasttyCardReplies()
     /// The coordinator's answer while its agent writes it, for a
     /// coordinator that the Mac runs as a direct session. The transcript's
     /// last row draws and observes its text, so a piece of the text does
@@ -1063,6 +1071,9 @@ final class LiveConversationController {
         conversationOfferAnswers = isCoordinatorChat
             ? ToasttyConversationPresentationAdapter.offerAnswers(events: events)
             : ToasttyOfferAnswers()
+        conversationCardReplies = isCoordinatorChat
+            ? ToasttyConversationPresentationAdapter.cardReplies(events: events)
+            : ToasttyCardReplies()
         updateOfferAnswers()
         transcriptPresentation = ToasttyConversationPresentationAdapter.makeState(
             events: events,
@@ -1103,6 +1114,10 @@ final class LiveConversationController {
         }
         let next = conversationOfferAnswers.adding(waitingMessages: waiting)
         if next != offerAnswers { offerAnswers = next }
+        // A reply counts from its Send in the same way. One that waits on
+        // the Mac counts from the Mac's list of cards.
+        let replies = conversationCardReplies.adding(waitingMessages: waiting)
+        if replies != cardReplies { cardReplies = replies }
     }
 
     // MARK: - The coordinator chat's read point

@@ -250,7 +250,77 @@ public enum CoordinatorMessageHeader {
     /// card without choices: the task, as a link, and its question. So the
     /// coordinator reads which task and question the user means.
     public static func taskQuestionQuote(taskID: UUID, title: String, question: String) -> String {
-        "[\(CoordinatorTaskLink.linkText(title))](\(CoordinatorTaskLink.url(taskID: taskID).absoluteString)) asks: \(question)"
+        "\(taskLink(taskID: taskID, title: title))\(taskQuestionSeparator)\(question)"
+    }
+
+    /// The quote of a reply from one card of a message with more than one
+    /// card that can wait: the card's kind, its task as a link, and the
+    /// coordinator's words for the card. So the coordinator reads which card
+    /// the user means, and the chat finds the card's message.
+    public static func cardQuote(kind: CoordinatorMessageCard.Kind, taskID: UUID, title: String, text: String) -> String {
+        let label = "\(cardQuoteLabel(kind)) for \(taskLink(taskID: taskID, title: title))"
+        return text.isEmpty ? label : label + ": " + text
+    }
+
+    /// What a reply's quote says about the card that it answers, from the
+    /// quote as `replyParts(of:)` gives it back. `nil` for a quote of a
+    /// whole message, or of an offer.
+    public static func cardQuoteParts(of quote: String) -> CoordinatorCardQuote? {
+        for kind in [CoordinatorMessageCard.Kind.review, .stopped, .question] {
+            let label = cardQuoteLabel(kind) + " for "
+            guard quote.hasPrefix(label),
+                  let (taskID, rest) = taskLinkParts(of: quote.dropFirst(label.count)) else { continue }
+            if rest.isEmpty { return CoordinatorCardQuote(form: .card, kind: kind, taskID: taskID, text: "") }
+            guard rest.hasPrefix(": ") else { return nil }
+            return CoordinatorCardQuote(form: .card, kind: kind, taskID: taskID, text: String(rest.dropFirst(2)))
+        }
+        guard let (taskID, rest) = taskLinkParts(of: quote[...]), rest.hasPrefix(taskQuestionSeparator) else { return nil }
+        return CoordinatorCardQuote(
+            form: .taskQuestion, kind: .question, taskID: taskID, text: String(rest.dropFirst(taskQuestionSeparator.count))
+        )
+    }
+
+    static let taskQuestionSeparator = " asks: "
+
+    private static func cardQuoteLabel(_ kind: CoordinatorMessageCard.Kind) -> String {
+        switch kind {
+        case .review: "Review card"
+        case .stopped: "Stopped card"
+        case .question: "Question card"
+        case .released: "Released card"
+        case .note: "Note card"
+        }
+    }
+
+    private static func taskLink(taskID: UUID, title: String) -> String {
+        "[\(CoordinatorTaskLink.linkText(title))](\(CoordinatorTaskLink.url(taskID: taskID).absoluteString))"
+    }
+
+    /// The task of a link as `taskLink` writes it at the start of `text`, and
+    /// the text after the link. The link's text escapes each `[`, `]` and
+    /// `\`, so the first `]` without a `\` before it ends it.
+    private static func taskLinkParts(of text: Substring) -> (UUID, Substring)? {
+        guard text.hasPrefix("[") else { return nil }
+        var index = text.index(after: text.startIndex)
+        while index < text.endIndex {
+            let character = text[index]
+            if character == "\\" {
+                index = text.index(after: index)
+                guard index < text.endIndex else { return nil }
+            } else if character == "]" {
+                break
+            }
+            index = text.index(after: index)
+        }
+        guard index < text.endIndex else { return nil }
+        let target = "](\(CoordinatorTaskLink.scheme)://task/"
+        let afterTitle = text[index...]
+        guard afterTitle.hasPrefix(target) else { return nil }
+        let idStart = afterTitle.index(afterTitle.startIndex, offsetBy: target.count)
+        guard let idEnd = afterTitle.index(idStart, offsetBy: 36, limitedBy: afterTitle.endIndex),
+              let taskID = UUID(uuidString: String(afterTitle[idStart ..< idEnd])),
+              afterTitle[idEnd...].hasPrefix(")") else { return nil }
+        return (taskID, afterTitle[afterTitle.index(after: idEnd)...])
     }
 
     /// A message as a reply quotes it, to find the message that a reply
@@ -561,5 +631,29 @@ public struct CoordinatorReplyTarget: Hashable, Sendable {
     /// then the user's text and the paths of the attached files.
     public func message(text userText: String, attachmentPaths: [String] = []) -> String {
         CoordinatorMessageHeader.replyMessage(quote: text, time: time, text: userText, attachmentPaths: attachmentPaths)
+    }
+}
+
+/// The card that a reply's quote names (`CoordinatorMessageHeader.cardQuoteParts`).
+public struct CoordinatorCardQuote: Equatable, Sendable {
+    public enum Form: Equatable, Sendable {
+        /// `cardQuote`: the card's kind, its task and its text.
+        case card
+        /// `taskQuestionQuote`: the task and its question, from a question
+        /// card or from a task's permission request.
+        case taskQuestion
+    }
+
+    public var form: Form
+    public var kind: CoordinatorMessageCard.Kind
+    public var taskID: UUID
+    /// The card's text, or the task's question, as the quote has it.
+    public var text: String
+
+    public init(form: Form, kind: CoordinatorMessageCard.Kind, taskID: UUID, text: String) {
+        self.form = form
+        self.kind = kind
+        self.taskID = taskID
+        self.text = text
     }
 }

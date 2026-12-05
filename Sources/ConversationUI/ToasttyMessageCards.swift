@@ -177,10 +177,13 @@ enum ToasttyMessageCardPresentation: Equatable {
     }
 
     /// The card still asks the user for something: it has a row above the
-    /// message field.
+    /// message field. A review asks nothing while a merge that the user
+    /// started runs; it asks again when the merge stops without a merged
+    /// pull request.
     var isWaiting: Bool {
         switch self {
-        case .review, .stopped: true
+        case .review(let review): ToasttyMessageCards.mergingTitle(for: review.task) == nil
+        case .stopped: true
         case .question(let question): question.isOpen
         case .released, .note, .closed, .plain: false
         }
@@ -1107,6 +1110,7 @@ private struct ToasttyReviewCardView: View {
         } buttons: {
             ToasttyMessageCardButtons(
                 card: card, row: row, copiesMessage: copiesMessage, hasPrimary: review.buttonTitle != nil,
+                replyQuote: ToasttyMessageCards.replyQuote(for: card, task: review.task, messageText: row.text),
                 archive: review.archive.map { item in { actions.run(item, review.task, card) } }
             ) {
                 if let title = review.buttonTitle {
@@ -1190,6 +1194,7 @@ private struct ToasttyStoppedCardView: View {
             ToasttyMessageCardButtons(
                 card: card, row: row, copiesMessage: copiesMessage,
                 hasPrimary: stopped.action != nil || stopped.showsTerminal,
+                replyQuote: ToasttyMessageCards.replyQuote(for: card, task: stopped.task, messageText: row.text),
                 archive: stopped.archive.map { item in { actions.run(item, stopped.task, card) } }
             ) {
                 if let action = stopped.action {

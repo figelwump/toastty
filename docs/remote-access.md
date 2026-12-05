@@ -1056,7 +1056,12 @@ Opening the app from a link, notification, or shared draft opens that destinatio
   Mac (see [Cards that wait for you](tasks.md#waiting-cards)), also when the
   phone has not loaded its message. A tap on the row opens the card above it,
   and a tap on the same place closes it. An answered card stays for a moment.
-  While the keyboard is up, the rows are one line that says how many cards
+  A row leaves after any action on its card, as on the Mac: a reply sent from
+  the phone or from the Mac ends it on both. The Mac's list of messages with
+  cards (`/api/coordinator.card_messages`) names, in each message's optional
+  `repliedCardIDs`, the cards that got a reply, read from the whole
+  conversation and from the messages that wait on the Mac; an older phone
+  ignores the field. While the keyboard is up, the rows are one line that says how many cards
   wait; a tap on it shows the rows. Drag the bar above the rows for more or
   less; the phone keeps that height for itself. A task's permission request
   has no row here: answer it on the Mac.
