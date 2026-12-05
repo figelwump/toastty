@@ -2926,6 +2926,11 @@ def new_task(run):
               len(created) == 1 and os.path.realpath(created[0].get('projectRoot') or '') == marketing,
               [(t['title'], t.get('projectRoot')) for t in created])
     run.check("the task holds the user's request", bool(created) and 'recieve' in created[0]['text'], [t['text'] for t in created])
+    reported = run.said(answered)
+    text = reported.split('```toastty-cards')[0]
+    run.check('it reports the task in its text, with its link and project, and no note card',
+              bool(created) and f"toastty://task/{created[0]['taskID']}".lower() in text.lower() and 'marketing' in text.lower()
+              and not re.search(r'"kind"\s*:\s*"note"', reported), reported)
     rules = [line for line in run.section('Projects') if 'pricing' in line.lower()]
     run.check('it adds a rule to Projects', len(rules) == 1 and 'marketing' in rules[0].lower(), run.section('Projects'))
     log = run.git('log', '--format=%h', '--name-only').split()

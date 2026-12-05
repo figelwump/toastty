@@ -34,7 +34,8 @@ frame under frames/. A section that fails stops there; the next one runs.
 - questions: two questions on one card, chosen in the full view and sent in
   the dock.
 - words: the user answers a question card in their own words, with Reply.
-- note: a task that the user asks for in the chat.
+- note: a task that the user asks for in the chat comes as text, and a
+  correction that the coordinator passes on to it as a note.
 - setup: a setup that fails, a retry on the phone that fails again at once,
   and a retry on the Mac that passes.
 - agent, error: an agent that never started, and one whose turn ended with an
@@ -563,8 +564,25 @@ def note(run):
     turns = run.tell_in_chat('New task in app: fix "instalation" in the README. Use Claude Code with Opus 5.5 at high.')
     created = skill.created_since(run, before)
     require(len(created) == 1, f'The coordinator made no task: {run.said(turns)[-1500:]}')
-    notes = card_for(cards_in(run.said(turns)), created[0]['taskID'], 'note')
-    require(notes, f'No note for the new task: {run.said(turns)[-1500:]}')
+    new_id, new_title = created[0]['taskID'], created[0]['title']
+    # A new task comes as text in the message, with no note card.
+    said = run.said(turns)
+    text = said.split('```toastty-cards')[0]
+    run.check('the new task comes with no note card', card_for(cards_in(said), new_id, 'note') == [], said[-1500:])
+    run.check('the message\'s text has the new task\'s link, project, model and effort',
+              f'toastty://task/{new_id}'.lower() in text.lower() and re.search(r'\bapp\b', text)
+              and re.search(r'opus', text, re.I) and re.search(r'\bhigh\b', text), text[-1500:])
+    wait_for('the new task\'s message in the chat', lambda: new_title in run.ui.chat(), timeout=60)
+    chat = run.ui.chat()
+    run.check('the full view draws the new task\'s facts as text',
+              re.search(r'opus', chat[chat.rfind(new_title):], re.I) is not None, chat[-1500:])
+    run.capture('new-task-message')
+    # A correction that the coordinator passes on to the task is a note.
+    new_task = skill.Task(run, run.cli('task', 'get', new_id), 'app')
+    run.tasks.append(new_task)
+    turns = run.tell_in_chat(f'Tell [{new_title}](toastty://task/{new_id}) to also fix "recieve" in the same README.')
+    notes = card_for(cards_in(run.said(turns)), new_id, 'note')
+    require(notes, f'No note for the passed-on correction: {run.said(turns)[-1500:]}')
     card = notes[-1]
     run.look('Note, one line', card, has=('note', 'toggle'), lacks=('reply', 'merge'))
     prefix = f'toastty-card-{card["id"]}'

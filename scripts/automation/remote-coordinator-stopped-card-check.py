@@ -26,9 +26,12 @@ own Accessibility tree that:
   block data;
 - the rows above the message field say that two cards wait, and Show in chat
   in the stopped card's row scrolls the chat to that card;
-- the coordinator reports the new task as a `note` card, which the chat
-  draws as one line that opens to its text; the line stays after the task
-  is done;
+- the coordinator reports the new task in the text of its message, with no
+  `note` card: the task's link, project, agent, model and effort, which the
+  chat draws as text, not as a collapsed line;
+- a correction that the user asks the coordinator to pass on to that task
+  comes as a `note` card, which the chat draws as one line that opens to its
+  text; the line stays after the task is done;
 - Show Terminal opens the stopped task's space, with the chat in the dock,
   which draws the same cards, and the terminal of the agent that did not
   start has the focus;
@@ -58,6 +61,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -268,8 +272,9 @@ def run_check(run):
     run.capture('row-shows-the-card-in-the-chat')
     run.step('the row showed the card in the chat', transcript=transcript, card=card)
 
-    # 5. A task that the user asks for comes as a note: one line, which
-    # opens to the coordinator's text.
+    # 5. A task that the user asks for comes as text in the message, with no
+    # note card: its link (the chat's chip), project, agent, model and
+    # effort, not collapsed.
     before = {t['taskID'] for t in run.cli('task', 'list')['tasks']}
     turns = run.tell_in_chat('New task in app: fix "instalation" in the README. Use Claude Code with Opus 5.5 at high.')
     said = run.said(turns)
@@ -277,8 +282,36 @@ def run_check(run):
     run.check('the coordinator creates the task', len(created) == 1, created)
     require(len(created) == 1, f'The coordinator made no task: {said[-2000:]}')
     new_id = created[0]['taskID']
+    new_title = created[0]['title']
+    run.check('the coordinator sends no note card for the new task', card_for(cards_in(said), new_id, 'note') == [],
+              said[-2000:])
+    text = said.split('```toastty-cards')[0]
+    run.check('the message\'s text has the task\'s link, project, agent, model and effort',
+              f'toastty://task/{new_id}'.lower() in text.lower() and re.search(r'\bapp\b', text)
+              and re.search(r'claude', text, re.I) and re.search(r'opus', text, re.I) and re.search(r'\bhigh\b', text),
+              text[-2000:])
+    wait_for('the new task\'s message in the chat', lambda: new_title in ui.chat(), timeout=60)
+    chat = ui.chat()
+    run.check('the chat draws the facts as text, not as a collapsed line',
+              new_title in chat and re.search(r'opus', chat[chat.rfind(new_title):], re.I) is not None
+              and not ui.exists(f'toastty-card-{new_id}-note'), chat[-1500:])
+    run.capture('new-task-message')
+    run.step('the new task came as text in the message', said=text[-1500:])
+
+    # 5b. A correction that the coordinator passes on to the new task comes
+    # as a note: one line, which opens to the coordinator's text.
+    new_task = skill.Task(run, run.cli('task', 'get', new_id), 'app')
+    run.tasks.append(new_task)
+    turns = run.tell_in_chat(f'Tell [{new_title}](toastty://task/{new_id}) to also fix "recieve" in the same README.')
+    said = run.said(turns)
+    deadline = time.time() + 60
+    while time.time() < deadline and not any('recieve' in m.get('text', '') for m in run.messages(new_task)):
+        time.sleep(1)
+    run.check('the coordinator passes the correction on to the task',
+              any('recieve' in m.get('text', '') for m in run.messages(new_task)),
+              [m.get('text', '')[:200] for m in run.messages(new_task)])
     notes = card_for(cards_in(said), new_id, 'note')
-    run.check('the coordinator reports the new task as a note card', len(notes) == 1 and valid(notes[0], 'note'),
+    run.check('the coordinator reports the passed-on correction as a note card', len(notes) == 1 and valid(notes[0], 'note'),
               said[-2000:])
     if notes:
         note_prefix = f'toastty-card-{notes[0]["id"]}'
@@ -291,15 +324,15 @@ def run_check(run):
         time.sleep(0.8)
         run.capture('note-open')
         run.step('the note drew as a line and opened', card=notes[0], line=line, open=run.texts(note_prefix)[:800])
-        # The task finishes: the line stays, with the task's stage.
-        new_task = next(t for t in run.cli('task', 'list')['tasks'] if t['taskID'] == new_id)
-        done = run.run_cli('task', 'mark-done', new_id)
-        run.check('the new task is marked done', done.returncode == 0, done.stdout + done.stderr, required=False)
+    # The task finishes: the note's line stays, with the task's stage.
+    done = run.run_cli('task', 'mark-done', new_id)
+    run.check('the new task is marked done', done.returncode == 0, done.stdout + done.stderr, required=False)
+    if notes:
         time.sleep(2)
         run.check('the note stays a line after its task is done', ui.exists(f'{note_prefix}-note'),
                   run.texts(note_prefix)[:600])
         run.capture('note-after-done')
-        run.step('the finished task\'s note stays', task=new_task.get('title'))
+        run.step('the finished task\'s note stays', task=new_title)
 
     # 6. Show Terminal opens the stopped task's space, with the chat in the
     # dock, which draws the same cards. Later messages pushed the card up:

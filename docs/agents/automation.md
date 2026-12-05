@@ -923,14 +923,16 @@ about 15 minutes.
 
 A task whose agent never starts its first prompt, a task with an open pull
 request and good proof, and a task that the user asks for in the chat's
-composer. The check proves that the coordinator brings them as a `stopped`,
-a `review` and a `note` card (see
+composer. The check proves that the coordinator brings the first two as a
+`stopped` and a `review` card (see
 [Stopped cards, released cards and notes](../tasks.md#stopped-and-released-cards)),
-and then, through the real UI with `ax-drive.swift`, that the stopped card
+and reports the new task in the text of its message, with no card. Then,
+through the real UI with `ax-drive.swift`, it proves that the stopped card
 says why and offers Show Terminal and no task action; the rows above the
 message field say that two cards wait, and Show in chat in the stopped card's
-row scrolls to it; the note is one line that opens
-and stays after its task is done; Show Terminal opens the task's space with
+row scrolls to it; the new task's link, project, agent, model and effort show
+as text; a correction that the coordinator passes on to that task comes as a
+`note` card, which is one line that opens and stays after its task is done; Show Terminal opens the task's space with
 the chat in the dock; the task's start closes the stopped card to
 "Resolved" and the count to one; a relaunch draws the same; and the ready
 task's merge closes its card and hides the count. It writes `result.json`,
