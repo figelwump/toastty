@@ -331,6 +331,9 @@ public final class ToasttyWaitingCardRowsState {
 
     public init() {}
 
+    /// Rows still shown, including answered cards that have not gone yet.
+    public var rowCount: Int { rows.count }
+
     /// The tasks of the rows. The host gives their records, also when a task
     /// finishes: an answered row says what became of it.
     public var taskIDs: Set<UUID> { Set(rows.map(\.id.taskID)) }
