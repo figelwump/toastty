@@ -106,14 +106,24 @@ final class ToasttyWaitingCardRowsTests: XCTestCase {
     /// A row names what the user chooses from, and a merge that runs.
     func testARowsDetailSaysWhatTheCardAsks() throws {
         let request = UUID()
+        func row(_ fields: String, isApproval: Bool = false) throws -> ToasttyWaitingCardRow? {
+            let task = Self.task("Task", question: RemoteTaskQuestion(id: request, text: "Which?", isApproval: isApproval))
+            return Self.cards([task]).waitingRows(in: [try Self.message(1, [Self.card("q", task, "question", more: fields)])]).first
+        }
+        let names = #", "request": "\#(request.uuidString)""#
         func detail(_ fields: String) throws -> String {
-            let task = Self.task("Task", question: RemoteTaskQuestion(id: request, text: "Which?"))
-            let message = try Self.message(1, [Self.card("q", task, "question", more: #", "request": "\#(request.uuidString)", \#(fields)"#)])
-            return try XCTUnwrap(Self.cards([task]).waitingRows(in: [message]).first).detail
+            try XCTUnwrap(row(names + ", " + fields)).detail
         }
         XCTAssertEqual(try detail(#""choices": ["Yes", "No"]"#), "Yes or No")
         XCTAssertEqual(try detail(#""choices": ["Keep the old name", "Use the new name"]"#), "2 choices")
         XCTAssertEqual(try detail(#""questions": [{"text": "One?", "choices": ["Yes", "No"]}, {"text": "Two?", "choices": ["A: x", "B: y"]}]"#), "2 questions")
+
+        // A question that the user answers in their own words, and none for a
+        // permission or a question without an ID.
+        XCTAssertEqual(try row(names)?.detail, "Your words")
+        XCTAssertEqual(try row(names)?.question, "Which?")
+        XCTAssertNil(try row(names, isApproval: true))
+        XCTAssertNil(try row(""))
 
         let merging = Self.task(
             "Merging", pullRequest: 611, mergeControl: RemoteTaskMergeControl(kind: .merging, title: "Merging PR #611…")

@@ -246,10 +246,10 @@ public enum CoordinatorMessageHeader {
         return cleaned.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     }
 
-    /// The quote of a reply from a task's approval card: the task, as a
-    /// link, and its question. The reply quotes it, so the coordinator
-    /// reads which task and question the user means.
-    public static func approvalQuote(taskID: UUID, title: String, question: String) -> String {
+    /// The quote of a reply from a task's approval card, or from its question
+    /// card without choices: the task, as a link, and its question. So the
+    /// coordinator reads which task and question the user means.
+    public static func taskQuestionQuote(taskID: UUID, title: String, question: String) -> String {
         "[\(CoordinatorTaskLink.linkText(title))](\(CoordinatorTaskLink.url(taskID: taskID).absoluteString)) asks: \(question)"
     }
 

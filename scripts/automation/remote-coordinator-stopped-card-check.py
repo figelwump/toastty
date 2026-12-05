@@ -164,7 +164,8 @@ class Run(review.Run):
     def show_in_chat(self, card_id):
         """Opens the card from its row above the message field and scrolls the
         chat to it."""
-        self.ui.ax('press', f'toastty-waiting-row-{card_id}')
+        # macOS can report an error for a press that worked: the row redraws.
+        self.ui.ax('press', f'toastty-waiting-row-{card_id}', check=False)
         wait_for('Show in chat', lambda: self.ui.exists(f'toastty-card-{card_id}-show-in-chat'), timeout=20)
         self.ui.ax('press', f'toastty-card-{card_id}-show-in-chat')
         time.sleep(1.5)

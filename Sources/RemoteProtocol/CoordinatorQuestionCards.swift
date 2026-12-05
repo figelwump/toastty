@@ -3,7 +3,8 @@ import Foundation
 // MARK: - The block
 
 /// What a `question` card asks: the choices that the coordinator read from a
-/// task's question, and the one it suggests.
+/// task's question, and the one it suggests. A card without choices is for a
+/// question that the user answers in their own words, with Reply.
 ///
 /// A task asks the user with `task needs-reply`, and Toastty gives each
 /// question an ID (`replyRequest.id` in `task get --json`). The card names
@@ -59,12 +60,16 @@ public struct CoordinatorQuestionCardContent: Equatable, Sendable {
 
     /// The task's question that the card answers (`TaskReplyRequest.id`).
     public var requestID: UUID
+    /// Empty when the user answers in their own words.
     public var questions: [Question]
 
     public init(requestID: UUID, questions: [Question]) {
         self.requestID = requestID
         self.questions = questions
     }
+
+    /// The card has no choices to send: the user answers with Reply.
+    public var takesOwnWords: Bool { questions.isEmpty }
 
     public static let maximumQuestionCount = 4
     public static let choiceCounts = 2...6
@@ -76,10 +81,11 @@ public struct CoordinatorQuestionCardContent: Equatable, Sendable {
 
     /// Reads the fields of a card of the kind `question`: `request`, and
     /// `questions` (each with `text`, `choices` and `suggested`), or
-    /// `choices` and `suggested` for a card with one question. `nil` when a
-    /// field is missing, has the wrong type, or breaks a limit: the card
-    /// then draws without buttons. A `suggested` that is not one of the
-    /// choices suggests nothing.
+    /// `choices` and `suggested` for a card with one question, or neither
+    /// for a question that the user answers in their own words. `nil` when
+    /// `request` is missing, or a field has the wrong type or breaks a limit:
+    /// the card then draws without buttons. A `suggested` that is not one of
+    /// the choices suggests nothing.
     init?(fields: [String: Any]) {
         // A JSON `null` is a field the coordinator left out.
         let fields = fields.filter { $0.value is NSNull == false }
@@ -93,7 +99,10 @@ public struct CoordinatorQuestionCardContent: Equatable, Sendable {
             wires = objects
         case (nil, let choices?):
             wires = [fields["suggested"].map { ["choices": choices, "suggested": $0] } ?? ["choices": choices]]
-        default:
+        case (nil, nil):
+            self.init(requestID: requestID, questions: [])
+            return
+        case (_?, _?):
             return nil
         }
         guard (1...Self.maximumQuestionCount).contains(wires.count) else { return nil }

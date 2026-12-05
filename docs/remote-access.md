@@ -1060,9 +1060,10 @@ Opening the app from a link, notification, or shared draft opens that destinatio
   wait; a tap on it shows the rows. Drag the bar above the rows for more or
   less; the phone keeps that height for itself. A task's permission request
   has no row here: answer it on the Mac.
-- **Question cards.** A task's choice question shows as a card, as in the
-  Mac's chat (see [Question cards](tasks.md#question-cards)). Tap a row to
-  choose, then **Send answers**: the phone asks the Mac to run the task
+- **Question cards.** A task's question shows as a card, as in the
+  Mac's chat (see [Question cards](tasks.md#question-cards)). A card without
+  choices has **Reply**, for an answer in your own words. Otherwise, tap a row
+  to choose, then **Send answers**: the phone asks the Mac to run the task
   action `answer_question` with the question's ID, the card's ID and each
   answer's words, and the Mac checks that the task still waits for that
   question before it types the answer into the task. The phone does not ask

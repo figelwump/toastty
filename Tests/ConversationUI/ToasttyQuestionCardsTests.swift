@@ -109,6 +109,36 @@ final class ToasttyQuestionCardsTests: XCTestCase {
         XCTAssertEqual(closedText(Self.task(question: nil)), "No longer waits for this answer")
     }
 
+    /// A question that the user answers in their own words opens and closes
+    /// as one with choices does.
+    func testACardWithoutChoicesOpensWithTheTasksQuestionAndClosesWithIt() {
+        let card = CoordinatorMessageCard(
+            id: "q-1", taskID: Self.taskID, kindName: "question", text: "Type a name.",
+            question: CoordinatorQuestionCardContent(requestID: Self.requestID, questions: [])
+        )
+        func question(_ task: RemoteTaskSummary) -> ToasttyQuestionCard? {
+            guard case .question(let question) = Self.presentation(task, card: card) else { return nil }
+            return question
+        }
+        let open = question(Self.task())
+        XCTAssertEqual(open?.state, .open(canAnswer: true))
+        XCTAssertEqual(open?.taskQuestion, "Which shortcut maximizes the panel?")
+        XCTAssertTrue(Self.presentation(Self.task(), card: card).isWaiting)
+
+        let inTask = RemoteTaskQuestionAnswer(requestID: Self.requestID, outcome: .inTask)
+        XCTAssertEqual(question(Self.task(question: nil, answers: [inTask]))?.closedText, "Answered in the task")
+        // An earlier card of the same question had choices, and the user
+        // chose one there.
+        let chosen = RemoteTaskQuestionAnswer(requestID: Self.requestID, outcome: .card, answers: [.init(question: nil, choice: "Toast")])
+        XCTAssertEqual(question(Self.task(question: nil, answers: [chosen]))?.closedText, "You answered Toast")
+        XCTAssertEqual(
+            question(Self.task(question: RemoteTaskQuestion(id: UUID(), text: "Next?")))?.closedText, "The task asked a newer question"
+        )
+        XCTAssertEqual(question(Self.task(group: .done, question: nil))?.closedText, "No longer waits for this answer")
+        let approval = Self.task(question: RemoteTaskQuestion(id: Self.requestID, text: "Push?", isApproval: true))
+        XCTAssertEqual(Self.presentation(approval, card: card), .plain(task: approval))
+    }
+
     func testABrokenOrUnknownCardDrawsPlain() {
         let broken = CoordinatorMessageCard(id: "q-1", taskID: Self.taskID, kindName: "question", text: "A or B?")
         XCTAssertEqual(Self.presentation(Self.task(), card: broken), .plain(task: Self.task()))

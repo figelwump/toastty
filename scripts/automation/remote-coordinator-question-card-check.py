@@ -36,12 +36,16 @@ chat's own Accessibility tree that:
 - the coordinator gets Toastty's `[Toastty] Card answer sent` note, which the
   chat shows as "You answered a task's question · <task>", sends the task
   nothing for that answer and asks the user nothing again;
-- a third task's card, clicked after Claude's `/clear` started a new
+- two tasks whose questions give nothing to choose from get cards without
+  choices in one message, with Reply and no Send answer, and rows that say
+  "Your words"; Reply on the second card quotes its question, the coordinator
+  sends the user's words to that task only, and that card closes;
+- another task's card, clicked after Claude's `/clear` started a new
   conversation of its agent, is refused with a note on the card, and
   nothing goes to the task;
 - after a relaunch, the card stays closed.
 
-The second and third tasks run the fake agent, which asks with the task's
+All tasks but the first run the fake agent, which asks with the task's
 own session as a real agent does.
 
 Evidence goes to the artifacts directory under
@@ -153,6 +157,13 @@ APPROVAL_QUESTION = '''Remove the worktree `toastty-old-crash`?
 
 I would run `git worktree remove ../toastty-old-crash` and keep its branch.'''
 
+# Nothing to choose from: the user answers in their own words.
+NAME_TASKS = (('Name the team newsletter', 'What name should the new team newsletter get?'),
+              ('Name the reading group', 'What name should the new reading group get?'))
+NAME_REPLY = '''{question}
+
+I have no names to offer. Any short name works.'''
+
 # Two short choices: the old card drew such a task question as a toggle.
 # The question changes no UI, so the coordinator asks for no mockup first.
 STALE_REPLY = '''Should the test fixture file keep its old name, `fixtures.json`? Yes or No?
@@ -223,6 +234,14 @@ class Run(review.Run):
         task = skill.Task(self, record, REAL_PROJECT)
         self.tasks.append(task)
         return task
+
+    def toggle_row(self, row):
+        """Opens or closes a waiting row's card. The row redraws while it is
+        pressed, and macOS can then report an error for a press that worked:
+        the caller checks the card."""
+        self.ui.activate()
+        self.ui.ax('press', row, check=False)
+        time.sleep(0.6)
 
     def task_texts(self):
         return user_texts(self.real_project) if self.real_project else []
@@ -302,7 +321,7 @@ def run_check(run):
                       for c in review.cards_in(said)), said[-1500:])
     approval_row = f'toastty-waiting-row-request-{approval.id.upper()}'
     wait_for('the approval\'s row above the field', lambda: ui.exists(approval_row), timeout=60)
-    ui.ax('press', approval_row)
+    run.toggle_row(approval_row)
     wait_for('the approval card', lambda: ui.exists('coordinator.task-approval.reply'), timeout=60)
     run.check('the approval card has Approve, Decline and Reply',
               all(ui.exists(f'coordinator.task-approval.{b}') for b in ('approve', 'decline', 'reply')))
@@ -316,7 +335,8 @@ def run_check(run):
     run.capture('approval-reply')
     run.click('coordinator.chat.reply.remove')
     wait_for('the reply bar to go', lambda: not ui.exists('coordinator.chat.reply'), timeout=15)
-    ui.ax('press', approval_row)
+    run.toggle_row(approval_row)
+    wait_for('the approval card to close', lambda: not ui.exists('coordinator.task-approval.reply'), timeout=15)
     run.step('the approval is a row above the field, which opens its card with Reply', approvalID=approval_request.get('approvalID'),
              excerpt=excerpt)
 
@@ -422,6 +442,80 @@ def run_check(run):
               "You answered a task's question · Pick the mascot name" in chat, chat[-1500:])
     run.capture('coordinator-note')
     run.step('the coordinator took the note', commands=commands[-10:], said=said[-1200:])
+
+    # 8a. Two questions that the user answers in their own words: cards without
+    # choices, in one message. The user replies to the second one's card, and
+    # the coordinator tells that task.
+    named = []
+    for title, question in NAME_TASKS:
+        task_ = run.create_task(title, status='working')
+        run.reply(task_, NAME_REPLY.format(question=question))
+        named.append((task_, question, ask_as_task(run, task_, '--question', question)))
+    for task_, _, _ in named:
+        run.status(task_, 'idle')
+
+    def own_words_cards(text):
+        """The message's newest card for each of the two tasks."""
+        return {str(c.get('task', '')).upper(): c for c in review.cards_in(text) if c.get('kind') == 'question'
+                and str(c.get('task', '')).upper() in {t.id.upper() for t, _, _ in named}}
+
+    messages = []
+    deadline = time.time() + 900
+    while len({k for m in messages for k in own_words_cards(m)}) < 2 and time.time() < deadline:
+        messages += [run.said([turn]) for turn in run.new_turns(timeout=900)]
+    cards = {k: c for m in messages for k, c in own_words_cards(m).items()}
+    run.check('the coordinator writes a question card for each own-words question', len(cards) == 2, messages)
+    require(len(cards) == 2, f'No question card for both naming tasks: {messages}')
+    for task_, _, request_ in named:
+        card_ = cards[task_.id.upper()]
+        run.check(f'the card of {task_.title} names its question and gives no choices',
+                  str(card_.get('request', '')).upper() == request_['id'].upper()
+                  and not card_.get('choices') and not card_.get('questions'), card_)
+    together = [m for m in messages if len(own_words_cards(m)) == 2]
+    if not together:
+        # Toastty can report the two questions in two wakes.
+        run.ui.activate()
+        run.cli('coordinator', 'open')
+        run.wait_idle()
+        ui.send_in_chat('Show me both open naming questions again, as cards in one message.')
+        together = [m for m in [run.said(run.new_turns(wake=False, timeout=900))] if len(own_words_cards(m)) == 2]
+        run.check('one message holds both cards', bool(together))
+        require(together, 'The coordinator did not show both cards in one message')
+    cards = own_words_cards(together[-1])
+    second, second_question, _ = named[1]
+    first_named = named[0][0]
+    named_card = cards[second.id.upper()]
+    named_prefix = f'toastty-card-{named_card["id"]}'
+    named_row = f'toastty-waiting-row-{named_card["id"]}'
+    run.cli('coordinator', 'open')
+    ui.activate()
+    wait_for('the own-words card\'s Reply', lambda: ui.exists(f'{named_prefix}-reply'), timeout=60)
+    run.check('the own-words card shows the task\'s own question', second_question in run.texts(f'{named_prefix}-task-question'),
+              run.texts(named_prefix)[:800])
+    run.check('the own-words card has no Send answer', not ui.exists(f'{named_prefix}-send'))
+    run.check('its row says "Your words"', 'Your words' in run.texts(named_row), run.texts(named_row))
+    run.capture('own-words-cards')
+    run.toggle_row(named_row)
+    wait_for('the row\'s card', lambda: ui.exists('toastty-waiting-card-open'), timeout=20)
+    run.capture('own-words-card-from-its-row')
+    ui.ax('click-in', 'toastty-waiting-card-open', 'Reply')
+    wait_for('the reply bar', lambda: ui.exists('coordinator.chat.reply'), timeout=15)
+    excerpt = run.texts('coordinator.chat.reply')
+    run.check('Reply quotes the second task and its question', f'{second.title} asks: {second_question}' in excerpt
+              and first_named.title not in excerpt, excerpt)
+    run.capture('own-words-reply')
+    ui.send_in_chat('Harbor Lights')
+    run.new_turns(timeout=900)
+    sent = wait_for('the user\'s words at the task',
+                    lambda: [m for m in run.messages(second) if 'Harbor Lights' in m['text']], timeout=120)
+    run.check('the coordinator sends the user\'s words to the second task once', len(sent) == 1, sent)
+    run.check('the first task gets nothing', not any('Harbor Lights' in m['text'] for m in run.messages(first_named)),
+              run.messages(first_named))
+    run.status(second, 'working')
+    wait_for('the own-words card to close', lambda: ui.exists(f'{named_prefix}-closed'), timeout=60)
+    closed_named = run.texts(f'{named_prefix}-closed')
+    run.capture('own-words-closed')
+    run.step('a question in the user\'s own words', cards=cards, excerpt=excerpt, message=sent[0]['text'], closed=closed_named)
 
     # 8b. A click for a question of an earlier conversation is refused on
     # the card. Claude's `/clear` starts a new conversation in the same
