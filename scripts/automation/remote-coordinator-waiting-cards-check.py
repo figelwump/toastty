@@ -39,7 +39,10 @@ The check proves from the chat's own Accessibility tree, with real clicks:
   a Reply on one of two review cards of one message, once it is sent, and
   only that card's row; a Reply on a task's permission request; the reply
   quotes its card, and a click on the quote shows the card's message; after
-  a relaunch the rows stay away.
+  a relaunch the rows stay away;
+- Archive Task… on a card with only Reply, from the row's card, asks the
+  archive's own question; Archive archives the task and ends the row with
+  "Archived", and the row stays away after a relaunch.
 
 Add --phone to pair an iPhone simulator with the check's Mac
 (live_phone.py): after the Mac's reply, the phone's rows lack the card that
@@ -126,6 +129,15 @@ class Run(stopped.Run):
         done = subprocess.run(['screencapture', '-x', *region, str(path)], capture_output=True, text=True, timeout=30)
         frame.update(ok=done.returncode == 0 and path.is_file(), path=str(path), still=True,
                      error=(done.stdout + done.stderr).strip() or None)
+
+    def still(self, name):
+        """A still of the whole screen, for a modal alert, which a window
+        capture draws blank."""
+        self.frame_count += 1
+        path = self.frames / f'{self.frame_count:02d}-{name}-screen.png'
+        done = subprocess.run(['screencapture', '-x', str(path)], capture_output=True, text=True, timeout=30)
+        self.captures.append(dict(step=path.stem, ok=done.returncode == 0, path=str(path), still=True,
+                                  error=None if done.returncode == 0 else done.stderr[-400:]))
 
     def ready(self, title, number=None):
         """A task that is ready for review, with a pull request when it has
@@ -606,6 +618,9 @@ def replies(run, others):
     if run.phone:
         phone_rows(run, right_card, left_card)
 
+    # 9b. Archive Task… on a card with only Reply ends its row too.
+    archived_row = archive_from_row(run)
+
     # 10. After a relaunch, the rows that got a reply stay away.
     run.wait_idle()
     skill.coordinator_check.wait_for_layout(run.runtime_home, '"isCoordinator"')
@@ -620,10 +635,61 @@ def replies(run, others):
     wait_for('the rows after the relaunch', lambda: ui.exists(left_row), timeout=90)
     time.sleep(3)
     run.check('after a relaunch, the rows that got a reply stay away',
-              not ui.exists(right_row) and not ui.exists(request_row) and ui.exists(left_row)
+              not ui.exists(right_row) and not ui.exists(request_row) and not ui.exists(archived_row)
+              and ui.exists(left_row)
               and all(ui.exists(row) for row in others), run.texts(AREA)[:800])
     run.capture('relaunch-after-replies')
     run.step('the replied rows stayed away after a relaunch')
+
+
+def archive_from_row(run):
+    """A task with no pull request works again after its card came, so its
+    card has only Reply and Archive Task…. Archive Task… on the row's card,
+    then Archive in the archive's question: the task is archived, and its
+    row ends with "Archived" and leaves. Gives the row."""
+    ui = run.ui
+    run.leave()
+    waiting = run.waiting_count()
+    task = run.ready('Assess the search API options')
+    row = run.row_of(task, 'review')
+    run.status(task, 'working')
+    run.leave()
+    run.show_count(waiting + 1)
+    area, frame = run.frame(AREA), run.frame(row)
+    require(area and frame and frame[1] >= area[1], f'The archive\'s row is out of view: {area} {frame}')
+    run.click_point(run.arrow(row))
+    wait_for('Archive Task… on the row\'s card',
+             lambda: ui.exists(OPEN) and 'Archive Task…' in run.texts(OPEN), timeout=60)
+    opened = run.texts(OPEN)
+    run.check('the row\'s card has Reply and Archive Task…', 'Reply' in opened, opened[:800])
+    run.capture('archive-task-row-card')
+
+    before = ui.has_label('Cancel')
+    ui.ax('click-in', OPEN, 'Archive Task…')
+    try:
+        asked = wait_for('the archive\'s question', lambda: ui.has_label('Cancel'), timeout=30)
+    except AssertionError:
+        asked = False
+    time.sleep(1)
+    run.still('archive-task-question')
+    ui.ax('key', 'return')
+    time.sleep(1)
+    run.check('Archive Task… asks the archive\'s own question first', bool(asked) and not before)
+    try:
+        archived = run.wait_task(task, 'archived', lambda t: t.get('archivedAt'), timeout=60)
+    except AssertionError:
+        archived = None
+    run.check('Archive archives the card\'s task', bool(archived), run.stage(task))
+    wait_for('the archived row', lambda: 'Archived' in run.texts(AREA) or not ui.exists(row), timeout=30)
+    ended = run.texts(AREA)
+    run.check('the row ends with "Archived" while the pointer is on the rows', 'Archived' in ended, ended[:800])
+    run.capture('archive-task-row-archived')
+    run.leave()
+    wait_for('the archived row to go', lambda: not ui.exists(row), timeout=15)
+    run.check('the archived row left, and the others wait', run.waiting_count() == waiting, run.texts(AREA)[:800])
+    run.capture('archive-task-row-gone')
+    run.step('Archive Task… ended its row with "Archived"', ended=ended[:400], stage=run.stage(task))
+    return row
 
 
 def quoted_text(reply):
