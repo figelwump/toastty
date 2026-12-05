@@ -172,41 +172,59 @@ final class ToasttyMobileCoordinatorReopenUITests: XCTestCase {
 
         let coordinator = app.tabBars.buttons["Coordinator"]
         let home = app.tabBars.buttons["Home"]
+        let coordinatorTitle = app.staticTexts["toastty-mobile-coordinator-title"]
+        let taskTitle = app.staticTexts["toastty-mobile-conversation-title"]
         let loading = app.staticTexts["Loading transcript…"]
         let transcript = element("toastty-mobile-transcript", in: app)
-        let taskChip = app.links.matching(NSPredicate(format: "label CONTAINS %@", "Release")).firstMatch
+        let taskChip = liveRow(23, in: app).links
+            .matching(NSPredicate(format: "label CONTAINS %@", "Release")).firstMatch
         let jump = app.buttons["toastty-mobile-transcript-jump-latest"]
         let status = element("toastty-mobile-conversation-status", in: app)
+        let initialHistoryTimeout: TimeInterval = 20
 
         XCTAssertTrue(waitUntilHittable(coordinator))
         coordinator.tap()
-        XCTAssertTrue(waitUntilHittable(taskChip))
+        XCTAssertTrue(coordinatorTitle.waitForExistence(timeout: 5))
+        XCTAssertTrue(
+            taskChip.waitForExistence(timeout: initialHistoryTimeout), "The Coordinator's first page must contain the task link"
+        )
+        XCTAssertTrue(waitUntilHittable(taskChip), "The Coordinator's task link must be on screen")
         transcript.swipeDown(velocity: .slow)
         XCTAssertTrue(waitUntilHittable(jump))
-        let coordinatorPosition = try readingPosition(in: app)
+        let coordinatorPosition = try XCTUnwrap(transcriptGeometry(in: app), "Measure the Coordinator's reading position")
         attachScreenshot("01-Coordinator-before-leaving", app)
 
         home.tap()
+        XCTAssertTrue(app.buttons["toastty-mobile-home-segment-all"].waitForExistence(timeout: 5))
         coordinator.tap()
+        XCTAssertTrue(coordinatorTitle.waitForExistence(timeout: 5))
         XCTAssertFalse(loading.exists)
         XCTAssertFalse(status.label.localizedCaseInsensitiveContains("reconnecting"))
         try assertReadingPosition(coordinatorPosition, in: app)
         attachScreenshot("02-Coordinator-returned-from-Home", app)
-        // The fixture serves a newer row after the initial render.
-        try assertReadingPosition(coordinatorPosition, in: app)
+        // Wait for layout to include the catch-up reply before comparing again.
+        try assertReadingPosition(coordinatorPosition, afterContentGrows: true, in: app)
         jump.tap()
-        XCTAssertTrue(liveRow(24, in: app).waitForExistence(timeout: 12))
         XCTAssertTrue(waitUntilHittable(liveRow(24, in: app)))
+        XCTAssertTrue(liveRow(24, in: app).label.contains("New reply 24"))
         XCTAssertTrue(waitUntilHittable(taskChip))
 
         taskChip.tap()
-        XCTAssertTrue(waitUntilHittable(liveRow(24, in: app)))
+        XCTAssertTrue(taskTitle.waitForExistence(timeout: 5), "The task link must open a session")
+        XCTAssertEqual(taskTitle.label, "Release checks")
+        let checklistEnd = app.descendants(matching: .any).matching(identifier: "toastty-mobile-transcript-row-24")
+            .matching(NSPredicate(format: "label CONTAINS %@", "Checklist item 24")).firstMatch
+        XCTAssertTrue(
+            checklistEnd.waitForExistence(timeout: initialHistoryTimeout), "The task's first page must contain its last checklist item"
+        )
+        XCTAssertTrue(waitUntilHittable(checklistEnd), "The task's last checklist item must be on screen")
         transcript.swipeDown(velocity: .slow)
         XCTAssertTrue(waitUntilHittable(jump))
-        let taskPosition = try readingPosition(in: app)
+        let taskPosition = try XCTUnwrap(transcriptGeometry(in: app), "Measure the task's reading position")
         attachScreenshot("03-Task-before-Back", app)
 
         app.navigationBars.firstMatch.buttons.firstMatch.tap()
+        XCTAssertTrue(coordinatorTitle.waitForExistence(timeout: 5))
         XCTAssertFalse(loading.exists)
         XCTAssertFalse(status.label.localizedCaseInsensitiveContains("reconnecting"))
         XCTAssertTrue(waitUntilHittable(liveRow(24, in: app)))
@@ -216,26 +234,52 @@ final class ToasttyMobileCoordinatorReopenUITests: XCTestCase {
         XCTAssertTrue(waitUntilHittable(taskChip))
         taskChip.tap()
 
+        XCTAssertTrue(taskTitle.waitForExistence(timeout: 5))
+        XCTAssertEqual(taskTitle.label, "Release checks")
         XCTAssertFalse(loading.exists)
         XCTAssertFalse(status.label.localizedCaseInsensitiveContains("reconnecting"))
         try assertReadingPosition(taskPosition, in: app)
+        try assertReadingPosition(taskPosition, afterContentGrows: true, in: app)
         attachScreenshot("05-Task-reopened-at-reading-position", app)
     }
 
-    private func readingPosition(in app: XCUIApplication) throws -> Double {
-        let element = element("toastty-mobile-transcript-scroll-metrics", in: app)
-        let value = try XCTUnwrap(element.value as? String)
-        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(value.utf8)) as? [String: Any])
-        return try XCTUnwrap(object["visibleMaxY"] as? Double) - XCTUnwrap(object["visibleHeight"] as? Double)
+    private struct TranscriptGeometry: Decodable {
+        let contentHeight: Double
+        let visibleMaxY: Double
+        let visibleHeight: Double
+
+        var readingPosition: Double { visibleMaxY - visibleHeight }
     }
 
-    private func assertReadingPosition(_ before: Double, in app: XCUIApplication) throws {
-        let deadline = Date().addingTimeInterval(2)
+    private func transcriptGeometry(in app: XCUIApplication) -> TranscriptGeometry? {
+        let element = element("toastty-mobile-transcript-scroll-metrics", in: app)
+        guard element.exists, let value = element.value as? String else { return nil }
+        return try? JSONDecoder().decode(TranscriptGeometry.self, from: Data(value.utf8))
+    }
+
+    private func assertReadingPosition(
+        _ before: TranscriptGeometry, afterContentGrows: Bool = false, in app: XCUIApplication,
+        file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        let deadline = ContinuousClock.now + .seconds(afterContentGrows ? 15 : 2)
         repeat {
-            if let after = try? readingPosition(in: app), abs(before - after) <= 8 { return }
+            if let after = transcriptGeometry(in: app) {
+                if afterContentGrows, after.contentHeight > before.contentHeight {
+                    // Catch-up can schedule a scroll after the new rows lay out.
+                    RunLoop.current.run(until: Date().addingTimeInterval(1))
+                    break
+                }
+                if !afterContentGrows, abs(before.readingPosition - after.readingPosition) <= 8 {
+                    return
+                }
+            }
             RunLoop.current.run(until: Date().addingTimeInterval(0.06))
-        } while Date() < deadline
-        XCTAssertEqual(try readingPosition(in: app), before, accuracy: 8)
+        } while ContinuousClock.now < deadline
+        let after = try XCTUnwrap(transcriptGeometry(in: app), "Measure the returned transcript", file: file, line: line)
+        if afterContentGrows {
+            XCTAssertGreaterThan(after.contentHeight, before.contentHeight, "The catch-up reply must change the layout", file: file, line: line)
+        }
+        XCTAssertEqual(after.readingPosition, before.readingPosition, accuracy: 8, file: file, line: line)
     }
 
     private func fixtureApp() -> XCUIApplication {
