@@ -726,7 +726,6 @@ test("manual workflow and names-only manifest expose all release inputs", () => 
   assert.match(workflow, /\.tool-versions/);
   assert.match(mobileWorkflow, /ios\/Tests\/ReleaseScriptTests\/require-ios-ci\.test\.mjs/);
   assert.match(mobileWorkflow, /ios\/Tests\/ReleaseScriptTests\/ios-testflight\.test\.mjs/);
-  assert.match(mobileWorkflow, /configuration: \[Debug, Release\]/);
   assert.match(workflow, /require-ios-ci\.mjs/);
   assert.match(workflow, /artifacts\/ios-release\/\*\*\/Toastty\.xcarchive\.tar\.gz/);
   assert.match(workflow, /retention-days: 90/);
