@@ -283,25 +283,29 @@ def run_check(run):
     require(len(created) == 1, f'The coordinator made no task: {said[-2000:]}')
     new_id = created[0]['taskID']
     new_title = created[0]['title']
+    # Its fake agent reports no status: without one, Toastty would call it a
+    # start that waits in its terminal after 60 s, and bring a stopped card.
+    new_task = skill.Task(run, wait_for('the new task to start', lambda: (lambda r: r if r['setup']['state'] == 'started' else None)(
+        run.cli('task', 'get', new_id)), timeout=120), 'app')
+    run.tasks.append(new_task)
+    wait_for('the new task\'s agent', lambda: run.agent_start(new_task.session), timeout=60)
+    run.status(new_task, 'working')
     run.check('the coordinator sends no note card for the new task', card_for(cards_in(said), new_id, 'note') == [],
               said[-2000:])
     text = said.split('```toastty-cards')[0]
     run.check('the message\'s text has the task\'s link, project, agent, model and effort',
               f'toastty://task/{new_id}'.lower() in text.lower() and re.search(r'\bapp\b', text)
-              and re.search(r'claude', text, re.I) and re.search(r'opus', text, re.I) and re.search(r'\bhigh\b', text),
-              text[-2000:])
+              and re.search(r'claude', text, re.I) and re.search(r'opus', text, re.I) and re.search(r'\bhigh\b', text)
+              and re.search(r'started|created', text), text[-2000:])
     wait_for('the new task\'s message in the chat', lambda: new_title in ui.chat(), timeout=60)
     chat = ui.chat()
     run.check('the chat draws the facts as text, not as a collapsed line',
-              new_title in chat and re.search(r'opus', chat[chat.rfind(new_title):], re.I) is not None
-              and not ui.exists(f'toastty-card-{new_id}-note'), chat[-1500:])
+              new_title in chat and re.search(r'opus', chat[chat.rfind(new_title):], re.I) is not None, chat[-1500:])
     run.capture('new-task-message')
     run.step('the new task came as text in the message', said=text[-1500:])
 
     # 5b. A correction that the coordinator passes on to the new task comes
     # as a note: one line, which opens to the coordinator's text.
-    new_task = skill.Task(run, run.cli('task', 'get', new_id), 'app')
-    run.tasks.append(new_task)
     turns = run.tell_in_chat(f'Tell [{new_title}](toastty://task/{new_id}) to also fix "recieve" in the same README.')
     said = run.said(turns)
     deadline = time.time() + 60

@@ -976,7 +976,8 @@ The Talking section of `policy.md` changes these defaults.
   report, mark the turn quiet (see Each turn, step 5) and answer only
   "Nothing needs you."
 - For a task that needs nothing from the user, do not report its stage or
-  that its agent works: Toastty shows both. Do not mention your next check.
+  that its agent works: Toastty shows both. A new task's handoff is the
+  exception; see New tasks. Do not mention your next check.
 - Do not repeat an agent's report, and do not summarize proof: a card's
   Proof line names the proof in a few words, as Card text says.
 

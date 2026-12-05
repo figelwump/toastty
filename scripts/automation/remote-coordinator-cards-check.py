@@ -565,22 +565,33 @@ def note(run):
     created = skill.created_since(run, before)
     require(len(created) == 1, f'The coordinator made no task: {run.said(turns)[-1500:]}')
     new_id, new_title = created[0]['taskID'], created[0]['title']
+    # Its fake agent reports no status: without one, Toastty would bring a
+    # stopped card for a start that waits in its terminal after 60 s.
+    new_task = skill.Task(run, wait_for('the new task to start', lambda: (lambda r: r if r['setup']['state'] == 'started' else None)(
+        run.cli('task', 'get', new_id)), timeout=120), 'app')
+    run.tasks.append(new_task)
+    wait_for('the new task\'s agent', lambda: run.agent_start(new_task.session), timeout=60)
+    run.status(new_task, 'working')
     # A new task comes as text in the message, with no note card.
     said = run.said(turns)
     text = said.split('```toastty-cards')[0]
     run.check('the new task comes with no note card', card_for(cards_in(said), new_id, 'note') == [], said[-1500:])
     run.check('the message\'s text has the new task\'s link, project, model and effort',
               f'toastty://task/{new_id}'.lower() in text.lower() and re.search(r'\bapp\b', text)
-              and re.search(r'opus', text, re.I) and re.search(r'\bhigh\b', text), text[-1500:])
+              and re.search(r'opus', text, re.I) and re.search(r'\bhigh\b', text)
+              and re.search(r'started|created', text), text[-1500:])
     wait_for('the new task\'s message in the chat', lambda: new_title in run.ui.chat(), timeout=60)
     chat = run.ui.chat()
     run.check('the full view draws the new task\'s facts as text',
               re.search(r'opus', chat[chat.rfind(new_title):], re.I) is not None, chat[-1500:])
     run.capture('new-task-message')
     # A correction that the coordinator passes on to the task is a note.
-    new_task = skill.Task(run, run.cli('task', 'get', new_id), 'app')
-    run.tasks.append(new_task)
     turns = run.tell_in_chat(f'Tell [{new_title}](toastty://task/{new_id}) to also fix "recieve" in the same README.')
+    deadline = time.time() + 60
+    while time.time() < deadline and not any('recieve' in m.get('text', '') for m in run.messages(new_task)):
+        time.sleep(1)
+    run.check('the correction reaches the task', any('recieve' in m.get('text', '') for m in run.messages(new_task)),
+              [m.get('text', '')[:200] for m in run.messages(new_task)])
     notes = card_for(cards_in(run.said(turns)), new_id, 'note')
     require(notes, f'No note for the passed-on correction: {run.said(turns)[-1500:]}')
     card = notes[-1]
