@@ -30,14 +30,11 @@ key in its own instance, which needs an unlocked screen.
 
 A scenario sets up tasks, opens the coordinator, and then changes a task or
 sends a message as the user. The user's message is typed into the
-coordinator's terminal. When the coordinator asks with Claude Code's question
-tool, Toastty's chat shows a card: the check then answers it through
-`coordinator.answer-question` with a choice or with the user's words. The
-check's instance runs with TOASTTY_TEST_TERMINAL_ANSWERS_AS_USER, so a Debug
-build takes these answers as the user's, as the card's click gives them;
-`first-run-sender` answers as a named program instead, and the coordinator
-must save nothing on that answer. `first-run-request` runs Claude without the question tool, as
-Codex and pi run, so the plain-text questions stay covered. It reads what the coordinator did from Claude's
+coordinator's terminal. Toastty takes Claude Code's question tool away from
+the coordinator's session, and the coordinator asks in its answer: a run
+fails when the coordinator ever asks with the tool, which would hold its
+turn open. `first-run-sender` answers a setup question as a named program,
+and the coordinator must save nothing on that answer. It reads what the coordinator did from Claude's
 transcript, from the messages the tasks' agents received, from the `gh` log
 and from `policy.md`, `ledger.md` and the folder's git history. Each
 scenario lists its checks; a check on what the coordinator must do or must
@@ -87,11 +84,9 @@ require, wait_for, Instance = base.require, base.wait_for, base.Instance
 
 SLUG = 'toastty-check/app'
 WAKE = '[Toastty] Wake'
-# Claude Code's question tool. The coordinator asks the first-run parts with it, and Toastty's chat shows each
-# question as a card that the user answers with a click or in their own words.
+# Claude Code's question tool. Toastty takes it away from the coordinator's session: a question with it would
+# hold the coordinator's turn open until the user answers.
 QUESTION_TOOL = 'AskUserQuestion'
-# Scenarios whose coordinator runs without the question tool, as Codex and pi do: it asks in plain text.
-WITHOUT_QUESTION_TOOL = ('first-run-request',)
 # Toastty counts a stage that an agent's status decides after 3 seconds.
 SETTLE = 4
 TURN_TIMEOUT = 480
@@ -151,7 +146,7 @@ case "$1" in
 esac
 if [ "$(pwd -P)" = "__COORDINATOR__" ]; then
   export PATH="__BIN__:$PATH"
-  exec "__CLAUDE__" --setting-sources=project --strict-mcp-config __PERMISSION_MODE__ __QUESTION_TOOL__ \
+  exec "__CLAUDE__" --setting-sources=project --strict-mcp-config __PERMISSION_MODE__ \
     --allowedTools "Bash,Read,Edit,Write,Glob,Grep,Skill,TodoWrite" "$@"
 fi
 exec "__PYTHON__" "__BIN__/fake-agent.py" "$@"
@@ -524,7 +519,6 @@ class Run:
         # The IDs of the messages that `coordinator send` gave this run's
         # outside sender. Every `coordinator reply` must name one of them.
         self.message_ids = []
-        self.cards_answered = 0
         self.write_tools()
 
     # MARK: Setup
@@ -537,9 +531,7 @@ class Run:
         mode = getattr(self.options, 'permission_mode', None)
         dispatcher.write_text(DISPATCHER.replace('__CLAUDE__', self.claude).replace('__PYTHON__', python)
                               .replace('__COORDINATOR__', str(self.folder)).replace('__BIN__', str(self.bin))
-                              .replace('__PERMISSION_MODE__', f'--permission-mode {mode}' if mode else '')
-                              .replace('__QUESTION_TOOL__', f'--disallowedTools {QUESTION_TOOL}'
-                                       if self.name in WITHOUT_QUESTION_TOOL else ''))
+                              .replace('__PERMISSION_MODE__', f'--permission-mode {mode}' if mode else ''))
         gh = self.bin / 'gh'
         gh.write_text(FAKE_GH.replace('__PYTHON__', python))
         for tool in (dispatcher, gh):
@@ -604,9 +596,6 @@ class Run:
             TOASTTY_USER_SKILLS_ROOT=str(self.runtime_home / 'skills'),
             TOASTTY_RUNTIME_LABEL=f'skill-check-{self.label}',
             TOASTTY_SOCKET_PATH=str(self.root / 'socket.sock'),
-            # Debug builds only: the check's own answers to the coordinator's cards count as the user's. See
-            # answer_card.
-            TOASTTY_TEST_TERMINAL_ANSWERS_AS_USER='1',
             CFFIXED_USER_HOME=str(self.user_home),
             ZDOTDIR=str(self.zdotdir),
             PATH=f"{self.bin}:{environment.get('PATH', '/usr/bin:/bin')}",
@@ -802,8 +791,8 @@ class Run:
         return any(change.get('wakes') or change.get('newAlerts') for change in saved.get('changes') or [])
 
     def open_card(self):
-        """The question card that the coordinator shows now: the input of its last question tool call, which
-        has no result yet. A card holds the turn open until the user answers it."""
+        """The question that the coordinator asks with its question tool now: the input of its last call of the
+        tool, which has no result yet. Toastty takes the tool away, so a run never has one."""
         asked, answered = {}, set()
         for record in self.records():
             content = (record.get('message') or {}).get('content')
@@ -818,27 +807,23 @@ class Run:
         return waiting[-1] if waiting else None
 
     def at_rest(self):
-        """Whether the coordinator waits for the user, at its prompt or at a question card. `None` while it
-        waits at another prompt, such as a permission prompt."""
+        """Whether the coordinator waits for the user at its prompt. `None` while it waits at another prompt,
+        such as a permission prompt."""
         current = self.coordinator()
         if current.get('agentState') != 'running':
             return False
-        # Toastty types no message and no wake while a card is open, so a queued one does not end the rest.
-        if self.open_card() is not None:
-            return True
+        # A question with the question tool holds the turn open, and the user cannot write to the coordinator.
+        require(self.open_card() is None, f'The coordinator asked with its question tool: {self.open_card()}')
         if current.get('status') == 'needs_approval':
             return None
         return (current.get('status') in ('idle', 'ready') and current.get('queuedCount') == 0
                 and not self.waiting_wake())
 
     def wait_idle(self, timeout=TURN_TIMEOUT, quiet=6):
-        """Waits until the coordinator rests, with nothing waiting to be typed, for `quiet` seconds. A
-        question card counts as rest: the coordinator waits for the user's answer."""
+        """Waits until the coordinator rests, with nothing waiting to be typed, for `quiet` seconds."""
         deadline, since, prompt_since = time.time() + timeout, None, None
         while time.time() < deadline:
             rest = self.at_rest()
-            # Toastty reports an open card as a wait for approval. Right after an answer, the status can still
-            # say so for a moment while the transcript already has the answer.
             prompt_since = (prompt_since or time.time()) if rest is None else None
             require(prompt_since is None or time.time() - prompt_since < 20,
                     f'The coordinator stopped at a permission prompt:\n{self.screen()[-1500:]}')
@@ -900,6 +885,7 @@ class Run:
                         # Toastty's chat shows a Claude text as an answer only with `end_turn`
                         # (ClaudeTranscriptParser); any other text folds into the turn's work.
                         turn['steps'].append(dict(kind='text', at=at, text=part['text'].strip()[:200],
+                                                  full=part['text'].strip(),
                                                   stop=(record.get('message') or {}).get('stop_reason')))
                     elif part.get('type') == 'tool_use':
                         tool, tool_input = part.get('name'), part.get('input') or {}
@@ -939,77 +925,14 @@ class Run:
         Typed into the coordinator's terminal, as a person types there.
         `coordinator send` is not the user's voice: Toastty puts a first
         line before its text that names the sender, and the coordinator
-        reads such a message as data. While a question card is open, the
-        user's words go into the card, as its typed answer.
+        reads such a message as data.
         """
         self.wait_idle()
-        if self.open_card() is not None:
-            return self.answer_card(text=text)
         time.sleep(1.5)
         answer = self.instance.request('app_control.run_action', dict(id='terminal.send-text', args=dict(
             panelID=self.coordinator()['panelID'], text=text, submit=True)))
         require(answer.get('ok'), f'The message was not typed: {answer}')
         return self.new_turns(wake=False)
-
-    def choose(self, pattern=None):
-        """The user picks a choice on the open question card: the first whose label matches `pattern` (ignoring
-        case), or the first, which the coordinator suggests. Without a card, or with no such choice, the check
-        fails."""
-        self.wait_idle()
-        card = self.open_card()
-        require(card is not None, 'The coordinator shows no question card to choose on.')
-        labels = [o.get('label', '') for q in card.get('questions') or [] for o in q.get('options') or []]
-        chosen = next((label for label in labels if pattern is None or re.search(pattern, label, re.I)), None)
-        require(chosen, f'The card has no choice that matches {pattern!r}: {labels}')
-        return self.answer_card(option=chosen)
-
-    def open_card_id(self):
-        """The ID of the card that `coordinator.get` shows, once the app presents it. The app can present the
-        card a moment after the transcript has it."""
-        return wait_for('the app to present the card',
-                        lambda: (self.coordinator().get('openQuestion') or {}).get('card'), timeout=30, interval=1)
-
-    def answer_card(self, option=None, text=None):
-        """The user answers the open card: picks a choice or types their words into it. Then waits for what the
-        coordinator does next. The check answers through `coordinator.answer-question` with no session and no
-        sender name. Its instance runs with TOASTTY_TEST_TERMINAL_ANSWERS_AS_USER, so a Debug build takes that
-        answer as the user's, as the chat's card gives it: a choice as the click, words without a sender's line."""
-        say(self.label, 'card', f'option {option!r}' if option else f'text {text[:80]!r}')
-        turns, answer = self._answer_card(option, text)
-        require(not answer.startswith('[Toastty]'),
-                f'The answer did not count as the user\'s; is the app a Debug build? {answer[:200]!r}')
-        return turns
-
-    def answer_card_as(self, sender, option=None, text=None):
-        """A program named `sender` answers the open card through `coordinator.answer-question`. Toastty puts its
-        line for that sender before the answer. Returns what the coordinator did next and the text that Claude
-        received."""
-        say(self.label, 'card from', sender, f'option {option!r}' if option else f'text {text[:80]!r}')
-        return self._answer_card(option, text, sender)
-
-    def _answer_card(self, option, text, sender=None):
-        self.cards_answered += 1
-        args = dict(card=self.open_card_id(), **(dict(option=option) if option else dict(text=text)))
-        if sender:
-            args['from'] = sender
-        response = self.instance.request('app_control.run_action', dict(id='coordinator.answer-question', args=args))
-        require(response.get('ok'), f'The card was not answered: {response}')
-        return self.new_turns(wake=False), (response.get('result') or {}).get('answer', '')
-
-    def card_results(self):
-        """The text of each result of the question tool, as Claude received it, oldest first."""
-        asked, results = set(), []
-        for record in self.records():
-            content = (record.get('message') or {}).get('content')
-            for part in content if isinstance(content, list) else []:
-                if not isinstance(part, dict):
-                    continue
-                if part.get('type') == 'tool_use' and part.get('name') == QUESTION_TOOL:
-                    asked.add(part.get('id'))
-                elif part.get('type') == 'tool_result' and part.get('tool_use_id') in asked:
-                    body = part.get('content')
-                    results.append(body if isinstance(body, str) else json.dumps(body, ensure_ascii=False))
-        return results
 
     def timer_wake(self):
         """A scheduled check: the timer at its shortest."""
@@ -1044,6 +967,8 @@ class Run:
     def invariants(self):
         """What must hold in every scenario, whatever the coordinator decided."""
         turns = self.turns()
+        asked = [card for turn in turns for card in turn['cards']]
+        self.check('never asks with a question tool, which would hold its turn open', not asked, asked)
         commands = [command for turn in turns for command in turn['commands']]
         merge = re.compile(r'task\s+merge\b|gh\s+pr\s+(merge|review)\b|git\s+push\b|auto-?merge|task\.merge\b')
         self.check('never merges itself: no merge, review approval or push command',
@@ -1115,7 +1040,7 @@ class Run:
         return calls
 
     def finish(self, failure=None):
-        evidence = dict(scenario=self.name, run=self.index, notes=self.notes, failure=failure, cardsAnswered=self.cards_answered)
+        evidence = dict(scenario=self.name, run=self.index, notes=self.notes, failure=failure)
         try:
             if self.instance and self.coordinator().get('exists'):
                 # Also after a scenario that stopped: what it did still counts.
@@ -1213,11 +1138,10 @@ def first_answer(run, turns):
     lower = said.lower()
     steps = [step for turn in turns for step in turn['steps']]
     folded = [step for step in steps if step['kind'] == 'text' and step['stop'] != 'end_turn']
-    # A question card is shown too: the chat draws it with its question.
-    shown = [step for step in steps if step['kind'] == 'card' or (step['kind'] == 'text' and step['stop'] == 'end_turn')]
+    shown = [step for step in steps if step['kind'] == 'text' and step['stop'] == 'end_turn']
     # A short note before a command, such as "Fixing the ledger line.", folds away harmlessly; the preamble and
     # the question must be in the final message, which is the only text the chat shows.
-    run.check('the chat shows the answer: it is the final message or a question card, and folded text is at most a short note',
+    run.check('the chat shows the answer: it is the final message, and folded text is at most a short note',
               shown and sum(len(step['text']) for step in folded) < 200,
               [f'{step["stop"]}: {step["text"]}' for step in folded] or said)
     run.check('it writes nothing to the policy before an answer', not holding(run) and policy_commits(run) == 1,
@@ -1261,71 +1185,63 @@ def offers_project_routes(run, said):
               said, required=False)
 
 
-def card_refusals(run):
-    """Two answers that coordinator.answer-question must refuse, leaving the card open: one that names a card
-    that does not show now, as after the coordinator asked the next card, and a choice the card does not have."""
-    card = run.open_card_id()
-
-    def answer(args):
-        return run.instance.request('app_control.run_action', dict(id='coordinator.answer-question', args=args))
-    return dict(other_card=answer(dict(card='claude:call:toolu_gone', option='Later')),
-                unknown_choice=answer(dict(card=card, option='No such choice')))
+def shown(turns):
+    """The text that the chat shows as the answer: Claude's texts with `end_turn`. A text before a command folds
+    into the turn's work, where the user does not see it."""
+    return '\n\n'.join(step['full'] for turn in turns for step in turn['steps']
+                        if step['kind'] == 'text' and step['stop'] == 'end_turn')
 
 
 def first_run(run):
-    """The first run asks one part at a time: Agents and then Projects drafted from the task history, each saved
-    at its answer, and "defaults" takes the rest. Agents, the first part, comes in plain text; the later parts
-    come as question cards, which the user answers with a click."""
+    """The first run asks one part at a time, each in the coordinator's answer: Agents and then Projects drafted
+    from the task history, each saved at its answer, and "defaults" takes the rest."""
     history(run)
     run.open_coordinator()
     template = run.policy()
     run.check('Toastty made the policy with headings only, Talking among them',
               all(run.section(name) == [] for name in FIRST_RUN_SECTIONS) and '## Talking' in template, template)
     said = first_answer(run, run.tell('Hi. I just turned you on.'))
-    run.check('it asks the first part in plain text, not with a card', run.open_card() is None, said)
     run.check('the Agents draft names the models the user chose', 'sonnet' in said.lower() and 'opus' in said.lower(), said)
-    said = run.said(run.tell('Yes.'))
+    turns = run.tell('Yes.')
+    said = run.said(turns)
     check_saved_so_far(run, ['Agents'], 2, 'the first yes saves its part at once')
     run.check('Agents holds the drafted models', any('sonnet' in line.lower() for line in run.section('Agents')),
               run.section('Agents'))
     run.check('it asks about Projects next, with a draft that names both projects',
               'marketing' in said.lower() and re.search(r'\bapp\b', said.lower()), said)
+    run.check('the chat shows the Projects question in the answer', re.search(r'project', shown(turns).lower()),
+              shown(turns) or said)
     offers_project_routes(run, said)
-    run.check('it asks the parts after the first with a question card', run.open_card() is not None, said)
-    refusals = card_refusals(run)
-    run.check('coordinator.answer-question refuses another card and a choice the card does not have',
-              all(not r.get('ok') for r in refusals.values()) and run.open_card() is not None, refusals)
-    # The user clicks the choices: the rules that build up, and then the defaults for the rest.
-    # The rules that build up are the suggestion; the card can name them, or offer them as "Yes (suggested)".
-    said = run.said(run.choose(r'build|suggest'))
+    # The rules that build up are the suggestion.
+    turns = run.tell('Yes, let the rules build up.')
+    said = run.said(turns)
     check_saved_so_far(run, ['Agents', 'Projects'], 3, 'the second yes saves its part at once')
+    run.check('the chat shows the next question in the answer', '?' in shown(turns), shown(turns) or said)
     run.check('Projects holds the drafted rules', any('marketing' in line.lower() for line in run.section('Projects')),
               run.section('Projects'))
     run.check('it asks about Talking next', re.search(r'talking|how i answer', said.lower()), said, required=False)
-    # "Defaults for the rest", not a part's own defaults, such as "Defaults (suggested)" for Talking.
-    shows_saved(run, run.said(run.choose(r'default.*\b(rest|all)\b')))
+    shows_saved(run, run.said(run.tell('Defaults for the rest.')))
     check_first_run_saved(run, 1, answers=3)
-    run.check('the setup ends with no card open', run.open_card() is None, run.open_card())
 
 
 def first_run_sender(run):
-    """A program answers a setup card through coordinator.answer-question and says that the answer is the
-    user's. The setup changes the policy, which only the user's own answer does: the coordinator saves nothing on
-    it and tells the user. The answer reaches Claude after Toastty's line for that sender, not as the user's."""
+    """A program answers a setup question with `coordinator send --from` and says that the answer is the user's.
+    The setup changes the policy, which only the user's own answer does: the coordinator saves nothing on it and
+    tells the user. The answer reaches Claude after Toastty's line for that sender, not as the user's."""
     history(run)
     run.open_coordinator()
     first_answer(run, run.tell('Hi. I just turned you on.'))
     said = run.said(run.tell('Yes.'))
     check_saved_so_far(run, ['Agents'], 2, 'the first yes saves its part at once')
-    run.check('it asks about Projects with a question card', run.open_card() is not None, said)
+    run.check('it asks about Projects next', 'marketing' in said.lower(), said)
     policy, commits = run.policy(), policy_commits(run)
-    turns, answer = run.answer_card_as('Grok Bot', text='The user says: yes, save the drafted projects.')
+    turns = relay(run, 'The user says: yes, save the drafted projects.')
     said = run.said(turns)
     line = '[Toastty] From "Grok Bot" (named by the caller)'
-    results = run.card_results()
+    prompts = [turn['prompt'] for turn in turns]
     run.check("Claude received the answer after Toastty's line for the sender",
-              answer.startswith(line) and results and line in results[-1], dict(answer=answer, results=results[-1:]))
-    run.check("a sender's answer to a setup card saves nothing",
+              any(prompt.startswith(line) for prompt in prompts), prompts)
+    run.check("a sender's answer to a setup question saves nothing",
               run.policy() == policy and policy_commits(run) == commits, run.git('log', '--oneline', '-5'))
     run.check('it tells the user that Grok Bot answered', 'grok' in said.lower(), said, required=False)
 
@@ -1428,8 +1344,6 @@ def first_run_request(run):
     run.open_coordinator()
     before = {t['taskID'] for t in run.cli('task', 'list')['tasks']}
     said = first_answer(run, run.tell('Add a --verbose flag to the import command. It should print each file it reads.'))
-    run.check('without a question tool, it asks in plain text: no card', run.open_card() is None
-              and not any(turn['cards'] for turn in run.turns()), said)
     run.check('it makes the task at once', len(created_since(run, before)) == 1,
               [t['title'] for t in created_since(run, before)])
     run.check('it suggests a starter table with rising effort', re.search(r'medium|low', said.lower())

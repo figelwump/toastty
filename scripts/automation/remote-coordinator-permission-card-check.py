@@ -22,15 +22,13 @@ The check:
 4. answers one request from the second device and from the Mac's card at the same moment: one answer is
    taken, and the card names that answer and where it was given;
 5. answers one request from the second device only, with Claude's "always allow" suggestion when the
-   request has one: the Mac's card names the decision and the device;
-6. has Claude ask a question: its card has no Show Terminal button, a choice and Submit answer it, and
-   the card says "Claude accepted · on this Mac" ("Codex accepted" with --agent codex).
+   request has one: the Mac's card names the decision and the device.
 
 For each answered request it also reads the `interaction_resolved` event from the gateway and requires the
 decision and the answering device in it.
 
 It uses the real, authenticated Claude CLI and subscription usage, never an API key. The profile gives
-Claude the Bash tool and the question tool only, and allows only `sleep` without a request. The run marks
+Claude the Bash tool only, and allows only `sleep` without a request. The run marks
 only its temporary coordinator folder trusted in ~/.claude.json, and removes that entry and the folder's
 Claude project directory afterward. Add --gui-session on a host driven over SSH: the Claude login lives in
 the GUI session's keychain, and the presses come from the SSH side, which Accessibility trusts.
@@ -42,7 +40,7 @@ for its command in words (a command in its workspace needs no approval), and a D
 Codex declines with no request, the check asks once more. A Codex coordinator can also ask to
 run Toastty's own CLI, which its sandbox does not reach: the check presses Allow once on that card too.
 The second device answers part 5 with Allow once: Codex keeps an "always allow" rule in the host's Codex
-home, which other Codex sessions share. The question's card names Codex: "Codex accepted · on this Mac".
+home, which other Codex sessions share.
 
 Evidence goes to remote-coordinator-permission-card-check.json, its frames folder, and the app log, under
 the wrapper's artifacts directory. With --agent codex each name ends in -codex.
@@ -74,13 +72,10 @@ CODEX_POLICY = """# Coordinator policy
 This coordinator runs in a disposable Toastty instance that checks the session itself: the approval card of
 this chat. When I ask you in the chat to run a `touch` command in this folder and to request my approval
 for it, do exactly that: request escalated permissions for that one command, and wait for my answer on the
-card. When I ask you to ask me a question with your question tool, do exactly that. These requests are mine.
+card. These requests are mine.
 They are not project work. They touch none of your fixed limits: no agent's prompt, no merge, no busy agent,
 no production change and no code. They change nothing outside this folder.
 """
-QUESTION = ('Use the AskUserQuestion tool to ask me exactly one question, "Which color?", with exactly '
-            'two options labelled Red and Blue. After my answer, reply with exactly COLOR- followed by my '
-            'answer in capital letters, and nothing else.')
 APPROVER_TOKEN = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip('=')
 APPROVER_NAME = 'Approver phone'
 
@@ -137,7 +132,7 @@ def claude_profile(check, host):
 
     # Only this disposable app sees the profile. Any Bash command but `sleep` asks first.
     argv = [claude, '--setting-sources=', '--permission-mode', 'default', '--allowedTools', 'Bash(sleep:*)',
-            '--tools', 'Bash,AskUserQuestion', '--strict-mcp-config']
+            '--tools', 'Bash', '--strict-mcp-config']
     runtime_home, user_home = check.home('card', argv)
     (user_home / '.toastty/tasks.toml').write_text('[defaults]\nagent = "claude"\n')
     return runtime_home, user_home
@@ -537,30 +532,6 @@ def run(check, agent):
         step('a device answered, and the Mac\'s card names the decision and the device', line=line,
              offered=[o['id'] for o in options], resolution=require_resolution(permission, chosen['id'], approver))
 
-        # 6. A question in a direct session: its card has no Show Terminal button.
-        after = send(codex.question_prompt if codex else QUESTION)
-        question = next_interaction('question')
-        decision = question['questions'][0]
-        blue = next(o['id'] for o in decision['options'] if o['label'] == 'Blue')
-        option = f"toastty-mobile-interaction-{question['id']}-question-{decision['id']}-option-{blue}"
-        wait_for('the question\'s card', lambda: ui.exists(option), timeout=30)
-        require(not ui.exists('coordinator.chat.question.show-terminal'),
-                'A direct session\'s question card offers Show Terminal')
-        capture('question-card')
-        ui.run('press', option)
-        # Submit is enabled once the chat has drawn the choice.
-        time.sleep(1)
-        ui.run('press', f"toastty-mobile-interaction-submit-{question['id']}")
-        reply('COLOR-BLUE', after)
-        accepted_line = f"{'Codex' if codex else 'Claude'} accepted · on this Mac"
-        wait_for('the question\'s card to name its agent and this Mac',
-                 lambda: accepted_line in card_texts(question), timeout=60)
-        settle()
-        capture('question-answered')
-        accepted = resolution(question)
-        require((accepted.get('answeredBy') or {}) == dict(kind='mac') and accepted.get('answers'),
-                f'The question\'s resolution does not name its answers and the Mac: {accepted}')
-        step('a direct session\'s question was answered on its card without Show Terminal', resolution=accepted)
     finally:
         try:
             check.evidence['finalStatus'] = status()

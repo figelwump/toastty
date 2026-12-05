@@ -169,6 +169,8 @@ final class AgentLaunchInstrumentationTests: XCTestCase {
                 XCTAssertEqual(autoMode["environment"] as? [String], testCase.expected, label)
                 let callerAllow: [String]? = testCase.argv.contains("--settings") ? ["x"] : nil
                 XCTAssertEqual(autoMode["allow"] as? [String], isCoordinator ? testCase.coordinatorAllow : callerAllow, label)
+                let deny = (settings["permissions"] as? [String: Any])?["deny"] as? [String]
+                XCTAssertEqual(deny, isCoordinator ? ["AskUserQuestion"] : nil, label)
             }
         }
         // The entry names the whole first line that only the coordinator's
@@ -187,6 +189,30 @@ final class AgentLaunchInstrumentationTests: XCTestCase {
                 entry, intoList: key, of: object, userDefinesList: false
             )
             XCTAssertEqual(merged as NSDictionary, object as NSDictionary)
+        }
+    }
+
+    /// The coordinator's Claude session never gets the question tool: a
+    /// question with it holds the coordinator's turn open. Toastty adds the
+    /// tool to the caller's own deny rules, once, keeps the caller's other
+    /// permissions, and leaves settings that it cannot read as they are.
+    func testMergeClaudePermissionDenyRulesKeepsTheCallersRules() throws {
+        let rules = AgentLaunchInstrumentation.claudeCoordinatorDeniedTools
+        let cases: [(settings: String, expected: String?)] = [
+            (#"{}"#, #"{"permissions":{"deny":["AskUserQuestion"]}}"#),
+            (#"{"permissions":{"allow":["AskUserQuestion"],"deny":["WebFetch"]}}"#,
+             #"{"permissions":{"allow":["AskUserQuestion"],"deny":["WebFetch","AskUserQuestion"]}}"#),
+            (#"{"permissions":{"deny":["AskUserQuestion"]}}"#, #"{"permissions":{"deny":["AskUserQuestion"]}}"#),
+            (#"{"permissions":"off"}"#, nil),
+            (#"{"permissions":{"deny":"AskUserQuestion"}}"#, nil),
+        ]
+        for testCase in cases {
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(testCase.settings.utf8)) as? [String: Any])
+            let expected = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data((testCase.expected ?? testCase.settings).utf8)) as? [String: Any]
+            )
+            let merged = AgentLaunchInstrumentation.mergeClaudePermissionDenyRules(rules, into: object)
+            XCTAssertEqual(merged as NSDictionary, expected as NSDictionary, testCase.settings)
         }
     }
 

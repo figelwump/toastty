@@ -329,6 +329,10 @@ enum AgentLaunchInstrumentation {
                         fileManager: fileManager
                     )
                 )
+                mergedSettings = mergeClaudePermissionDenyRules(
+                    claudeCoordinatorDeniedTools,
+                    into: mergedSettings
+                )
             }
 
             let settingsURL = artifactsDirectoryURL.appendingPathComponent("claude-settings.json", isDirectory: false)
@@ -777,6 +781,47 @@ extension AgentLaunchInstrumentation {
         that retries the change that broke the service, a second step for the same service, a service that the \
         rule does not cover, or a message to anyone other than the task that asked.
         """
+
+    /// The tools that the coordinator's Claude session never gets: Claude
+    /// Code's question tool. A question with it holds the coordinator's
+    /// turn open until the user answers, and while it is open the user
+    /// cannot write to the coordinator, and Toastty types neither the
+    /// user's messages nor its wake digests. The coordinator asks in its
+    /// answer instead. A `permissions.deny` rule with the bare tool name
+    /// takes the tool out of the session, in a terminal and in a direct
+    /// session, and Claude Code keeps a deny rule over an allow rule of
+    /// any settings source.
+    static let claudeCoordinatorDeniedTools = ["AskUserQuestion"]
+
+    /// Adds `rules` to `permissions.deny`, after the caller's own rules,
+    /// once each. Settings whose `permissions` or `deny` Toastty cannot
+    /// read stay as they are.
+    static func mergeClaudePermissionDenyRules(
+        _ rules: [String],
+        into baseSettings: [String: Any]
+    ) -> [String: Any] {
+        var mergedSettings = baseSettings
+        var permissions: [String: Any]
+        if let existing = baseSettings["permissions"] {
+            guard let dictionary = existing as? [String: Any] else { return baseSettings }
+            permissions = dictionary
+        } else {
+            permissions = [:]
+        }
+        var deny: [String]
+        if let existing = permissions["deny"] {
+            guard let list = existing as? [String] else { return baseSettings }
+            deny = list
+        } else {
+            deny = []
+        }
+        for rule in rules where deny.contains(rule) == false {
+            deny.append(rule)
+        }
+        permissions["deny"] = deny
+        mergedSettings["permissions"] = permissions
+        return mergedSettings
+    }
 
     /// Adds `entry` to the `autoMode` list named `key`, such as
     /// `environment` or `allow`. Claude Code joins each list with the same
