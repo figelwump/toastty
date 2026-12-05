@@ -558,9 +558,15 @@ def replies(run, others):
     wait_for('the reply in the coordinator\'s transcript', lambda: any(sent in m.upper() for m in run.user_messages()),
              timeout=120)
     reply = next(m for m in run.user_messages() if sent in m.upper())
-    run.check('the reply quotes the card, not the whole message', left.title not in reply and 'toastty-cards' not in reply,
-              reply[:800])
-    run.check('the reply bar named the card', right.title in excerpt and left.title not in excerpt, excerpt)
+    # The coordinator's words on one card can name the other task: compare
+    # the cards' own words.
+    def first_line(card):
+        return next((line.strip() for line in card['text'].splitlines() if line.strip()), '')
+    run.check('the reply quotes the card, not the whole message',
+              f'{sent}: {first_line(right_card)}'.upper() in reply.upper() and first_line(left_card) not in reply
+              and 'toastty-cards' not in reply, reply[:800])
+    run.check('the reply bar named the card', f'Review card for {right.title}' in excerpt
+              and 'toastty-cards' not in excerpt, excerpt)
     run.leave()
     wait_for('the replied row to go', lambda: not ui.exists(right_row), timeout=15)
     run.check('the other card of the message still waits', ui.exists(left_row), run.texts(AREA)[:800])
