@@ -182,6 +182,8 @@ final class HomeScreenController {
     /// finished yet, as the board last had them: a task's card keeps its task
     /// until it can say how the task ended.
     private(set) var tasksLeavingBoard: [UUID: RemoteTaskSummary] = [:]
+    /// The tasks that the phone archived in fixture mode, newest first.
+    var fixtureArchivedTasks: [RemoteFinishedTask] = []
     /// The coordinator's messages with cards that can wait for the user, from
     /// the whole conversation.
     var coordinatorCardMessages = ToasttyCoordinatorCardMessages()
@@ -860,23 +862,33 @@ final class HomeScreenController {
     /// The fixture Mac's finished tasks; `none` plays a Mac that shares
     /// none, and `undated` one that shares them without `doneAt`.
     private static var fixtureFinishedTasks: ToasttyFinishedTasks {
+        ToasttyFinishedTasks(fixtureFinishedAnswer())
+    }
+
+    /// The fixture Mac's answer for its finished tasks, with the tasks that
+    /// the phone archived first, as a Mac lists an archived task.
+    static func fixtureFinishedAnswer(archived: [RemoteFinishedTask] = []) -> RemoteFinishedTasks? {
 #if DEBUG
         switch ProcessInfo.processInfo.environment["TOASTTY_MOBILE_FIXTURE_FINISHED_TASKS"] {
         case "none":
-            return ToasttyFinishedTasks()
+            return nil
         case "undated":
             var finished = ToasttyMobileFixture.finishedTasks
             for index in finished.tasks.indices { finished.tasks[index].doneAt = nil }
-            return ToasttyFinishedTasks(finished)
+            return finished
         default:
             var finished = ToasttyMobileFixture.finishedTasks
             if ToasttyMobileRootView.fixtureCoordinatorStoppedCards {
                 finished.tasks.append(ToasttyMobileFixture.releaseFinishedTask)
             }
-            return ToasttyFinishedTasks(finished)
+            if archived.isEmpty == false {
+                finished.tasks = archived + finished.tasks
+                finished.revision += "-\(archived.count)"
+            }
+            return finished
         }
 #else
-        ToasttyFinishedTasks()
+        nil
 #endif
     }
 

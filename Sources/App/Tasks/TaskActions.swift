@@ -30,13 +30,17 @@ enum TaskActions {
     /// Reads what archiving would end and lose, asks the user, then
     /// archives with what they chose. `finalCheck` runs last before the
     /// archive changes anything, after the question; a throw stops it.
+    /// `onEnd` runs once, when the archive ended, was refused or cancelled.
     static func archive(
         taskID: UUID,
         coordinator: TaskCoordinator,
+        onEnd: @escaping @MainActor () -> Void = {},
         finalCheck: @escaping @MainActor () throws -> Void = {}
     ) {
-        guard let record = coordinator.records.record(id: taskID) else { return }
+        guard let record = coordinator.records.record(id: taskID) else { return onEnd() }
         Task { @MainActor in
+            var asksAgain = false
+            defer { if asksAgain == false { onEnd() } }
             let check: TaskArchiveCheck
             do {
                 check = try await coordinator.archiveCheck(taskID: taskID)
@@ -59,7 +63,8 @@ enum TaskActions {
             // link another pull request by now. Archive closes the one the
             // task links, so a changed link asks again, naming it.
             if options.closePullRequest, linkedPullRequest(taskID: taskID, coordinator: coordinator) != check.pullRequest {
-                archive(taskID: taskID, coordinator: coordinator, finalCheck: finalCheck)
+                asksAgain = true
+                archive(taskID: taskID, coordinator: coordinator, onEnd: onEnd, finalCheck: finalCheck)
                 return
             }
             do {

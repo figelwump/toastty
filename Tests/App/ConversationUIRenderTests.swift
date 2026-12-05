@@ -424,7 +424,7 @@ final class ConversationUIRenderTests: XCTestCase {
         let cards = ToasttyMessageCards(
             tasks: Self.reviewCardTasks(),
             canActOnTasks: true,
-            actions: ToasttyMessageCardActions(run: { _, _ in }, openScratchpad: { _, _ in })
+            actions: ToasttyMessageCardActions(run: { _, _, _ in }, openScratchpad: { _, _ in })
         )
         func transcript(cards: ToasttyMessageCards?) -> some View {
             ToasttyTranscriptView(
@@ -546,7 +546,7 @@ final class ConversationUIRenderTests: XCTestCase {
         ]
         let state = ToasttyConversationPresentationState(rows: rows, phase: .live, revision: .initial, historyTruncated: false)
         let cards = ToasttyMessageCards(
-            tasks: Self.stoppedCardTasks(), canActOnTasks: true, actions: ToasttyMessageCardActions(run: { _, _ in })
+            tasks: Self.stoppedCardTasks(), canActOnTasks: true, actions: ToasttyMessageCardActions(run: { _, _, _ in })
         )
         // The review that can merge, the one with no pull request, the one
         // that GitHub holds, and the two stops.
@@ -672,7 +672,7 @@ final class ConversationUIRenderTests: XCTestCase {
         ]
         let state = ToasttyConversationPresentationState(rows: rows, phase: .live, revision: .initial, historyTruncated: false)
         let tasks = Self.questionCardTasks()
-        let cards = ToasttyMessageCards(tasks: tasks, canActOnTasks: true, actions: ToasttyMessageCardActions(run: { _, _ in }))
+        let cards = ToasttyMessageCards(tasks: tasks, canActOnTasks: true, actions: ToasttyMessageCardActions(run: { _, _, _ in }))
         // Only the open card waits; the closed lines above it do not count.
         let waiting = cards.waitingRows(in: state.preparedTranscript.cardMessages)
         XCTAssertEqual(waiting.map(\.card?.card.id), ["q-open"])
@@ -737,7 +737,7 @@ final class ConversationUIRenderTests: XCTestCase {
         let waiting = ToasttyWaitingCardRowsState()
         let cards = ToasttyMessageCards(
             tasks: Self.questionCardTasks(), canActOnTasks: true,
-            actions: ToasttyMessageCardActions(run: { _, _ in }, answer: { request in
+            actions: ToasttyMessageCardActions(run: { _, _, _ in }, answer: { request in
                 sent.answers.append(request.answers.map(\.choice))
                 return nil
             })
@@ -835,7 +835,7 @@ final class ConversationUIRenderTests: XCTestCase {
               "text": "- **For you:** type a name. The task suggests “Shared with me”."}]
             ```
             """
-        let cards = ToasttyMessageCards(tasks: [task.id: task], canActOnTasks: true, actions: ToasttyMessageCardActions(run: { _, _ in }))
+        let cards = ToasttyMessageCards(tasks: [task.id: task], canActOnTasks: true, actions: ToasttyMessageCardActions(run: { _, _, _ in }))
         let chips = ConversationLinkPresenter.taskChips([task.id: ConversationLinkChip(
             markColor: ConversationChipColor(red: 232 / 255, green: 166 / 255, blue: 53 / 255), title: task.title
         )])
