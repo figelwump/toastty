@@ -102,7 +102,10 @@ struct ToasttyCoordinatorWaitingCards: ViewModifier {
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                 withAnimation(Self.keyboardMotion) { isKeyboardUp = true }
             }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            // Expanding this inset during keyboard dismissal also resizes the
+            // transcript during UIKit's safe-area animation. Wait for UIKit to
+            // finish before animating the rows back.
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
                 withAnimation(Self.keyboardMotion) { isKeyboardUp = false }
             }
     }

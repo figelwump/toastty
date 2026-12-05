@@ -199,7 +199,7 @@ final class ToasttyMobileWaitingCardsUITests: XCTestCase {
 
     /// A reader who scrolled up keeps their place: the text does not move when
     /// the rows change height or the keyboard comes and goes.
-    func testTheTextStaysStillForAReaderWhoScrolledUp() {
+    func testTheTextStaysStillForAReaderWhoScrolledUp() throws {
         let app = launch(cards: 3, loaded: 1, environment: ["TOASTTY_MOBILE_FIXTURE_COORDINATOR_WAKE_TURNS": "60"])
         let lock = row("lock", in: app)
         XCTAssertTrue(lock.waitForExistence(timeout: 5))
@@ -207,24 +207,38 @@ final class ToasttyMobileWaitingCardsUITests: XCTestCase {
         let upper = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
         let lower = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
         for _ in 0 ..< 3 { upper.press(forDuration: 0.05, thenDragTo: lower, withVelocity: .slow, thenHoldForDuration: 0.3) }
-        let start = visibleTop(app)
-        XCTAssertNotNil(start)
+        XCTAssertTrue(app.buttons["toastty-mobile-transcript-jump-latest"].waitForExistence(timeout: 5))
+        let start = try XCTUnwrap(visibleTop(app))
         func expectStill(_ step: String) {
-            XCTAssertTrue(wait { abs((self.visibleTop(app) ?? 0) - (start ?? -1)) <= 1.5 }, "\(step): \(String(describing: visibleTop(app))), was \(String(describing: start))")
+            let stayedStill = wait {
+                guard let top = self.visibleTop(app) else { return false }
+                return abs(top - start) <= 1.5
+            }
+            XCTAssertTrue(stayedStill, "\(step): \(String(describing: visibleTop(app))), was \(start)")
         }
+        let card = app.descendants(matching: .any)["toastty-waiting-card-open"]
         lock.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["toastty-waiting-card-open"].waitForExistence(timeout: 3))
+        XCTAssertTrue(card.waitForExistence(timeout: 3))
         expectStill("a card opened")
         lock.tap()
+        XCTAssertTrue(card.waitForNonExistence(timeout: 3))
         expectStill("it closed")
         app.textViews["toastty-mobile-composer-input"].tap()
+        let keyboard = app.keyboards.firstMatch
         let summary = app.buttons["toastty-waiting-cards-summary"]
         XCTAssertTrue(summary.waitForExistence(timeout: 5))
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
         expectStill("the keyboard came")
         attachScreenshot(named: "waiting-cards-reader-keyboard", of: app)
         summary.tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5), "Tapping the summary dismisses the keyboard")
+        XCTAssertTrue(summary.waitForNonExistence(timeout: 5), "The waiting rows replace the summary")
         XCTAssertTrue(wait { lock.isHittable })
         expectStill("the keyboard went")
+        attachScreenshot(named: "waiting-cards-reader-restored", of: app)
+        lock.tap()
+        XCTAssertTrue(card.waitForExistence(timeout: 3), "A restored row still opens its card")
+        expectStill("a restored card opened")
     }
 
     func testTheDividerIsDraggedAndItsPlaceIsSaved() {
