@@ -246,13 +246,16 @@ struct ToasttyCoordinatorMessageCardsModifier: ViewModifier {
                     guard let offered = ToasttyMessageCards.cardAction(item.action, for: task, card: card) else { return }
                     // Archive Task… on a card with only Reply: the archive's
                     // sheet checks the card's rule again on confirm.
-                    let cardCheck: ToasttyTaskActionCardCheck? =
-                        offered.action == .archive && ToasttyMessageCards.stoppedAction(for: task) == nil ? {
-                            ToasttyMessageCards.replyCardArchiveRefusal(
-                                card, current: Self.currentTask(shown.id, controller: controller),
-                                canActOnTasks: controller.canActOnTasks
+                    var cardCheck: ToasttyTaskActionCardCheck?
+                    if offered.action == .archive, ToasttyMessageCards.stoppedAction(for: task) == nil {
+                        let taskID = shown.id
+                        cardCheck = { @MainActor @Sendable () -> String? in
+                            let current = Self.currentTask(taskID, controller: controller)
+                            return ToasttyMessageCards.replyCardArchiveRefusal(
+                                card, current: current, canActOnTasks: controller.canActOnTasks
                             )
-                        } : nil
+                        }
+                    }
                     runner?.run(offered, shown, cardCheck)
                 },
                 answer: { [runner] request in
