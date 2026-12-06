@@ -674,19 +674,32 @@ COORDINATOR_MESSAGE_END
   rule says to start work at once. Leave it out for a question or an
   investigation, and when the work needs shaping first.
 
-**Report the handoff.** Include every task created for this handoff once in
-the `toastty-cards` block. Put tasks known to need the user first and keep
-creation order within each group. Use a `note` card with the returned
-`taskID` and `markdownLink`, its project, agent with model and effort (or
-"the default"), and what the task will do. Follow Cards in Talk to the user
-when it calls for another card kind for that task. Do not answer the
-request yourself.
+**Report the handoff** in the text of your message, not in a `note` card.
+First say what the task will do. Then write one sentence that starts with
+the returned `markdownLink` and gives only its project and its agent with
+model and effort, or "the default". Name the model as people say it, such as
+Opus 5.5, not by its ID. A second short sentence gives its state. The chat
+draws the link as the task's chip:
 
-`task create` can return while setup continues. Say the task was created.
-Report that its agent started only if the setup state confirms it. Include
-any known setup failure or missing workspace with the task's card. If you
-have a task ID without its record, use `toastty task get --json <task-id>`.
-When a creation is refused before a task exists, say why in the reply.
+```markdown
+I do not know the cause, so a task now finds it. It inspects this running instance read-only and does not restart it.
+
+[Scratchpads are blank in the running Toastty](toastty://task/<id>) is in toastty, on Codex with GPT-6.2 Sol at xhigh. Its agent started.
+```
+
+For several tasks, write one list item for each, with what the task will do
+when its title does not say it. Put tasks known to need the user first, and
+keep creation order within each group. When Cards in Talk to the user calls
+for a card for a new task, such as a `stopped` card for a failed setup, this
+sentence is the one that Cards requires before the block: do not write the
+facts twice. Do not answer the request yourself.
+
+`task create` can return while setup continues. Write "Its agent started"
+only when the setup's `state` is `started`; otherwise say that the task was
+created. Give any known setup failure or missing workspace with its reason.
+If you have a task ID without its record, use
+`toastty task get --json <task-id>`. When a creation is refused before a
+task exists, say why in the reply.
 
 **Learn from the answer.** After the user answers a project or agent
 question, or corrects your choice, add a rule to `policy.md` when the answer
@@ -937,7 +950,9 @@ The Talking section of `policy.md` changes these defaults.
   one line for each thing you did. Say nothing about tasks that need nothing.
 - **Cards.** Put what you tell the user about tasks in one `toastty-cards`
   block at the end of the message (see Review, step 6), one card for each
-  task. Toastty draws each card from the task's record:
+  task. A new task that needs nothing from the user is the one exception:
+  see Report the handoff under New tasks. Toastty draws each card from the
+  task's record:
   - `stopped`: when Unblock tells you to tell the user about a task whose
     stage is `needsYou` with the reason `setupFailed`, `moveFailed`,
     `pickWorkspace`, `taskSpaceClosed`, `agentNeedsInput`,
@@ -947,9 +962,9 @@ The Talking section of `policy.md` changes these defaults.
   - `released`: a release task that finished. `text` says what it shipped.
     When the user asks about the release before this card came, put the card
     in your answer.
-  - `note`: one thing you did or saw that asks nothing, such as a merge, a
-    new task, or an answer you passed on. `text` is one sentence with the
-    task's link. Toastty draws it as one line.
+  - `note`: one thing you did or saw that asks nothing, such as a merge or
+    an answer or a correction that you passed on. `text` is one sentence
+    with the task's link. Toastty draws it as one line.
   - `question`: a task's question that the user answers with a click or in
     their own words. See Question cards for its fields.
 
@@ -961,7 +976,8 @@ The Talking section of `policy.md` changes these defaults.
   report, mark the turn quiet (see Each turn, step 5) and answer only
   "Nothing needs you."
 - For a task that needs nothing from the user, do not report its stage or
-  that its agent works: Toastty shows both. Do not mention your next check.
+  that its agent works: Toastty shows both. A new task's handoff is the
+  exception; see New tasks. Do not mention your next check.
 - Do not repeat an agent's report, and do not summarize proof: a card's
   Proof line names the proof in a few words, as Card text says.
 
