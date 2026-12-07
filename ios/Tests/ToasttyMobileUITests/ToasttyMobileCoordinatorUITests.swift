@@ -1503,8 +1503,9 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
     /// pull request gets Complete Task, which also asks first and closes the
     /// card. A merged pull request closes its card to one line, and a task
     /// that the Mac does not have gets a plain card with no buttons. Reply
-    /// quotes the message, the chip opens the task, and the last card holds
-    /// the message's Copy, or, once closed, its Copy and Reply under it.
+    /// quotes the selected card in this multi-card message. The chip opens
+    /// the task. The last card holds the message's Copy, and once that card
+    /// closes, the message's Copy and Reply appear under it.
     func testReviewCardsDrawFromTheTasksAndMergeAsTheTaskBarDoes() {
         let app = launch(coordinator: "quiet", environment: ["TOASTTY_MOBILE_FIXTURE_COORDINATOR_CARDS": "1"])
         app.tabBars.buttons["Coordinator"].tap()
@@ -1558,18 +1559,23 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertTrue(copy.exists, "The last card holds the message's Copy")
         let rowSuffix = String(copy.identifier.dropFirst("toastty-mobile-transcript-copy-".count))
         let messageReply = app.buttons["toastty-mobile-transcript-reply-\(rowSuffix)"]
-        XCTAssertFalse(messageReply.exists, "The card's Reply stands for the message's")
+        XCTAssertFalse(messageReply.exists, "The open card has its own Reply button")
         attachScreenshot(named: "coordinator-review-card-complete-task", of: app)
 
-        // Reply quotes the card's message.
+        // Reply quotes the selected review card's title and text.
         let reply = app.buttons["toastty-card-review-36-reply"]
         XCTAssertTrue(scrollIntoUncoveredTranscript(reply, in: app))
         reply.tap()
         let excerpt = app.staticTexts["toastty-mobile-composer-reply-excerpt"]
         XCTAssertTrue(excerpt.waitForExistence(timeout: 5))
-        XCTAssertTrue(excerpt.label.hasPrefix("compact-session-rows is ready for your review."), excerpt.label)
+        let quote = excerpt.label
+        XCTAssertTrue(quote.hasPrefix("Review card for compact-session-rows:"), quote)
+        XCTAssertTrue(quote.contains("session rows take one line each in the sidebar"), quote)
         attachScreenshot(named: "coordinator-review-card-reply", of: app)
         dropTheKeyboard(in: app)
+        // Clear the reply draft before checking the other card actions.
+        app.buttons["toastty-mobile-composer-reply-cancel"].tap()
+        XCTAssertTrue(excerpt.waitForNonExistence(timeout: 5))
 
         // Merge asks first, then runs the task's merge.
         XCTAssertTrue(scrollIntoUncoveredTranscript(merge, in: app))
