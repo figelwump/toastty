@@ -109,7 +109,10 @@ def preference_file(suite):
 def clear_preferences(suite):
     # cfprefsd can write suites to the login account even with a separate HOME.
     result = run("/usr/bin/defaults", "delete", suite, check=False)
-    require(result.returncode == 0 or f"Domain ({suite}) not found." in result.stderr,
+    errors = result.stderr.splitlines()
+    require(result.returncode == 0
+            or f"Domain ({suite}) not found." in errors
+            or f"Error: Domain '{suite}' not found." in errors,
             f"Could not remove disposable preferences {suite}: {result.stderr.strip()}")
     path = preference_file(suite)
     if path.exists():
