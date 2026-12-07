@@ -1573,6 +1573,9 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertTrue(quote.contains("session rows take one line each in the sidebar"), quote)
         attachScreenshot(named: "coordinator-review-card-reply", of: app)
         dropTheKeyboard(in: app)
+        // Clear the reply draft before checking the other card actions.
+        app.buttons["toastty-mobile-composer-reply-cancel"].tap()
+        XCTAssertTrue(excerpt.waitForNonExistence(timeout: 5))
 
         // Merge asks first, then runs the task's merge.
         XCTAssertTrue(scrollIntoUncoveredTranscript(merge, in: app))
