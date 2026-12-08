@@ -11,7 +11,8 @@ does, and shows the All segment. Through the real CLI and socket it checks
 that:
 - a task whose agent ran `task needs-reply --question` before it ended its
   turn is `needsYou`/`awaitingReply`, shows the question, stays so after the
-  user reads the turn, and clears when its agent starts the next turn;
+  user reads the turn and through an unrelated turn, and clears when the
+  task withdraws it;
 - an idle task lists in Ready to review, as context, with its child that
   waits for review, instead of apart in Idle, and a pull request that waits
   for review lists below what blocks an agent;
@@ -38,7 +39,11 @@ base = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(base)
 require, wait_for, Instance, FAKE_AGENT = base.require, base.wait_for, base.Instance, base.FAKE_AGENT
 
-PULL_REQUEST = 'https://github.com/toastty-check/no-such-repo/pull/11'
+_merge_spec = importlib.util.spec_from_file_location('task_merge_check', HERE / 'remote-task-merge-check.py')
+merge_check = importlib.util.module_from_spec(_merge_spec)
+_merge_spec.loader.exec_module(merge_check)
+PROJECT = 'toastty-check/needs-you'
+PULL_REQUEST = f'https://github.com/{PROJECT}/pull/11'
 QUESTION = 'Pick a hostname option'
 # One line of task-stages-ui-helper's dump.
 DUMP_LINE = re.compile(r'^\d+ \S+ id=(?P<id>\S*) title=(?P<title>.*) frame=-?\d+,(?P<y>-?\d+) \d+x\d+$')
@@ -73,6 +78,16 @@ def main():
     (user_home / '.toastty/agents.toml').write_text(
         f'[claude]\ndisplayName = "Claude Code"\nargv = {json.dumps([str(agent)])}\n')
     (user_home / '.toastty/tasks.toml').write_text('[defaults]\nagent = "claude"\n')
+    gh_state = fake_bin / 'gh-state.json'
+    gh_state.write_text(json.dumps(dict(slug=PROJECT, project=str(user_home), prs={
+        '11': dict(number=11, state='OPEN', branch='child', head=f'{11:040d}', pending=False),
+    })))
+    (fake_bin / 'state-path').write_text(str(gh_state))
+    (fake_bin / 'gh').write_text(merge_check.FAKE_GH)
+    (fake_bin / 'gh').chmod(0o755)
+    zdotdir = root / 'zdotdir'
+    zdotdir.mkdir()
+    (zdotdir / '.zshrc').write_text(f'export PATH="{fake_bin}:$PATH"\n')
 
     socket_path = str(root / 'socket.sock')
     environment = {key: value for key, value in os.environ.items()
@@ -84,6 +99,7 @@ def main():
         TOASTTY_SOCKET_PATH=socket_path,
         HOME=str(user_home),
         CFFIXED_USER_HOME=str(user_home),
+        ZDOTDIR=str(zdotdir),
         DISABLE_AUTOUPDATER='1',
     )
     evidence = dict(status='failed', steps=[], root=str(root), captures=[])
@@ -199,7 +215,7 @@ def main():
         # 1. A question waits for the user's reply, read or not.
         asked_id, asked_session, asked_space = start('Choose a hostname for private pages')
         status(asked_session, 'working', 'Working')
-        marked = cli_json('task', 'needs-reply', asked_id, '--question', QUESTION)
+        marked = cli_json('task', 'needs-reply', '--question', QUESTION, extra_env={'TOASTTY_SESSION_ID': asked_session})
         require(marked['replyRequest']['question'] == QUESTION, f'needs-reply did not save the question: {marked}')
         status(asked_session, 'ready', 'Ready')
         asking = wait_for('the question to need the user',
@@ -214,11 +230,14 @@ def main():
         step('question still needs you after reading', stage=read)
         capture('2-question-read')
         status(asked_session, 'working', 'Working')
-        answered = wait_for('the reply to clear the question', lambda: (t := task(asked_id))['replyRequest'] is None and t)
-        require(answered['stage']['group'] == 'running', f'The answered task should run: {answered["stage"]}')
-        resumed = wait_for('the answered task to list in Running', lambda: (
+        require(task(asked_id)['replyRequest'] == marked['replyRequest'], 'An unrelated turn cleared the question')
+        cli_json('task', 'needs-reply', '--clear', extra_env={'TOASTTY_SESSION_ID': asked_session})
+        withdrawn = task(asked_id)
+        require(withdrawn['replyRequest'] is None and withdrawn['stage']['group'] == 'running',
+                f'The question was not withdrawn while the task worked: {withdrawn}')
+        resumed = wait_for('the task to list in Running after withdrawal', lambda: (
             (o := sidebar_order()) and group_of(o, asked_space) == 'Running' and o))
-        step('reply cleared the question', stage=answered['stage'], order=resumed)
+        step('the task withdrew its question', stage=withdrawn['stage'], order=resumed)
         status(asked_session, 'idle', 'Waiting')
 
         # 2. A family lists in its most urgent group: an idle parent with a
@@ -228,6 +247,9 @@ def main():
                          '--wait', '--timeout', '90', extra_env={'TOASTTY_SESSION_ID': parent_session})
         child_id, child_space = child['taskID'], child['setup']['taskSpaceWorkspaceID']
         require(task(child_id)['parentTaskID'] == parent_id, f'The child did not record its parent: {task(child_id)}')
+        for session in (parent_session, child['setup']['sessionID']):
+            status(session, 'working', 'Working')
+            status(session, 'idle', 'Waiting')
         cli_json('action', 'run', 'workspace.set-annotation', '--workspace', child_space,
                  'key=github-pr', 'text=PR #11', f'url={PULL_REQUEST}')
         wait_for('the child to wait for review', lambda: stage(child_id).get('attention') == 'review')

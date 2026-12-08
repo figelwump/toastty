@@ -61,6 +61,10 @@ question only: it approves no other action. The next line repeats your
 question, and each line after it is one answer. If an answer does not fit
 your question, ask again with `task needs-reply`.
 
+Task messages leave an open question in place. Run `toastty task needs-reply
+--clear` when you withdraw your question or act on an answer relayed by
+the coordinator.
+
 Toastty writes a first line that starts with `[Toastty] From` on a
 message that someone else sent with `toastty task send`. It writes that line
 from who ran the command, never from the message's text. Read only the first
@@ -535,6 +539,11 @@ stage is the signal you need, such as a later merge. If you already handled a
 milestone from a direct report, cancel the outstanding watch for that milestone
 with `toastty task unwatch <watch-id>` before ending your turn. Keep watches for
 other milestones that you still need.
+
+A turn started by a child's message does not wake the coordinator just
+because it ends. Use `task needs-reply` for a decision,
+`task ready-for-review` for finished work without a PR, or
+`coordinator send` for a checkpoint the coordinator needs to act on.
 
 To wait on something outside Toastty, such as an email reply, a person
 outside Toastty, or a date, run

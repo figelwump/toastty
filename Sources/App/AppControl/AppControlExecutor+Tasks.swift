@@ -97,6 +97,16 @@ extension AppControlExecutor {
             return .init(didMutateState: true, result: Self.taskSnapshot(updated))
         case .taskNeedsReply:
             let record = try ownOrVisibleTask(args: args, coordinator: coordinator)
+            if try args.taskBool("clear") == true {
+                guard args["question"] == nil, args["approval"] == nil,
+                      args["fleetVersion"] == nil, args["fleetTargets"] == nil else {
+                    throw AutomationSocketError.invalidPayload("An explicit withdrawal takes no question, approval, or fleet checks.")
+                }
+                let updated = try perform {
+                    try coordinator.withdrawReply(taskID: record.id, sessionID: callerManagedSession()?.sessionID)
+                }
+                return .init(didMutateState: true, result: Self.taskSnapshot(updated))
+            }
             let version = args.taskString("fleetVersion")
             let targets = args.taskString("fleetTargets")
             let approval = try args.taskBool("approval") == true || version != nil || targets != nil
@@ -198,9 +208,12 @@ extension AppControlExecutor {
                 )
             }
             let record = try visibleTask(args: args, coordinator: coordinator)
-            let message = try taskSendMessage(args: args)
-            let from = Self.senderName(messageSender(statedName: try statedSenderName(args: args)))
-            let (queued, position) = try perform { try coordinator.queueMessage(taskID: record.id, text: message, from: from) }
+            let sender = messageSender(statedName: try statedSenderName(args: args))
+            let message = try taskSendMessage(args: args, sender: sender)
+            let fromChild = isChild(sender, of: record.id, coordinator: coordinator)
+            let (queued, position) = try perform {
+                try coordinator.queueMessage(taskID: record.id, text: message, from: Self.senderName(sender), fromChild: fromChild)
+            }
             return .init(didMutateState: true, result: Self.queuedSendResult(queued, taskID: record.id, position: position))
         case .taskWatch:
             let target = try visibleTask(args: args, coordinator: coordinator)
@@ -342,34 +355,38 @@ extension AppControlExecutor {
     /// The checks of a `task.send`, in this request's context, and the
     /// sender as `task.get` lists it. `nil` for a send with `queue`, which
     /// does not wait for the agent's state.
-    func prepareTaskSend(args: [String: AutomationJSONValue]) throws -> (TaskCoordinator, UUID, String, from: String)? {
+    func prepareTaskSend(args: [String: AutomationJSONValue]) throws -> (TaskCoordinator, UUID, String, from: String, fromChild: Bool)? {
         guard try taskSendQueues(args: args) == false else { return nil }
         let coordinator = try requiredTaskCoordinator()
         let record = try visibleTask(args: args, coordinator: coordinator)
-        let from = Self.senderName(messageSender(statedName: try statedSenderName(args: args)))
-        return (coordinator, record.id, try taskSendMessage(args: args), from)
+        let sender = messageSender(statedName: try statedSenderName(args: args))
+        return (coordinator, record.id, try taskSendMessage(args: args, sender: sender), Self.senderName(sender),
+                isChild(sender, of: record.id, coordinator: coordinator))
+    }
+
+    private func isChild(_ sender: CoordinatorMessageHeader.Sender, of taskID: UUID, coordinator: TaskCoordinator) -> Bool {
+        guard case .task(let senderID, _) = sender else { return false }
+        return coordinator.records.record(id: senderID)?.parentTaskID == taskID
     }
 
     /// The text `task.send` types: a first line that names the sender, from
     /// the caller and never from the text, then the caller's text. An empty
     /// text is refused here, before the first line makes it look full.
-    private func taskSendMessage(args: [String: AutomationJSONValue]) throws -> String {
+    private func taskSendMessage(args: [String: AutomationJSONValue], sender: CoordinatorMessageHeader.Sender) throws -> String {
         guard let text = args.taskString("text") else {
             throw AutomationSocketError.invalidPayload("text is required")
         }
         guard text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
             throw AutomationSocketError.invalidPayload("The message is empty.")
         }
-        return CoordinatorMessageHeader.message(
-            from: messageSender(statedName: try statedSenderName(args: args)), text: text, toTask: true
-        )
+        return CoordinatorMessageHeader.message(from: sender, text: text, toTask: true)
     }
 
     func finishTaskSend(
-        _ coordinator: TaskCoordinator, taskID: UUID, text: String, from: String
+        _ coordinator: TaskCoordinator, taskID: UUID, text: String, from: String, fromChild: Bool
     ) async throws -> AppControlActionOutcome {
         do {
-            switch try await coordinator.send(taskID: taskID, text: text, from: from) {
+            switch try await coordinator.send(taskID: taskID, text: text, from: from, fromChild: fromChild) {
             case .typed(let delivery, let session):
                 return .init(didMutateState: false, result: [
                     "taskID": .string(taskID.uuidString),

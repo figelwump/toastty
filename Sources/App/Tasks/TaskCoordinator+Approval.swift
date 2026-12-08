@@ -130,8 +130,7 @@ extension TaskCoordinator {
                 }
             }
             guard let session = liveAgentSession(of: record, ownAgentOnly: true) else { continue }
-            // It goes before a waiting `task send` message, whose turn would
-            // clear the question.
+            // The user's answer goes before a waiting `task send` message.
             guard wasInterruptedAtQuit(record) == false,
                   let turnEnd = automaticPromptTurnEnd(for: session, yieldsToSteer: false) else { continue }
             guard expects(session, for: request) else {

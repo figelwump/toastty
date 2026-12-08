@@ -152,7 +152,10 @@ final class TaskSteerSender {
     /// took it. While an open prompt is not free, the send waits as for an
     /// undecided state, and then the message must wait.
     func send(
-        _ text: String, panelID: UUID, mayType: @escaping @MainActor (TaskSteerTarget) -> Bool = { _ in true }
+        _ text: String,
+        panelID: UUID,
+        didSubmit: @MainActor (TaskSteerDelivery) -> Void = { _ in },
+        mayType: @escaping @MainActor (TaskSteerTarget) -> Bool = { _ in true }
     ) async -> Result<TaskSteerDelivery, TaskSteerFailure> {
         // Nothing follows conversations: the message waits for the prompt
         // that the agent's hooks report.
@@ -167,6 +170,7 @@ final class TaskSteerSender {
             switch look(panelID: panelID, message: message, mayType: mayType) {
             case .typed(let delivery):
                 typedAt[panelID] = now()
+                didSubmit(delivery)
                 return .success(delivery)
             case .failed(let failure):
                 if failure == .uncertain { typedAt[panelID] = now() }

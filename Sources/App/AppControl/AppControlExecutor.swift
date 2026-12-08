@@ -945,8 +945,8 @@ final class AppControlExecutor {
                 try validateTabParameter(args, descriptor: AppControlActionID.taskSend.descriptor)
                 return try prepareTaskSend(args: args)
             }
-            if let (coordinator, taskID, text, from) = preparation {
-                return try await finishTaskSend(coordinator, taskID: taskID, text: text, from: from)
+            if let (coordinator, taskID, text, from, fromChild) = preparation {
+                return try await finishTaskSend(coordinator, taskID: taskID, text: text, from: from, fromChild: fromChild)
             }
         }
         if AppControlActionID.resolve(rawID) == .taskArchive {

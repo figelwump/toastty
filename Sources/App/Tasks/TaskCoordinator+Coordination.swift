@@ -115,13 +115,13 @@ extension TaskCoordinator {
     /// that waits waits too, so they keep their order. The message is the
     /// sender's, not the user's typing, so the task's last user input does
     /// not move.
-    func send(taskID: UUID, text: String, from: String) async throws -> TaskSteerSendOutcome {
+    func send(taskID: UUID, text: String, from: String, fromChild: Bool = false) async throws -> TaskSteerSendOutcome {
         let (record, session) = try sendTarget(taskID: taskID, text: text)
         if !session.isStartingRestore, record.waitingMessages.contains(where: \.isSteer) == false,
-           let typed = try await typeNow(record: record, session: session, text: text) {
+           let typed = try await typeNow(record: record, session: session, text: text, fromChild: fromChild) {
             return typed
         }
-        let (message, position) = try queueMessage(taskID: taskID, text: text, from: from, steer: true)
+        let (message, position) = try queueMessage(taskID: taskID, text: text, from: from, steer: true, fromChild: fromChild)
         // The task can have moved to another agent while the send waited.
         let current = records.record(id: taskID).flatMap { liveAgentSession(of: $0) } ?? session
         return .saved(message, position: position, session: current)
@@ -170,7 +170,9 @@ extension TaskCoordinator {
     }
 
     /// `send`'s try to type at once. `nil` when the message must wait.
-    private func typeNow(record: TaskRecord, session: TaskSessionInfo, text: String) async throws -> TaskSteerSendOutcome? {
+    private func typeNow(
+        record: TaskRecord, session: TaskSessionInfo, text: String, fromChild: Bool
+    ) async throws -> TaskSteerSendOutcome? {
         let taskID = record.id
         let text = AgentPasteText.keepingImagePathsAsText(text)
         // The send can wait for the agent's state. Meanwhile the task can
@@ -178,7 +180,14 @@ extension TaskCoordinator {
         // can save a message, which then goes first. A message that Toastty
         // typed at this prompt meanwhile keeps the prompt.
         let sessionID = session.sessionID
-        let result = await sessions?.deliverSteering(text, panelID: session.panelID) { [weak self] target in
+        let result = await sessions?.deliverSteering(text, panelID: session.panelID, didSubmit: { delivery in
+            if delivery == .sent {
+                let current = self.sessions?.session(sessionID) ?? session
+                self.noteTaskPromptSubmitted(in: current, fromChild: fromChild)
+            } else if delivery == .steered, fromChild == false {
+                self.childMessageTurns[sessionID] = nil
+            }
+        }) { [weak self] target in
             guard let self, let record = self.records.record(id: taskID),
                   let current = self.liveAgentSession(of: record), current.sessionID == sessionID, !current.isStartingRestore,
                   record.waitingMessages.contains(where: \.isSteer) == false else { return false }
@@ -239,7 +248,8 @@ extension TaskCoordinator {
     /// Types `text` and presses Return, with image paths kept as text so
     /// that the Return submits it (`AgentPasteText`).
     func deliver(
-        _ text: String, to session: TaskSessionInfo, taskID: UUID, automaticPromptTurnEnd: Date? = nil
+        _ text: String, to session: TaskSessionInfo, taskID: UUID, automaticPromptTurnEnd: Date? = nil,
+        fromChild: Bool = false
     ) -> TerminalInputDeliveryResult {
         let text = AgentPasteText.keepingImagePathsAsText(text)
         let result = sessions?.deliver(text, panelID: session.panelID) ?? .unavailable
@@ -247,8 +257,11 @@ extension TaskCoordinator {
             // The text may still be at the prompt, even after a manual send.
             automaticPromptDeliveryTurnEnds[session.sessionID] = session.lastTurnEndedAt ?? .distantPast
             unconfirmedDeliveryTimes[session.sessionID] = now()
-        } else if result == .delivered, let automaticPromptTurnEnd {
-            automaticPromptDeliveryTurnEnds[session.sessionID] = automaticPromptTurnEnd
+        } else if result == .delivered {
+            if let automaticPromptTurnEnd {
+                automaticPromptDeliveryTurnEnds[session.sessionID] = automaticPromptTurnEnd
+            }
+            noteTaskPromptSubmitted(in: session, fromChild: fromChild)
         }
         let metadata = [
             "task_id": taskID.uuidString,
@@ -264,6 +277,35 @@ extension TaskCoordinator {
             break
         }
         return result
+    }
+
+    private func noteTaskPromptSubmitted(in session: TaskSessionInfo, fromChild: Bool) {
+        childMessageTurns[session.sessionID] = fromChild
+            ? .submitted(at: now(), previousTurnEnd: session.lastTurnEndedAt) : nil
+    }
+
+    /// Attribute a turn to a child only when its message took this exact
+    /// open prompt and the user did not submit a newer input.
+    func noteChildMessageTurnStart(in session: TaskSessionInfo) -> Bool {
+        let delivery = childMessageTurns.removeValue(forKey: session.sessionID)
+        guard case .submitted(let at, let previousTurnEnd)? = delivery,
+              let start = session.turnStartedAt, start >= at, session.lastTurnEndedAt == previousTurnEnd,
+              (sessions?.lastUserInputAt(panelID: session.panelID) ?? .distantPast) <= at else { return false }
+        childMessageTurns[session.sessionID] = .started(at: start)
+        return true
+    }
+
+    /// Only a successful child-message turn with no later user input has a
+    /// quiet finish. A stopped or failed turn keeps its ordinary wake.
+    func childMessageTurnFinished(_ record: TaskRecord) -> Bool {
+        guard let session = liveAgentSession(of: record),
+              case .started(let start)? = childMessageTurns[session.sessionID],
+              session.status?.kind == .ready, session.turnStartedAt == nil,
+              let end = session.lastTurnEndedAt, end >= start,
+              (sessions?.lastUserInputAt(panelID: session.panelID) ?? .distantPast) <= start else {
+            return false
+        }
+        return true
     }
 
     // MARK: - Watch
@@ -525,8 +567,8 @@ extension TaskCoordinator {
             sessions?.session($0.key)?.isActive == true
         }
         unconfirmedDeliveryTimes = unconfirmedDeliveryTimes.filter { sessions?.session($0.key)?.isActive == true }
-        // An answer to the task's question goes first: a turn that another
-        // message starts would clear the question. A `task send` message
+        childMessageTurns = childMessageTurns.filter { sessions?.session($0.key)?.isActive == true }
+        // An answer to the task's question goes first. A `task send` message
         // was meant for the agent's turn, so it goes before a watch's line.
         deliverApprovalAnswers(at: at)
         deliverQuestionAnswers(at: at)
@@ -837,7 +879,7 @@ extension TaskCoordinator {
     /// place in the queue while it waits. With `steer`, the message is one
     /// that `send` could not type now (`TaskQueuedMessage.steer`).
     func queueMessage(
-        taskID: UUID, text: String, from: String, steer: Bool = false
+        taskID: UUID, text: String, from: String, steer: Bool = false, fromChild: Bool = false
     ) throws -> (message: TaskQueuedMessage, position: Int?) {
         let (record, _) = try sendTarget(taskID: taskID, text: text)
         if let reason = steer ? Self.steerDropReason(record) : finishedReason(record) {
@@ -852,7 +894,7 @@ extension TaskCoordinator {
                 "Task \(record.title) already has \(TaskRecord.maximumWaitingMessages) messages that wait for its agent's next prompt. Nothing was added."
             )
         }
-        let message = TaskQueuedMessage(text: text, from: from, queuedAt: now(), steer: steer)
+        let message = TaskQueuedMessage(text: text, from: from, queuedAt: now(), steer: steer, fromChild: fromChild)
         do {
             try records.save(id: taskID) { $0.queuedMessages = ($0.queuedMessages ?? []) + [message] }
         } catch {
@@ -945,9 +987,8 @@ extension TaskCoordinator {
     /// often tells it to continue.
     ///
     /// `--queue` messages also wait while the task's question waits for the
-    /// user, since the turn a message starts clears the question, as a wake
-    /// waits; and while a quit cut off the agent's turn, since that turn
-    /// still needs to go on and a new turn hides that it was cut off.
+    /// user or after a quit cut off the agent's turn. A new turn would
+    /// hide the fact that the earlier turn was cut off.
     private func deliverQueuedMessages(
         at: Date, steer: Bool, releasingDraft: TaskQueuedDraftNotice.Confirmation?
     ) {
@@ -997,7 +1038,9 @@ extension TaskCoordinator {
                 }
             }
             settle(.init(kind: .sentUnconfirmed, at: at, sessionID: session.sessionID))
-            let result = deliver(message.text, to: session, taskID: record.id, automaticPromptTurnEnd: turnEnd)
+            let result = deliver(
+                message.text, to: session, taskID: record.id, automaticPromptTurnEnd: turnEnd, fromChild: message.fromChild == true
+            )
             guard result != .unavailable else {
                 // Nothing was typed: it waits again.
                 settle(nil)

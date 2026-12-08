@@ -159,11 +159,13 @@ struct TaskStartWorkTests {
         private(set) var steered: [(panelID: UUID, text: String)] = []
 
         func deliverSteering(
-            _ text: String, panelID: UUID, mayType: @escaping @MainActor (TaskSteerTarget) -> Bool
+            _ text: String, panelID: UUID, didSubmit: @MainActor (TaskSteerDelivery) -> Void,
+            mayType: @escaping @MainActor (TaskSteerTarget) -> Bool
         ) async -> Result<TaskSteerDelivery, TaskSteerFailure> {
             steered.append((panelID, text))
             mayTypeAtPrompt = { mayType(.openPrompt) }
             mayTypeIntoTurn = { mayType(.runningTurn) }
+            if case .success(let delivery) = steerResult, delivery != .mustWait { didSubmit(delivery) }
             return steerResult
         }
 

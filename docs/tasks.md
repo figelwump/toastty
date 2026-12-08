@@ -808,7 +808,7 @@ worktree.
   has at its prompt what makes a send without `--queue` wait: a permission
   prompt, a question, a dialog of Claude Code's own, or text that may still
   be there. It also waits while the task's question waits for you
-  (`task needs-reply`), since a new turn clears that question, and while a
+  (`task needs-reply`), and while a
   quit cut off the agent's turn, until that turn goes on. Toastty types one
   message for each open prompt, oldest first, after its own watch, wake and
   merge messages and after any message of a send without `--queue` that
@@ -2597,7 +2597,9 @@ change is then a commit of its own.
 The coordinator does not poll and keeps no watch command running. Toastty
 types a short message, a digest, into it only when something may need it:
 
-- **A task moves into Needs you**, for any reason.
+- **A task moves into Needs you**. A successful turn started only by a
+  child task's message does not wake the coordinator just because it ends.
+  A new question, a stop, an error, or a task ready for review still wakes it.
 - **A task got an alert.** See [alerts](#alerts).
 - **A task became critical**, or its critical level names another outage:
   see [Production outage](#production-outage-the-critical-level). It wakes
@@ -3038,7 +3040,7 @@ stores the stage, so it never goes stale. The first rule that matches wins:
 | Starting | setup or a move into a worktree is in progress. Lists show Starting with Running |
 | Running | an agent that works or waits on its sub-agents; and a merge under way: "Merging…" while its agent checks or Toastty merges, "Waiting for checks" while GitHub's checks run |
 | Needs you | an agent started with the task's first prompt has not reported that it began it, 60 seconds after its launch: "Claude may be waiting in its terminal". It most likely waits for an answer there, such as a login or a folder-trust question. It clears when the agent reports, usually after your answer |
-| Needs you | its agent ended a turn with a question and marked it with `task needs-reply`: "Asks: <question>". Reading the turn does not clear it. It clears when the task's agent starts its next turn, usually your answer, or when the agent runs `task ready-for-review` |
+| Needs you | its agent ended a turn with a question and marked it with `task needs-reply`: "Asks: <question>". The question stays open through other agents' messages. Your answer in the task or on the Coordinator card closes it. The task's agent can close it with `task needs-reply --clear` or by marking the work ready for review |
 | Needs you | its pull request is open and not a draft while no agent works on it, or its agent marked work without a pull request ready with `task ready-for-review` |
 | Running | its agent ended its turn to wait on another task through `task watch`, shown as "waiting for <task>" |
 | Needs you | its agent finished a turn you have not read yet: "Claude finished · waiting for you". Once you read the answer, or after a relaunch restores the agent to its prompt, the task is Idle |
