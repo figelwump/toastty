@@ -214,11 +214,18 @@ public struct TaskWebhookEventDetector: Codable, Equatable, Sendable {
         var changes: [Change] = []
         for (id, observed) in current.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
             var state = observed
-            guard let previous = settled[id] else {
+            guard var previous = settled[id] else {
                 // A new task: what it is now counts as a change from nothing.
                 settled[id] = state
                 changes.append(Change(taskID: id, events: Self.events(from: nil, to: state.key), state: state, previous: nil))
                 continue
+            }
+            // An outbox from before question identities already counted
+            // an unchanged question. Record its identity without a wake.
+            if previous.key.questionIdentity == nil, let identity = state.key.questionIdentity,
+               previous.key.group == state.key.group, previous.key.attention == state.key.attention,
+               previous.question == state.question {
+                previous.key.questionIdentity = identity
             }
             if previous.key.group == state.key.group, previous.key.attention == state.key.attention {
                 // Only a higher number is a new stop: one of two agents that
