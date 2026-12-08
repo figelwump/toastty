@@ -196,6 +196,31 @@ struct CoordinatorWakeStateTests {
         """)
     }
 
+    @Test func aChildMessageDoesNotRepeatAnAnnouncedQuestion() throws {
+        var wake = wake()
+        let running = state("running")
+        var question = state("needsYou", "awaitingReply")
+        question.key.questionIdentity = "first-question"
+        for change in changes(from: [first: running], to: [first: question]) {
+            wake.record(change, at: at(1))
+        }
+        wake.markDelivered(try #require(wake.digest(now: at(1))), at: at(1))
+        wake = try JSONDecoder().decode(CoordinatorWakeState.self, from: JSONEncoder().encode(wake))
+
+        question.finishedChildMessageTurn = true
+        for change in changes(from: [first: running], to: [first: question]) {
+            wake.record(change, at: at(5))
+        }
+        #expect(wake.digest(now: at(5)) == nil)
+
+        var replacement = question
+        replacement.key.questionIdentity = "next-question"
+        for change in changes(from: [first: question], to: [first: replacement]) {
+            wake.record(change, at: at(6))
+        }
+        #expect(wake.digest(now: at(6))?.contains("needsYou (awaitingReply)") == true)
+    }
+
     @Test func onlyAChangeThatMayNeedTheCoordinatorWakesIt() {
         /// Whether the move of `first` wakes a coordinator that watches
         /// that task, or the project with that root.
@@ -219,6 +244,15 @@ struct CoordinatorWakeStateTests {
             #expect(wakes(state("idle"), state("needsYou", attention)), "\(attention)")
         }
         #expect(wakes(nil, state("needsYou", "pickWorkspace")))
+
+        var childTurn = state("needsYou", "agentFinished")
+        childTurn.finishedChildMessageTurn = true
+        #expect(wakes(state("idle"), childTurn) == false)
+        #expect(wakes(state("running"), childTurn) == false)
+        for attention in ["awaitingReply", "agentNeedsInput", "agentError", "taskSpaceClosed", "readyForReview"] {
+            childTurn.key.attention = attention
+            #expect(wakes(state("running"), childTurn), "\(attention)")
+        }
 
         // What the user did, or what needs nobody, waits for another wake:
         // running, idle, a merge nothing waits for, Done, archived and a

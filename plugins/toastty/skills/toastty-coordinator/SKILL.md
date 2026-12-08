@@ -408,6 +408,13 @@ Do not start the wake work unless the user asks about the tasks.
 
 Limits here are defaults. The Unblocking section of `policy.md` changes them.
 
+A relayed answer sent with `task send` leaves the task's question open.
+Ask the receiving task in that message to run `task needs-reply --clear`
+after it acts on the answer. A card answer closes the question itself.
+
+An unread turn that only read a child's message can appear in a digest
+started by another change. A progress note alone needs no follow-up.
+
 | Situation | What you see | What you do |
 | --- | --- | --- |
 | Toastty restarted in the middle of a turn | `interruptedAtQuit` is true and the agent is `idle`. Toastty wakes you then; the digest line ends with `interrupted by the quit`. | Send at once: "Toastty restarted while you worked. Continue where you stopped." The 15-minute rule of Send does not apply. Only when `userTypedMinutesAgo` is less than 2, the user may be at that prompt: set your next check for when it reaches 2, and send then if the task is still in this row. |

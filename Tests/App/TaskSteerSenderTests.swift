@@ -18,6 +18,7 @@ struct TaskSteerSenderTests {
         let fixture: LocalConversationFixture
         let typed: DeliveredText
         let sessions: LiveTaskSessions
+        private(set) var submissions: [TaskSteerDelivery] = []
 
         init() throws {
             fixture = try LocalConversationFixture()
@@ -47,7 +48,9 @@ struct TaskSteerSenderTests {
         }
 
         func send(_ text: String) async -> Result<TaskSteerDelivery, TaskSteerFailure> {
-            await sessions.deliverSteering(text, panelID: fixture.panelID) { _ in true }
+            await sessions.deliverSteering(text, panelID: fixture.panelID, didSubmit: {
+                self.submissions.append($0)
+            }) { _ in true }
         }
 
         /// What the agent's hooks report.
@@ -107,6 +110,7 @@ struct TaskSteerSenderTests {
 
         #expect(await harness.send("[coordinator] The user says: use 300 ms") == .success(.sent))
         #expect(harness.typed.texts == ["[coordinator] The user says: use 300 ms"])
+        #expect(harness.submissions == [.sent])
         // The sender is not the user at the task's terminal.
         #expect(harness.fixture.service.lastRemoteUserInputAt(panelID: harness.fixture.panelID) == nil)
         #expect(harness.sessions.lastUserInputAt(panelID: harness.fixture.panelID) == nil)
@@ -140,6 +144,7 @@ struct TaskSteerSenderTests {
         // until the transcript shows the turn that the hooks report.
         #expect(await harness.send("Use 300 ms") == .success(.steered))
         #expect(harness.typed.texts == ["Use 300 ms"])
+        #expect(harness.submissions == [.steered])
     }
 
     @MainActor

@@ -364,9 +364,8 @@ extension TaskCoordinator {
     }
 
     /// `task.needs-reply`: the agent ends its turn with a question for the
-    /// user. The task waits in Needs you, even after the user reads the
-    /// turn, until the task's agent starts new work. `askingSessionID` is
-    /// the managed session that ran the command: a question that the
+    /// user. The question stays open until answered or withdrawn.
+    /// `askingSessionID` is the managed session that ran the command. A question that the
     /// task's own agent asked gets an ID and its conversation, so that a
     /// coordinator's question card can answer it, and only into that
     /// conversation.
@@ -412,26 +411,59 @@ extension TaskCoordinator {
         return records.record(id: taskID)!
     }
 
-    /// Clears the marks that end with the next turn of the task whose task
-    /// space is `workspaceID`, when the task's own agent, `sessionID`,
-    /// starts new work: a reply request, since the user answered or the
-    /// work went on without an answer; and a wait whose wake Toastty sent,
-    /// since this is the turn the wake started. Another agent in the task
-    /// space does neither.
-    func clearMarksForNewWork(taskSpaceWorkspaceID workspaceID: UUID, sessionID: String) {
-        guard let record = records.record(taskSpaceWorkspaceID: workspaceID),
-              record.replyRequest != nil || record.waiting?.wokenAt != nil,
-              liveAgentSession(of: record)?.sessionID == sessionID else { return }
+    /// The task's own agent can explicitly withdraw its open question.
+    @discardableResult
+    func withdrawReply(taskID: UUID, sessionID: String?) throws -> TaskRecord {
+        guard let record = records.record(id: taskID), let sessionID,
+              liveAgentSession(of: record, ownAgentOnly: true)?.sessionID == sessionID else {
+            throw TaskError("Only the task's active agent can withdraw its question.")
+        }
+        guard record.replyRequest != nil else { return record }
         let endsQuestion = noteQuestionEnds(record, at: now())
-        saveOrDefer(taskID: record.id) {
+        try saveMergeState(taskID: taskID) {
             if $0.lastApprovalAnswer?.delivery == .queued { $0.lastApprovalAnswer?.delivery = .cancelled }
             endsQuestion?(&$0)
             $0.replyRequest = nil
+        }
+        return records.record(id: taskID)!
+    }
+
+    /// A new turn from the task's agent consumes a delivered wake. It only
+    /// closes the question when the user started that turn or an answer was
+    /// delivered to this session.
+    func clearMarksForNewWork(taskSpaceWorkspaceID workspaceID: UUID, sessionID: String) {
+        guard let record = records.record(taskSpaceWorkspaceID: workspaceID),
+              let session = liveAgentSession(of: record), session.sessionID == sessionID else { return }
+        let startedByChild = noteChildMessageTurnStart(in: session)
+        guard record.replyRequest != nil || record.waiting?.wokenAt != nil else { return }
+        let request = record.replyRequest
+        let answeredInTask: Bool
+        if let request, !startedByChild, let typedAt = sessions?.lastUserInputAt(panelID: session.panelID) {
+            answeredInTask = typedAt > max(request.askedAt, session.lastTurnEndedAt ?? .distantPast)
+                && liveAgentSession(of: record, ownAgentOnly: true)?.sessionID == sessionID
+        } else {
+            answeredInTask = false
+        }
+        let cardAnswer = request?.id.flatMap { record.questionAnswer(requestID: $0) }
+        let approvalAnswer = record.lastApprovalAnswer
+        let answeredByCard = cardAnswer?.sessionID == sessionID
+            && (cardAnswer?.delivery == .sent || cardAnswer?.delivery == .sentUnconfirmed)
+        let answeredByApproval = approvalAnswer?.questionID == request?.approvalID && approvalAnswer?.sessionID == sessionID
+            && (approvalAnswer?.delivery == .sent || approvalAnswer?.delivery == .sentUnconfirmed)
+        let closesQuestion = answeredInTask || answeredByCard || answeredByApproval
+        guard closesQuestion || record.waiting?.wokenAt != nil else { return }
+        let endsQuestion = closesQuestion ? noteQuestionEnds(record, at: now(), answeredInTask: answeredInTask) : nil
+        saveOrDefer(taskID: record.id) {
+            if closesQuestion {
+                if $0.lastApprovalAnswer?.delivery == .queued { $0.lastApprovalAnswer?.delivery = .cancelled }
+                endsQuestion?(&$0)
+                $0.replyRequest = nil
+            }
             if $0.waiting?.wokenAt != nil { $0.waiting = nil }
         }
         ToasttyLog.info("Cleared a task's turn marks for new work", category: .tasks, metadata: [
             "task_id": record.id.uuidString,
-            "reply_request": String(record.replyRequest != nil),
+            "reply_request": String(closesQuestion),
             "woken_wait": String(record.waiting?.wokenAt != nil),
         ])
     }

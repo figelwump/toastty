@@ -12,6 +12,9 @@ public struct TaskWebhookTaskState: Codable, Equatable, Sendable {
         public var group: String
         /// Why the task needs the user, inside needsYou.
         public var attention: String?
+        /// The identity of the open question while the task awaits a reply.
+        /// A replacement question can wake the coordinator at the same stage.
+        public var questionIdentity: String?
         public var merged: Bool
         /// Which stop this is, inside an attention that a retry can return
         /// to: a setup, a move, a cleanup or an agent's turn that failed. It
@@ -30,7 +33,7 @@ public struct TaskWebhookTaskState: Codable, Equatable, Sendable {
 
         public init(
             group: String, attention: String? = nil, merged: Bool = false, stop: Int = 0, alerts: [TaskAlert] = [],
-            critical: TaskCritical? = nil
+            critical: TaskCritical? = nil, questionIdentity: String? = nil
         ) {
             self.group = group
             self.attention = attention
@@ -38,11 +41,13 @@ public struct TaskWebhookTaskState: Codable, Equatable, Sendable {
             self.stop = stop
             self.alerts = alerts
             self.critical = critical
+            self.questionIdentity = questionIdentity
         }
 
         /// The same stage and the same stop, whatever the alerts.
         func hasSameStage(as other: Key) -> Bool {
             group == other.group && attention == other.attention && merged == other.merged && stop == other.stop
+                && questionIdentity == other.questionIdentity
         }
 
         /// Takes the stage of `other`, and keeps the alerts and the critical
@@ -52,6 +57,7 @@ public struct TaskWebhookTaskState: Codable, Equatable, Sendable {
             attention = other.attention
             merged = other.merged
             stop = other.stop
+            questionIdentity = other.questionIdentity
         }
 
         /// A stage the record decides, not the live agent: it cannot
@@ -71,6 +77,10 @@ public struct TaskWebhookTaskState: Codable, Equatable, Sendable {
     /// The user asked for a release right after the task merges, so its
     /// merge wakes the coordinator. Not in the webhook payload.
     public var releaseAfterMerge: Bool
+    /// A successful turn that an actual child's message started. Only the
+    /// coordinator uses this to skip an unread finish or a return to the
+    /// same question it was already told about.
+    public var finishedChildMessageTurn: Bool
 
     public init(
         key: Key,
@@ -80,7 +90,8 @@ public struct TaskWebhookTaskState: Codable, Equatable, Sendable {
         question: String? = nil,
         pullRequestURL: String? = nil,
         mergedAt: Date? = nil,
-        releaseAfterMerge: Bool = false
+        releaseAfterMerge: Bool = false,
+        finishedChildMessageTurn: Bool = false
     ) {
         self.key = key
         self.title = title
@@ -90,6 +101,7 @@ public struct TaskWebhookTaskState: Codable, Equatable, Sendable {
         self.pullRequestURL = pullRequestURL
         self.mergedAt = mergedAt
         self.releaseAfterMerge = releaseAfterMerge
+        self.finishedChildMessageTurn = finishedChildMessageTurn
     }
 }
 
@@ -105,6 +117,7 @@ extension TaskWebhookTaskState {
         pullRequestURL = try container.decodeIfPresent(String.self, forKey: .pullRequestURL)
         mergedAt = try container.decodeIfPresent(Date.self, forKey: .mergedAt)
         releaseAfterMerge = try container.decodeIfPresent(Bool.self, forKey: .releaseAfterMerge) ?? false
+        finishedChildMessageTurn = try container.decodeIfPresent(Bool.self, forKey: .finishedChildMessageTurn) ?? false
     }
 }
 
@@ -121,6 +134,7 @@ extension TaskWebhookTaskState.Key {
         stop = try container.decodeIfPresent(Int.self, forKey: .stop) ?? 0
         alerts = try container.decodeIfPresent([String].self, forKey: .alerts)?.compactMap(TaskAlert.init(rawValue:)) ?? []
         critical = try container.decodeIfPresent(TaskCritical.self, forKey: .critical)
+        questionIdentity = try container.decodeIfPresent(String.self, forKey: .questionIdentity)
     }
 }
 

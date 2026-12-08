@@ -11,7 +11,8 @@ does, and shows the All segment. Through the real CLI and socket it checks
 that:
 - a task whose agent ran `task needs-reply --question` before it ended its
   turn is `needsYou`/`awaitingReply`, shows the question, stays so after the
-  user reads the turn, and clears when its agent starts the next turn;
+  user reads the turn and through an unrelated turn, and clears when the
+  task withdraws it;
 - an idle task lists in Ready to review, as context, with its child that
   waits for review, instead of apart in Idle, and a pull request that waits
   for review lists below what blocks an agent;
@@ -199,7 +200,7 @@ def main():
         # 1. A question waits for the user's reply, read or not.
         asked_id, asked_session, asked_space = start('Choose a hostname for private pages')
         status(asked_session, 'working', 'Working')
-        marked = cli_json('task', 'needs-reply', asked_id, '--question', QUESTION)
+        marked = cli_json('task', 'needs-reply', '--question', QUESTION, extra_env={'TOASTTY_SESSION_ID': asked_session})
         require(marked['replyRequest']['question'] == QUESTION, f'needs-reply did not save the question: {marked}')
         status(asked_session, 'ready', 'Ready')
         asking = wait_for('the question to need the user',
@@ -214,11 +215,14 @@ def main():
         step('question still needs you after reading', stage=read)
         capture('2-question-read')
         status(asked_session, 'working', 'Working')
-        answered = wait_for('the reply to clear the question', lambda: (t := task(asked_id))['replyRequest'] is None and t)
-        require(answered['stage']['group'] == 'running', f'The answered task should run: {answered["stage"]}')
-        resumed = wait_for('the answered task to list in Running', lambda: (
+        require(task(asked_id)['replyRequest'] == marked['replyRequest'], 'An unrelated turn cleared the question')
+        cli_json('task', 'needs-reply', '--clear', extra_env={'TOASTTY_SESSION_ID': asked_session})
+        withdrawn = task(asked_id)
+        require(withdrawn['replyRequest'] is None and withdrawn['stage']['group'] == 'running',
+                f'The question was not withdrawn while the task worked: {withdrawn}')
+        resumed = wait_for('the task to list in Running after withdrawal', lambda: (
             (o := sidebar_order()) and group_of(o, asked_space) == 'Running' and o))
-        step('reply cleared the question', stage=answered['stage'], order=resumed)
+        step('the task withdrew its question', stage=withdrawn['stage'], order=resumed)
         status(asked_session, 'idle', 'Waiting')
 
         # 2. A family lists in its most urgent group: an idle parent with a

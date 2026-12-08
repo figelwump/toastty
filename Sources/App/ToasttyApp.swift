@@ -1129,8 +1129,10 @@ struct ToasttyApp: App {
         taskCoordinator.board = taskBoard
         self.taskBoard = taskBoard
         let taskWebhooks = TaskWebhookService(runtimePaths: runtimePaths)
-        taskWebhooks.taskStates = { [weak taskBoard] in
-            TaskWebhookService.taskStates(taskBoard?.items() ?? [])
+        taskWebhooks.taskStates = { [weak taskBoard, weak taskCoordinator] in
+            TaskWebhookService.taskStates(taskBoard?.items() ?? []) { record in
+                taskCoordinator?.childMessageTurnFinished(record) == true
+            }
         }
         taskWebhooks.taskAlertFacts = { [weak taskCoordinator] taskIDs in
             taskCoordinator?.alertFacts(for: taskIDs) ?? [:]

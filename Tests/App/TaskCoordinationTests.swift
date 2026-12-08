@@ -52,8 +52,7 @@ struct TaskCoordinationTests {
         #expect(try messages(fixture, to: task) == ["\(answer.messageHeader)\nApproved by you.\nRead the release receipt?"])
     }
 
-    /// A turn that a saved `task send` message starts would clear the task's
-    /// question, so the answer to it takes the open prompt first.
+    /// Prioritize the user's answer over a saved `task send` message.
     @Test func anAnswerToTheTasksQuestionGoesBeforeASavedSteerMessage() async throws {
         let fixture = try Fixture()
         let task = try await fixture.startedTask()

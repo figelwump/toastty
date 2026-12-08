@@ -6,7 +6,8 @@ import RemoteProtocol
 /// has not been told about, and its timer.
 ///
 /// Toastty wakes the coordinator only when something may need it:
-/// - a task moves into Needs you;
+/// - a task moves into Needs you, except an unread finish of a turn
+///   started by its child task's message;
 /// - a task gets an alert (`TaskAlert`);
 /// - a task becomes critical (`TaskCritical`), or its critical level names
 ///   another outage;
@@ -61,6 +62,7 @@ public struct CoordinatorWakeState: Codable, Equatable, Sendable {
         /// `TaskStage.Group`'s name, as `task list` reports it.
         public var group: String
         public var attention: String?
+        var questionIdentity: String?
         public var merged: Bool
         public var deleted: Bool
         /// When Toastty counted the change.
@@ -90,7 +92,7 @@ public struct CoordinatorWakeState: Codable, Equatable, Sendable {
         public var wakes: Bool { stageWakes || newAlerts.isEmpty == false || criticalStarted }
 
         enum CodingKeys: String, CodingKey {
-            case taskID, title, group, attention, merged, deleted, at, alerts, newAlerts
+            case taskID, title, group, attention, questionIdentity, merged, deleted, at, alerts, newAlerts
             case critical, criticalStarted, criticalCleared
             case stageWakes = "wakes"
         }
@@ -101,6 +103,9 @@ public struct CoordinatorWakeState: Codable, Equatable, Sendable {
     public let workspaceID: UUID
     /// The changes that wait, oldest first, one for each task.
     public private(set) var changes: [TaskChange] = []
+    /// The last question included in a digest for each task. A brief
+    /// return to Running does not turn that request into a new question.
+    private var toldQuestions: [UUID: String] = [:]
     /// The next check the coordinator asked for. The timer runs only for
     /// this time.
     public private(set) var requestedWakeAt: Date?
@@ -202,6 +207,7 @@ public struct CoordinatorWakeState: Codable, Equatable, Sendable {
         let stageWakes = stageChanged
             ? wakes(change, deleted: deleted) || Self.holdsEventWake(waiting)
             : waiting?.stageWakes ?? false
+        if Self.ends(group: key.group, deleted: deleted) { toldQuestions[change.taskID] = nil }
         let alerts = deleted ? [] : key.alerts
         let newAlerts = alerts.filter { alert in
             change.previous?.alerts.contains(alert) != true || waiting?.newAlerts.contains(alert) == true
@@ -218,6 +224,7 @@ public struct CoordinatorWakeState: Codable, Equatable, Sendable {
             title: change.state.title,
             group: key.group,
             attention: key.attention,
+            questionIdentity: deleted ? nil : key.questionIdentity,
             merged: key.merged,
             deleted: deleted,
             at: at,
@@ -238,7 +245,10 @@ public struct CoordinatorWakeState: Codable, Equatable, Sendable {
     /// type's comment for the rules.
     private func wakes(_ change: TaskWebhookEventDetector.Change, deleted: Bool) -> Bool {
         let key = change.state.key
-        if deleted == false, key.group == "\(TaskStage.Group.needsYou)" { return true }
+        let alreadyTold = key.questionIdentity.map { toldQuestions[change.taskID] == $0 } ?? false
+        let quietFinish = change.state.finishedChildMessageTurn
+            && (key.attention == TaskStage.Attention.agentFinished.name || alreadyTold)
+        if deleted == false, key.group == "\(TaskStage.Group.needsYou)", quietFinish == false { return true }
         let watched = watchedTaskIDs.contains(change.taskID)
         if watched, Self.ends(group: key.group, deleted: deleted) { return true }
         guard key.merged, change.previous?.merged != true else { return false }
@@ -286,6 +296,9 @@ public struct CoordinatorWakeState: Codable, Equatable, Sendable {
     @discardableResult
     public mutating func markDelivered(_ digest: String, at: Date) -> Delivered {
         let delivered = Delivered(changes: changes, scheduledCheck: requestedWakeAt.flatMap { $0 <= at ? $0 : nil })
+        for change in changes {
+            if let question = change.questionIdentity { toldQuestions[change.taskID] = question }
+        }
         changes = []
         requestedWakeAt = nil
         failedTurnAt = nil
@@ -496,6 +509,7 @@ extension CoordinatorWakeState {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         workspaceID = try container.decode(UUID.self, forKey: .workspaceID)
         changes = try container.decodeIfPresent([TaskChange].self, forKey: .changes) ?? []
+        toldQuestions = try container.decodeIfPresent([UUID: String].self, forKey: .toldQuestions) ?? [:]
         requestedWakeAt = try container.decodeIfPresent(Date.self, forKey: .requestedWakeAt)
         lastWakeAt = try container.decode(Date.self, forKey: .lastWakeAt)
         isFollowing = try container.decodeIfPresent(Bool.self, forKey: .isFollowing) ?? false
@@ -522,6 +536,7 @@ extension CoordinatorWakeState.TaskChange {
         title = try container.decode(String.self, forKey: .title)
         group = try container.decode(String.self, forKey: .group)
         attention = try container.decodeIfPresent(String.self, forKey: .attention)
+        questionIdentity = try container.decodeIfPresent(String.self, forKey: .questionIdentity)
         merged = try container.decode(Bool.self, forKey: .merged)
         deleted = try container.decode(Bool.self, forKey: .deleted)
         at = try container.decode(Date.self, forKey: .at)

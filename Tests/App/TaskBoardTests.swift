@@ -1688,7 +1688,7 @@ struct TaskBoardTests {
         let panel = try #require(task.operation.taskSpace?.panelID)
         let runtime = fixture.sessionRuntimeStore
         func item() throws -> TaskBoardItem { try #require(board.items().first { $0.id == .task(task.id) }) }
-        let start = Date()
+        let start = Date().addingTimeInterval(-10)
 
         // The agent marks its question while it works, then ends its turn.
         runtime.updateStatus(sessionID: session, status: SessionStatus(kind: .working, summary: "Working"), at: start)
@@ -1713,8 +1713,15 @@ struct TaskBoardTests {
         #expect(fixture.record(task.id)?.replyRequest != nil)
         runtime.stopSession(sessionID: "helper", at: start.addingTimeInterval(4))
 
-        // The user's answer starts the agent's next turn and clears it.
+        // A turn from an automated message does not answer it.
         runtime.updateStatus(sessionID: session, status: SessionStatus(kind: .working, summary: "Working"), at: start.addingTimeInterval(5))
+        runtime.updateStatus(sessionID: session, status: SessionStatus(kind: .ready, summary: "Ready"), at: start.addingTimeInterval(6))
+        #expect(fixture.record(task.id)?.replyRequest != nil)
+        #expect(try item().stage == .needsYou(.awaitingReply))
+
+        // The user's answer starts the agent's next turn and clears it.
+        runtime.noteUserInput(panelID: panel)
+        runtime.updateStatus(sessionID: session, status: SessionStatus(kind: .working, summary: "Working"), at: Date())
         #expect(fixture.record(task.id)?.replyRequest == nil)
         #expect(try item().stage == .running)
 
@@ -1760,7 +1767,7 @@ struct TaskBoardTests {
         let runtime = fixture.sessionRuntimeStore
         func item() throws -> TaskBoardItem { try #require(board.items().first { $0.id == .task(parent.id) }) }
         /// One turn of the parent's agent, which the user reads.
-        var clock = Date().addingTimeInterval(1)
+        var clock = Date().addingTimeInterval(-10)
         func turn(_ work: () throws -> Void) throws {
             runtime.updateStatus(sessionID: session, status: SessionStatus(kind: .working, summary: "Working"), at: clock)
             try work()
@@ -1798,6 +1805,8 @@ struct TaskBoardTests {
         try turn { _ = try fixture.coordinator.needsReply(taskID: parent.id, question: "Send the draft?") }
         read()
         #expect(try item().stage == .needsYou(.awaitingReply))
+        runtime.noteUserInput(panelID: panel)
+        clock = Date()
         try turn {}
         read()
         #expect(fixture.record(parent.id)?.replyRequest == nil)
