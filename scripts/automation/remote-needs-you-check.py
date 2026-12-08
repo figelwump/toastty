@@ -39,7 +39,11 @@ base = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(base)
 require, wait_for, Instance, FAKE_AGENT = base.require, base.wait_for, base.Instance, base.FAKE_AGENT
 
-PULL_REQUEST = 'https://github.com/toastty-check/no-such-repo/pull/11'
+_merge_spec = importlib.util.spec_from_file_location('task_merge_check', HERE / 'remote-task-merge-check.py')
+merge_check = importlib.util.module_from_spec(_merge_spec)
+_merge_spec.loader.exec_module(merge_check)
+PROJECT = 'toastty-check/needs-you'
+PULL_REQUEST = f'https://github.com/{PROJECT}/pull/11'
 QUESTION = 'Pick a hostname option'
 # One line of task-stages-ui-helper's dump.
 DUMP_LINE = re.compile(r'^\d+ \S+ id=(?P<id>\S*) title=(?P<title>.*) frame=-?\d+,(?P<y>-?\d+) \d+x\d+$')
@@ -74,6 +78,16 @@ def main():
     (user_home / '.toastty/agents.toml').write_text(
         f'[claude]\ndisplayName = "Claude Code"\nargv = {json.dumps([str(agent)])}\n')
     (user_home / '.toastty/tasks.toml').write_text('[defaults]\nagent = "claude"\n')
+    gh_state = fake_bin / 'gh-state.json'
+    gh_state.write_text(json.dumps(dict(slug=PROJECT, project=str(user_home), prs={
+        '11': dict(number=11, state='OPEN', branch='child', head=f'{11:040d}', pending=False),
+    })))
+    (fake_bin / 'state-path').write_text(str(gh_state))
+    (fake_bin / 'gh').write_text(merge_check.FAKE_GH)
+    (fake_bin / 'gh').chmod(0o755)
+    zdotdir = root / 'zdotdir'
+    zdotdir.mkdir()
+    (zdotdir / '.zshrc').write_text(f'export PATH="{fake_bin}:$PATH"\n')
 
     socket_path = str(root / 'socket.sock')
     environment = {key: value for key, value in os.environ.items()
@@ -85,6 +99,7 @@ def main():
         TOASTTY_SOCKET_PATH=socket_path,
         HOME=str(user_home),
         CFFIXED_USER_HOME=str(user_home),
+        ZDOTDIR=str(zdotdir),
         DISABLE_AUTOUPDATER='1',
     )
     evidence = dict(status='failed', steps=[], root=str(root), captures=[])
@@ -232,6 +247,9 @@ def main():
                          '--wait', '--timeout', '90', extra_env={'TOASTTY_SESSION_ID': parent_session})
         child_id, child_space = child['taskID'], child['setup']['taskSpaceWorkspaceID']
         require(task(child_id)['parentTaskID'] == parent_id, f'The child did not record its parent: {task(child_id)}')
+        for session in (parent_session, child['setup']['sessionID']):
+            status(session, 'working', 'Working')
+            status(session, 'idle', 'Waiting')
         cli_json('action', 'run', 'workspace.set-annotation', '--workspace', child_space,
                  'key=github-pr', 'text=PR #11', f'url={PULL_REQUEST}')
         wait_for('the child to wait for review', lambda: stage(child_id).get('attention') == 'review')
