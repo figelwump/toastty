@@ -764,6 +764,29 @@ struct WorkspaceMergeCoordinatorTests {
     }
 
     @Test
+    func withoutAHoldASavedTaskSpaceHoldEndsAtOnce() async throws {
+        // Linux keeps no merged task space open: a day's hold saved by an
+        // earlier version cleans up at the first check.
+        let fixture = try MergeFixture()
+        fixture.markDone(true)
+        fixture.runner.scriptResults["clean-up"] = FakeMergeRunner.report(
+            status: "cleaned", detail: "closed fix-question-lifetime; removed worktree"
+        )
+        let held = WorkspaceMergeRequest(
+            pullRequest: MergeFixture.pullRequest, repoPath: "/work/fix-question",
+            phase: .holdingCleanup(until: fixture.clock.now.addingTimeInterval(20 * 3_600))
+        )
+        let data = try JSONEncoder().encode([fixture.taskWorkspaceID.uuidString: held])
+        fixture.userDefaults.set(data, forKey: "toastty.workspaceMergeRequests")
+        fixture.sessionRuntimeStore.setWorkspaceMergeRequests([:])
+        fixture.makeCoordinator()
+
+        try await fixture.waitUntil { fixture.request == nil }
+        #expect(fixture.runner.scriptCalls == [fixture.arguments("clean-up")])
+        #expect(fixture.events.contains(.cleaned(detail: "closed fix-question-lifetime; removed worktree")))
+    }
+
+    @Test
     func aCleanupThatCannotReachGitHubRunsAgainLaterAndSurvivesARelaunch() async throws {
         let fixture = try MergeFixture()
         fixture.cleanupRetryDelays = [60, 300]

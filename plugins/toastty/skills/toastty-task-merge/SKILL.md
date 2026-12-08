@@ -12,7 +12,7 @@ either merge or report what blocks the merge. Toastty does the merge itself:
 `toastty task merge` merges at the commit you checked, waits for GitHub's checks
 if they still run, never turns on
 auto-merge, and closes the task space and removes its worktree 24 hours after
-the merge, at the first check when no agent turn runs. `toastty task get`
+the merge (on Linux right after it), at the first check when no agent turn runs. `toastty task get`
 reports that time as `cleanup.taskSpaceClosesAt`. Do not merge with `gh`,
 close this workspace, or remove the worktree.
 
