@@ -56,7 +56,9 @@ to each agent it starts; **Toastty > Manage Toastty Skills…** lists them.
    `Option+Shift+M`. The agent checks review threads and CI, and Toastty
    merges the commit you accepted. The task is then Done. 24 hours later
    Toastty closes the task space, removes the worktree and deletes the
-   branch. See [Merge a task](#merge-a-task).
+   branch; on Linux it does this within 30 seconds of the agent's turn
+   ending. See
+   [Merge a task](#merge-a-task).
 
 In their default modes, Claude Code and Codex ask before most of these
 commands. See [Approval prompts](#approval-prompts).
@@ -3464,7 +3466,10 @@ merge from the button's arrow menu or with `Option+Shift+M`.
    is not in a turn and no window shows the task space, Toastty closes the
    task space, removes the worktree and deletes the branch, the same way as the
    Merge button does for any other workspace. **Close Task Space** in the
-   task's menu does it at once. When the cleanup fails for a cause that can
+   task's menu does it at once. On Linux there is no 24-hour wait: the
+   cleanup runs at the first check after the agent's turn ends, also while a window shows
+   the task space, which closes the task space's window and ends its agent and
+   terminals (see `docs/linux.md`). When the cleanup fails for a cause that can
    pass, such as no network, a GitHub error, or no answer from Toastty to the
    cleanup's workspace list, Toastty holds the task space
    again and tries again after 1, 5, 15 and 30 minutes, before it moves the

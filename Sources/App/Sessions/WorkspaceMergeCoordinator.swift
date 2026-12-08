@@ -224,7 +224,9 @@ final class WorkspaceMergeCoordinator {
     }
 
     static let pollInterval: Duration = .seconds(30)
-    /// How long a task space stays open after its pull request merged.
+    /// How long a task space stays open after its pull request merged, on
+    /// macOS. Linux passes 0: its task space closes at once (see
+    /// `docs/linux.md`, "Tasks and the coordinator").
     static let taskSpaceCleanupHold: TimeInterval = 24 * 60 * 60
     /// Failed runs in a row before the request shows as failed: `gh`
     /// checks of a merged pull request, or runs of an accepted merge.
@@ -940,7 +942,12 @@ final class WorkspaceMergeCoordinator {
     /// turn, and no window shows the workspace. Returns whether to check
     /// again later.
     private func runHeldCleanupIfDue(workspaceID: UUID, request: WorkspaceMergeRequest, until: Date) async -> Bool {
-        guard now() >= until else { return true }
+        // A build without the hold (Linux) ends a merged task space's hold
+        // saved by an earlier version at once; a cleanup's retry still waits.
+        let holdDropped = taskSpaceCleanupHold == 0
+            && request.cleanupHoldEnded != true
+            && request.cleanupRetries == nil
+        guard holdDropped || now() >= until else { return true }
         if let busy = agentInTurn(workspaceID: workspaceID) {
             ToasttyLog.info(
                 "Held workspace cleanup waits for an agent's turn to end",
@@ -949,7 +956,8 @@ final class WorkspaceMergeCoordinator {
             )
             return true
         }
-        if store?.state.windows.contains(where: { $0.selectedWorkspaceID == workspaceID && $0.showsTasksView == false }) == true {
+        if holdDropped == false,
+           store?.state.windows.contains(where: { $0.selectedWorkspaceID == workspaceID && $0.showsTasksView == false }) == true {
             return true
         }
         pollTasks[workspaceID] = nil

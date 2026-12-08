@@ -744,6 +744,15 @@ Differences from macOS:
   dock. Automation names: `coordinator.card.<id>.scratchpad.<i>`,
   `.scratchpads-more`, and `coordinator.chat.waiting-cards` for **N cards
   wait for you**, which `coordinator press` clicks.
+- A merged task's task space closes at the first check after its agent's
+  turn ends (checks run every 30 seconds), not 24 hours later as on macOS (`LinuxAppLogic` passes
+  `taskSpaceCleanupHold: 0` to `WorkspaceMergeCoordinator`). The cleanup
+  closes the task space's window or workspace even while it is shown, ends
+  its agent and terminals, frees their Ghostty surfaces, removes the worktree
+  and deletes the branch. **Close Task Space** and `cleanup.taskSpaceClosesAt`
+  therefore never appear for a new merge. A 24-hour hold saved by an earlier
+  version ends at the next check; a failed cleanup's retries keep their
+  1, 5, 15 and 30 minute waits.
 - The bucketed sidebar is assembled in `SidebarTasksModel` from the shared
   rules, since macOS builds it inside `SidebarView`. Merged children do not
   fold into a "N/M merged" line yet, and a held finished task space stays in

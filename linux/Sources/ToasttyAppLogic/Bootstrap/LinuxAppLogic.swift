@@ -347,8 +347,11 @@ public final class LinuxAppLogic {
             runner: WorkspaceMergeLiveCommandRunner(socketPath: socketPath, cliExecutablePath: cliExecutablePath),
             scriptPath: resolvedResourcesPath.map { "\($0)/workspace-pull-request.py" },
             userDefaults: usesPersistentPreferences ? ToasttyAppDefaults.current : nil,
-            // A merged task's task space stays open for a day, as on macOS.
-            taskSpaceCleanupHold: WorkspaceMergeCoordinator.taskSpaceCleanupHold
+            // Unlike macOS, which keeps a merged task's task space for a day,
+            // Linux closes it at the first check (every 30 s) after its
+            // agent's turn ends: the window goes, and its agent, terminals
+            // and memory are released. See docs/linux.md.
+            taskSpaceCleanupHold: 0
         )
 
         let inactiveAnnotationUsageCountsProvider: @MainActor () throws -> [String: Int]
