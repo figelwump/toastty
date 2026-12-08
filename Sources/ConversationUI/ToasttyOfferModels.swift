@@ -138,9 +138,14 @@ struct ToasttyOfferRow: Equatable {
 /// The choices that the user made on offer cards and did not send yet, and
 /// the cards and folds that are open, also of the coordinator's other
 /// cards. The transcript holds one, so the choices stay while a card's row
-/// is off screen.
+/// is off screen. A host that shows one chat's cards in several places, such
+/// as the transcript and the rows above the message field, puts its own in
+/// the environment of all of them, so that a choice made in one place is the
+/// choice in the next.
 @MainActor @Observable
-final class ToasttyOfferSelections {
+public final class ToasttyOfferSelections {
+    public init() {}
+
     struct Key: Hashable {
         var rowID: ToasttyTranscriptRowID
         var offerID: String
@@ -165,13 +170,27 @@ final class ToasttyOfferSelections {
     /// coordinator's text.
     var closedCardsShowingNote: Set<CardKey> = []
 
-    /// One question of a coordinator's question card. The task's question
-    /// ID is part of it: two blocks of one message can give two cards the
-    /// same ID.
+    /// The card that the chat just scrolled to, for a moment.
+    private(set) var markedCard: CardKey?
+
+    func mark(_ card: CardKey) {
+        markedCard = card
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(650))
+            guard self?.markedCard == card else { return }
+            self?.markedCard = nil
+        }
+    }
+
+    /// One question of a coordinator's question card, and the choices that
+    /// it offers. It names the task's question and not the card's row: a
+    /// chat that no view showed is read again when one opens, with new rows,
+    /// and the choice must not fall back to the coordinator's suggestion.
     struct QuestionKey: Hashable {
-        var card: CardKey
+        var cardID: String
         var requestID: UUID
         var question: Int
+        var choices: [String]
     }
 
     /// The choices that the user picked on question cards and did not send
@@ -181,7 +200,7 @@ final class ToasttyOfferSelections {
 
     /// One question card: the card and the task's question that it answers.
     struct QuestionCardKey: Hashable {
-        var card: CardKey
+        var cardID: String
         var requestID: UUID
     }
 

@@ -39,10 +39,12 @@ final class RemoteTranscriptTailer {
     private let makeParser: @Sendable () -> any ProviderTranscriptLineParser
     private let onEvent: @MainActor (RemoteConversationID, Event) -> Void
     private let pageCache: CoordinatorTranscriptPageCache?
-    private let currentPage: @MainActor () -> ConversationEventPage?
-    private(set) var verifiedPage: ConversationEventPage?
+    private let currentPage: @MainActor () -> CoordinatorTranscriptPage?
+    private(set) var verifiedPage: CoordinatorTranscriptPage?
     private var task: Task<Void, Never>?
     private(set) var isReadingInitialContent = true
+    /// The file is read to its end. False also while it cannot be read.
+    private(set) var hasReadInitialContent = false
 
     init(
         conversationID: RemoteConversationID,
@@ -51,7 +53,7 @@ final class RemoteTranscriptTailer {
         makeParser: @escaping @Sendable () -> any ProviderTranscriptLineParser,
         pollIntervalNanoseconds: UInt64 = 500_000_000,
         pageCache: CoordinatorTranscriptPageCache? = nil,
-        currentPage: @escaping @MainActor () -> ConversationEventPage? = { nil },
+        currentPage: @escaping @MainActor () -> CoordinatorTranscriptPage? = { nil },
         onEvent: @escaping @MainActor (RemoteConversationID, Event) -> Void
     ) {
         self.conversationID = conversationID
@@ -82,6 +84,7 @@ final class RemoteTranscriptTailer {
             case .initialReadComplete, .initialReadUnavailable:
                 self.verifiedPage = nil
                 self.isReadingInitialContent = false
+                if case .initialReadComplete = event { self.hasReadInitialContent = true }
             case .observations, .fileReplaced, .verifiedPageAvailable:
                 break
             }
@@ -89,7 +92,7 @@ final class RemoteTranscriptTailer {
         }
         let pageCache = pageCache
         let currentPage = currentPage
-        let showPage: @MainActor @Sendable (ConversationEventPage) -> Void = { [weak self] page in
+        let showPage: @MainActor @Sendable (CoordinatorTranscriptPage) -> Void = { [weak self] page in
             guard let self, self.task != nil, self.isReadingInitialContent else { return }
             self.verifiedPage = page
             self.onEvent(conversationID, .verifiedPageAvailable)
@@ -109,6 +112,8 @@ final class RemoteTranscriptTailer {
             // A panel can have hook events or an older file's events in its
             // projection. Only cache rows actually observed in this file.
             var fileEventIDs: Set<String> = []
+            // The messages with cards, which the cache keeps from the whole file.
+            var fileCardMessageIDs: Set<String> = []
             var offset: UInt64 = 0
             var identity: FileIdentity?
             var remainder = Data()
@@ -187,7 +192,9 @@ final class RemoteTranscriptTailer {
                             consumedThrough = remainder.index(after: newlineIndex)
                             guard let line = String(data: lineData, encoding: .utf8) else { continue }
                             let parsed = parser.parseLine(line)
-                            if pageCache != nil { Self.rememberFileEvents(parsed, provider: provider, in: &fileEventIDs) }
+                            if pageCache != nil {
+                                Self.rememberFileEvents(parsed, provider: provider, in: &fileEventIDs, cards: &fileCardMessageIDs)
+                            }
                             observations.append(contentsOf: parsed)
                             if observations.count >= observationBatchSize {
                                 await onEvent(conversationID, Self.observationsEvent(observations))
@@ -206,7 +213,7 @@ final class RemoteTranscriptTailer {
                         // duplicates, instead of taking the last N records.
                         if fileEventIDs.count > 2 * RemoteConversationProjectionStore.defaultPageLimit,
                            let page = await currentPage() {
-                            fileEventIDs.formIntersection(page.events.map(\.eventID))
+                            fileEventIDs.formIntersection(page.events.events.map(\.eventID))
                         }
 
                         if remainder.count > maximumBufferedLineBytes {
@@ -231,14 +238,17 @@ final class RemoteTranscriptTailer {
                        let line = String(data: remainder, encoding: .utf8) {
                         remainder.removeAll(keepingCapacity: true)
                         let observations = parser.parseLine(line)
-                        if pageCache != nil { Self.rememberFileEvents(observations, provider: provider, in: &fileEventIDs) }
+                        if pageCache != nil {
+                            Self.rememberFileEvents(observations, provider: provider, in: &fileEventIDs, cards: &fileCardMessageIDs)
+                        }
                         if observations.isEmpty == false {
                             await onEvent(conversationID, Self.observationsEvent(observations))
                         }
                     }
                     if let pageCache, offset >= size, remainder.isEmpty, !Task.isCancelled,
                        var page = await currentPage() {
-                        page.events.removeAll { !fileEventIDs.contains($0.eventID) }
+                        page.events.events.removeAll { !fileEventIDs.contains($0.eventID) }
+                        page.cardMessages.removeAll { !fileCardMessageIDs.contains($0.eventID) }
                         pageCache.save(page, for: handle, path: fileURL.path, provider: provider, length: offset, digest: digest)
                     }
                 } else if size > offset, initialReadCompleted == false, initialReadUnavailable == false {
@@ -266,12 +276,17 @@ final class RemoteTranscriptTailer {
     }
 
     nonisolated private static func rememberFileEvents(
-        _ observations: [ProviderTranscriptObservation], provider: AgentKind, in ids: inout Set<String>
+        _ observations: [ProviderTranscriptObservation], provider: AgentKind, in ids: inout Set<String>,
+        cards: inout Set<String>
     ) {
         for observation in observations {
             switch observation.payload {
             case .transcript, .interactionPresented:
-                ids.insert(ConversationProjector.eventID(provider: provider, fingerprint: observation.fingerprint))
+                let id = ConversationProjector.eventID(provider: provider, fingerprint: observation.fingerprint)
+                ids.insert(id)
+                if case .transcript(let payload) = observation.payload, RemoteConversationProjectionStore.isCardEvent(payload) {
+                    cards.insert(id)
+                }
             default: continue
             }
         }

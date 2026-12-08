@@ -173,6 +173,16 @@ extension HomeScreenController {
         try? await Task.sleep(for: .milliseconds(400))
         let board = hostSnapshot.taskBoard?.source ?? RemoteTaskBoard()
         let answer = ToasttyMobileFixture.applyTaskAction(request, to: board)
+        if request.action == .archive, answer.result == .performed,
+           let task = board.tasks.first(where: { $0.id == request.taskID }) {
+            // The Mac lists an archived task with its finished tasks.
+            fixtureArchivedTasks.insert(RemoteFinishedTask(
+                id: task.id, title: task.title, group: .archived, stageTitle: "Archived",
+                stageReason: "closed without finishing", statusLine: "Archived", projectTitle: task.projectTitle,
+                pullRequest: task.pullRequest, doneAt: Date()
+            ), at: 0)
+            finishedTasks = ToasttyFinishedTasks(Self.fixtureFinishedAnswer(archived: fixtureArchivedTasks))
+        }
         applyFixtureHostSnapshot { snapshot in
             var workspaces = snapshot.workspaces
             if let closed = answer.closedTaskSpaceID {

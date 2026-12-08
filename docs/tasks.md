@@ -821,7 +821,7 @@ worktree.
   has at its prompt what makes a send without `--queue` wait: a permission
   prompt, a question, a dialog of Claude Code's own, or text that may still
   be there. It also waits while the task's question waits for you
-  (`task needs-reply`), since a new turn clears that question, and while a
+  (`task needs-reply`), and while a
   quit cut off the agent's turn, until that turn goes on. Toastty types one
   message for each open prompt, oldest first, after its own watch, wake and
   merge messages and after any message of a send without `--queue` that
@@ -1135,7 +1135,7 @@ text:
 | `[Toastty] From a terminal command: Toastty cannot tell who ran it.` | `coordinator send` from a caller that names no running session, such as your own shell. |
 | `[Toastty] From …: … Message ID <uuid>.` | The same `From` line for a message from outside a task (an agent session outside a task, a named caller or a terminal command) ends with the message's ID, which the coordinator [replies](#coordinator-replies) to. A task's message and the coordinator's own have none. |
 | `[Toastty] Quick entry from the user \| …` | You, in the quick entry panel. |
-| `[Toastty] Reply from the user \| quotes your message of <time>, <n> lines` | You, with **Reply** in the coordinator's chat, on the Mac or a paired iPhone. The next `<n>` lines quote the coordinator's message. **Ask…** on an offer's card sends the same line, with one quoted line that names the offer. |
+| `[Toastty] Reply from the user \| quotes your message of <time>, <n> lines` | You, with **Reply** in the coordinator's chat, on the Mac or a paired iPhone. The next `<n>` lines quote the coordinator's message. **Ask…** on an offer's card sends the same line, with one quoted line that names the offer. **Reply** on a card in a message with more than one card that can wait quotes that card: `Review card for [<task>](toastty://task/<id>): <the card's text>`, or the task's question for a question card. |
 | `[Toastty] Answers from the user \| to your offers of <time>, <n> answers` | You, with **Send answers** on the [offer cards](#offer-cards) of the coordinator's chat. The next `<n>` lines are one answer each: `yes` or `skip`, the offer's ID and its title. |
 | no `[Toastty]` line | You, in the chat or in the terminal. |
 
@@ -1243,9 +1243,10 @@ deploying or publishing, using
 A task asks every other question, also a yes or no about the work's
 direction, with `--question` alone, and the coordinator can show it as a
 question card (see [Question cards](#question-cards)).
-Use **Approve** or **Decline** on the approval card above the message field
-in the Mac Coordinator chat. The card has a thin amber edge, a shield and
-the word PERMISSION, so that it looks apart from a question card. **Reply**
+In the Mac Coordinator chat, the question is a row above the message field,
+among the [cards that wait for you](#waiting-cards). The row opens its card:
+use **Approve** or **Decline** there. The card has a thin amber edge, a shield
+and the word PERMISSION, so that it looks apart from a question card. **Reply**
 starts a message to the coordinator that quotes the task and its question,
 for an answer that is neither yes nor no.
 The card names the task that asks and shows the question as Markdown, so a
@@ -1562,12 +1563,10 @@ relaunch resumes does not show it.
   the task again when you click. When the task no longer stops, the card
   closes to one line, "Resolved". A finished release shows as a card with a
   violet band and the tags that the release reported. A note, which only
-  tells you something about a task, such as a merge or a new task, shows as
-  one line with an icon from the task's stage; a click opens the
-  coordinator's words. One-line cards next to each other share one box.
-  **N cards wait for you** over the bottom of the chat counts the review,
-  stopped and open question cards that still wait for you, once for each
-  task and kind; a click shows the oldest. It hides when none waits.
+  tells you something about a task, such as a merge, shows as one line with
+  an icon from the task's stage; a click opens the coordinator's words. A
+  new task is no note: the coordinator writes its project, agent, model and
+  effort in the text of its message, after the task's chip. One-line cards next to each other share one box.
 - <a id="question-cards"></a>**Question cards.** When a task asks you to
   choose, such as "A, B or C?" or a yes or no that approves nothing, the
   coordinator can pass the question on as a card with an amber band. The
@@ -1600,11 +1599,39 @@ relaunch resumes does not show it.
   stays after a relaunch. A second click, or the same answer from the
   iPhone, sends nothing more. When Toastty refuses a click, such as on a
   card whose task asked again in the meantime, the card says why under its
-  buttons. An approval question keeps its approval card;
+  buttons. A question that you answer in your own words, such as with a name,
+  has a card without choices: **Reply** answers the coordinator, which sends
+  your words to the task. An approval question keeps its approval card;
   a question card for it shows as a plain box. The block's fields are in
   `plugins/toastty/skills/toastty-coordinator/SKILL.md` (Question cards).
   A paired iPhone shows the same cards and sends the answers through the
   Mac, which checks the task's question again.
+- <a id="waiting-cards"></a>**Cards that wait for you.** Every review, stopped
+  and open question card that still waits for you, and every task's permission
+  request, is one row above the message field, also when its message is far up
+  in the chat or Toastty started again since. A row names the task and the
+  card's state, such as "PR #506", "A B C" or "Your words". The arrow at its
+  end opens the card above the row, and the same arrow in the same place closes
+  it. One card is open at a time. A row answers nothing itself: the card's own buttons do.
+  The card also stays at its own place in the chat, an answer to either one
+  closes both, and **Show in chat** scrolls there. A row leaves after any
+  action on its card: an answer, **Merge PR** (while the merge runs; the row
+  comes back if the merge stops without a merged pull request), or a sent
+  **Reply**, also one that waits for the coordinator's prompt. A reply that
+  you take back before the coordinator gets it brings the row back, and so
+  does a new card from the coordinator for the same task and kind. Opening a
+  row, **Show in chat**, Copy, a Scratchpad, the task's chip and **Show
+  Terminal** only show something: the row stays. The card in the chat stays
+  as it is. A new card joins at the top,
+  a task's permission request stands above its review, and a row that left
+  keeps its place, with what happened, such as "Replied" or "Merging PR
+  #506…", until the pointer leaves the rows. The rows take what they
+  need, up to 30% of the chat. Drag the bar above them for more or less, down
+  to one line that says how many cards wait; a double-click goes back to
+  automatic. Toastty keeps the height of the dock and of the full view apart.
+  With no card waiting there are no rows. A paired iPhone shows the same rows,
+  without the permission requests; see
+  [Remote access](remote-access.md#waiting-cards).
 - <a id="card-scratchpads"></a>**Scratchpads on a card.** A review card, an
   open question card and a released card show the task's Scratchpads by their
   titles, such as "Verification report": the newest first, three at most,
@@ -2596,7 +2623,9 @@ change is then a commit of its own.
 The coordinator does not poll and keeps no watch command running. Toastty
 types a short message, a digest, into it only when something may need it:
 
-- **A task moves into Needs you**, for any reason.
+- **A task moves into Needs you**. A successful turn started only by a
+  child task's message does not wake the coordinator just because it ends.
+  A new question, a stop, an error, or a task ready for review still wakes it.
 - **A task got an alert.** See [alerts](#alerts).
 - **A task became critical**, or its critical level names another outage:
   see [Production outage](#production-outage-the-critical-level). It wakes
@@ -3037,7 +3066,7 @@ stores the stage, so it never goes stale. The first rule that matches wins:
 | Starting | setup or a move into a worktree is in progress. Lists show Starting with Running |
 | Running | an agent that works or waits on its sub-agents; and a merge under way: "Merging…" while its agent checks or Toastty merges, "Waiting for checks" while GitHub's checks run |
 | Needs you | an agent started with the task's first prompt has not reported that it began it, 60 seconds after its launch: "Claude may be waiting in its terminal". It most likely waits for an answer there, such as a login or a folder-trust question. It clears when the agent reports, usually after your answer |
-| Needs you | its agent ended a turn with a question and marked it with `task needs-reply`: "Asks: <question>". Reading the turn does not clear it. It clears when the task's agent starts its next turn, usually your answer, or when the agent runs `task ready-for-review` |
+| Needs you | its agent ended a turn with a question and marked it with `task needs-reply`: "Asks: <question>". The question stays open through other agents' messages. Your answer in the task or on the Coordinator card closes it. The task's agent can close it with `task needs-reply --clear` or by marking the work ready for review |
 | Needs you | its pull request is open and not a draft while no agent works on it, or its agent marked work without a pull request ready with `task ready-for-review` |
 | Running | its agent ended its turn to wait on another task through `task watch`, shown as "waiting for <task>" |
 | Needs you | its agent finished a turn you have not read yet: "Claude finished · waiting for you". Once you read the answer, or after a relaunch restores the agent to its prompt, the task is Idle |

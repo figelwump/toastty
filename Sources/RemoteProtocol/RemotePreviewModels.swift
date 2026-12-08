@@ -49,6 +49,12 @@ public struct RemoteWorkspaceSummary: Codable, Equatable, Sendable, Identifiable
     /// coordinator's own queue now. A native device reads the queue again
     /// when it changes.
     public var coordinatorQueueRevision: String?
+    /// On the coordinator's workspace: `RemoteCoordinatorCardMessages.revision`
+    /// of the messages with cards that can still wait for the user. A native
+    /// device reads the messages again when it changes. Absent from an older
+    /// host, and while the host reads the coordinator's transcript: a device
+    /// then keeps the messages that it has.
+    public var coordinatorCardMessagesRevision: String?
     public init(
         id: UUID, title: String, panels: [RemoteWorkspacePanel],
         annotations: [RemoteWorkspaceAnnotation] = [],
@@ -61,7 +67,8 @@ public struct RemoteWorkspaceSummary: Codable, Equatable, Sendable, Identifiable
         coordinatorConversationID: RemoteConversationID? = nil,
         coordinatorChatRead: RemoteCoordinatorChatReadPoint? = nil,
         coordinatorQuietDigestsRevision: String? = nil,
-        coordinatorQueueRevision: String? = nil
+        coordinatorQueueRevision: String? = nil,
+        coordinatorCardMessagesRevision: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -77,6 +84,7 @@ public struct RemoteWorkspaceSummary: Codable, Equatable, Sendable, Identifiable
         self.coordinatorChatRead = coordinatorChatRead
         self.coordinatorQuietDigestsRevision = coordinatorQuietDigestsRevision
         self.coordinatorQueueRevision = coordinatorQueueRevision
+        self.coordinatorCardMessagesRevision = coordinatorCardMessagesRevision
     }
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
@@ -94,11 +102,13 @@ public struct RemoteWorkspaceSummary: Codable, Equatable, Sendable, Identifiable
         try container.encodeIfPresent(coordinatorChatRead, forKey: .coordinatorChatRead)
         try container.encodeIfPresent(coordinatorQuietDigestsRevision, forKey: .coordinatorQuietDigestsRevision)
         try container.encodeIfPresent(coordinatorQueueRevision, forKey: .coordinatorQueueRevision)
+        try container.encodeIfPresent(coordinatorCardMessagesRevision, forKey: .coordinatorCardMessagesRevision)
     }
     private enum CodingKeys: String, CodingKey {
         case id, title, panels, annotations
         case parentWorkspaceID, spawningConversationID, primaryAnnotationKey, doneAt, acceptsDoneMark, isCoordinator
         case coordinatorConversationID, coordinatorChatRead, coordinatorQuietDigestsRevision, coordinatorQueueRevision
+        case coordinatorCardMessagesRevision
     }
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -123,6 +133,8 @@ public struct RemoteWorkspaceSummary: Codable, Equatable, Sendable, Identifiable
             String.self, forKey: .coordinatorQuietDigestsRevision)
         coordinatorQueueRevision = try? container.decodeIfPresent(
             String.self, forKey: .coordinatorQueueRevision)
+        coordinatorCardMessagesRevision = try? container.decodeIfPresent(
+            String.self, forKey: .coordinatorCardMessagesRevision)
     }
 }
 

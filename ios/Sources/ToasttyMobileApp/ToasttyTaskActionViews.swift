@@ -9,12 +9,19 @@ import ToasttyMobileDomain
 /// which asks first where it should and shows what went wrong. Absent where
 /// no presenter is installed, and views then show no actions.
 struct ToasttyTaskActionRunner: Sendable {
-    let run: @MainActor @Sendable (RemoteTaskActionItem, RemoteTaskSummary) -> Void
+    /// The third argument, for an action from a coordinator's card, checks
+    /// the card's rule again just before the phone asks the Mac: it returns
+    /// why the card no longer offers the action, or `nil`.
+    let run: @MainActor @Sendable (RemoteTaskActionItem, RemoteTaskSummary, ToasttyTaskActionCardCheck?) -> Void
     /// Sends a question card's answers to the task that asked. A tap on
     /// Send answers is the user's choice: it asks nothing first.
     /// Returns why the answers did not go, which the card shows.
     var answer: @MainActor @Sendable (ToasttyQuestionCardAnswerRequest) async -> String? = { _ in nil }
 }
+
+/// Why the card that started an action would no longer offer it, from the
+/// task as the phone holds it now; `nil` while it still does.
+typealias ToasttyTaskActionCardCheck = @MainActor @Sendable () -> String?
 
 private struct ToasttyTaskActionRunnerKey: EnvironmentKey {
     static let defaultValue: ToasttyTaskActionRunner? = nil
@@ -84,6 +91,9 @@ struct ToasttyTaskArchiveSelection: Identifiable {
     var id: UUID { task.id }
     let item: RemoteTaskActionItem
     let task: RemoteTaskSummary
+    /// For Archive Task… on a coordinator's card: the card's rule, checked
+    /// again when the user confirms.
+    var cardCheck: ToasttyTaskActionCardCheck?
 }
 
 /// One presenter's state: the question it asks, the archive sheet, and the
@@ -95,9 +105,18 @@ final class ToasttyTaskActionPresentation {
     var archive: ToasttyTaskArchiveSelection?
     var failure: ToasttyTaskActionFailure?
 
-    func request(_ item: RemoteTaskActionItem, task: RemoteTaskSummary, controller: HomeScreenController) {
+    func request(
+        _ item: RemoteTaskActionItem, task: RemoteTaskSummary, controller: HomeScreenController,
+        cardCheck: ToasttyTaskActionCardCheck? = nil
+    ) {
         if item.action == .archive {
-            archive = ToasttyTaskArchiveSelection(item: item, task: task)
+            if let refusal = cardCheck?() {
+                failure = ToasttyTaskActionFailure(
+                    title: "Couldn\u{2019}t archive \u{201C}\(task.title)\u{201D}", message: refusal, sentNothing: true
+                )
+                return
+            }
+            archive = ToasttyTaskArchiveSelection(item: item, task: task, cardCheck: cardCheck)
         } else if let confirmation = ToasttyTaskActionConfirmation.make(item, task: task) {
             self.confirmation = confirmation
         } else {
@@ -145,8 +164,8 @@ struct ToasttyTaskActionPresenterModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.toasttyTaskActionRunner, ToasttyTaskActionRunner(
-                run: { [presentation, controller] item, task in
-                    presentation.request(item, task: task, controller: controller)
+                run: { [presentation, controller] item, task, cardCheck in
+                    presentation.request(item, task: task, controller: controller, cardCheck: cardCheck)
                 },
                 answer: { [presentation, controller] request in
                     await presentation.answer(request, controller: controller)
@@ -183,7 +202,9 @@ struct ToasttyTaskActionPresenterModifier: ViewModifier {
                 get: { presentation.archive },
                 set: { presentation.archive = $0 }
             )) { selection in
-                ToasttyTaskArchiveSheet(item: selection.item, task: selection.task, controller: controller)
+                ToasttyTaskArchiveSheet(
+                    item: selection.item, task: selection.task, controller: controller, cardCheck: selection.cardCheck
+                )
             }
             .onChange(of: isPresenting) { _, isPresenting in
                 onPresentationChange?(isPresenting)
@@ -207,8 +228,10 @@ extension View {
 /// Mac's board shows it, or as the Mac's list of finished tasks does, and
 /// its main button is the task's own: Merge or Complete Task, as the task
 /// bar's, which the phone asks before, or Retry, Clean Up or Archive, as
-/// the task's menu runs them. The Mac checks the task's current actions
-/// and pull request again.
+/// the task's menu runs them. A card with only Reply offers the task's
+/// Archive Task… when the task offers it, with the archive's own sheet;
+/// the sheet checks the card's rule again when the user confirms. The Mac
+/// checks the task's current actions and pull request again.
 struct ToasttyCoordinatorMessageCardsModifier: ViewModifier {
     let controller: HomeScreenController
     /// Shows one of the task's Scratchpads over the chat.
@@ -219,13 +242,31 @@ struct ToasttyCoordinatorMessageCardsModifier: ViewModifier {
         content.toasttyMessageCards(ToasttyMessageCards(
             tasks: Self.tasks(
                 board: controller.snapshot.taskBoard, finished: controller.finishedTasks,
+                leaving: controller.tasksLeavingBoard,
                 startedMerges: Set(controller.startedMerges.keys)
             ),
             canActOnTasks: runner != nil && controller.canActOnTasks,
             actions: ToasttyMessageCardActions(
-                run: { [runner] item, task in
-                    guard let offered = ToasttyMessageCards.cardAction(item.action, for: task) else { return }
-                    runner?.run(offered, task)
+                run: { [runner, controller] item, shown, card in
+                    let task = Self.currentTask(shown.id, controller: controller) ?? shown
+                    guard item.action == .archive else {
+                        guard let offered = ToasttyMessageCards.cardAction(item.action, for: task, card: card) else { return }
+                        runner?.run(offered, shown, nil)
+                        return
+                    }
+                    // The card's Archive or its Archive Task…: the card's
+                    // rule is checked on the tap, which shows why when the
+                    // card no longer offers it, and again on the sheet's
+                    // confirm.
+                    let taskID = shown.id
+                    let cardCheck: ToasttyTaskActionCardCheck = { @MainActor @Sendable () -> String? in
+                        let current = Self.currentTask(taskID, controller: controller)
+                        return ToasttyMessageCards.cardArchiveRefusal(
+                            card, current: current, canActOnTasks: controller.canActOnTasks
+                        )
+                    }
+                    let offered = ToasttyMessageCards.cardAction(.archive, for: task, card: card) ?? item
+                    runner?.run(offered, shown, cardCheck)
                 },
                 answer: { [runner] request in
                     guard let runner else { return "Not sent. Toastty could not reach your Mac." }
@@ -236,13 +277,23 @@ struct ToasttyCoordinatorMessageCardsModifier: ViewModifier {
         ))
     }
 
+    /// The task as the phone holds it now.
+    @MainActor
+    static func currentTask(_ id: UUID, controller: HomeScreenController) -> RemoteTaskSummary? {
+        tasks(
+            board: controller.snapshot.taskBoard, finished: controller.finishedTasks,
+            leaving: controller.tasksLeavingBoard, startedMerges: Set(controller.startedMerges.keys)
+        )[id]
+    }
+
     /// The tasks on the board, over the finished ones: a finished task whose
     /// task space is still open is on both, and the board has its actions.
     /// A merge that the user just started on this phone shows at once.
     static func tasks(
-        board: MobileTaskBoard?, finished: ToasttyFinishedTasks, startedMerges: Set<UUID> = []
+        board: MobileTaskBoard?, finished: ToasttyFinishedTasks, leaving: [UUID: RemoteTaskSummary] = [:],
+        startedMerges: Set<UUID> = []
     ) -> [UUID: RemoteTaskSummary] {
-        var tasks = finished.summariesByID
+        var tasks = leaving.merging(finished.summariesByID) { _, finished in finished }
         for task in board?.tasks ?? [] where task.hasRecord {
             tasks[task.id] = task
             if startedMerges.contains(task.id) { tasks[task.id]?.mergeControl?.isMergeStarting = true }
@@ -543,7 +594,7 @@ struct ToasttyTaskMergeControlView: View {
 
     private func run(_ item: RemoteTaskActionItem?) {
         guard let item, canAct else { return }
-        runner?.run(item, task)
+        runner?.run(item, task, nil)
     }
 
     private func foreground(_ tone: Tone) -> Color {
@@ -605,7 +656,7 @@ struct ToasttyTaskActionMenuItems: View {
                         systemImage: ToasttyTaskActionStyle.symbol(item.action),
                         role: item.action == .delete ? .destructive : nil
                     ) {
-                        runner.run(item, task)
+                        runner.run(item, task, nil)
                     }
                 }
             }
@@ -625,7 +676,7 @@ struct ToasttyTaskActionButtons: View {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 ForEach(task.actions, id: \.self) { item in
                     Button {
-                        runner.run(item, task)
+                        runner.run(item, task, nil)
                     } label: {
                         Text(item.title)
                             .font(.subheadline.weight(.semibold))
@@ -671,6 +722,9 @@ struct ToasttyTaskArchiveSheet: View {
     let item: RemoteTaskActionItem
     let task: RemoteTaskSummary
     let controller: HomeScreenController
+    /// For Archive Task… on a coordinator's card: why the card no longer
+    /// offers it, checked when the user confirms.
+    var cardCheck: ToasttyTaskActionCardCheck?
 
     private enum Load {
         case loading
@@ -813,6 +867,12 @@ struct ToasttyTaskArchiveSheet: View {
 
     private func archive() {
         guard isArchiving == false else { return }
+        // The task can move on while the sheet shows, such as its checks
+        // passing, so that the card offers Merge in place of the archive.
+        if let refusal = cardCheck?() {
+            failure = refusal
+            return
+        }
         isArchiving = true
         failure = nil
         Task { @MainActor in
@@ -889,15 +949,22 @@ struct ToasttyTaskArchiveSheet: View {
     }
 }
 
-/// The coordinator's cards in the coordinator's chat only. Any other chat
-/// shows a block of cards as its text.
+/// The coordinator's cards, and the rows of those that wait, in the
+/// coordinator's chat only. Any other chat shows a block of cards as its text.
 struct ToasttyOptionalCoordinatorCards: ViewModifier {
     let controller: HomeScreenController?
     let openScratchpad: @MainActor (RemoteTaskScratchpad, RemoteTaskSummary) -> Void
+    let waitingCards: ToasttyCoordinatorWaitingCards
+    /// What the user chose on the cards and did not send yet. The chat and
+    /// the rows share it.
+    @State private var cardSelections = ToasttyOfferSelections()
 
     func body(content: Content) -> some View {
         if let controller {
-            content.modifier(ToasttyCoordinatorMessageCardsModifier(controller: controller, openScratchpad: openScratchpad))
+            content
+                .modifier(waitingCards)
+                .modifier(ToasttyCoordinatorMessageCardsModifier(controller: controller, openScratchpad: openScratchpad))
+                .environment(cardSelections)
         } else {
             content
         }

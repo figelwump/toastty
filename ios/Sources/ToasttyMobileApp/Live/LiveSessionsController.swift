@@ -1,3 +1,4 @@
+import ConversationUI
 import Foundation
 import Observation
 import RemoteProtocol
@@ -19,7 +20,9 @@ protocol LiveConnectionRuntime: Sendable {
     func enterBackground(lifecycleSequence: UInt64) async -> Duration?
     func restart() async
     func suspend() async
-    func openConversation(_ conversationID: RemoteConversationID) async -> ConversationRuntime
+    func openConversation(
+        _ conversationID: RemoteConversationID, history: ConversationRuntime.History?
+    ) async -> ConversationRuntime
     func closeConversation(_ conversationID: RemoteConversationID) async
     func loadOlder(_ conversationID: RemoteConversationID) async
     func updateDeviceScopes(_ scopes: [RemoteDeviceScope]) async
@@ -89,6 +92,7 @@ protocol LiveConnectionRuntime: Sendable {
     func coordinatorQuietDigests() async throws -> RemoteCoordinatorQuietDigests?
     func coordinatorQueue() async throws -> RemoteCoordinatorQueue?
     func finishedTasks() async throws -> RemoteFinishedTasks?
+    func coordinatorCardMessages() async throws -> RemoteCoordinatorCardMessages?
 }
 
 extension LiveConnectionRuntime {
@@ -188,6 +192,10 @@ extension LiveConnectionRuntime {
         nil
     }
 
+    func coordinatorCardMessages() async throws -> RemoteCoordinatorCardMessages? {
+        nil
+    }
+
     func sendMessage(
         conversationID: RemoteConversationID,
         text: String,
@@ -241,8 +249,10 @@ struct ConnectionCoordinatorLiveRuntime: LiveConnectionRuntime {
         await coordinator.suspend()
     }
 
-    func openConversation(_ conversationID: RemoteConversationID) async -> ConversationRuntime {
-        await coordinator.openConversation(conversationID)
+    func openConversation(
+        _ conversationID: RemoteConversationID, history: ConversationRuntime.History?
+    ) async -> ConversationRuntime {
+        await coordinator.openConversation(conversationID, history: history)
     }
 
     func closeConversation(_ conversationID: RemoteConversationID) async {
@@ -396,6 +406,10 @@ struct ConnectionCoordinatorLiveRuntime: LiveConnectionRuntime {
     func finishedTasks() async throws -> RemoteFinishedTasks? {
         try await coordinator.finishedTasks()
     }
+
+    func coordinatorCardMessages() async throws -> RemoteCoordinatorCardMessages? {
+        try await coordinator.coordinatorCardMessages()
+    }
 }
 
 /// Main-actor presentation bridge over the domain actors.
@@ -411,6 +425,76 @@ final class LiveSessionsController {
     private(set) var projectionRunID: String?
     private(set) var projectionGeneration: UInt64?
     private(set) var activeConversationController: LiveConversationController?
+    private static let recentTranscriptLimit = 3
+    private var recentTranscripts: [RecentTranscript] = []
+
+    struct RecentTranscript {
+        let history: ConversationRuntime.History
+        let presentation: ToasttyConversationPresentationState
+        let viewport: ToasttyTranscriptViewport?
+        let newMessages: ToasttyNewMessagesMarker?
+
+        func matches(_ snapshot: CompatibleSessionListSnapshot) -> Bool {
+            history.cursor.projectionRunID == snapshot.projectionRunID
+                && snapshot.conversations.contains {
+                    $0.conversationID == history.conversationID
+                        && $0.projectionGeneration == history.cursor.projectionGeneration
+                }
+        }
+    }
+
+    func recentTranscript(for conversationID: UUID) -> RecentTranscript? {
+        guard deviceScopes.contains(.read),
+              let snapshot = sessionsState.snapshot,
+              let recent = recentTranscripts.first(where: { $0.history.conversationID.rawValue == conversationID }),
+              recent.matches(snapshot) else { return nil }
+        if let chat = activeConversationController, chat.conversationID == conversationID {
+            guard !chat.hasRequestedResnapshot, chat.resnapshotCount == 0,
+                  chat.projectionRunID == nil || chat.projectionRunID == recent.history.cursor.projectionRunID,
+                  chat.projectionGeneration == nil
+                    || chat.projectionGeneration == recent.history.cursor.projectionGeneration
+            else { return nil }
+        }
+        return recent
+    }
+
+    func discardRecentTranscripts() {
+        recentTranscripts.removeAll()
+    }
+
+    private func rememberTranscript(_ chat: LiveConversationController) {
+        if chat.hasRequestedResnapshot || chat.resnapshotCount > 0
+            || chat.events.count > ConversationRuntime.History.maximumEvents {
+            recentTranscripts.removeAll { $0.history.conversationID.rawValue == chat.conversationID }
+        }
+        guard deviceScopes.contains(.read), let snapshot = sessionsState.snapshot else { return }
+        let recent: RecentTranscript
+        if let history = chat.reopenHistory, !chat.transcriptPresentation.rows.isEmpty {
+            recent = RecentTranscript(
+                history: history,
+                presentation: chat.transcriptPresentation.updatingMetadata(
+                    sendItems: [], phase: .resyncing, revision: .initial,
+                    historyTruncated: chat.historyTruncated, hasOlder: chat.hasOlder,
+                    isLoadingOlder: false, prependAnchorID: nil
+                ),
+                viewport: chat.transcriptViewport,
+                newMessages: chat.coordinatorNewMessages
+            )
+        } else if let previous = recentTranscript(for: chat.conversationID) {
+            // A reader can move again before the Mac confirms the next page.
+            recent = RecentTranscript(
+                history: previous.history, presentation: previous.presentation,
+                viewport: chat.transcriptViewport, newMessages: previous.newMessages
+            )
+        } else {
+            return
+        }
+        guard recent.matches(snapshot) else { return }
+        recentTranscripts.removeAll { $0.history.conversationID == recent.history.conversationID }
+        recentTranscripts.append(recent)
+        if recentTranscripts.count > Self.recentTranscriptLimit { recentTranscripts.removeFirst() }
+    }
+
     /// Whether the app is active, for the conversation that opens next.
     private var isSceneActive = true
     private var isCoveredBySavedPage = false
@@ -491,6 +575,10 @@ final class LiveSessionsController {
     /// chat draws chips for links to them.
     private var finishedTaskReads = ToasttyMacRevisionedRead<RemoteFinishedTasks>()
     private var finishedTasksReadTask: Task<Void, Never>?
+    /// The coordinator's messages with cards, as the Mac last answered. Its
+    /// chat lists the cards in them that wait.
+    private var cardMessageReads = ToasttyMacRevisionedRead<RemoteCoordinatorCardMessages>()
+    private var cardMessagesReadTask: Task<Void, Never>?
 
     init(
         runtime: any LiveConnectionRuntime,
@@ -769,7 +857,12 @@ final class LiveSessionsController {
         requestID: UUID
     ) async {
         let remoteID = RemoteConversationID(rawValue: conversationID)
-        let conversationRuntime = await runtime.openConversation(remoteID)
+        let recent = recentTranscript(for: conversationID)
+        if let recent {
+            recentTranscripts.removeAll { $0.history.conversationID == remoteID }
+            recentTranscripts.append(recent)
+        }
+        let conversationRuntime = await runtime.openConversation(remoteID, history: recent?.history)
         conversationRuntimeOwners[remoteID] = requestID
         guard conversationRequestID == requestID,
               desiredConversationID == conversationID else {
@@ -828,6 +921,10 @@ final class LiveSessionsController {
             guard let self, let controller, activeConversationController === controller else { return }
             coordinatorPreview?.macHistoryDidUpdate()
         }
+        controller.transcriptViewport = recent?.viewport
+        if recent != nil, resolvedFreshness == .live {
+            controller.returnConnectionGeneration = coordinatorState.connectionGeneration
+        }
         controller.setCoveredBySavedPage(isCoveredBySavedPage)
         controller.consumeConnectionState(coordinatorState)
         controller.consumeInputControl(inputControl(for: conversationID))
@@ -866,6 +963,7 @@ final class LiveSessionsController {
 
     func updateDeviceScopes(_ scopes: [RemoteDeviceScope]) async {
         deviceScopes = scopes
+        if !scopes.contains(.read) { discardRecentTranscripts() }
         homeController.setHostSupportsSubspaceDone(acceptsSubspaceDone)
         homeController.setHostSupportsConversationFlag(acceptsConversationFlag)
         homeController.setHostSupportsConversationClose(acceptsConversationClose)
@@ -970,6 +1068,7 @@ final class LiveSessionsController {
     }
 
     func stopObserving() {
+        discardRecentTranscripts()
         endConnectionPresentationGracePeriod()
         chatConnectionTask?.cancel()
         chatConnectionTask = nil
@@ -996,6 +1095,10 @@ final class LiveSessionsController {
         finishedTasksReadTask = nil
         finishedTaskReads = ToasttyMacRevisionedRead()
         publishFinishedTasks()
+        cardMessagesReadTask?.cancel()
+        cardMessagesReadTask = nil
+        cardMessageReads = ToasttyMacRevisionedRead()
+        publishCoordinatorCardMessages()
         if let activeConversationID {
             conversationRuntimeOwners[RemoteConversationID(rawValue: activeConversationID)] = nil
         }
@@ -1048,6 +1151,7 @@ final class LiveSessionsController {
         updateQuietDigests()
         updateCoordinatorQueue()
         updateFinishedTasks()
+        updateCoordinatorCardMessages()
         // Terminal admission/authorization state must be the final callback.
         // In particular, the stale projection presented for a retained 403
         // must not overwrite the paired authorization-denied explanation.
@@ -1057,6 +1161,9 @@ final class LiveSessionsController {
     func consumeSessionsState(_ state: SessionsRuntime.State) {
         sessionsState = state
         if let snapshot = state.snapshot {
+            if state.phase == .live {
+                recentTranscripts.removeAll { !$0.matches(snapshot) }
+            }
             projectionRunID = snapshot.projectionRunID.rawValue.uuidString
             projectionGeneration = snapshot.conversations
                 .map(\.projectionGeneration)
@@ -1079,6 +1186,42 @@ final class LiveSessionsController {
         updateQuietDigests()
         updateCoordinatorQueue()
         updateFinishedTasks()
+        updateCoordinatorCardMessages()
+    }
+
+    /// Reads the coordinator's messages with cards when the snapshot names a
+    /// revision this phone does not have. Without one, the phone keeps its
+    /// list: the Mac names none while it reads the coordinator's transcript,
+    /// as after its relaunch. A card in the list still shows only what the
+    /// task board says of its task.
+    private func updateCoordinatorCardMessages() {
+        if let revision = homeController.snapshot.coordinatorCardMessagesRevision,
+           cardMessageReads.consume(revision: revision) {
+            readCoordinatorCardMessages()
+        }
+        publishCoordinatorCardMessages()
+    }
+
+    private func readCoordinatorCardMessages() {
+        cardMessageReads.willRead()
+        cardMessagesReadTask = Task { @MainActor [weak self, runtime] in
+            let answer = try? await runtime.coordinatorCardMessages()
+            guard let self, Task.isCancelled == false else { return }
+            cardMessagesReadTask = nil
+            let readsAgain = cardMessageReads.didRead(answer)
+            publishCoordinatorCardMessages()
+            if readsAgain { readCoordinatorCardMessages() }
+        }
+    }
+
+    /// A task that finished leaves the Mac's list with its messages. The list
+    /// waits until the phone knows how the task ended, so that its row can say
+    /// it.
+    private func publishCoordinatorCardMessages() {
+        let answer = cardMessageReads.answer
+        guard answer == nil || homeController.tasksLeavingBoard.isEmpty else { return }
+        guard homeController.coordinatorCardMessages.revision != answer?.revision else { return }
+        homeController.coordinatorCardMessages = ToasttyCoordinatorCardMessages(answer)
     }
 
     /// Reads the Mac's finished tasks when its task board names a revision
@@ -1100,6 +1243,7 @@ final class LiveSessionsController {
             finishedTasksReadTask = nil
             let readsAgain = finishedTaskReads.didRead(answer)
             publishFinishedTasks()
+            publishCoordinatorCardMessages()
             if readsAgain { readFinishedTasks() }
         }
     }
@@ -1310,8 +1454,12 @@ final class LiveSessionsController {
     /// live while the chat still catches up, and Send waits for the chat.
     private var chatFreshness: LiveProjectionFreshness {
         let freshness = resolvedFreshness
-        guard freshness == .live, let phase = activeConversationController?.phase else { return freshness }
-        return switch phase {
+        guard freshness == .live, let chat = activeConversationController else { return freshness }
+        return switch chat.phase {
+        case .resynchronizing(reason: nil) where chat.returnConnectionGeneration == connectionGeneration:
+            // A return fetch is running on the same live stream. Keep the
+            // normal connected status while the runtime checks Send.
+            .live
         case .stale, .resynchronizing: .reconnecting
         case .failed: .unreachable
         case .idle, .loading, .live: .live
@@ -1349,6 +1497,7 @@ final class LiveSessionsController {
             desiredConversationID = nil
         }
         guard let controller = activeConversationController else { return }
+        rememberTranscript(controller)
         activeConversationController = nil
         controller.stop()
         let remoteID = RemoteConversationID(rawValue: controller.conversationID)

@@ -1198,6 +1198,7 @@ public enum ToasttyCLI {
       toastty [--json] [--socket-path <path>] task ready-for-review [<task-id>]
       toastty [--json] [--socket-path <path>] task needs-reply [<task-id>] [--question <text>] [--approval]
       toastty [--json] [--socket-path <path>] task needs-reply --fleet-version <version> --fleet-targets <id,id>
+      toastty [--json] [--socket-path <path>] task needs-reply --clear
       toastty [--json] [--socket-path <path>] task answer <task-id> <question-id> <approve|decline> --webhook <id> < signature.txt
       toastty [--json] [--socket-path <path>] task waiting [<task-id>] (--on <text> [--wake <ISO time>] | --clear)
       toastty [--json] [--socket-path <path>] task production-down [<task-id>] (--service <name> | --clear)
@@ -2674,7 +2675,7 @@ public enum ToasttyCLI {
             default: []
             }
             let parsed = try parseCommandArguments(
-                remaining, valueOptions: valueOptions, flagOptions: verb == "needs-reply" ? ["--approval"] : []
+                remaining, valueOptions: valueOptions, flagOptions: verb == "needs-reply" ? ["--approval", "--clear"] : []
             )
             guard parsed.positionals.count <= 1 else {
                 throw ToasttyCLIError.usage("task \(verb) takes at most one task ID\n\n\(usage)")
@@ -2695,6 +2696,12 @@ public enum ToasttyCLI {
             if parsed.hasFlag("--approval") { args["approval"] = .bool(true) }
             if let version = parsed.singleValue("--fleet-version") { args["fleetVersion"] = .string(version) }
             if let targets = parsed.singleValue("--fleet-targets") { args["fleetTargets"] = .string(targets) }
+            if parsed.hasFlag("--clear") {
+                guard args.keys.allSatisfy({ $0 == "taskID" }) else {
+                    throw ToasttyCLIError.usage("task needs-reply --clear does not take a question, approval, or fleet checks\n\n\(usage)")
+                }
+                args["clear"] = .bool(true)
+            }
             return CLIInvocation(options: options, command: .appControlRun(kind: .action, id: "task.\(verb)", args: args))
 
         case "answer":

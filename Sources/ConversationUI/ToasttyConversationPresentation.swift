@@ -500,7 +500,8 @@ public final class ToasttyPreparedTranscript: Equatable, Sendable {
     /// The rows of quiet checks, before the running turn is left out
     /// (`ToasttyConversationPresentationState.quietCheckRuns`).
     let quietCheckRuns: [ToasttyQuietCheckRun]
-    private let cardBlockCache = ToasttyTranscriptCardBlock.Cache()
+    private let cardBlockCache = ToasttyTranscriptCardBlock.Cache<[ToasttyTranscriptCardBlock]>()
+    private let cardMessageCache = ToasttyTranscriptCardBlock.Cache<[ToasttyCardMessage]>()
 
     public init(rows: [ToasttyTranscriptRow]) {
         self.rows = rows
@@ -516,6 +517,18 @@ public final class ToasttyPreparedTranscript: Equatable, Sendable {
     @MainActor
     var cardBlocks: [ToasttyTranscriptCardBlock] {
         cardBlockCache.value { ToasttyTranscriptCardBlock.blocks(in: blocks) }
+    }
+
+    /// The agent's messages with cards, in order, for the rows of cards that
+    /// wait. Found once, as the card blocks are.
+    @MainActor
+    public var cardMessages: [ToasttyCardMessage] {
+        cardMessageCache.value {
+            rows.compactMap { row in
+                guard case .assistantMessage(let text, _) = row.content else { return nil }
+                return ToasttyCardMessage(rowID: row.id, timestamp: row.timestamp, text: text)
+            }
+        }
     }
 
     public static func == (lhs: ToasttyPreparedTranscript, rhs: ToasttyPreparedTranscript) -> Bool {
@@ -554,12 +567,12 @@ struct ToasttyTranscriptCardBlock: Equatable, Sendable {
         return cardBlocks
     }
 
-    /// The card blocks of one prepared transcript, found once.
-    final class Cache: @unchecked Sendable {
+    /// What one prepared transcript has of cards, found once.
+    final class Cache<Value: Sendable>: @unchecked Sendable {
         private let lock = NSLock()
-        private var stored: [ToasttyTranscriptCardBlock]?
+        private var stored: Value?
 
-        func value(_ make: () -> [ToasttyTranscriptCardBlock]) -> [ToasttyTranscriptCardBlock] {
+        func value(_ make: () -> Value) -> Value {
             lock.lock()
             defer { lock.unlock() }
             if let stored { return stored }

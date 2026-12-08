@@ -586,6 +586,82 @@ final class LiveConversationControllerTests: XCTestCase {
         XCTAssertTrue(subject.transcriptPresentation.isLoadingOlder)
     }
 
+    /// Show in chat on a card whose message is older than the loaded part:
+    /// the chat loads older pages until it has the message, then scrolls.
+    func testShowInChatLoadsOlderPagesUntilItHasTheMessage() async throws {
+        let recorder = LoadOlderRecorder()
+        let subject = LiveConversationController(
+            conversationID: conversationID.rawValue,
+            runtime: ConversationRuntime(conversationID: conversationID),
+            loadOlder: { await recorder.record() }
+        )
+        func message(_ sequence: UInt64, run: UInt8 = 1) throws -> ToasttyCardMessage {
+            try XCTUnwrap(ToasttyCardMessage(
+                rowID: ToasttyTranscriptRowID(
+                    projectionRunID: runID(run).rawValue, projectionGeneration: 7,
+                    conversationID: conversationID.rawValue, sequence: sequence
+                ),
+                timestamp: Date(), text: "```toastty-cards\n[{\"id\": \"c\", \"task\": \"\(UUID().uuidString)\", \"kind\": \"review\"}]\n```"
+            ))
+        }
+        func show(_ oldest: UInt64, isLoadingOlder: Bool = false) {
+            subject.consume(state(
+                runID: runID(1), events: (oldest ... 20).map { event($0) }, firstAvailableSequence: 3,
+                isLoadingOlder: isLoadingOlder, phase: .live
+            ))
+        }
+        func waitForLoads(_ expected: Int) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            while await recorder.count() < expected, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            let loads = await recorder.count()
+            XCTAssertEqual(loads, expected)
+        }
+        subject.consumeConnectionState(.init(phase: .live, capabilities: []))
+        show(15)
+        XCTAssertNil(subject.showInChat(try message(2), cardID: "c"), "The Mac no longer keeps the message")
+        XCTAssertNil(subject.showInChat(try message(16, run: 2), cardID: "c"), "The Mac read its transcript again since")
+
+        // A loaded message: at once, and again for a second tap.
+        let loaded = try message(16)
+        try XCTUnwrap(subject.showInChat(loaded, cardID: "c"))()
+        XCTAssertEqual(subject.cardReveal, ToasttyCardReveal(id: 1, rowID: loaded.rowID, cardID: "c"))
+        try XCTUnwrap(subject.showInChat(loaded, cardID: "c"))()
+        XCTAssertEqual(subject.cardReveal?.id, 2)
+
+        // The list can have a message before the chat does.
+        let coming = try message(21)
+        try XCTUnwrap(subject.showInChat(coming, cardID: "c"))()
+        XCTAssertEqual(subject.cardReveal?.id, 2)
+        subject.consume(state(
+            runID: runID(1), events: (15 ... 21).map { event($0) }, firstAvailableSequence: 3, phase: .live
+        ))
+        XCTAssertEqual(subject.cardReveal?.rowID, coming.rowID)
+
+        // Two pages back.
+        let old = try message(6)
+        try XCTUnwrap(subject.showInChat(old, cardID: "c"))()
+        try await waitForLoads(1)
+        // Another event before the page starts to load asks for nothing more.
+        show(15)
+        show(15, isLoadingOlder: true)
+        show(10)
+        try await waitForLoads(2)
+        XCTAssertEqual(subject.cardReveal?.id, 3)
+        show(10, isLoadingOlder: true)
+        show(5)
+        XCTAssertEqual(subject.cardReveal, ToasttyCardReveal(id: 4, rowID: old.rowID, cardID: "c"))
+        try await waitForLoads(2)
+
+        // A page that does not come ends it: no later scroll surprises the
+        // reader.
+        try XCTUnwrap(subject.showInChat(try message(4), cardID: "c"))()
+        try await waitForLoads(3)
+        show(5, isLoadingOlder: true)
+        show(5)
+        show(3)
+        XCTAssertEqual(subject.cardReveal?.id, 4)
+    }
+
     func testEnqueuedSendLatchesReservationUntilFreshCoordinatorAuthority() async {
         let recorder = SendActionRecorder(outcomes: [
             .enqueued(clientRequestID: "request-1"),

@@ -159,6 +159,16 @@ final class RemoteAccessFinishedTasksBridge: @unchecked Sendable {
     }
 }
 
+/// Bridges the gateway's read of the coordinator's messages with cards into
+/// the main-actor-owned conversation projection.
+final class RemoteAccessCoordinatorCardMessagesBridge: @unchecked Sendable {
+    weak var service: RemoteAccessService?
+
+    func messages() -> RemoteCoordinatorCardMessages? {
+        MainActor.assumeIsolated { service?.currentCoordinatorCardMessages() }
+    }
+}
+
 /// Bridges the gateway's authenticated done request into the main-actor-owned
 /// workspace state.
 final class RemoteAccessWorkspaceDoneBridge: @unchecked Sendable {
@@ -703,10 +713,16 @@ final class RemoteAccessService: ObservableObject {
     /// The finished tasks that the board's revision last named, so a board
     /// built for each change hashes them only when they change.
     private var lastFinishedTasks: RemoteFinishedTasks?
+    private let coordinatorCardMessagesBridge = RemoteAccessCoordinatorCardMessagesBridge()
+    private let coordinatorCardMessageIndex = RemoteCoordinatorCardMessageIndex()
     /// The coordinator whose own queue paired devices read. `nil` on a Mac
     /// without the coordinator, which does not advertise the queue.
     private weak var coordinatorQueueController: CoordinatorController?
     private var coordinatorQueueObserver: AnyCancellable?
+    private var coordinatorTypedObserver: AnyCancellable?
+    /// The replies that the coordinator's controller typed lately
+    /// (`noteCoordinatorTyped`).
+    private var coordinatorTypedReplies: [(text: String, typedAt: Date)] = []
     private var coordinator = RemoteInputCoordinator()
     /// Messages held for the next open prompt, per conversation.
     private var sendQueue = RemoteSendQueue() {
@@ -1012,6 +1028,7 @@ final class RemoteAccessService: ObservableObject {
         coordinatorQuietDigestsBridge.service = self
         coordinatorQueueBridge.service = self
         finishedTasksBridge.service = self
+        coordinatorCardMessagesBridge.service = self
         coordinatorConversationEventsBridge.service = self
         workspaceDoneBridge.service = self
         conversationFlagBridge.service = self
@@ -1060,6 +1077,11 @@ final class RemoteAccessService: ObservableObject {
         // here for the chips of links to them.
         handler.finishedTasksHandler = { [finishedTasksBridge] in
             finishedTasksBridge.finishedTasks()
+        }
+        // The coordinator's workspace names the revision of its messages with
+        // cards; a device reads them here for the rows of cards that wait.
+        handler.coordinatorCardMessagesHandler = { [coordinatorCardMessagesBridge] in
+            coordinatorCardMessagesBridge.messages()
         }
         handler.taskArchiveCheckHandler = { [weak self] request, _ in
             guard let self, self.isEnabled, let runner = self.taskActionRunner else {
@@ -1929,6 +1951,7 @@ final class RemoteAccessService: ObservableObject {
             state: store.state, registry: sessionRuntimeStore.sessionRegistry,
             conversations: conversations)
         let refusals = doneMarkRefusals()
+        let taskItems = enabledTaskItems()
         return RemoteSessionListSnapshot(
             projectionRunID: projectionStore.runID,
             conversations: conversations,
@@ -1950,8 +1973,9 @@ final class RemoteAccessService: ObservableObject {
                 coordinatorQuietDigestsRevision: coordinatorQuietDigestKeys.map {
                     RemoteCoordinatorQuietDigests.revision(of: $0())
                 },
-                coordinatorQueueRevision: coordinatorQueueRevision()),
-            tasks: makeTaskBoard()
+                coordinatorQueueRevision: coordinatorQueueRevision(),
+                coordinatorCardMessagesRevision: taskItems.flatMap { coordinatorCardMessages(items: $0) }?.revision),
+            tasks: taskItems.map { makeTaskBoard(items: $0) }
         )
     }
 
@@ -1963,9 +1987,13 @@ final class RemoteAccessService: ObservableObject {
         })
     }
 
-    private func makeTaskBoard() -> RemoteTaskBoard? {
+    /// The tasks, or `nil` without the task system.
+    private func enabledTaskItems() -> [TaskBoardItem]? {
         guard let taskBoard, taskBoard.isEnabled else { return nil }
-        let items = taskBoard.items()
+        return taskBoard.items()
+    }
+
+    private func makeTaskBoard(items: [TaskBoardItem]) -> RemoteTaskBoard {
         var board = RemoteTaskBoardProjection.board(items: items, context: taskProjectionContext())
         board.finishedTasksRevision = finishedTasks(items: items).revision
         return board
@@ -1975,8 +2003,88 @@ final class RemoteAccessService: ObservableObject {
     /// of links to them, as the board's revision names them. Without the
     /// task system there are none.
     func currentFinishedTasks() -> RemoteFinishedTasks {
-        guard let taskBoard, taskBoard.isEnabled else { return RemoteFinishedTasks(tasks: []) }
-        return finishedTasks(items: taskBoard.items())
+        enabledTaskItems().map { finishedTasks(items: $0) } ?? RemoteFinishedTasks(tasks: [])
+    }
+
+    /// The coordinator's messages with cards that can still wait, for a
+    /// device's rows of cards, as the coordinator's workspace names their
+    /// revision.
+    func currentCoordinatorCardMessages() -> RemoteCoordinatorCardMessages? {
+        enabledTaskItems().flatMap { coordinatorCardMessages(items: $0) }
+    }
+
+    /// `nil` without a coordinator, and until Toastty has its whole
+    /// conversation: the list would be only a part of it, and a device keeps
+    /// the one that it has.
+    private func coordinatorCardMessages(items: [TaskBoardItem]) -> RemoteCoordinatorCardMessages? {
+        guard let conversationID = store.state.coordinator?.panelID.flatMap({ conversationIDByPanelID[$0] }),
+              hasWholeConversation(conversationID),
+              let projector = projectionStore.projectorState(for: conversationID) else { return nil }
+        let unfinished = items.compactMap { item in
+            CoordinatorMessageCardHost.isFinished(item) ? nil : item.record?.id
+        }
+        let messages = coordinatorCardMessageIndex.messages(
+            in: projectionStore.cardMessages(for: conversationID), unfinishedTaskIDs: Set(unfinished),
+            waitingMessages: coordinatorWaitingMessages(conversationID: conversationID)
+        )
+        return RemoteCoordinatorCardMessages(
+            conversationID: conversationID,
+            projectionRunID: projectionStore.runID,
+            projectionGeneration: projector.generation,
+            events: messages.events,
+            repliedCardIDs: messages.repliedCardIDs
+        )
+    }
+
+    /// The coordinator's messages that the conversation does not show yet,
+    /// as Toastty types them: those that wait in either queue, and the
+    /// replies that Toastty typed a moment ago. A reply among them ends its
+    /// card's wait on a device too.
+    private func coordinatorWaitingMessages(conversationID: RemoteConversationID) -> [String] {
+        var waiting = coordinatorQueueController.map { ($0.pausedEntries + $0.queuedEntries).map(\.text) } ?? []
+        waiting += sendQueue.entries(for: conversationID).map(\.queuedMessage.text)
+        return waiting + coordinatorTypedRepliesNow()
+    }
+
+    /// The replies that Toastty typed into the coordinator a moment ago,
+    /// from its controller's queue or a device: between the queue and the
+    /// conversation, their cards do not wait.
+    fileprivate func coordinatorTypedRepliesNow() -> [String] {
+        let now = Date()
+        return coordinatorTypedReplies.filter { now.timeIntervalSince($0.typedAt) <= Self.typedReplyTime }.map(\.text)
+    }
+
+    private func noteCoordinatorTyped(_ entry: CoordinatorController.TypedEntry) {
+        noteCoordinatorTypedReply(entry.text)
+    }
+
+    private func noteCoordinatorTypedReply(_ text: String) {
+        guard text.hasPrefix(CoordinatorMessageHeader.replyPrefix) else { return }
+        let now = Date()
+        coordinatorTypedReplies.removeAll { now.timeIntervalSince($0.typedAt) > Self.typedReplyTime }
+        coordinatorTypedReplies.append((text, now))
+        scheduleSessionListBroadcast()
+    }
+
+    /// How long a typed reply counts by itself: the conversation shows a
+    /// typed message within seconds, and then the reply counts from there.
+    private static let typedReplyTime: TimeInterval = 30
+
+    /// An agent with a transcript file has it read to the end. Another agent
+    /// reports its messages itself.
+    private func hasWholeConversation(_ conversationID: RemoteConversationID) -> Bool {
+        guard let provider = projectionStore.projectorState(for: conversationID)?.provider else { return false }
+        return ProviderTranscriptSupport.hasFileTranscript(provider) == false
+            || tailersByConversationID[conversationID]?.hasReadInitialContent == true
+    }
+
+    /// The coordinator's messages with cards changed, or its transcript is
+    /// read: the session list names their revision.
+    private func coordinatorCardMessagesChanged(in conversationID: RemoteConversationID) {
+        guard isEnabled, let panelID = panelIDByConversationID[conversationID],
+              panelID == store.state.coordinator?.panelID,
+              hasWholeConversation(conversationID) else { return }
+        scheduleSessionListBroadcast()
     }
 
     private func finishedTasks(items: [TaskBoardItem]) -> RemoteFinishedTasks {
@@ -2035,7 +2143,8 @@ final class RemoteAccessService: ObservableObject {
         acceptsDoneMark: (UUID) -> Bool = { _ in true },
         coordinatorChatRead: RemoteCoordinatorChatReadPoint? = nil,
         coordinatorQuietDigestsRevision: String? = nil,
-        coordinatorQueueRevision: String? = nil
+        coordinatorQueueRevision: String? = nil,
+        coordinatorCardMessagesRevision: String? = nil
     ) -> [RemoteWorkspaceSummary] {
         let parentIDs = state.subspaceParentIDsByWorkspaceID()
         // The coordinator's own session, by its panel, while its agent runs:
@@ -2111,7 +2220,9 @@ final class RemoteAccessService: ObservableObject {
                 coordinatorQuietDigestsRevision: workspace.isCoordinator && coordinator?.workspaceID == id
                     ? coordinatorQuietDigestsRevision : nil,
                 coordinatorQueueRevision: workspace.isCoordinator && coordinator?.workspaceID == id
-                    ? coordinatorQueueRevision : nil)
+                    ? coordinatorQueueRevision : nil,
+                coordinatorCardMessagesRevision: workspace.isCoordinator && coordinator?.workspaceID == id
+                    ? coordinatorCardMessagesRevision : nil)
         }
     }
 
@@ -2480,6 +2591,9 @@ final class RemoteAccessService: ObservableObject {
             self.attachmentStore.renew(self.uploadsNamedByCoordinatorMessages())
             guard self.isEnabled else { return }
             self.scheduleSessionListBroadcast()
+        }
+        coordinatorTypedObserver = controller.typedEntries.sink { [weak self] entry in
+            self?.noteCoordinatorTyped(entry)
         }
     }
 
@@ -3959,7 +4073,9 @@ final class RemoteAccessService: ObservableObject {
                       case .page(let page) = self.projectionStore.conversationEvents(
                           for: conversationID, before: nil, limit: CoordinatorChatModel.pageSize
                       ) else { return nil }
-                return page
+                return CoordinatorTranscriptPage(
+                    events: page, cardMessages: self.projectionStore.cardMessages(for: conversationID)
+                )
             }
         ) { [weak self] conversationID, event in
             self?.handleTailerEvent(conversationID, event, generation: generation)
@@ -4006,6 +4122,7 @@ final class RemoteAccessService: ObservableObject {
 
         case .verifiedPageAvailable, .initialReadStarted, .initialReadUnavailable:
             notifyLocalSubscribers(of: conversationID)
+            coordinatorCardMessagesChanged(in: conversationID)
 
         case .initialReadComplete:
             if conversationIDsAwaitingReplayResnapshot.remove(conversationID) != nil {
@@ -4266,6 +4383,9 @@ final class RemoteAccessService: ObservableObject {
                 )))
             }
             notifyLocalSubscribers(of: conversationID)
+            if events.contains(where: RemoteConversationProjectionStore.isCardEvent) {
+                coordinatorCardMessagesChanged(in: conversationID)
+            }
         }
         // Status-bearing events change the list rows too.
         if sessionListChanged || events.contains(where: { $0.kind == .statusChanged || $0.kind == .sessionBindingChanged }) {
@@ -5356,7 +5476,7 @@ final class RemoteAccessService: ObservableObject {
             await Task.yield()
             guard let self, Task.isCancelled == false else { return }
             self.taskBoardBroadcastTask = nil
-            guard self.isEnabled, self.makeTaskBoard() != self.lastBroadcastTaskBoard else { return }
+            guard self.isEnabled, self.enabledTaskItems().map({ self.makeTaskBoard(items: $0) }) != self.lastBroadcastTaskBoard else { return }
             self.scheduleSessionListBroadcast()
         }
     }
@@ -5382,6 +5502,9 @@ final class RemoteAccessService: ObservableObject {
         consumedPromptEpoch: RemoteInputEpoch? = nil
     ) {
         precondition(request.conversationID == conversationID)
+        if conversationID == store.state.coordinator?.panelID.flatMap({ conversationIDByPanelID[$0] }) {
+            noteCoordinatorTypedReply(deliveredText ?? request.text)
+        }
         let confirmationTimeout = confirmationTimeout ?? sendConfirmationTimeout
         // Claude's file timestamps share the local clock at millisecond
         // precision. The resumed prompt can open while its file still replays
@@ -5995,7 +6118,11 @@ extension RemoteAccessService: LocalConversationAccess {
         return tailersByConversationID[conversationID]?.id
     }
 
-    fileprivate func verifiedPage(subscriptionID: UUID) -> ConversationEventPage? {
+    fileprivate func cardMessages(subscriptionID: UUID) -> [ConversationEvent] {
+        localConversationID(subscriptionID: subscriptionID).map { projectionStore.cardMessages(for: $0) } ?? []
+    }
+
+    fileprivate func verifiedPage(subscriptionID: UUID) -> CoordinatorTranscriptPage? {
         guard let id = localConversationID(subscriptionID: subscriptionID) else { return nil }
         return tailersByConversationID[id]?.verifiedPage
     }
@@ -6160,7 +6287,11 @@ private final class ServiceConversationSubscription: LocalConversationSubscripti
         service?.transcriptReadID(subscriptionID: id)
     }
 
-    var verifiedInitialPage: ConversationEventPage? { service?.verifiedPage(subscriptionID: id) }
+    var verifiedInitialPage: CoordinatorTranscriptPage? { service?.verifiedPage(subscriptionID: id) }
+
+    var cardMessages: [ConversationEvent] { service?.cardMessages(subscriptionID: id) ?? [] }
+
+    var typedReplies: [String] { service?.coordinatorTypedRepliesNow() ?? [] }
 
     var isReadingInitialTranscript: Bool {
         service?.isReadingInitialTranscript(subscriptionID: id) ?? false

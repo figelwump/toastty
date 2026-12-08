@@ -10,6 +10,7 @@ import RemoteProtocol
 extension CoordinatorMessageCardHost {
     static func cards(
         taskIDs: Set<UUID>,
+        askingTaskIDs: Set<UUID> = [],
         items: [TaskBoardItem],
         board: TaskBoardStore,
         store: AppStore,
@@ -19,15 +20,16 @@ extension CoordinatorMessageCardHost {
         openScratchpad: @escaping @MainActor (_ scratchpad: RemoteTaskScratchpad, _ taskID: UUID) -> Void,
         closeScratchpads: @escaping @MainActor (_ taskID: UUID) -> Void
     ) -> ToasttyMessageCards {
-        ToasttyMessageCards(
+        return ToasttyMessageCards(
             tasks: summaries(
-                taskIDs: taskIDs, items: items, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore
+                taskIDs: taskIDs, askingTaskIDs: askingTaskIDs, items: items,
+                board: board, store: store, sessionRuntimeStore: sessionRuntimeStore
             ),
             canActOnTasks: true,
             actions: ToasttyMessageCardActions(
-                run: { [weak board, weak store, weak sessionRuntimeStore] item, shown in
+                run: { [weak board, weak store, weak sessionRuntimeStore] item, shown, card in
                     guard let board, let store, let sessionRuntimeStore else { return }
-                    run(item, shown: shown, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore,
+                    run(item, shown: shown, card: card, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore,
                         closeScratchpads: closeScratchpads)
                 },
                 answer: { [weak board] request in
@@ -44,15 +46,16 @@ extension CoordinatorMessageCardHost {
         )
     }
 
-    /// The card's main button: the task's own action, after the task's
-    /// record, read again now, still offers that action for the pull
-    /// request that the card showed. The card follows the record, so a
+    /// The card's main button, or its Archive Task…: the task's own action,
+    /// after the task's record, read again now, still offers that action on
+    /// `card` for the pull request that the card showed. The card follows the record, so a
     /// refusal is rare: the record changed between the card's drawing and
     /// the click. Once the task's merge starts, or the task is marked done,
     /// the user is finished with its reports (`closeScratchpads`).
     static func run(
         _ item: RemoteTaskActionItem,
         shown: RemoteTaskSummary,
+        card: CoordinatorMessageCard? = nil,
         board: TaskBoardStore,
         store: AppStore,
         sessionRuntimeStore: SessionRuntimeStore,
@@ -60,7 +63,7 @@ extension CoordinatorMessageCardHost {
         closeScratchpads: @escaping @MainActor (_ taskID: UUID) -> Void
     ) {
         let current = currentSummary(of: shown.id, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore)
-        switch actionCheck(item, shown: shown, current: current) {
+        switch actionCheck(item, shown: shown, current: current, card: card) {
         case .merge(let workspaceID):
             ToasttyLog.info("Merging a task from a review card in the coordinator chat", category: .tasks, metadata: [
                 "task_id": shown.id.uuidString,
@@ -104,11 +107,16 @@ extension CoordinatorMessageCardHost {
                 // As the task menu's Archive: it asks first. The task can
                 // move on while the question shows, so the archive checks
                 // the card's rule again before it changes anything, as it
-                // does for a phone's Archive.
-                TaskActions.archive(taskID: taskID, coordinator: coordinator) { [weak board, weak store, weak sessionRuntimeStore] in
+                // does for a phone's Archive. That holds for a stopped
+                // card's Archive and for Archive Task… on a card with only
+                // Reply. A second click while the first one's question is
+                // on its way or shows asks nothing more.
+                guard archivesAsking.insert(taskID).inserted else { return }
+                TaskActions.archive(taskID: taskID, coordinator: coordinator, onEnd: { archivesAsking.remove(taskID) }) {
+                    [weak board, weak store, weak sessionRuntimeStore] in
                     guard let board, let store, let sessionRuntimeStore else { throw TaskError("Toastty no longer has this task.") }
                     let current = currentSummary(of: shown.id, board: board, store: store, sessionRuntimeStore: sessionRuntimeStore)
-                    if case .refuse(let message) = actionCheck(item, shown: shown, current: current) {
+                    if case .refuse(let message) = actionCheck(item, shown: shown, current: current, card: card) {
                         throw TaskError(message)
                     }
                 }
@@ -119,4 +127,8 @@ extension CoordinatorMessageCardHost {
             WorkspaceMergeCoordinator.presentAlert(title: refusalTitle(item, shown: shown), message: message)
         }
     }
+
+    /// The tasks whose archive a card started and whose question has not
+    /// ended yet.
+    private static var archivesAsking: Set<UUID> = []
 }

@@ -5,6 +5,7 @@ import XCTest
 /// a coordinator: the second tab, its badge, its chat as the tab's own
 /// screen, what shows while the coordinator does not run, Home without the
 /// coordinator's workspace, and notifications from the coordinator.
+@MainActor
 final class ToasttyMobileCoordinatorUITests: XCTestCase {
     private let coordinatorWorkspaceID = "A1000000-0000-0000-0000-000000000090"
     private let coordinatorConversationID = "B1000000-0000-0000-0000-000000000090"
@@ -1036,16 +1037,12 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
     /// enough for the largest text size.
     private func scrollIntoUncoveredTranscript(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
         let jump = app.buttons["toastty-mobile-transcript-jump-latest"]
-        // The count of the coordinator's cards that wait floats over the
-        // transcript's bottom too.
-        let waitingCards = app.buttons["toastty-waiting-cards"]
         for _ in 0..<60 {
             let navigationBar = app.navigationBars.firstMatch
             let top = navigationBar.exists ? navigationBar.frame.maxY : app.frame.minY
             let bottom = composerTop(in: app)
             let frame = element.frame
-            let covered = (jump.exists && jump.frame.intersects(frame))
-                || (waitingCards.exists && waitingCards.frame.intersects(frame))
+            let covered = jump.exists && jump.frame.intersects(frame)
             if element.exists, frame.minY >= top, frame.maxY <= bottom, covered == false, element.isHittable {
                 return true
             }
@@ -1506,8 +1503,9 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
     /// pull request gets Complete Task, which also asks first and closes the
     /// card. A merged pull request closes its card to one line, and a task
     /// that the Mac does not have gets a plain card with no buttons. Reply
-    /// quotes the message, the chip opens the task, and the last card holds
-    /// the message's Copy, or, once closed, its Copy and Reply under it.
+    /// quotes the selected card in this multi-card message. The chip opens
+    /// the task. The last card holds the message's Copy, and once that card
+    /// closes, the message's Copy and Reply appear under it.
     func testReviewCardsDrawFromTheTasksAndMergeAsTheTaskBarDoes() {
         let app = launch(coordinator: "quiet", environment: ["TOASTTY_MOBILE_FIXTURE_COORDINATOR_CARDS": "1"])
         app.tabBars.buttons["Coordinator"].tap()
@@ -1561,18 +1559,23 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertTrue(copy.exists, "The last card holds the message's Copy")
         let rowSuffix = String(copy.identifier.dropFirst("toastty-mobile-transcript-copy-".count))
         let messageReply = app.buttons["toastty-mobile-transcript-reply-\(rowSuffix)"]
-        XCTAssertFalse(messageReply.exists, "The card's Reply stands for the message's")
+        XCTAssertFalse(messageReply.exists, "The open card has its own Reply button")
         attachScreenshot(named: "coordinator-review-card-complete-task", of: app)
 
-        // Reply quotes the card's message.
+        // Reply quotes the selected review card's title and text.
         let reply = app.buttons["toastty-card-review-36-reply"]
         XCTAssertTrue(scrollIntoUncoveredTranscript(reply, in: app))
         reply.tap()
         let excerpt = app.staticTexts["toastty-mobile-composer-reply-excerpt"]
         XCTAssertTrue(excerpt.waitForExistence(timeout: 5))
-        XCTAssertTrue(excerpt.label.hasPrefix("compact-session-rows is ready for your review."), excerpt.label)
+        let quote = excerpt.label
+        XCTAssertTrue(quote.hasPrefix("Review card for compact-session-rows:"), quote)
+        XCTAssertTrue(quote.contains("session rows take one line each in the sidebar"), quote)
         attachScreenshot(named: "coordinator-review-card-reply", of: app)
         dropTheKeyboard(in: app)
+        // Clear the reply draft before checking the other card actions.
+        app.buttons["toastty-mobile-composer-reply-cancel"].tap()
+        XCTAssertTrue(excerpt.waitForNonExistence(timeout: 5))
 
         // Merge asks first, then runs the task's merge.
         XCTAssertTrue(scrollIntoUncoveredTranscript(merge, in: app))
@@ -1624,6 +1627,65 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["toastty-mobile-coordinator-title"].waitForExistence(timeout: 5))
     }
 
+    /// A review card whose pull request GitHub holds has only Reply, so it
+    /// also offers the task's Archive Task…, after Reply. Cards with Merge
+    /// or Complete Task do not. A tap opens the archive's own sheet, from
+    /// the Mac's check; Cancel changes nothing. Archive archives the task:
+    /// the card closes to "Archived".
+    func testAReviewCardWithOnlyReplyArchivesItsTaskAfterTheSheet() {
+        let app = launch(coordinator: "quiet", environment: ["TOASTTY_MOBILE_FIXTURE_COORDINATOR_CARDS": "1"])
+        app.tabBars.buttons["Coordinator"].tap()
+        XCTAssertTrue(app.staticTexts["toastty-mobile-coordinator-title"].waitForExistence(timeout: 5))
+        let archive = app.buttons["toastty-card-review-45-archive-task"]
+        XCTAssertTrue(archive.waitForExistence(timeout: 5))
+        XCTAssertTrue(scrollIntoUncoveredTranscript(archive, in: app))
+        XCTAssertEqual(archive.label, "Archive Task…")
+        let reply = app.buttons["toastty-card-review-45-reply"]
+        XCTAssertTrue(reply.exists)
+        XCTAssertLessThan(reply.frame.minX, archive.frame.minX, "Archive Task… follows Reply")
+        XCTAssertEqual(reply.frame.height, archive.frame.height, accuracy: 0.5, "Archive Task… has Reply's size")
+        XCTAssertFalse(app.buttons["toastty-card-review-36-archive-task"].exists, "A card with Merge has no Archive Task…")
+        XCTAssertFalse(app.buttons["toastty-card-review-hero-archive-task"].exists, "A card with Complete Task has none")
+        XCTAssertFalse(app.buttons["toastty-card-review-gone-archive-task"].exists, "A plain card has none")
+        attachScreenshot(named: "coordinator-review-card-archive-task", of: app)
+
+        archive.tap()
+        let title = app.staticTexts["toastty-task-archive-title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertEqual(title.label, "Archive \u{201C}early-session-titles\u{201D}?")
+        XCTAssertTrue(app.descendants(matching: .any)["toastty-task-archive-checks"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.switches["toastty-task-archive-close-pull-request"].exists)
+        attachScreenshot(named: "coordinator-review-card-archive-sheet", of: app)
+        // Cancel changes nothing.
+        app.buttons["toastty-task-archive-cancel"].tap()
+        XCTAssertTrue(title.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(archive.exists)
+        XCTAssertFalse(app.staticTexts["toastty-card-review-45-closed"].exists)
+
+        archive.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        let confirm = app.buttons["toastty-task-archive-confirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForEnabled(confirm))
+        confirm.tap()
+        XCTAssertTrue(title.waitForNonExistence(timeout: 5))
+        let closed = app.staticTexts["toastty-card-review-45-closed"]
+        XCTAssertTrue(closed.waitForExistence(timeout: 5))
+        XCTAssertEqual(closed.label, "Archived")
+        XCTAssertFalse(archive.exists)
+        XCTAssertTrue(scrollIntoUncoveredTranscript(closed, in: app))
+        attachScreenshot(named: "coordinator-review-card-archived", of: app)
+    }
+
+    private func waitForEnabled(_ element: XCUIElement, timeout: TimeInterval = 5) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if element.isEnabled { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        return element.isEnabled
+    }
+
     // MARK: - Shortcuts to a task's Scratchpads
 
     /// A card shows its task's Scratchpads by title: the newest three, then
@@ -1669,16 +1731,15 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         attachScreenshot(named: "coordinator-card-scratchpad-removed", of: app)
     }
 
-    // MARK: - Stopped and released cards, notes, and the count
+    // MARK: - Stopped and released cards, and notes
 
     /// The coordinator's notes draw as one line each, in one box, and open
     /// to their text. Its stopped cards draw from why their tasks stop, with
     /// the task's own button: Retry, which runs the task's retry and closes
     /// the card, and Clean Up, whose failure shows. A stop that only the
     /// Mac's terminal answers has no button on the phone. The released card
-    /// shows the release's tags. The count over the transcript's bottom
-    /// counts the cards that wait, and shows the oldest.
-    func testStoppedAndReleasedCardsNotesAndTheCountOfCardsThatWait() {
+    /// shows the release's tags. Each stop has a row above the message field.
+    func testStoppedAndReleasedCardsAndNotes() {
         let app = launch(coordinator: "quiet", environment: ["TOASTTY_MOBILE_FIXTURE_COORDINATOR_STOPPED_CARDS": "1"])
         app.tabBars.buttons["Coordinator"].tap()
         XCTAssertTrue(app.staticTexts["toastty-mobile-coordinator-title"].waitForExistence(timeout: 5))
@@ -1686,9 +1747,9 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
 
         // Three stopped cards wait: a failed setup, a stopped cleanup and an
         // agent at its terminal. Notes and the release do not wait.
-        let count = app.buttons["toastty-waiting-cards"]
-        XCTAssertTrue(count.waitForExistence(timeout: 5))
-        XCTAssertEqual(count.label, "3 cards wait for you")
+        let rows = app.descendants(matching: .any)["toastty-waiting-cards"]
+        XCTAssertTrue(rows.waitForExistence(timeout: 5))
+        XCTAssertEqual(rows.label, "3 cards wait for you")
 
         // The released card, last, shows the release's tags.
         let tags = app.staticTexts["toastty-card-released-0101-tags"]
@@ -1698,19 +1759,10 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertTrue(app.buttons["toastty-card-released-0101-reply"].exists)
         // Its task's space is closed; its Scratchpad still shows.
         XCTAssertEqual(app.buttons["toastty-card-released-0101-scratchpad-0"].label, "Open Scratchpad: Release checks")
-        attachScreenshot(named: "coordinator-released-card-and-count", of: app)
-
-        // The count shows the oldest card that waits: the failed setup.
-        count.tap()
-        let retry = app.buttons["toastty-card-stopped-setup-retry"]
-        XCTAssertTrue(retry.waitForExistence(timeout: 5))
-        let navigationBar = app.navigationBars.firstMatch
-        let top = navigationBar.exists ? navigationBar.frame.maxY : app.frame.minY
-        let card = app.descendants(matching: .any)["toastty-card-stopped-setup"]
-        XCTAssertTrue(card.frame.minY >= top - 1 && card.frame.minY < top + (composerTop(in: app) - top) / 2, "\(card.frame)")
-        attachScreenshot(named: "coordinator-count-shows-the-oldest-card", of: app)
+        attachScreenshot(named: "coordinator-released-card", of: app)
 
         // The stopped cards: why, and the task's own button.
+        let retry = app.buttons["toastty-card-stopped-setup-retry"]
         XCTAssertTrue(scrollIntoUncoveredTranscript(retry, in: app))
         XCTAssertEqual(retry.label, "Retry Setup")
         XCTAssertEqual(app.staticTexts["toastty-card-stopped-setup-stop-reason"].label, "Setup failed")
@@ -1740,14 +1792,14 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         attachScreenshot(named: "coordinator-note-rows", of: app)
 
         // Retry runs the task's retry: the task starts again, its card
-        // closes, and the count drops.
+        // closes, and its row goes.
         XCTAssertTrue(scrollIntoUncoveredTranscript(retry, in: app))
         retry.tap()
         let resolved = app.staticTexts["toastty-card-stopped-setup-closed"]
         XCTAssertTrue(resolved.waitForExistence(timeout: 5))
         XCTAssertEqual(resolved.label, "Resolved")
         XCTAssertFalse(retry.exists)
-        XCTAssertTrue(waitForLabel("2 cards wait for you", of: count))
+        XCTAssertTrue(waitForLabel("2 cards wait for you", of: rows))
         XCTAssertTrue(scrollIntoUncoveredTranscript(resolved, in: app))
         attachScreenshot(named: "coordinator-stopped-card-resolved", of: app)
 
@@ -1779,6 +1831,8 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["toastty-mobile-coordinator-title"].waitForExistence(timeout: 5))
         let send = app.buttons["toastty-card-q-badge-send"]
         XCTAssertTrue(send.waitForExistence(timeout: 5))
+        let waitingCards = app.descendants(matching: .any)["toastty-waiting-cards"]
+        XCTAssertTrue(waitingCards.waitForExistence(timeout: 5))
         XCTAssertFalse(textView(containing: "\"cards\"", in: app).exists, "The block shows as cards, not as its text")
         XCTAssertTrue(scrollIntoUncoveredTranscript(send, in: app))
         let taskQuestion = app.staticTexts["toastty-card-q-badge-task-question"]
@@ -1815,6 +1869,7 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         XCTAssertFalse(send.exists, "An answered card takes no second answer")
         XCTAssertFalse(app.alerts.firstMatch.exists, "Send answers asks nothing first")
         XCTAssertTrue(scrollIntoUncoveredTranscript(closed, in: app))
+        XCTAssertTrue(waitingCards.waitForNonExistence(timeout: 5), "The last waiting row leaves after the answer")
         attachScreenshot(named: "coordinator-question-card-answered", of: app)
     }
 
@@ -2089,15 +2144,31 @@ final class ToasttyMobileCoordinatorUITests: XCTestCase {
         return false
     }
 
-    /// The top of the composer: the reply bar, the attach line or the field,
-    /// whichever shows highest.
+    /// Read all composer bounds from one snapshot. The last waiting row can
+    /// disappear between separate `exists` and `frame` queries.
     private func composerTop(in app: XCUIApplication) -> CGFloat {
-        let parts = [
-            app.descendants(matching: .any)["toastty-mobile-composer-reply"],
-            app.staticTexts["Update Toastty on your Mac to attach files."],
-            app.descendants(matching: .any)["toastty-mobile-composer-input"],
+        let partIDs = [
+            "toastty-waiting-cards",
+            "toastty-mobile-composer-reply",
+            "toastty-mobile-composer-input",
         ]
-        return parts.filter { $0.exists }.map { $0.frame.minY }.min() ?? app.frame.maxY
+        do {
+            let snapshot = try app.snapshot()
+            var bottom = snapshot.frame.maxY
+            var elements = snapshot.children
+            while let element = elements.popLast() {
+                elements.append(contentsOf: element.children)
+                let isAttachNotice = element.elementType == .staticText
+                    && element.label == "Update Toastty on your Mac to attach files."
+                if partIDs.contains(element.identifier) || isAttachNotice {
+                    bottom = min(bottom, element.frame.minY)
+                }
+            }
+            return bottom
+        } catch {
+            XCTFail("Could not read the composer bounds from the accessibility snapshot: \(error)")
+            return .nan
+        }
     }
 
     private func quote(containing text: String, in app: XCUIApplication) -> XCUIElement {

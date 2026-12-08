@@ -141,7 +141,7 @@ enum MessageCardWidgets {
             Gtk.setName(button, "coordinator.card.\(card.id).\(review.action?.action == .markDone ? "complete" : "merge")")
             gtk_widget_set_sensitive(button, (review.action != nil).gboolean)
             if let action = review.action {
-                Signal.connect(button, "clicked") { actions.run(action, review.task) }
+                Signal.connect(button, "clicked") { actions.run(action, review.task, card) }
             }
             primary = button
         }
@@ -171,7 +171,7 @@ enum MessageCardWidgets {
         if let action = stopped.action {
             let button = Gtk.button(action.title, classes: ["message-card-button", "primary"])
             Gtk.setName(button, "coordinator.card.\(card.id).\(stoppedIdentifier(action.action))")
-            Signal.connect(button, "clicked") { actions.run(action, stopped.task) }
+            Signal.connect(button, "clicked") { actions.run(action, stopped.task, card) }
             primary = button
         } else if stopped.showsTerminal {
             // The task's space, with the terminal that waits focused when
@@ -223,9 +223,9 @@ enum MessageCardWidgets {
         let selections = context.selections
         let content = question.content
         let canAnswer = question.state == .open(canAnswer: true)
-        let cardKey = ToasttyOfferSelections.QuestionCardKey(card: key, requestID: content.requestID)
+        let cardKey = ToasttyOfferSelections.QuestionCardKey(cardID: card.id, requestID: content.requestID)
         func choiceKey(_ index: Int) -> ToasttyOfferSelections.QuestionKey {
-            .init(card: key, requestID: content.requestID, question: index)
+            .init(cardID: card.id, requestID: content.requestID, question: index, choices: content.questions[index].choices)
         }
         func chosen(_ index: Int) -> Int? {
             selections.questionChoices[choiceKey(index)] ?? content.questions[index].suggested
@@ -295,9 +295,9 @@ enum MessageCardWidgets {
             answers?.append(CoordinatorQuestionCardAnswer(question: item.text, choice: item.choices[choice]))
         }
         var primary: WidgetPtr?
-        if canAnswer {
+        if let sendTitle = question.sendTitle {
             let isSending = selections.questionCardsSending.contains(cardKey)
-            let send = Gtk.button(count == 1 ? "Send answer" : "Send answers", classes: ["message-card-button", "primary"])
+            let send = Gtk.button(sendTitle, classes: ["message-card-button", "primary"])
             Gtk.setName(send, "coordinator.card.\(card.id).send")
             gtk_widget_set_sensitive(send, (answers != nil && isSending == false).gboolean)
             Signal.connect(send, "clicked") {
@@ -341,7 +341,7 @@ enum MessageCardWidgets {
         case .answered(_, .cancelled?): ("✕", "muted")
         case .answered(_, .sentUnconfirmed?): ("!", "amber")
         case .answered, .answeredInTask: ("✓", "done")
-        case .open, .newerQuestion, .noLongerWaits: ("–", "muted")
+        case .open, .newerQuestion, .noLongerWaits, .archived: ("–", "muted")
         }
         let box = Gtk.vbox(classes: ["message-card-rows"])
         let line = cardLine(

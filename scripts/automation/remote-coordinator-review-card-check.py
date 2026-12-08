@@ -39,6 +39,12 @@ Accessibility tree that:
   asks first, as the top bar's does, and its Complete Task marks the task
   Done, closes the card to "Done" and closes the task's report; Cancel leaves
   the report, and another task's report stays open;
+- a fourth task with no pull request works again after its card came, so
+  that it is no longer ready: its card has only Reply and Archive Task…,
+  with Reply's size, in the full view, in the row's opened card above the
+  message field and in the dock; Archive Task… asks the archive's own
+  question, Cancel changes nothing, and Archive archives the task and closes
+  the card to "Archived" and its row;
 - a third task's space closes while its card waits: the card keeps its
   Scratchpad, and the preview opens it;
 - after a relaunch, the chat draws the same cards from the saved
@@ -189,6 +195,16 @@ class Run(skill.Run):
         self.captures.append(dict(step=label, ok=response.get('ok'), path=(response.get('result') or {}).get('path'),
                                   error=None if response.get('ok') else response.get('error')))
 
+    def still(self, name):
+        """A still of the whole screen, for a modal alert, which a window
+        capture draws blank. `screencapture -x` needs no consent in the GUI
+        session; never use `-v` on the mini."""
+        self.frame_count += 1
+        path = self.frames / f'{self.frame_count:02d}-{name}-screen.png'
+        done = subprocess.run(['screencapture', '-x', str(path)], capture_output=True, text=True, timeout=30)
+        self.captures.append(dict(step=path.stem, ok=done.returncode == 0, path=str(path),
+                                  error=None if done.returncode == 0 else done.stderr[-400:]))
+
     def selected_workspace(self):
         return next((w['workspaceID'] for w in self.instance.query('workspace.list')['workspaces'] if w['isSelected']), None)
 
@@ -212,6 +228,14 @@ class Run(skill.Run):
         scrolled it out of view."""
         self.ui.activate()
         self.ui.ax('press', identifier)
+        time.sleep(0.6)
+
+    def toggle_row(self, row):
+        """Opens or closes a waiting row's card. The row redraws while it is
+        pressed, and macOS can then report an error for a press that worked:
+        the caller checks the card."""
+        self.ui.activate()
+        self.ui.ax('press', row, check=False)
         time.sleep(0.6)
 
     def select_workspace(self, workspace_id):
@@ -375,6 +399,103 @@ def complete(run, prefix, key):
     run.ui.ax('key', key)
     time.sleep(1)
     return asked and not before
+
+
+def archive_alert(run, identifier, key):
+    """Clicks Archive Task… and answers the archive's alert with `key`. The
+    app's socket waits while the alert is open, so only the Accessibility
+    driver reads it. True when the alert showed."""
+    before = run.ui.has_label('Cancel')
+    run.ui.activate()
+    run.ui.ax('press', identifier)
+    try:
+        asked = wait_for('the archive\'s alert', lambda: run.ui.has_label('Cancel'), timeout=30)
+    except AssertionError:
+        asked = False
+    time.sleep(1)
+    run.still(f'archive-alert-{key}')
+    run.ui.ax('key', key)
+    time.sleep(1)
+    return asked and not before
+
+
+def check_archive_task(run):
+    """A review card with only Reply offers the task's Archive Task…: a
+    task with no pull request that works again after it was marked ready."""
+    ui = run.ui
+    task, cards, _ = task_without_pull_request(run, 'Assess the search API options')
+    card_id = cards[0].get('id', '')
+    prefix, row = f'toastty-card-{card_id}', f'toastty-waiting-row-{card_id}'
+    archive = f'{prefix}-archive-task'
+    run.cli('coordinator', 'open')
+    ui.activate()
+    wait_for('the card\'s Complete Task', lambda: ui.exists(f'{prefix}-complete'), timeout=60)
+    run.check('a card with Complete Task has no Archive Task…', not ui.exists(archive), run.texts(prefix)[:600])
+
+    # The task works again: no longer ready, its card has only Reply.
+    run.status(task, 'working')
+    wait_for('Archive Task… on the card', lambda: ui.exists(archive) and not ui.exists(f'{prefix}-complete'), timeout=60)
+    reply, button = (list(map(float, ui.ax('frame', f'{prefix}-{part}')[1].split())) for part in ('reply', 'archive-task'))
+    run.check('Archive Task… follows Reply, with Reply\'s height, and no Merge or Complete Task',
+              button[0] > reply[0] and abs(button[3] - reply[3]) <= 1 and not ui.exists(f'{prefix}-merge'),
+              dict(reply=reply, archive=button, card=run.texts(prefix)[:600]))
+    run.check('the button reads "Archive Task…"', ui.has_label('Archive Task…'), run.texts(prefix)[:600])
+    time.sleep(1)
+    run.capture('archive-task-full-view')
+    run.step('a review card with only Reply offers Archive Task…', card=run.texts(prefix)[:800], stage=run.stage(task))
+
+    # The archive's own question; Cancel changes nothing.
+    asked = archive_alert(run, archive, 'escape')
+    run.check('Archive Task… asks the archive\'s own question first', asked)
+    record = run.get(task)
+    run.check('Cancel archives nothing and the card keeps its button',
+              not record.get('archivedAt') and ui.exists(archive) and ui.exists(row),
+              dict(stage=run.stage(task), archivedAt=record.get('archivedAt')))
+    run.capture('archive-task-cancelled')
+    run.step('Cancel in the archive\'s question changed nothing', stage=run.stage(task))
+
+    # The row's opened card shows the same button.
+    run.toggle_row(row)
+    wait_for('the row\'s card', lambda: ui.exists('toastty-waiting-card-open'), timeout=20)
+    opened = run.texts('toastty-waiting-card-open')
+    run.check('the row\'s opened card has Reply and Archive Task…', 'Archive Task…' in opened and 'Reply' in opened,
+              opened[:800])
+    time.sleep(1)
+    run.capture('archive-task-opened-row')
+    before = run.ui.has_label('Cancel')
+    ui.ax('click-in', 'toastty-waiting-card-open', 'Archive Task…')
+    try:
+        asked = wait_for('the archive\'s alert from the row', lambda: run.ui.has_label('Cancel'), timeout=30)
+    except AssertionError:
+        asked = False
+    time.sleep(1)
+    run.still('archive-alert-from-the-row')
+    ui.ax('key', 'escape')
+    time.sleep(1)
+    run.check('the opened row\'s Archive Task… asks the same question', asked and not before)
+    run.check('Cancel from the row archives nothing', not run.get(task).get('archivedAt'), run.stage(task))
+    run.toggle_row(row)
+    run.step('the opened row offered the same button', opened=opened[:600])
+
+    # In the dock, beside another workspace: Archive archives the task, and
+    # the card closes to its line.
+    run.show_in_dock(run.workspaces[0]['workspaceID'])
+    wait_for('the card in the dock', lambda: ui.exists(archive), timeout=30)
+    run.capture('archive-task-dock')
+    asked = archive_alert(run, archive, 'return')
+    run.check('the dock\'s Archive Task… asks first too', asked)
+    record = run.wait_task(task, 'archived', lambda t: t.get('archivedAt'), timeout=60)
+    run.check('Archive archives the card\'s task', bool(record), run.stage(task))
+    wait_for('the card to close', lambda: ui.exists(f'{prefix}-closed'), timeout=60)
+    line = run.texts(f'{prefix}-closed') or run.texts(prefix)
+    run.check('the archived task\'s card closes to "Archived"', 'Archived' in line, line)
+    run.check('the closed card has no buttons and its row left',
+              not any(ui.exists(f'{prefix}-{part}') for part in ('archive-task', 'reply', 'complete')) and not ui.exists(row),
+              run.texts(prefix)[:600])
+    time.sleep(1)
+    run.capture('archive-task-archived')
+    run.step('Archive Task… archived the task and closed its card', line=line, stage=run.stage(task))
+    return prefix
 
 
 def run_check(run):
@@ -569,6 +690,9 @@ def run_check(run):
     run.capture('complete-dock-report-closed')
     run.step('Complete Task completed the task and closed its card', closed=done_line, stage=run.stage(answer))
 
+    # 8b. A card with only Reply offers the task's Archive Task….
+    archived_prefix = check_archive_task(run)
+
     # 9. A task's space closes while its card waits: the card keeps the
     # shortcut, and the preview shows the report.
     closed_task, closed_cards, _ = task_without_pull_request(run, 'Assess the import API options')
@@ -602,6 +726,8 @@ def run_check(run):
               run.texts(prefix))
     run.check('after a relaunch the completed task\'s card is closed too', run.ui.exists(f'{answer_prefix}-closed'),
               run.texts(answer_prefix))
+    run.check('after a relaunch the archived task\'s card is "Archived"',
+              'Archived' in run.texts(f'{archived_prefix}-closed'), run.texts(archived_prefix))
     run.check('after a relaunch no preview shows', not run.ui.exists('scratchpad.preview'))
     run.check('after a relaunch the card still shows the closed space\'s Scratchpad', run.ui.exists(closed_shortcut))
     coordinator_space = run.coordinator()['workspaceID']

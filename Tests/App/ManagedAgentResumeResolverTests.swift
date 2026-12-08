@@ -468,6 +468,51 @@ struct ManagedAgentResumeResolverTests {
     }
 
     @Test
+    func piArgvContinuesTheRecordThatItsSessionArgumentNames() {
+        let record = ManagedAgentResumeRecord(
+            agent: .pi,
+            nativeSessionID: "0195ffff-0000-7000-8000-000000000001",
+            sessionFilePath: "/tmp/pi-sessions/one.jsonl",
+            cwd: "/tmp/repo",
+            capturedAt: Date(timeIntervalSince1970: 1_786_000_000)
+        )
+        let continuing: [[String]] = [
+            ["pi", "--session", record.sessionFilePath],
+            ["safehouse", "--cwd", "/tmp/repo", "pi", "--session", "/tmp/pi-sessions/./one.jsonl", "--model", "x"],
+            // Pi takes the last --session.
+            ["pi", "--session", "/tmp/pi-sessions/two.jsonl", "--session", record.sessionFilePath],
+        ]
+        for argv in continuing {
+            #expect(ManagedAgentResumeResolver.continuesConversation(agent: .pi, argv: argv, of: record), "\(argv)")
+            #expect(ManagedAgentResumeResolver.continuesConversation(agent: .pi, argv: argv, of: nil), "\(argv)")
+        }
+        let notContinuing: [[String]] = [
+            ["pi"],
+            ["pi", "--session"],
+            ["pi", "--session", "/tmp/pi-sessions/two.jsonl"],
+            ["pi", "--session", record.sessionFilePath, "--session", "/tmp/pi-sessions/two.jsonl"],
+            // Pi reads no `=` form of these flags.
+            ["pi", "--session=\(record.sessionFilePath)"],
+            // An ID or a relative path depends on where Pi looks it up.
+            ["pi", "--session", record.nativeSessionID],
+            ["pi", "--session-id", record.nativeSessionID],
+            ["pi", "--session", "pi-sessions/one.jsonl"],
+            ["pi", "--fork", record.sessionFilePath],
+            ["pi", "--session", record.sessionFilePath, "--no-session"],
+            ["pi", "--", "--session", record.sessionFilePath],
+        ]
+        for argv in notContinuing {
+            #expect(!ManagedAgentResumeResolver.continuesConversation(agent: .pi, argv: argv, of: record), "\(argv)")
+        }
+        // Another agent's record with the same file is not this conversation.
+        var claudeRecord = record
+        claudeRecord.agent = .claude
+        #expect(!ManagedAgentResumeResolver.continuesConversation(
+            agent: .pi, argv: ["pi", "--session", record.sessionFilePath], of: claudeRecord
+        ))
+    }
+
+    @Test
     func forksNeverClaimTheSourceNativeSession() {
         let sourceID = UUID().uuidString
         #expect(ManagedAgentResumeResolver.expectedNativeSessionID(agent: .claude, argv: ["claude", "--resume", sourceID, "--fork-session"]) == nil)

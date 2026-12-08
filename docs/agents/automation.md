@@ -921,13 +921,17 @@ about 15 minutes.
 
 A task whose agent never starts its first prompt, a task with an open pull
 request and good proof, and a task that the user asks for in the chat's
-composer. The check proves that the coordinator brings them as a `stopped`,
-a `review` and a `note` card (see
+composer. The check proves that the coordinator brings the first two as a
+`stopped` and a `review` card (see
 [Stopped cards, released cards and notes](../tasks.md#stopped-and-released-cards)),
-and then, through the real UI with `ax-drive.swift`, that the stopped card
-says why and offers Show Terminal and no task action; the count says that two
-cards wait and its click shows the oldest; the note is one line that opens
-and stays after its task is done; Show Terminal opens the task's space with
+and reports the new task in the text of its message, with no card. Then,
+through the real UI with `ax-drive.swift`, it proves that the stopped card
+says why and offers Show Terminal and no task action; the rows above the
+message field say that two cards wait, and Show in chat in the stopped card's
+row scrolls to it; the new task's link, project, agent, model and effort show
+as text; a correction that the coordinator passes on to that task comes as a
+`note` card or as a sentence with the task's link, and a note is one line
+that opens and stays after its task is done; Show Terminal opens the task's space with
 the chat in the dock; the task's start closes the stopped card to
 "Resolved" and the count to one; a relaunch draws the same; and the ready
 task's merge closes its card and hides the count. It writes `result.json`,
@@ -935,6 +939,35 @@ the app log, Claude's transcripts and the task agents' events under
 `remote-coordinator-stopped-card-check` (or `…-direct`) in the run's
 artifacts, and PNG frames under `frames/` when the build can capture its
 window.
+
+### Coordinator chat: the rows of cards that wait
+
+```bash
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-waiting-cards-check.py --gui-session'
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-waiting-cards-check.py --gui-session --direct-session'
+```
+
+This check mutates one disposable Toastty instance on the dedicated
+validation Mac, as the stopped card check above does. It needs the remote
+Mac's screen unlocked, and takes about 25 minutes. With real clicks and drags
+it proves the rows above the message field (see
+[Cards that wait for you](../tasks.md#waiting-cards)): none, one, three and
+eight cards; the arrow that opens and closes a card at the same point, while
+the field keeps the keyboard; a card that arrives while one is open; a
+permission request above its task's review; an answered card that keeps its
+place until the pointer leaves; a question's choice that the user makes in the
+full view and sends from the dock's row; the divider in both places; a
+relaunch that keeps the heights and lists cards from before the newest 200
+events; and a row that leaves after an action on its card: Merge while the
+merge runs, a sent Reply on one of two review cards of one message, a
+Reply on a permission request, and Archive Task… on a card with only Reply,
+which ends the row with "Archived", also after a relaunch. Add `--phone` to pair an
+iPhone simulator with the check's Mac (`live_phone.py`, as the cards check
+does): after the Mac's reply, the phone has no row for that card. It writes
+the same evidence under `remote-coordinator-waiting-cards-check` (or
+`…-direct`).
 
 ### Coordinator chat: a sender's message as one line
 
@@ -961,6 +994,31 @@ same closed line. It writes `result.json`, the app log and Claude's
 transcripts under `remote-coordinator-sender-line-check` in the run's
 artifacts, and PNG frames under `frames/` when the build can capture its
 window.
+
+### Coordinator cards on every surface, with a paired iPhone
+
+```bash
+sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-cards-check.py --gui-session'
+sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-cards-check.py --gui-session --direct-session'
+```
+
+This check mutates one disposable Toastty instance on the dedicated
+validation Mac, with a throwaway runtime home and user home, as the review
+card check above does, and uses the same real Claude coordinator, fake task
+agents and fake `gh`. It needs the remote Mac's screen unlocked, and takes
+about an hour. `--only <section> …` runs some sections; most need `reviews`.
+
+It makes the tasks' events for every kind of card, waits for the coordinator
+to write the card, and looks at it in the Mac's full view, in the dock and on
+an iPhone that is paired with that Mac. The iPhone app runs in a simulator of
+its own (`scripts/automation/live_phone.py`): the check changes the iOS
+sources of the run's disposable worktree, so that the app takes a seeded
+device credential and a UI test follows the check's commands. None of that
+ships. `result.json`, under `remote-coordinator-cards-check` (or `…-direct`)
+in the run's artifacts, has one cell for each card state and surface; `frames/`
+has the phone's screens, and the Mac's when the build can capture its window.
 
 ### Coordinator question card
 
@@ -992,8 +1050,10 @@ is not the suggested one and Send answers in the dock send the task's agent
 one message with Toastty's card-answer first line, which the agent acts on
 as the user's answer; that the card closes to "You answered …"; that the
 coordinator gets the `[Toastty] Card answer sent` note and neither passes the
-answer on nor asks again; and that a relaunch keeps the card closed. It
-writes `result.json`, the app log, both Claude transcripts and PNG frames
+answer on nor asks again; that a question with nothing to choose from gets a
+card with Reply alone, whose reply the coordinator sends to the task; and that
+a relaunch keeps the card closed. It writes `result.json`, the app log, both
+Claude transcripts and PNG frames
 under `remote-coordinator-question-card-check` (or `…-direct`) in the run's
 artifacts.
 
@@ -1200,7 +1260,9 @@ session, where the Claude login is readable.
   coordinator saves nothing. `first-run-request`
   runs Claude with `--disallowedTools AskUserQuestion`, so the coordinator asks
   in plain text, as it does with Codex or pi. The result counts the cards that
-  each run answered (`cardsAnswered`).
+  each run answered (`cardsAnswered`). Every scenario fails when the
+  coordinator asks with the question tool outside the first-run setup, or in
+  a turn that a wake digest started: such a question holds its turn open.
 - GitHub is a fake `gh`, first on the PATH of the app and of the
   coordinator. It serves pull requests from a state file, records each call
   with the calling session, and refuses every call that changes something.
@@ -1487,11 +1549,11 @@ sv exec -- scripts/remote/test.sh \
 
 `--platform ios` makes the wrapper run the iOS dispatcher generation step in the disposable remote worktree and default to `ios/ToasttyMobile.xcworkspace`, scheme `ToasttyMobileApp`, Debug, and serial test execution. Custom xcodebuild flags after `--` supplement those defaults; an explicit workspace or project, scheme, configuration, parallel-testing setting, or destination wins. When no `-destination` is passed, the wrapper clones a clean shutdown `Toastty Remote Template`, records immutable run and simulator ownership, boots and targets that exact clone, and deletes it during run-scoped cleanup. Explicit destinations remain caller-owned and are never shut down or deleted by the wrapper. Do not pass `-derivedDataPath`, `-resultBundlePath`, or an action.
 
-The full manual `Toastty CI` dispatch runs all Debug UI tests and both unit configurations with the performance budgets. Full Debug has a 150-minute limit, and Release has 45 minutes. PRs run no hosted iOS tests, and there is no nightly run. The dispatch runs tests on disposable hosted runners and creates CI artifacts. The release task separately requires green full evidence for the exact TestFlight commit on `main`.
+The full manual `Toastty CI` dispatch runs all Debug UI tests and both unit configurations with the performance budgets. The Debug job runs the App and Domain suites and all UI classes except `ToasttyMobileFixtureUITests`. The Debug Fixture UI job runs that entire class on a separate disposable hosted runner. Each Debug job has a 150-minute limit, and Release has 45 minutes. PRs run no hosted iOS tests, and there is no nightly run. The release task separately requires green full evidence for the exact TestFlight commit on `main`.
 
 Each hosted simulator invocation passes `--retry-tests-on-failure`, which maps to `xcodebuild -retry-tests-on-failure -test-iterations 2`. The uploaded xcresult records both attempts. Investigate tests that need a retry. Local dispatcher runs and the remote wrapper keep single attempts so flaky and deterministic failures remain distinguishable.
 
-Select the branch in **Run workflow** for broader validation, and select `main` before TestFlight. The default dispatcher is unchanged: `node ios/scripts/toastty-ios.mjs test` includes all Debug tests. `--ui-tests all` explicitly selects that coverage, and both UI selector values require Debug. `--ui-tests smoke` selects the four smoke UI tests and `--skip-performance-budgets` skips only the numeric budget; both remain available for focused checks, but full manual CI does not use them. Use the [controlled remote benchmark](../architecture/mobile-ios-domain-performance.md#reference-evidence) to distinguish a performance regression from hosted-runner contention.
+Select the branch in **Run workflow** for broader validation, and select `main` before TestFlight. The dispatcher runs all Debug tests by default or with `--ui-tests all`. The hosted Debug jobs use `--ui-tests all-except-fixture` and `--ui-tests fixture-only`. `--ui-tests smoke` selects the four smoke UI tests alongside the unit suites, and `--skip-performance-budgets` skips only the numeric budget. Those focused options are for triage. All UI selectors require Debug. Use the [controlled remote benchmark](../architecture/mobile-ios-domain-performance.md#reference-evidence) to distinguish a performance regression from hosted-runner contention.
 
 The `iOS TestFlight` workflow reuses a successful full manual `Toastty CI` run for the exact release SHA. It does not repeat simulator tests. Its evidence check and toolchain pin are described in [iOS Release CI](../ios-release-ci.md#validation-performed-by-the-workflow). Both the manual simulator jobs and the archive job verify `.github/ios-xcode-version`; missing full CI evidence or an unavailable pinned Xcode blocks release validation.
 

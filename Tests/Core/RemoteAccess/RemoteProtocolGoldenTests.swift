@@ -359,6 +359,8 @@ private extension RemoteProtocolGoldenTests {
             ),
             try fixture("coordinator-quiet-digests-response.json", quietDigests),
             try fixture("finished-tasks-response.json", finishedTasks),
+            try fixture("coordinator-card-messages-response.json", coordinatorCardMessages),
+            try fixture("coordinator-card-messages-replied-response.json", coordinatorCardMessagesReplied),
             try fixture(
                 "coordinator-attachment-image-request.json",
                 RemoteCoordinatorAttachmentImageRequest(
@@ -785,13 +787,14 @@ private extension RemoteProtocolGoldenTests {
             finishedTasksRevision: finishedTasks.revision
         )
         // The coordinator's workspace: only it carries the mark, the read
-        // point of the coordinator's chat, and the revision of its quiet
-        // wake turns.
+        // point of the coordinator's chat, and the revisions of its quiet
+        // wake turns and of its messages with cards.
         snapshot.workspaces.append(
             RemoteWorkspaceSummary(
                 id: numberedUUID(210), title: "Coordinator", panels: [], isCoordinator: true,
                 coordinatorChatRead: RemoteCoordinatorChatReadPoint(eventID: "codex:msg_read", timestamp: timestamp),
-                coordinatorQuietDigestsRevision: quietDigests.revision
+                coordinatorQuietDigestsRevision: quietDigests.revision,
+                coordinatorCardMessagesRevision: coordinatorCardMessages.revision
             )
         )
         return snapshot
@@ -803,6 +806,31 @@ private extension RemoteProtocolGoldenTests {
         - [Fix the login redirect](toastty://task/00000000-0000-0000-0000-000000000302): needsYou (agentFinished) at 2026-08-08T14:39:00Z
         Read `toastty task list` for details.
         """)])
+
+    /// The coordinator's message with the review card of a task that waits.
+    static let coordinatorCardMessages = coordinatorCardMessages(repliedCardIDs: [:])
+
+    /// The same message, after the user replied to its card: its row waits
+    /// no more.
+    static let coordinatorCardMessagesReplied = coordinatorCardMessages(repliedCardIDs: ["claude:msg_cards": ["lock"]])
+
+    private static func coordinatorCardMessages(repliedCardIDs: [String: Set<String>]) -> RemoteCoordinatorCardMessages {
+        let conversationID = RemoteConversationID(rawValue: numberedUUID(220))
+        return RemoteCoordinatorCardMessages(
+            conversationID: conversationID, projectionRunID: projectionRunID, projectionGeneration: 3,
+            events: [ConversationEvent(
+                conversationID: conversationID, sequence: 41, eventID: "claude:msg_cards", timestamp: timestamp, provider: .claude,
+                payload: .assistantMessage(ConversationAssistantMessagePayload(text: """
+                    Saved-state lock is ready.
+
+                    ```toastty-cards
+                    {"cards": [{"id": "lock", "task": "\(numberedUUID(302).uuidString)", "kind": "review"}]}
+                    ```
+                    """, phase: .final))
+            )],
+            repliedCardIDs: repliedCardIDs
+        )
+    }
 
     /// A Done task whose task space closed, and an archived one: the chips
     /// of links to them, and the mention list's tasks, with when each

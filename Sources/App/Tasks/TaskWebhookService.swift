@@ -883,16 +883,20 @@ private struct TaskWebhookOutboxSnapshot: Codable {
 
 extension TaskWebhookService {
     /// Every recorded task's state, from the stages the task board works out.
-    static func taskStates(_ items: [TaskBoardItem]) -> [UUID: TaskWebhookTaskState] {
+    static func taskStates(
+        _ items: [TaskBoardItem], finishedChildMessageTurn: (TaskRecord) -> Bool = { _ in false }
+    ) -> [UUID: TaskWebhookTaskState] {
         var states: [UUID: TaskWebhookTaskState] = [:]
         for item in items {
             guard let record = item.record else { continue }
             var attention: String?
             if case .needsYou(let reason) = item.stage { attention = reason.name }
+            let question = item.stage == .needsYou(.awaitingReply) ? record.replyRequest : nil
             states[record.id] = TaskWebhookTaskState(
                 key: .init(
                     group: "\(item.stage.group)", attention: attention, merged: item.hasMerged, stop: item.stop,
-                    critical: item.critical
+                    critical: item.critical,
+                    questionIdentity: question.map { $0.id?.uuidString ?? $0.askedAt.formatted(.iso8601) }
                 ),
                 title: record.title,
                 projectRoot: record.projectRoot,
@@ -900,7 +904,9 @@ extension TaskWebhookService {
                 question: record.replyRequest?.question,
                 pullRequestURL: record.pullRequestURL,
                 mergedAt: record.mergedAt,
-                releaseAfterMerge: record.releaseAfterMerge != nil
+                releaseAfterMerge: record.releaseAfterMerge != nil,
+                finishedChildMessageTurn: (item.stage == .needsYou(.agentFinished) || item.stage == .needsYou(.awaitingReply))
+                    && finishedChildMessageTurn(record)
             )
         }
         return states

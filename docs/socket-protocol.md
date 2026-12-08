@@ -551,8 +551,10 @@ Notable action-specific behavior:
   - `task.ready-for-review` takes optional `taskID`, sets
     `readyForReviewAt`, and clears a reply request. `task.needs-reply` takes
     optional `taskID` and `question` and sets `replyRequest`: the task waits in
-    Needs you with attention `awaitingReply`, even after the user reads the
-    turn, until the task's own agent starts its next turn.
+    Needs you with attention `awaitingReply`. Reading or running an
+    unrelated turn leaves the question open. An answer closes it. The
+    task's active agent can withdraw it with `clear: true` and no question,
+    approval or fleet options.
 - `task.waiting`
   - takes optional `taskID`, and either `on`, the text of what the task
     waits for, with optional `wakeAt`, an ISO 8601 time in the future; or

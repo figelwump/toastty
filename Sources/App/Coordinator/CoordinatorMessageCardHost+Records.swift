@@ -16,22 +16,35 @@ import RemoteProtocol
 /// each desktop's own (`CoordinatorMessageCardHost.swift` on the Mac).
 @MainActor
 enum CoordinatorMessageCardHost {
-    /// The tasks of `taskIDs`, as the cards draw them.
+    /// The cards draw the tasks in `taskIDs`. Those in `askingTaskIDs` are
+    /// the tasks of every card in the conversation that can ask the user for
+    /// something: only an unfinished one can still wait.
     static func summaries(
         taskIDs: Set<UUID>,
+        askingTaskIDs: Set<UUID> = [],
         items: [TaskBoardItem],
         board: TaskBoardStore,
         store: AppStore,
         sessionRuntimeStore: SessionRuntimeStore
     ) -> [UUID: RemoteTaskSummary] {
-        guard taskIDs.isEmpty == false else { return [:] }
+        guard !taskIDs.isEmpty || !askingTaskIDs.isEmpty else { return [:] }
         let context = projectionContext(board: board, store: store, sessionRuntimeStore: sessionRuntimeStore)
         var tasks: [UUID: RemoteTaskSummary] = [:]
         for item in items {
-            guard case .task(let taskID) = item.id, taskIDs.contains(taskID) else { continue }
+            guard case .task(let taskID) = item.id,
+                  taskIDs.contains(taskID) || (askingTaskIDs.contains(taskID) && !isFinished(item))
+            else { continue }
             tasks[taskID] = RemoteTaskBoardProjection.summary(item, context: context)
         }
         return tasks
+    }
+
+    /// No card of a finished task waits for the user.
+    static func isFinished(_ item: TaskBoardItem) -> Bool {
+        switch item.stage.group {
+        case .toShip, .done, .archived: true
+        default: false
+        }
     }
 
     /// A stopped card's Show Terminal. While the task's record, read again
@@ -130,13 +143,15 @@ enum CoordinatorMessageCardHost {
     /// Whether the card's main button may run, from the task as the card
     /// showed it and as its record is now: the card's own rule
     /// (`ToasttyMessageCards.mainAction` for a review card,
-    /// `ToasttyMessageCards.stoppedAction` for a stopped card) must offer
-    /// the same action now, for the same pull request, as for a phone's
-    /// action (`RemoteTaskActionRunner`).
+    /// `ToasttyMessageCards.stoppedAction` for a stopped card, and
+    /// `ToasttyMessageCards.replyCardArchive` for Archive Task… on `card`)
+    /// must offer the same action now, for the same pull request, as for a
+    /// phone's action (`RemoteTaskActionRunner`).
     static func actionCheck(
         _ item: RemoteTaskActionItem,
         shown: RemoteTaskSummary,
-        current: RemoteTaskSummary?
+        current: RemoteTaskSummary?,
+        card: CoordinatorMessageCard? = nil
     ) -> ActionCheck {
         guard let current, current.hasRecord else {
             return .refuse("Toastty no longer has this task.")
@@ -157,6 +172,13 @@ enum CoordinatorMessageCardHost {
                 return .refuse("The task does not offer Complete Task now: \(current.statusLine)")
             }
             return .complete(taskID: current.id)
+        case .archive where card != nil:
+            // The card's Archive, or its Archive Task… when Reply is its
+            // only other button: the clicked card must still show it.
+            if let card, let message = ToasttyMessageCards.cardArchiveRefusal(card, current: current, canActOnTasks: true) {
+                return .refuse(message)
+            }
+            return .stopped(.archive, taskID: current.id)
         case .retry, .cleanUp, .archive:
             guard ToasttyMessageCards.stoppedAction(for: current)?.action == item.action else {
                 let name = item.title.trimmingCharacters(in: CharacterSet(charactersIn: "…"))

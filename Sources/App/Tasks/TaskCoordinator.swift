@@ -241,7 +241,8 @@ protocol TaskSessionProviding: AnyObject {
     /// prompt. Nothing is typed into a permission prompt or a question.
     /// `mayType`: see `TaskSteerSender.send`.
     func deliverSteering(
-        _ text: String, panelID: UUID, mayType: @escaping @MainActor (TaskSteerTarget) -> Bool
+        _ text: String, panelID: UUID, didSubmit: @MainActor (TaskSteerDelivery) -> Void,
+        mayType: @escaping @MainActor (TaskSteerTarget) -> Bool
     ) async -> Result<TaskSteerDelivery, TaskSteerFailure>
     /// When `deliverSteering` last typed into the panel. A prompt that it
     /// typed at after the turn ended is taken, also while the agent's hooks
@@ -278,7 +279,8 @@ extension TaskSessionProviding {
     func activeSessions(workspaceID: UUID) -> [TaskSessionInfo] { [] }
     func deliver(_ text: String, panelID: UUID) -> TerminalInputDeliveryResult { .unavailable }
     func deliverSteering(
-        _ text: String, panelID: UUID, mayType: @escaping @MainActor (TaskSteerTarget) -> Bool
+        _ text: String, panelID: UUID, didSubmit: @MainActor (TaskSteerDelivery) -> Void,
+        mayType: @escaping @MainActor (TaskSteerTarget) -> Bool
     ) async -> Result<TaskSteerDelivery, TaskSteerFailure> {
         .success(.mustWait)
     }
@@ -494,6 +496,13 @@ final class TaskCoordinator: ObservableObject {
     /// By session ID, the completed turn whose prompt an automatic message
     /// or uncertain send used. Automatic messages wait for a new prompt.
     var automaticPromptDeliveryTurnEnds: [String: Date] = [:]
+    /// Provenance for the current or last turn of a task agent. The next
+    /// start consumes a submitted prompt or removes the old turn.
+    enum ChildMessageTurn {
+        case submitted(at: Date, previousTurnEnd: Date?)
+        case started(at: Date)
+    }
+    var childMessageTurns: [String: ChildMessageTurn] = [:]
     /// By session ID, when Toastty last typed a message without a confirmed
     /// Return. Its text can be in the prompt until a turn starts after it.
     var unconfirmedDeliveryTimes: [String: Date] = [:]

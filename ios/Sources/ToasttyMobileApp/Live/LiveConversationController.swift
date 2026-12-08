@@ -90,6 +90,18 @@ final class LiveConversationController {
     /// has not read, on the Mac or here, start. `nil` in other chats and
     /// with a Mac that does not share the chat's read point.
     private(set) var coordinatorNewMessages: ToasttyNewMessagesMarker?
+    /// A card that the coordinator's chat scrolls to.
+    private(set) var cardReveal: ToasttyCardReveal?
+    /// The card whose message the chat still loads for Show in chat.
+    private var pendingCardReveal: PendingCardReveal?
+
+    private struct PendingCardReveal {
+        var card: ToasttyCardReveal
+        /// The oldest event when the chat last asked for older ones.
+        var askedBefore: UInt64?
+        /// The page that it asked for is on its way.
+        var isLoading = false
+    }
     private(set) var chatReading = ToasttyCoordinatorChatReading()
     /// The Mac shares the coordinator chat's read point with this phone.
     private var supportsCoordinatorChatRead = false
@@ -130,6 +142,14 @@ final class LiveConversationController {
     /// The answers in the conversation alone, as of the last change of its
     /// events.
     private var conversationOfferAnswers = ToasttyOfferAnswers()
+    /// The user's replies to the coordinator's messages, for the rows of
+    /// cards that wait: those in the loaded conversation and those of the
+    /// messages that wait. A card that got one waits no more. Empty in other
+    /// chats.
+    private(set) var cardReplies = ToasttyCardReplies()
+    /// The replies in the conversation alone, as of the last change of its
+    /// events.
+    private var conversationCardReplies = ToasttyCardReplies()
     /// The coordinator's answer while its agent writes it, for a
     /// coordinator that the Mac runs as a direct session. The transcript's
     /// last row draws and observes its text, so a piece of the text does
@@ -163,6 +183,10 @@ final class LiveConversationController {
     /// exists: it closes when another screen covers it.
     private var isSceneActive = true
     private var isCoveredBySavedPage = false
+    @ObservationIgnored private(set) var reopenHistory: ConversationRuntime.History?
+    @ObservationIgnored var transcriptViewport: ToasttyTranscriptViewport?
+    @ObservationIgnored var returnConnectionGeneration: UInt64?
+
     private(set) var pageConfirmedAt: Date?
     private(set) var resnapshotCount: UInt64 = 0
     var hasRequestedResnapshot: Bool {
@@ -728,6 +752,7 @@ final class LiveConversationController {
             return
         }
 
+        reopenHistory = state.reopenHistory
         pageConfirmedAt = state.pageConfirmedAt
         resnapshotCount = state.resnapshotCount
         let contentChanged = !hasConsumedState || state.events != events
@@ -802,6 +827,7 @@ final class LiveConversationController {
         // takes the live text's place.
         updateLiveMessage()
         reconcileInteractionAnswerStates()
+        continueCardReveal()
         if isCoveredBySavedPage, phase == .live, pageConfirmedAt != nil {
             onCoveredHistoryReady()
         }
@@ -829,6 +855,59 @@ final class LiveConversationController {
             && dismissedRecoveredSendIDs.insert(record.clientRequestID).inserted {
             let clientRequestID = record.clientRequestID
             Task { [dismissSendReceiptAction] in await dismissSendReceiptAction(clientRequestID) }
+        }
+    }
+
+    // MARK: - Show in chat
+
+    /// Scrolls the chat to a card of `message`, and loads the older messages
+    /// that it needs. `nil` for a message that the chat cannot show: the Mac
+    /// no longer keeps it with the conversation, or read its transcript again
+    /// since.
+    func showInChat(_ message: ToasttyCardMessage, cardID: String) -> (@MainActor () -> Void)? {
+        guard canShow(message.rowID) else { return nil }
+        return { [weak self] in
+            guard let self, canShow(message.rowID) else { return }
+            let id = max(cardReveal?.id ?? 0, pendingCardReveal?.card.id ?? 0) + 1
+            pendingCardReveal = PendingCardReveal(card: ToasttyCardReveal(id: id, rowID: message.rowID, cardID: cardID))
+            continueCardReveal()
+        }
+    }
+
+    private func canShow(_ rowID: ToasttyTranscriptRowID) -> Bool {
+        guard rowID.conversationID == conversationID, rowID.projectionRunID == projectionRunID?.rawValue,
+              rowID.projectionGeneration == projectionGeneration, let oldest = oldestSequence else { return false }
+        return rowID.sequence >= oldest
+            || (hasOlder && phase == .live && rowID.sequence >= firstAvailableSequence ?? 0)
+    }
+
+    private var oldestSequence: UInt64? {
+        eventIdentities(events.prefix(1)).first?.sequence
+    }
+
+    /// Scrolls to the card once its message is loaded, one older page at a
+    /// time. A page that does not come ends it.
+    private func continueCardReveal() {
+        guard let pending = pendingCardReveal else { return }
+        guard isLoadingOlder == false else {
+            pendingCardReveal?.isLoading = true
+            return
+        }
+        guard let oldest = oldestSequence, canShow(pending.card.rowID) else {
+            pendingCardReveal = nil
+            return
+        }
+        if pending.card.rowID.sequence >= oldest {
+            // The Mac's list can have a message before the chat does.
+            guard transcriptPresentation.rows.contains(where: { $0.id == pending.card.rowID }) else { return }
+            pendingCardReveal = nil
+            cardReveal = pending.card
+        } else if pending.askedBefore != oldest {
+            pendingCardReveal?.askedBefore = oldest
+            pendingCardReveal?.isLoading = false
+            Task { @MainActor [weak self] in await self?.loadOlder() }
+        } else if pending.isLoading {
+            pendingCardReveal = nil
         }
     }
 
@@ -943,6 +1022,7 @@ final class LiveConversationController {
         case .catchingUp:
             phase = events.isEmpty ? .loading : .resynchronizing(reason: nil)
         case .live:
+            returnConnectionGeneration = nil
             phase = .live
         case .resnapshotRequired(let reason):
             phase = .resynchronizing(reason: reason)
@@ -991,6 +1071,9 @@ final class LiveConversationController {
         conversationOfferAnswers = isCoordinatorChat
             ? ToasttyConversationPresentationAdapter.offerAnswers(events: events)
             : ToasttyOfferAnswers()
+        conversationCardReplies = isCoordinatorChat
+            ? ToasttyConversationPresentationAdapter.cardReplies(events: events)
+            : ToasttyCardReplies()
         updateOfferAnswers()
         transcriptPresentation = ToasttyConversationPresentationAdapter.makeState(
             events: events,
@@ -1031,6 +1114,10 @@ final class LiveConversationController {
         }
         let next = conversationOfferAnswers.adding(waitingMessages: waiting)
         if next != offerAnswers { offerAnswers = next }
+        // A reply counts from its Send in the same way. One that waits on
+        // the Mac counts from the Mac's list of cards.
+        let replies = conversationCardReplies.adding(waitingMessages: waiting)
+        if replies != cardReplies { cardReplies = replies }
     }
 
     // MARK: - The coordinator chat's read point

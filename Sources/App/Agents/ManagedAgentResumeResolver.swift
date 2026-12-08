@@ -71,9 +71,7 @@ enum ManagedAgentResumeResolver {
         case .grok:
             // Grok forks create a new conversation even when --resume names
             // the source. Only UUID resume arguments identify this launch.
-            let providerArguments = Array(argv.dropFirst(
-                ManagedAgentCommandResolver.launchInsertionIndex(for: agent, argv: argv) + 1
-            ).prefix(while: { $0 != "--" }))
+            let providerArguments = providerArguments(agent: agent, argv: argv)
             guard !providerArguments.contains("--fork-session") else { return nil }
             for (index, argument) in providerArguments.enumerated() {
                 let value: String
@@ -99,6 +97,60 @@ enum ManagedAgentResumeResolver {
         let value = argv[tokenIndex + 1].trimmingCharacters(in: .whitespacesAndNewlines)
         guard UUID(uuidString: value) != nil else { return nil }
         return value
+    }
+
+    /// Whether a launch argv goes on with the conversation of `record`.
+    /// `record` is `nil` when the caller knows no saved conversation: the
+    /// answer is then whether the argv resumes a named conversation at all.
+    ///
+    /// Most agents name the conversation by its native session ID, as
+    /// `expectedNativeSessionID` reads it. Pi's resume names the session
+    /// file (`--session <path>`, as `resumeArguments` writes it), so a Pi
+    /// argv goes on with the record when it opens the record's file.
+    static func continuesConversation(
+        agent: AgentKind,
+        argv: [String],
+        of record: ManagedAgentResumeRecord?
+    ) -> Bool {
+        if agent == .pi {
+            guard let sessionFile = piResumedSessionFile(argv: argv) else { return false }
+            guard let record else { return true }
+            return record.agent == .pi && sessionFile == standardizedPath(record.sessionFilePath)
+        }
+        guard let expected = expectedNativeSessionID(agent: agent, argv: argv) else { return false }
+        guard let record else { return true }
+        return record.agent == agent && record.nativeSessionID == expected
+    }
+
+    /// The absolute session file that a Pi argv opens, in the form that
+    /// `resumeArguments` writes: the last `--session <path>`, as Pi itself
+    /// takes the last one. `nil` for an argv that names no file, that
+    /// forks a session into a new one, or that keeps no session.
+    private static func piResumedSessionFile(argv: [String]) -> String? {
+        let providerArguments = providerArguments(agent: .pi, argv: argv)
+        guard !providerArguments.contains("--fork"), !providerArguments.contains("--no-session") else {
+            return nil
+        }
+        var session: String?
+        for (index, argument) in providerArguments.enumerated()
+            where argument == "--session" && index + 1 < providerArguments.count {
+            session = providerArguments[index + 1]
+        }
+        // An ID or a relative path depends on where Pi looks it up.
+        guard let session, session.hasPrefix("/") else { return nil }
+        return standardizedPath(session)
+    }
+
+    /// The agent's own arguments in a launch argv: those after its
+    /// executable, up to a `--`.
+    private static func providerArguments(agent: AgentKind, argv: [String]) -> [String] {
+        Array(argv.dropFirst(
+            ManagedAgentCommandResolver.launchInsertionIndex(for: agent, argv: argv) + 1
+        ).prefix(while: { $0 != "--" }))
+    }
+
+    private static func standardizedPath(_ path: String) -> String {
+        ((path as NSString).expandingTildeInPath as NSString).standardizingPath
     }
 
     /// The arguments that make the agent go on with the record's

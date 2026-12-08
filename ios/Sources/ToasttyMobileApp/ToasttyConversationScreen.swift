@@ -72,6 +72,9 @@ struct ToasttyConversationScreen: View {
     /// The user's answers to the coordinator's offers, for the offer cards
     /// of the coordinator's chat.
     let offerAnswers: ToasttyOfferAnswers
+    /// The user's replies to the coordinator's messages, for the rows of
+    /// cards that wait: a card that got one waits no more.
+    let cardReplies: ToasttyCardReplies
     /// Send answers on the offer cards: the answers go to the coordinator
     /// as one message, apart from the draft. False when nothing was sent.
     let sendOfferAnswers: ([CoordinatorOfferAnswer], _ offeredAt: Date) -> Bool
@@ -82,7 +85,22 @@ struct ToasttyConversationScreen: View {
     /// The coordinator's answer while its agent writes it, or `nil` when
     /// the chat shows none. The transcript's last row observes its text.
     let liveMessage: ToasttyLiveMessage?
+    /// A card that the coordinator's chat scrolls to.
+    let cardReveal: ToasttyCardReveal?
+    /// Show in chat on a card that its row opened, or `nil` for a message
+    /// that the chat cannot show.
+    let showInChat: @MainActor (_ message: ToasttyCardMessage, _ cardID: String) -> (@MainActor () -> Void)?
     let transcriptHandoff: ToasttyTranscriptHandoff?
+    let returnViewport: ToasttyTranscriptViewport?
+    let onTranscriptViewportChange: ((ToasttyTranscriptViewport) -> Void)?
+    let isScreenConversation: Bool
+    let transcriptResnapshotCount: UInt64
+
+    private struct TranscriptIdentity: Hashable {
+        let hasPresentation: Bool
+        let isOnScreen: Bool
+        let resnapshotCount: UInt64
+    }
     let onCoordinatorOverlayChanged: (Bool) -> Void
 
     init(
@@ -118,11 +136,18 @@ struct ToasttyConversationScreen: View {
         replyToMessage: @escaping (CoordinatorReplyTarget) -> Bool = { _ in false },
         cancelReply: @escaping () -> Void = {},
         offerAnswers: ToasttyOfferAnswers = ToasttyOfferAnswers(),
+        cardReplies: ToasttyCardReplies = ToasttyCardReplies(),
         sendOfferAnswers: @escaping ([CoordinatorOfferAnswer], _ offeredAt: Date) -> Bool = { _, _ in false },
         newMessages: ToasttyNewMessagesMarker? = nil,
         retryConnection: @escaping () async -> Void = {},
         liveMessage: ToasttyLiveMessage? = nil,
+        cardReveal: ToasttyCardReveal? = nil,
+        showInChat: @escaping @MainActor (ToasttyCardMessage, String) -> (@MainActor () -> Void)? = { _, _ in nil },
         transcriptHandoff: ToasttyTranscriptHandoff? = nil,
+        returnViewport: ToasttyTranscriptViewport? = nil,
+        onTranscriptViewportChange: ((ToasttyTranscriptViewport) -> Void)? = nil,
+        isScreenConversation: Bool = true,
+        transcriptResnapshotCount: UInt64 = 0,
         onCoordinatorOverlayChanged: @escaping (Bool) -> Void = { _ in }
     ) {
         self.conversationID = conversationID
@@ -154,11 +179,18 @@ struct ToasttyConversationScreen: View {
         self.replyToMessage = replyToMessage
         self.cancelReply = cancelReply
         self.offerAnswers = offerAnswers
+        self.cardReplies = cardReplies
         self.sendOfferAnswers = sendOfferAnswers
         self.newMessages = newMessages
         self.retryConnection = retryConnection
         self.liveMessage = liveMessage
+        self.cardReveal = cardReveal
+        self.showInChat = showInChat
         self.transcriptHandoff = transcriptHandoff
+        self.returnViewport = returnViewport
+        self.onTranscriptViewportChange = onTranscriptViewportChange
+        self.isScreenConversation = isScreenConversation
+        self.transcriptResnapshotCount = transcriptResnapshotCount
         self.onCoordinatorOverlayChanged = onCoordinatorOverlayChanged
     }
 
@@ -177,6 +209,12 @@ struct ToasttyConversationScreen: View {
                 if replyToMessage(CoordinatorReplyTarget(offer: offer, offeredAt: offeredAt)) { isComposerFocused = true }
             }
         ))
+    }
+
+    /// Reply on a message or a card. The field takes the keyboard, as on the
+    /// Mac.
+    private func reply(_ request: ToasttyMessageReplyRequest) {
+        if replyToMessage(CoordinatorReplyTarget(request)) { isComposerFocused = true }
     }
 
     /// The coordinator's chat has Copy under each message, always shown on
@@ -225,28 +263,40 @@ struct ToasttyConversationScreen: View {
                         onVisibleLiveEdge(conversation.state)
                     },
                     options: isCoordinatorRoot ? Self.coordinatorTranscriptOptions : Self.sessionTranscriptOptions,
-                    replyToMessage: isCoordinatorRoot ? { request in
-                        // The field takes the keyboard, as on the Mac.
-                        if replyToMessage(CoordinatorReplyTarget(request)) { isComposerFocused = true }
-                    } : nil,
+                    replyToMessage: isCoordinatorRoot ? reply : nil,
                     offers: isCoordinatorRoot ? offerCards : nil,
                     newMessages: newMessages,
                     liveMessage: isCoordinatorRoot ? liveMessage : nil,
-                    transcriptHandoff: isCoordinatorRoot ? transcriptHandoff : nil
+                    cardReveal: isCoordinatorRoot ? cardReveal : nil,
+                    transcriptHandoff: isCoordinatorRoot ? transcriptHandoff : nil,
+                    returnViewport: returnViewport,
+                    onViewportChange: onTranscriptViewportChange
                 )
-                // The coordinator's cards draw from the tasks' records, in
-                // the scope of the task action presenter, which asks before
-                // a merge.
+                // Reset the view for a new visit or a rebuilt journal. A
+                // warm visit starts from the saved viewport and keeps this
+                // identity when the live runtime takes over.
+                .id(TranscriptIdentity(
+                    hasPresentation: presentation != nil,
+                    isOnScreen: isScreenConversation,
+                    resnapshotCount: transcriptResnapshotCount
+                ))
+                // The coordinator's cards that wait, as rows between the chat
+                // and the composer. The cards draw from the tasks' records, in
+                // the scope of the task action presenter, which asks before a
+                // merge. They keep their state over the reset above.
                 .modifier(ToasttyOptionalCoordinatorCards(
                     controller: isCoordinatorRoot ? controller : nil,
-                    openScratchpad: openTaskScratchpad
+                    openScratchpad: openTaskScratchpad,
+                    waitingCards: ToasttyCoordinatorWaitingCards(
+                        controller: controller,
+                        conversationID: conversationID,
+                        loadedMessages: isCoordinatorRoot ? resolvedPresentation.preparedTranscript.cardMessages : [],
+                        cardReplies: cardReplies,
+                        reply: reply,
+                        showInChat: showInChat,
+                        dismissKeyboard: dismissKeyboard
+                    )
                 ))
-                // The phone has a transcript only while the conversation is
-                // open, and each opening loads it again; another tab, or a
-                // screen pushed over it, closes it. Each load gets a new
-                // transcript view, which opens where a chat opens. The old
-                // view kept the position of the emptied transcript: its top.
-                .id(presentation != nil)
                 // The tasks to mention, above the composer and over the
                 // chat. In the chat's safe area, so the list ends at the
                 // composer and does not move the chat.
@@ -639,13 +689,18 @@ struct ToasttyConversationScreen: View {
         ))
     }
 
-    private func presentPreview(_ selection: ToasttyPreviewSelection) {
+    private func dismissKeyboard() {
         isComposerFocused = false
+        // Also another field's keyboard, such as a question's own words.
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    private func presentPreview(_ selection: ToasttyPreviewSelection) {
         // The composer drops the keyboard only after the next view update,
         // and the sheet opens in that update. UIKit gives the focus back to
         // the responder that had it when a sheet opened, so drop the keyboard
         // now: this action runs outside any view update.
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        dismissKeyboard()
         selectedPreview = selection
     }
 

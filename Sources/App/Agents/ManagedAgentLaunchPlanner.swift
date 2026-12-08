@@ -954,17 +954,14 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
             return
         }
 
-        let expectedNativeSessionID = ManagedAgentResumeResolver.expectedNativeSessionID(
-            agent: request.agent,
-            argv: request.argv
-        )
-        let continuesCurrentConversation = expectedNativeSessionID != nil
-            && terminalState.resumeRecord?.agent == request.agent
-            && terminalState.resumeRecord?.nativeSessionID == expectedNativeSessionID
+        let continuesCurrentConversation = terminalState.resumeRecord.map {
+            ManagedAgentResumeResolver.continuesConversation(agent: request.agent, argv: request.argv, of: $0)
+        } ?? false
         guard continuesCurrentConversation == false else { return }
         // A record of another conversation, if the panel has one, is still
         // an older claim and goes below; the identity stays.
-        let callerContinuesConversation = request.continuesPanelConversation && expectedNativeSessionID != nil
+        let callerContinuesConversation = request.continuesPanelConversation
+            && ManagedAgentResumeResolver.continuesConversation(agent: request.agent, argv: request.argv, of: nil)
 
         // Native-session discovery may publish the new launch's claim before
         // startSession registers it. Keep that current claim while discarding

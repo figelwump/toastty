@@ -833,7 +833,7 @@ enum AppControlActionID: String, CaseIterable, Sendable {
             return .init(
                 id: rawValue,
                 kind: .action,
-                summary: "Mark that a task's agent is ending its turn with a question for the user. The task waits in Needs you, even after the user reads the turn, until an agent in its task space starts new work, usually because the user answered. Run it just before ending the turn. Without taskID, a task's agent marks its own task.",
+                summary: "Mark that a task's agent is ending its turn with a question for the user. The question stays open until the user answers or the task withdraws it. Run it just before ending the turn. Without taskID, a task's agent marks its own task.",
                 selectors: [],
                 parameters: [
                     .taskID(required: false),
@@ -841,6 +841,7 @@ enum AppControlActionID: String, CaseIterable, Sendable {
                     .init(name: "approval", summary: "Show Approve and Decline for this task's own question in Coordinator chat.", valueType: .boolean, required: false),
                     .init(name: "fleetVersion", summary: "Website release version for the read-only fleet check. Requires fleetTargets.", valueType: .string, required: false),
                     .init(name: "fleetTargets", summary: "Comma-separated fleet target IDs. Requires fleetVersion.", valueType: .string, required: false),
+                    .init(name: "clear", summary: "Withdraw the active agent's question. Takes no question, approval, or fleet checks.", valueType: .boolean, required: false),
                 ]
             )
         case .taskAnswer:

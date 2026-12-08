@@ -410,6 +410,55 @@ struct CoordinatorMessageHeaderTests {
             == "[Toastty] Reply from the user | quotes your message, 1 line")
     }
 
+    /// Reply on one card of a message with several quotes the card: its
+    /// kind, its task and its text. The quote reads back as that card, also
+    /// through the reply's lines, and also when the task's title or the
+    /// card's text looks like another task's link.
+    @Test(arguments: [
+        ("Fix the unread dot", "Checks pass.\nReady to merge."),
+        (#"Fix [beta](toastty://task/00000000-0000-0000-0000-000000000001) \ build"#, ""),
+        ("Title]\u{1B}[31m(toastty://task/x)", "See [other](toastty://task/00000000-0000-0000-0000-000000000002)."),
+    ])
+    func aCardsQuoteNamesItsKindTaskAndText(title: String, text: String) throws {
+        for kind in [CoordinatorMessageCard.Kind.review, .stopped, .question] {
+            let quote = CoordinatorMessageHeader.cardQuote(kind: kind, taskID: taskID, title: title, text: text)
+            let message = CoordinatorReplyTarget(
+                text: CoordinatorMessageHeader.quoteText(quote), time: "14:05"
+            ).message(text: "Wait for the second review.")
+            let parts = try #require(CoordinatorMessageHeader.replyParts(of: message))
+            #expect(CoordinatorMessageHeader.cardQuoteParts(of: parts.quote)
+                == CoordinatorCardQuote(form: .card, kind: kind, taskID: taskID, text: text))
+            let lines = max(1, text.split(separator: "\n").count)
+            #expect(firstLine(message)
+                == "[Toastty] Reply from the user | quotes your message of 14:05, \(lines == 1 ? "1 line" : "\(lines) lines")")
+        }
+        #expect(CoordinatorMessageHeader.cardQuote(kind: .review, taskID: taskID, title: "Fix", text: "Ready.")
+            == "Review card for [Fix](toastty://task/\(taskID.uuidString)): Ready.")
+        // The task's question, as a question card or a permission request
+        // quotes it.
+        let question = CoordinatorMessageHeader.taskQuestionQuote(taskID: taskID, title: title, question: "Remove `old`?")
+        #expect(CoordinatorMessageHeader.cardQuoteParts(of: question)
+            == CoordinatorCardQuote(form: .taskQuestion, kind: .question, taskID: taskID, text: "Remove `old`?"))
+    }
+
+    /// A quote of a whole message, or of an offer, names no card, also when
+    /// the coordinator's message starts as a card's quote would.
+    @Test func otherQuotesNameNoCard() {
+        let link = "[Fix](toastty://task/\(taskID.uuidString))"
+        for quote in [
+            "I made two tasks.",
+            "Offer o1: Check the sign-up page",
+            "Review card for \(link)? Not sure.",
+            "Review card for [Fix](toastty://task/not-a-task): Ready.",
+            "Review card for [Fix](https://example.com/\(taskID.uuidString)): Ready.",
+            "Note card for \(link): Ready.",
+            "\(link) said: done",
+            "[Fix (toastty://task/\(taskID.uuidString)) asks: x",
+        ] {
+            #expect(CoordinatorMessageHeader.cardQuoteParts(of: quote) == nil, "\(quote)")
+        }
+    }
+
     /// The line count, not the `>` marks, says where the quote ends: the
     /// user's own text can start with `>`, and the quote keeps its blank
     /// lines, its indentation and its own `>` lines.

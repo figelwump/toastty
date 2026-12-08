@@ -62,23 +62,18 @@ jobs:
           git diff --name-only --no-renames -z HEAD^1 HEAD -- | node scripts/ci/pr-plan.mjs >> "$GITHUB_OUTPUT"
 
   ios:
-    name: iOS tests (${{ matrix.configuration }})
+    name: iOS tests (Debug)
     needs: workflow
     if: github.event_name == 'workflow_dispatch'
     runs-on: macos-26
-    timeout-minutes: ${{ matrix.configuration == 'Debug' && 150 || 45 }}
+    timeout-minutes: 150
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        configuration: [Debug, Release]
     env:
-      TOASTTY_IOS_CONFIGURATION: ${{ matrix.configuration }}
-      TOASTTY_IOS_WORKTREE_ID: mobile-ci
-      TOASTTY_IOS_RUN_ROOT: ${{ github.workspace }}/artifacts/ios/run
-      TOASTTY_IOS_DERIVED_DATA_PATH: ${{ github.workspace }}/artifacts/ios/DerivedData
-    steps:
+      TOASTTY_IOS_CONFIGURATION: Debug
+      IOS_TEST_ARTIFACT_VARIANT: Debug
+      IOS_UI_TEST_SELECTION: all-except-fixture
+    steps: &ios_test_steps
       - name: Check out repository
         uses: actions/checkout@v4
         with:
@@ -102,19 +97,55 @@ jobs:
           test "$("$TUIST_BIN_DIR/tuist" version)" = "$TUIST_VERSION"
 
       - name: Test native client
-        # Explicit validation includes the full UI suite and performance budgets.
+        env:
+          TOASTTY_IOS_WORKTREE_ID: mobile-ci
+          TOASTTY_IOS_RUN_ROOT: ${{ github.workspace }}/artifacts/ios/run
+          TOASTTY_IOS_DERIVED_DATA_PATH: ${{ github.workspace }}/artifacts/ios/DerivedData
         # Hosted runners can time out the first UI launch under load, so every
         # failed test gets one more attempt; the uploaded xcresult keeps both.
-        run: node ios/scripts/toastty-ios.mjs test --retry-tests-on-failure
+        run: |
+          args=(test --retry-tests-on-failure)
+          if [[ -n "$IOS_UI_TEST_SELECTION" ]]; then
+            args+=(--ui-tests "$IOS_UI_TEST_SELECTION")
+          fi
+          node ios/scripts/toastty-ios.mjs "${args[@]}"
 
       - name: Upload iOS test artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ios-tests-${{ matrix.configuration }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ios-tests-${{ env.IOS_TEST_ARTIFACT_VARIANT }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts/ios/
           if-no-files-found: warn
           retention-days: 14
+
+  ios_fixture:
+    name: iOS tests (Debug Fixture UI)
+    needs: workflow
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-26
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    env:
+      TOASTTY_IOS_CONFIGURATION: Debug
+      IOS_TEST_ARTIFACT_VARIANT: Debug-Fixture-UI
+      IOS_UI_TEST_SELECTION: fixture-only
+    steps: *ios_test_steps
+
+  ios_release:
+    name: iOS tests (Release)
+    needs: workflow
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      TOASTTY_IOS_CONFIGURATION: Release
+      IOS_TEST_ARTIFACT_VARIANT: Release
+      IOS_UI_TEST_SELECTION: ''
+    steps: *ios_test_steps
 
   macos:
     name: macOS build, tests and smoke
@@ -485,6 +516,8 @@ jobs:
     needs:
       - workflow
       - ios
+      - ios_fixture
+      - ios_release
       - macos
       - linux
       - scripts
@@ -496,6 +529,8 @@ jobs:
         env:
           WORKFLOW_RESULT: ${{ needs.workflow.result }}
           IOS_RESULT: ${{ needs.ios.result }}
+          IOS_FIXTURE_RESULT: ${{ needs.ios_fixture.result }}
+          IOS_RELEASE_RESULT: ${{ needs.ios_release.result }}
           MACOS_RESULT: ${{ needs.macos.result }}
           LINUX_RESULT: ${{ needs.linux.result }}
           SCRIPTS_RESULT: ${{ needs.scripts.result }}
@@ -521,9 +556,9 @@ jobs:
               esac
             done
           fi
-          for job in MACOS LINUX IOS SCRIPTS WEB WORKER; do
+          for job in MACOS LINUX IOS IOS_FIXTURE IOS_RELEASE SCRIPTS WEB WORKER; do
             case "$EVENT:$job" in
-              pull_request:IOS) selected=false ;;
+              pull_request:IOS|pull_request:IOS_FIXTURE|pull_request:IOS_RELEASE) selected=false ;;
               pull_request:*) plan="${job}_PLAN"; selected="${!plan}" ;;
               push:MACOS|push:LINUX) selected=true ;;
               push:*) selected=false ;;

@@ -1,3 +1,4 @@
+import ConversationUI
 import CoreState
 import Foundation
 import RemoteProtocol
@@ -58,7 +59,21 @@ struct TaskQuestionCardTests {
         let task = try await fixture.startedTask()
         let requestID = try asked(fixture, task)
 
-        let sent = try answer(fixture, task, requestID)
+        let taskSpace = try #require(task.taskSpaceWorkspaceID)
+        let session = try sessionID(task)
+        fixture.sessions.report(session, .working)
+        fixture.coordinator.clearMarksForNewWork(taskSpaceWorkspaceID: taskSpace, sessionID: session)
+        fixture.sessions.report(session, .ready)
+
+        // An automated turn left the original question ID answerable
+        // through the same host action as the Coordinator card.
+        let summary = RemoteTaskSummary(
+            id: task.id, title: task.title, group: .needsYou, statusLine: "Asks", stageTitle: "Needs you",
+            stageReason: "Waiting for an answer", activityAt: Date()
+        )
+        let click = ToasttyQuestionCardAnswerRequest(task: summary, cardID: "q-maximize", requestID: requestID, answers: Self.answers)
+        #expect(CoordinatorMessageCardHost.answer(click, coordinator: fixture.coordinator) == nil)
+        let sent = try #require(fixture.record(task.id)?.questionAnswer(requestID: requestID))
         #expect(sent.delivery == .sent)
         #expect(sent.sessionID == (try sessionID(task)))
         #expect(try messages(fixture, to: task) == [
@@ -80,7 +95,6 @@ struct TaskQuestionCardTests {
 
         // The answer started the agent's turn, which cleared the question. A
         // late repeat of the same answers is still done, not a failure.
-        let taskSpace = try #require(task.taskSpaceWorkspaceID)
         fixture.sessions.report(try sessionID(task), .working)
         fixture.coordinator.clearMarksForNewWork(taskSpaceWorkspaceID: taskSpace, sessionID: try sessionID(task))
         #expect(fixture.record(task.id)?.replyRequest == nil)
@@ -167,8 +181,8 @@ struct TaskQuestionCardTests {
     /// The answer waits while the agent's prompt shows a dialog. The user
     /// then answers in the task: the turn that starts drops the card's
     /// answer, which is never typed. A later question that the user
-    /// answers in the task ends as answered there; one that new work clears
-    /// without the user's typing has no outcome.
+    /// answers in the task ends as answered there. A turn without the
+    /// user's typing leaves the question open until the agent withdraws it.
     @Test func anAnswerThatWaitsIsDroppedWhenTheUserAnswersInTheTask() async throws {
         let fixture = try Fixture()
         let task = try await fixture.startedTask()
@@ -201,6 +215,12 @@ struct TaskQuestionCardTests {
         let third = try asked(fixture, task, "Third?")
         fixture.sessions.report(session, .working)
         fixture.coordinator.clearMarksForNewWork(taskSpaceWorkspaceID: taskSpace, sessionID: session)
+        #expect(fixture.record(task.id)?.replyRequest?.id == third)
+        #expect(throws: TaskError.self) {
+            try fixture.coordinator.withdrawReply(taskID: task.id, sessionID: "a-child-session")
+        }
+        try fixture.coordinator.withdrawReply(taskID: task.id, sessionID: session)
+        #expect(fixture.record(task.id)?.replyRequest == nil)
         #expect(fixture.record(task.id)?.questionAnswer(requestID: third) == nil)
     }
 

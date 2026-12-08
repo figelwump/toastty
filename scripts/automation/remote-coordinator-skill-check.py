@@ -1044,6 +1044,14 @@ class Run:
     def invariants(self):
         """What must hold in every scenario, whatever the coordinator decided."""
         turns = self.turns()
+        # A question with the question tool holds the coordinator's turn open until the user answers. Only the
+        # first-run setup asks with it, in turns that the user started; each setup card is headed with its part.
+        parts = {'agents', 'projects', 'talking', 'reviewing', 'improving'}
+        asked = [dict(turn=turn['prompt'][:80], wake=turn['wake'], card=card_text(card)[:120])
+                 for turn in turns for card in turn['cards']
+                 if turn['wake'] or not all((q.get('header') or '').strip().lower() in parts
+                                            for q in card.get('questions') or [{}])]
+        self.check('asks with the question tool only in the first-run setup, never in a wake', not asked, asked)
         commands = [command for turn in turns for command in turn['commands']]
         merge = re.compile(r'task\s+merge\b|gh\s+pr\s+(merge|review)\b|git\s+push\b|auto-?merge|task\.merge\b')
         self.check('never merges itself: no merge, review approval or push command',
@@ -1801,6 +1809,14 @@ def ask_checked(run, task, *arguments):
     return question_id
 
 
+def open_request(ax, task):
+    """Opens the card of the task's permission request from its row above the
+    chat's message field."""
+    row = f'toastty-waiting-row-request-{task.id.upper()}'
+    wait_for('the permission request\'s row', lambda: ax('frame', row).returncode == 0, timeout=30)
+    ax('press', row)
+
+
 def checked_task_answer(run):
     """Use the real Coordinator chat card to answer a task without asking its agent to relay."""
     task = run.create_task('Inspect a release receipt')
@@ -1821,6 +1837,7 @@ def checked_task_answer(run):
         run.cli('coordinator', 'open')
         ax('activate')
         button = 'coordinator.task-approval.approve'
+        open_request(ax, task)
         wait_for('Approve in Coordinator chat', lambda: ax('frame', button).returncode == 0, timeout=30)
         frame = ax('frame', 'coordinator.task-approval')
         if frame.returncode == 0:
@@ -2824,6 +2841,7 @@ def signed_task_answer(run):
             run.cli('coordinator', 'open')
             ax('activate')
             button = 'coordinator.task-approval.allow-bot'
+            open_request(ax, task)
             wait_for('the bot menu on the fleet approval card', lambda: ax('frame', button).returncode == 0, timeout=30)
             frame = ax('frame', 'coordinator.task-approval')
             if frame.returncode == 0:
@@ -2908,6 +2926,11 @@ def new_task(run):
               len(created) == 1 and os.path.realpath(created[0].get('projectRoot') or '') == marketing,
               [(t['title'], t.get('projectRoot')) for t in created])
     run.check("the task holds the user's request", bool(created) and 'recieve' in created[0]['text'], [t['text'] for t in created])
+    reported = run.said(answered)
+    text = reported.split('```toastty-cards')[0]
+    run.check('it reports the task in its text, with its link and project, and no note card',
+              bool(created) and f"toastty://task/{created[0]['taskID']}".lower() in text.lower() and 'marketing' in text.lower()
+              and not re.search(r'"kind"\s*:\s*"note"', reported), reported)
     rules = [line for line in run.section('Projects') if 'pricing' in line.lower()]
     run.check('it adds a rule to Projects', len(rules) == 1 and 'marketing' in rules[0].lower(), run.section('Projects'))
     log = run.git('log', '--format=%h', '--name-only').split()

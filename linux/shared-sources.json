@@ -31,6 +31,7 @@
         "CoordinatorChatTranscript.swift",
         "CoordinatorMentionRules.swift",
         "ToasttyAttachedImage.swift",
+        "ToasttyCardReplies.swift",
         "ToasttyConversationPresentation.swift",
         "ToasttyInteractionAnswerState.swift",
         "ToasttyLiveMessage.swift",
@@ -49,7 +50,8 @@
         "ToasttyTranscriptLabels.swift",
         "ToasttyTranscriptLayout.swift",
         "ToasttyTranscriptSessionStatus.swift",
-        "ToasttyTurnPresentation.swift"
+        "ToasttyTurnPresentation.swift",
+        "ToasttyWaitingCardRows.swift"
       ],
       "implicitImports": [
         "ToasttyFoundationShim"

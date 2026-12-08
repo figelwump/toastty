@@ -259,7 +259,7 @@ final class CoordinatorChatView {
     /// What a click on one of the coordinator's cards does (macOS
     /// `CoordinatorMessageCardHost.cards`).
     private lazy var cardActions = ToasttyMessageCardActions(
-        run: { [weak self] item, shown in self?.runCardAction(item, shown: shown) },
+        run: { [weak self] item, shown, _ in self?.runCardAction(item, shown: shown) },
         answer: { [weak self] request in
             guard let coordinator = self?.ui.board.coordinator else { return "Not sent. Toastty could not reach the task." }
             return CoordinatorMessageCardHost.answer(request, coordinator: coordinator)

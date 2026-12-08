@@ -1,6 +1,7 @@
 [
   "CI gate",
   "iOS tests (Debug)",
+  "iOS tests (Debug Fixture UI)",
   "iOS tests (Release)",
   "macOS build, tests and smoke",
   "Linux build, tests and smoke (ubuntu-24.04)",

@@ -4,7 +4,8 @@ import SwiftUI
 
 // MARK: - The card
 
-/// A question card: the open card with its choices, or one closed line.
+/// A question card: the open card with its choices, or with Reply alone for a
+/// question that the user answers in their own words; or one closed line.
 struct ToasttyQuestionCardView: View {
     let card: CoordinatorMessageCard
     let question: ToasttyQuestionCard
@@ -65,7 +66,15 @@ private struct ToasttyOpenQuestionCardView: View {
                 questionView(item, index: index)
             }
             ToasttyMessageCardShortcuts(card: card, task: question.task, row: row)
-            ToasttyMessageCardButtons(card: card, row: row, copiesMessage: copiesMessage, hasPrimary: canAnswer) {
+        } buttons: {
+            ToasttyMessageCardButtons(
+                card: card, row: row, copiesMessage: copiesMessage,
+                hasPrimary: question.sendTitle != nil,
+                replyQuote: question.replyQuote ?? ToasttyMessageCards.replyQuote(
+                    for: card, task: question.task, taskQuestion: question.taskQuestion, messageText: row.text
+                ),
+                archive: question.archive.map { item in { actions.run(item, question.task, card) } }
+            ) {
                 sendButton
             }
             if let refusal = selections.questionRefusals[refusalKey] {
@@ -102,7 +111,10 @@ private struct ToasttyOpenQuestionCardView: View {
     }
 
     private func choiceKey(_ index: Int) -> ToasttyOfferSelections.QuestionKey {
-        .init(card: key, requestID: question.content.requestID, question: index)
+        .init(
+            cardID: card.id, requestID: question.content.requestID, question: index,
+            choices: question.content.questions[index].choices
+        )
     }
 
     private func chosen(_ index: Int) -> Int? {
@@ -160,7 +172,7 @@ private struct ToasttyOpenQuestionCardView: View {
     private var isSending: Bool { selections.questionCardsSending.contains(refusalKey) }
 
     private var refusalKey: ToasttyOfferSelections.QuestionCardKey {
-        .init(card: key, requestID: question.content.requestID)
+        .init(cardID: card.id, requestID: question.content.requestID)
     }
 
     /// Sends the answers. When the host does not take them, such as when
@@ -277,8 +289,7 @@ private struct ToasttyOpenQuestionCardView: View {
     @ViewBuilder
     private var sendButton: some View {
         let answers = pendingAnswers
-        let title = question.content.questions.count == 1 ? "Send answer" : "Send answers"
-        ToasttyMessageCardButton(title: title, style: .primary) {
+        ToasttyMessageCardButton(title: question.sendTitle ?? "", style: .primary) {
             guard let answers else { return }
             send(answers)
         }
@@ -323,6 +334,7 @@ private struct ToasttyClosedQuestionCardView: View {
         case .answered(_, .cancelled?): ("xmark", ConversationDesignTokens.mutedText)
         case .answered(_, .sentUnconfirmed?): ("exclamationmark", ConversationDesignTokens.amberText)
         case .answered, .answeredInTask: ("checkmark", ConversationDesignTokens.green)
+        case .archived: ("archivebox", ConversationDesignTokens.mutedText)
         case .open, .newerQuestion, .noLongerWaits: ("minus", ConversationDesignTokens.mutedText)
         }
     }

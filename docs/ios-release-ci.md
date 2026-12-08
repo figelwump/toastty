@@ -214,19 +214,21 @@ main-push runs do not qualify.
 
 The newest trusted manual run must have a successful current attempt. The helper
 also requires one successful result for the CI gate, the Mac desktop job, both
-Ubuntu desktop jobs, script and web-panel tests, and the Debug and Release iOS
+Ubuntu desktop jobs, script and web-panel tests, and the Debug, Debug Fixture UI, and Release iOS
 tests, all from that exact source and attempt. These names are maintained in
 `.github/ios-release-ci-jobs.json` and checked against the workflow. A failed or pending
 newer manual run blocks an older green result. Missing, skipped, cancelled,
 abandoned, failed, pending, incomplete, or unavailable evidence blocks archiving
-and upload.
+and upload. A release run using this gate requires the Debug Fixture UI result
+even if it builds an earlier source SHA.
 
 Full manual CI retains app/domain correctness tests in both iOS configurations,
-the complete Debug UI suite, and the provisional performance budget. Release
-excludes the Debug-only UI bundle. Native iOS builds and tests are manual-only.
-The release task checks for existing green full evidence on the exact main SHA
-before dispatching another run. TestFlight does not repeat simulator tests or
-download CI build artifacts.
+the complete Debug UI suite, and the provisional performance budget. The Debug
+job covers all UI classes except `ToasttyMobileFixtureUITests`. The Debug Fixture
+UI job covers that entire class on a separate simulator runner. Release
+excludes the Debug-only UI bundle. PRs run no hosted iOS tests. The release task checks for existing green full
+evidence on the exact main SHA before dispatching another run. TestFlight
+does not repeat simulator tests or download CI build artifacts.
 
 ## Choose the source commit
 

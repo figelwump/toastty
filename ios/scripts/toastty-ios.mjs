@@ -10,6 +10,8 @@ const scriptPath = fileURLToPath(import.meta.url);
 const iosRoot = path.resolve(path.dirname(scriptPath), "..");
 const workspace = "ToasttyMobile.xcworkspace";
 const scheme = "ToasttyMobileApp";
+const fixtureUITestClass = "ToasttyMobileUITests/ToasttyMobileFixtureUITests";
+const uiTestSelections = ["smoke", "all", "all-except-fixture", "fixture-only"];
 const minimumIOSMajorVersion = 18;
 const defaultDeviceNames = [
   "iPhone 17 Pro",
@@ -85,8 +87,8 @@ function parseArguments(argv) {
     }
     if (command === "test" && argument === "--ui-tests" && options.uiTests === undefined) {
       const value = argumentsForCommand[index + 1];
-      if (value !== "smoke" && value !== "all") {
-        fail("--ui-tests requires smoke or all");
+      if (!uiTestSelections.includes(value)) {
+        fail(`--ui-tests requires one of: ${uiTestSelections.join(", ")}`);
       }
       options.uiTests = value;
       index += 1;
@@ -378,11 +380,15 @@ function xcodebuildArguments(command, context, destination, uiTests, skipPerform
       args.push(
         "-only-testing:ToasttyMobileAppTests",
         "-only-testing:ToasttyMobileDomainTests",
-        "-only-testing:ToasttyMobileUITests/ToasttyMobileFixtureUITests/testFixtureNavigationShowsWorkspaceAndReadOnlyInteraction",
-        "-only-testing:ToasttyMobileUITests/ToasttyMobileFixtureUITests/testGatedSendClearsDraftOnlyAfterEnqueueAndShowsOptimisticBubble",
-        "-only-testing:ToasttyMobileUITests/ToasttyMobileFixtureUITests/testReadyResponseInLongHistoryShowsPrecedingContext",
-        "-only-testing:ToasttyMobileUITests/ToasttyMobileFixtureUITests/testReadyResponseOpensWithItsCollapsedWorkCardAboveIt",
+        `-only-testing:${fixtureUITestClass}/testFixtureNavigationShowsWorkspaceAndReadOnlyInteraction`,
+        `-only-testing:${fixtureUITestClass}/testGatedSendClearsDraftOnlyAfterEnqueueAndShowsOptimisticBubble`,
+        `-only-testing:${fixtureUITestClass}/testReadyResponseInLongHistoryShowsPrecedingContext`,
+        `-only-testing:${fixtureUITestClass}/testReadyResponseOpensWithItsCollapsedWorkCardAboveIt`,
       );
+    } else if (uiTests === "all-except-fixture") {
+      args.push(`-skip-testing:${fixtureUITestClass}`);
+    } else if (uiTests === "fixture-only") {
+      args.push(`-only-testing:${fixtureUITestClass}`);
     }
     if (skipPerformanceBudgets) {
       args.push("-skip-testing:ToasttyMobileDomainTests/ConversationRuntimePerformanceTests/testFiveThousandEventDecodeAndReduceStaysWithinProvisionalBudgets");
@@ -581,7 +587,7 @@ function validatePushRelayConfiguration(command) {
 }
 
 function printHelp() {
-  process.stdout.write(`Usage: node ios/scripts/toastty-ios.mjs <command> [options]\n\nCommands:\n  generate       Install Tuist packages and generate the Xcode workspace\n  build          Generate, select an iOS 18+ simulator, and build the app\n  test           Generate, select an iOS 18+ simulator, and test the native client\n  native-device  Build Debug for the fixed development identity, then install and launch it\n\nAll commands:\n  --dry-run          Print a deterministic plan without invoking tools\n\nTest options:\n  --skip-performance-budgets  Exclude the provisional domain timing/memory budget test\n                             Large-page correctness remains covered\n  --ui-tests smoke   Run app/domain tests and the four CI fixture UI tests\n  --ui-tests all     Run all app, domain, and UI tests (Debug default)\n                   UI selectors require Debug; Release runs app/domain tests without UI tests\n  --retry-tests-on-failure    Give each failed test one more attempt (xcodebuild -test-iterations 2)\n                             For hosted CI runners; local and remote triage runs keep single attempts\n\nNative device options:\n  --preflight-only   Check the toolchain and selected physical iPhone, then stop\n  --build-only       Build and validate the signed app without install or launch\n  --device <value>   Select an exact CoreDevice identifier, UDID, hostname, or unique name\n\nEnvironment:\n  TUIST_TOASTTY_MOBILE_PUSH_PROBE       Opt in to the fixed-identity Debug APNs sandbox receiver\n                                     Use native-device; Release and prod-test are rejected\n  TOASTTY_IOS_CONFIGURATION             Debug or Release (default: Debug)\n  TOASTTY_IOS_DESTINATION               Explicit simulator xcodebuild destination\n  TOASTTY_IOS_SIMULATOR_DEVICE_NAMES    Preferred iPhone names, comma-separated\n  TOASTTY_IOS_RUN_ID                    Simulator run label\n  TOASTTY_IOS_RUN_ROOT                  Simulator run directory override\n  TOASTTY_IOS_DERIVED_DATA_PATH         Simulator DerivedData override\n  TOASTTY_IOS_WORKTREE_ID               Worktree identity override\n  TOASTTY_IOS_DEVELOPMENT_TEAM          Override the repository Apple development team\n  TOASTTY_NATIVE_DEVICE_RUN_ID          Physical-device run label override\n  TOASTTY_NATIVE_DEVICE_RUN_ROOT        Physical-device evidence directory override\n  TOASTTY_NATIVE_DEVICE_DERIVED_DATA_PATH Physical-device DerivedData override\n`);
+  process.stdout.write(`Usage: node ios/scripts/toastty-ios.mjs <command> [options]\n\nCommands:\n  generate       Install Tuist packages and generate the Xcode workspace\n  build          Generate, select an iOS 18+ simulator, and build the app\n  test           Generate, select an iOS 18+ simulator, and test the native client\n  native-device  Build Debug for the fixed development identity, then install and launch it\n\nAll commands:\n  --dry-run          Print a deterministic plan without invoking tools\n\nTest options:\n  --skip-performance-budgets  Exclude the provisional domain timing/memory budget test\n                             Large-page correctness remains covered\n  --ui-tests smoke   Run app/domain tests and the four CI fixture UI tests\n  --ui-tests all     Run all app, domain, and UI tests (Debug default)\n  --ui-tests all-except-fixture  Run app/domain tests and UI tests outside ToasttyMobileFixtureUITests\n  --ui-tests fixture-only        Run only ToasttyMobileFixtureUITests\n                   UI selectors require Debug; Release runs app/domain tests without UI tests\n  --retry-tests-on-failure    Give each failed test one more attempt (xcodebuild -test-iterations 2)\n                             For hosted CI runners; local and remote triage runs keep single attempts\n\nNative device options:\n  --preflight-only   Check the toolchain and selected physical iPhone, then stop\n  --build-only       Build and validate the signed app without install or launch\n  --device <value>   Select an exact CoreDevice identifier, UDID, hostname, or unique name\n\nEnvironment:\n  TUIST_TOASTTY_MOBILE_PUSH_PROBE       Opt in to the fixed-identity Debug APNs sandbox receiver\n                                     Use native-device; Release and prod-test are rejected\n  TOASTTY_IOS_CONFIGURATION             Debug or Release (default: Debug)\n  TOASTTY_IOS_DESTINATION               Explicit simulator xcodebuild destination\n  TOASTTY_IOS_SIMULATOR_DEVICE_NAMES    Preferred iPhone names, comma-separated\n  TOASTTY_IOS_RUN_ID                    Simulator run label\n  TOASTTY_IOS_RUN_ROOT                  Simulator run directory override\n  TOASTTY_IOS_DERIVED_DATA_PATH         Simulator DerivedData override\n  TOASTTY_IOS_WORKTREE_ID               Worktree identity override\n  TOASTTY_IOS_DEVELOPMENT_TEAM          Override the repository Apple development team\n  TOASTTY_NATIVE_DEVICE_RUN_ID          Physical-device run label override\n  TOASTTY_NATIVE_DEVICE_RUN_ROOT        Physical-device evidence directory override\n  TOASTTY_NATIVE_DEVICE_DERIVED_DATA_PATH Physical-device DerivedData override\n`);
 }
 
 function main() {

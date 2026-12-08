@@ -40,9 +40,13 @@ final class ToasttyMobileComposerTypingUITests: XCTestCase {
     }
 
     func testOnscreenKeyboardTapsPreserveWordOrderAcrossFirstWrap() {
+        continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["TOASTTY_MOBILE_USE_FIXTURE"] = "1"
         app.launchEnvironment["TOASTTY_MOBILE_FIXTURE_SCENARIO"] = "gated-send"
+        // The keyboard can preview extra words or replace a word on Space.
+        // Check the literal taps through the wrap with both features disabled.
+        app.launchEnvironment["TOASTTY_MOBILE_FIXTURE_LITERAL_COMPOSER_TYPING"] = "1"
         app.launch()
         let home = app.descendants(matching: .any)["toastty-mobile-home"]
         XCTAssertTrue(home.waitForExistence(timeout: 10))
@@ -66,8 +70,14 @@ final class ToasttyMobileComposerTypingUITests: XCTestCase {
             }
             keyboard.keys["space"].tap()
             expected += word + " "
-            XCTAssertEqual((input.value as? String)?.lowercased(), expected,
-                           "Onscreen key taps must keep each completed word in order")
+            let committedWord = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value ==[c] %@", expected),
+                object: input
+            )
+            XCTAssertEqual(
+                XCTWaiter.wait(for: [committedWord], timeout: 15), .completed,
+                "After tapping Space, expected \(expected.debugDescription), found \(String(describing: input.value))"
+            )
         }
         XCTAssertGreaterThan(input.frame.height, initialHeight, "The draft must cross a soft-wrap boundary")
         let attachment = XCTAttachment(screenshot: app.screenshot())

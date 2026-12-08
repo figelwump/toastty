@@ -311,6 +311,27 @@ final class WorkspacePreviewMetadataTests: XCTestCase {
         }
     }
 
+    /// The coordinator's workspace carries the revision of its messages with
+    /// cards. Without one that this phone can read, the chat lists the cards
+    /// of its loaded messages.
+    func testTheCardMessagesRevisionDecodesAndAnOlderOrMalformedOneIsNone() throws {
+        func decoded(_ revision: Any?) throws -> MobileHomeSnapshot {
+            var coordinator: [String: Any] = [
+                "id": UUID().uuidString, "title": "Coordinator", "panels": [], "isCoordinator": true,
+            ]
+            coordinator["coordinatorCardMessagesRevision"] = revision
+            return try GatewayCompatibilityDecoder().decodeSessionListResponse(snapshotData(
+                workspaces: [coordinator], tasks: [:]
+            )).presentation()
+        }
+        XCTAssertEqual(try decoded("38ef0aebc0785bae").coordinatorCardMessagesRevision, "38ef0aebc0785bae")
+        for value: Any? in [nil, 7] {
+            let snapshot = try decoded(value)
+            XCTAssertNotNil(snapshot.coordinator)
+            XCTAssertNil(snapshot.coordinatorCardMessagesRevision)
+        }
+    }
+
     /// The phone finds a digest's key from the text that the Mac's
     /// conversation reader sends, so that text must cross the wire byte for
     /// byte: white space, line endings, non-ASCII text, text in either

@@ -56,6 +56,7 @@ import time
 HERE = Path(__file__).resolve().parent
 # Beside this script on the validation Mac, beside its folder in the repository.
 AUTOMATION = next(path for path in (HERE / 'automation', HERE.parent / 'automation') if path.is_dir())
+sys.path.insert(0, str(AUTOMATION))
 NAME = 'candidate-use-check'
 STAGES = ('update', 'sessions', 'restart', 'compact')
 SECOND_WORKSPACE = 'Second project'
