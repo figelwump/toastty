@@ -54,13 +54,23 @@ struct RemoteTranscriptTailerTests {
             conversationID: Self.conversationID, projectionRunID: RemoteProjectionRunID(),
             projectionGeneration: 1, events: [], latestSequence: 0
         )
+        let cardMessage = ConversationEvent(
+            conversationID: Self.conversationID, sequence: 1, eventID: "card-message",
+            timestamp: Date(timeIntervalSince1970: 1_800_000_000), provider: .codex,
+            payload: .assistantMessage(ConversationAssistantMessagePayload(text: "Card message", phase: .final))
+        )
         var digest = SHA256()
         digest.update(data: prefix)
-        cache.save(page, for: handle, path: fileURL.path, provider: .codex, length: UInt64(prefix.count), digest: digest)
+        cache.save(
+            CoordinatorTranscriptPage(events: page, cardMessages: [cardMessage]),
+            for: handle, path: fileURL.path, provider: .codex, length: UInt64(prefix.count), digest: digest
+        )
 
         let end = try handle.seekToEnd()
         try handle.write(contentsOf: Data("\n".utf8))
-        #expect(cache.read(from: handle, path: fileURL.path, conversationID: Self.conversationID, provider: .codex) == page)
+        let cached = try #require(cache.read(from: handle, path: fileURL.path, conversationID: Self.conversationID, provider: .codex))
+        #expect(cached.events == page)
+        #expect(cached.cardMessages == [cardMessage])
         #expect(try handle.offset() == end + 1)
 
         try handle.seek(toOffset: 0)
