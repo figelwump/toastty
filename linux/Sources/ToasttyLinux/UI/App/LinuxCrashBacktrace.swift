@@ -8,9 +8,13 @@ import Glibc
 /// Without it the Swift runtime's backtracer prints to the app's stdout, which
 /// a desktop launch sends to the journal, mixed with everything else the app
 /// prints, and apport ignores `toastty-linux` because no package owns it.
-/// A file cannot help when swift-backtrace itself hangs: on 2026-12-09 the
-/// crashed app exited while the backtracer waited on its memory-server socket,
-/// whose other end it had inherited, and it printed nothing.
+///
+/// When `toastty-crash-backtrace` is installed next to swift-backtrace, the
+/// runtime starts it instead, and it starts swift-backtrace. On 2026-12-09 the
+/// crashed app exited mid-backtrace and swift-backtrace waited forever on its
+/// memory-server socket, whose other end it had inherited, and wrote nothing;
+/// the launcher closes those descriptors and stops a backtrace that runs too
+/// long (see linux/Sources/ToasttyCrashBacktrace/main.c).
 ///
 /// The runtime reads `SWIFT_BACKTRACE` once, when it loads, so it cannot be
 /// set from inside a running process. `prepareProcess()` runs first in `main`:
@@ -26,6 +30,9 @@ public enum LinuxCrashBacktrace {
     /// Whether this process runs with the report settings (set in the
     /// re-executed process, before any other thread starts).
     nonisolated(unsafe) public private(set) static var savesReports = false
+    /// The settings the re-executed process started with.
+    nonisolated(unsafe) static var activeSettings: String?
+    static let launcherName = "toastty-crash-backtrace"
 
     enum Plan: Equatable {
         /// Set `settings`, create `directory`, and re-execute.
@@ -44,17 +51,18 @@ public enum LinuxCrashBacktrace {
             .appending(path: directoryName, directoryHint: .isDirectory)
     }
 
-    /// The `SWIFT_BACKTRACE` value that writes reports into `directoryPath`.
-    /// A directory makes swift-backtrace name each file
-    /// `toastty-linux-<pid>-<time>.log`. The settings are comma-separated, so
-    /// a path with a comma cannot be passed.
-    static func settings(directoryPath: String) -> String? {
-        guard directoryPath.hasPrefix("/"),
-              directoryPath.contains(",") == false,
-              directoryPath.contains("\n") == false else {
+    /// The `SWIFT_BACKTRACE` value that writes reports into `directoryPath`,
+    /// started through `launcherPath` when there is one. A directory makes
+    /// swift-backtrace name each file `toastty-linux-<pid>-<time>.log`. The
+    /// settings are comma-separated, so a path with a comma cannot be passed.
+    static func settings(directoryPath: String, launcherPath: String? = nil) -> String? {
+        func usable(_ path: String) -> Bool {
+            path.hasPrefix("/") && path.contains(",") == false && path.contains("\n") == false
+        }
+        guard usable(directoryPath) else {
             return nil
         }
-        return [
+        var settings = [
             "enable=yes",
             // No terminal to wait on: never pause for a debugger prompt.
             "interactive=no",
@@ -63,10 +71,37 @@ public enum LinuxCrashBacktrace {
             "registers=crashed",
             "images=mentioned",
             "output-to=\(directoryPath)",
-        ].joined(separator: ",")
+        ]
+        if let launcherPath, usable(launcherPath) {
+            settings.append("swift-backtrace=\(launcherPath)")
+        }
+        return settings.joined(separator: ",")
     }
 
-    static func plan(arguments: [String], environment: [String: String]) -> Plan {
+    /// `toastty-crash-backtrace` in the install's `libexec/swift/linux`
+    /// (`<bin>/../libexec/swift/linux`), next to the swift-backtrace it runs.
+    /// Found from the app binary rather than from the runtime's own lookup:
+    /// a build linked on this machine loads libswiftCore from the toolchain
+    /// (its RUNPATH lists the toolchain first), and the runtime then picks the
+    /// toolchain's swift-backtrace. Dev builds have no launcher.
+    static func installedLauncherPath(executablePath: String) -> String? {
+        let linux = URL(filePath: executablePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appending(path: "libexec/swift/linux", directoryHint: .isDirectory)
+        let launcher = linux.appending(path: launcherName, directoryHint: .notDirectory).path
+        let backtracer = linux.appending(path: "swift-backtrace", directoryHint: .notDirectory).path
+        guard access(launcher, X_OK) == 0, access(backtracer, X_OK) == 0 else {
+            return nil
+        }
+        return launcher
+    }
+
+    static func plan(
+        arguments: [String],
+        environment: [String: String],
+        launcherPath: @autoclosure () -> String? = nil
+    ) -> Plan {
         if environment[reexecMarkerKey] == "1" {
             return .clearInheritedSettings
         }
@@ -81,7 +116,7 @@ public enum LinuxCrashBacktrace {
             return .none
         }
         let directory = directoryURL(environment: environment)
-        guard let settings = settings(directoryPath: directory.path) else {
+        guard let settings = settings(directoryPath: directory.path, launcherPath: launcherPath()) else {
             return .none
         }
         return .reexec(settings: settings, directory: directory)
@@ -90,11 +125,14 @@ public enum LinuxCrashBacktrace {
     /// Call first in `main`, before any other thread starts. Returns only if
     /// the process was not re-executed.
     public static func prepareProcess() {
-        switch plan(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment) {
+        let environment = ProcessInfo.processInfo.environment
+        switch plan(arguments: CommandLine.arguments, environment: environment, launcherPath: (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe"))
+            .flatMap { installedLauncherPath(executablePath: $0) }) {
         case .none:
             return
         case .clearInheritedSettings:
             savesReports = true
+            activeSettings = environment[settingsKey]
             unsetenv(settingsKey)
             unsetenv(reexecMarkerKey)
         case .reexec(let settings, let directory):
@@ -130,7 +168,15 @@ public enum LinuxCrashBacktrace {
         guard savesReports else { return }
         let directory = directoryURL(environment: environment)
         let reports = reportsNewestFirst(in: directory)
-        var metadata = ["directory": directory.path, "report_count": String(reports.count)]
+        let launcher = activeSettings?
+            .split(separator: ",")
+            .first { $0.hasPrefix("swift-backtrace=") }
+            .map { String($0.dropFirst("swift-backtrace=".count)) }
+        var metadata = [
+            "directory": directory.path,
+            "report_count": String(reports.count),
+            "launcher": launcher ?? "none",
+        ]
         if let newest = reports.first {
             metadata["newest_report"] = newest.url.lastPathComponent
             metadata["newest_report_at"] = ISO8601DateFormatter().string(from: newest.modified)

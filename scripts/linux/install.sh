@@ -16,6 +16,7 @@
 #   PREFIX/lib/toastty/bin/{toastty-linux,toastty,toastty-agent-shim}
 #   PREFIX/lib/toastty/lib/      libghostty.so, libtoastty-ghostty-gtk.so, Swift runtime
 #   PREFIX/lib/toastty/libexec/swift/linux/swift-backtrace   (Swift crash backtracer)
+#   PREFIX/lib/toastty/libexec/swift/linux/toastty-crash-backtrace   (starts it; see linux/Sources/ToasttyCrashBacktrace)
 #   PREFIX/lib/toastty/share/toastty/Resources/   (Sources/App/Resources: WebPanels, setup docs, …,
 #                                                  ToasttyAgentPluginBundle/)
 #   PREFIX/lib/toastty/share/{ghostty,terminfo}/  (Ghostty shell integration + terminfo)
@@ -86,9 +87,9 @@ if [[ -z "$build_dir" ]]; then
 fi
 if [[ "$build" == "1" ]]; then
   run "$repo_root/scripts/linux/build.sh" "--$configuration" \
-    --product toastty-linux --product toastty --product toastty-agent-shim
+    --product toastty-linux --product toastty --product toastty-agent-shim --product toastty-crash-backtrace
 fi
-for name in toastty-linux toastty toastty-agent-shim; do
+for name in toastty-linux toastty toastty-agent-shim toastty-crash-backtrace; do
   if [[ ! -x "$build_dir/$name" && "$dry_run" != "1" ]]; then
     echo "install.sh: $build_dir/$name is missing; build first or pass --build-dir" >&2
     exit 1
@@ -128,6 +129,10 @@ if [[ "$dry_run" != "1" ]]; then
   if [[ -x "$backtracer" ]]; then
     mkdir -p "$libdir/libexec/swift/linux"
     install -m 0755 "$backtracer" "$libdir/libexec/swift/linux/swift-backtrace"
+    # The app starts swift-backtrace through this launcher when it sits beside
+    # it: it stops a backtrace of a process that died mid-crash from waiting
+    # forever (linux/Sources/ToasttyCrashBacktrace/main.c).
+    install -m 0755 "$build_dir/toastty-crash-backtrace" "$libdir/libexec/swift/linux/toastty-crash-backtrace"
   else
     echo "warning: swift-backtrace not found next to the Swift toolchain; crashes will have no backtrace" >&2
   fi

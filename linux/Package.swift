@@ -25,6 +25,9 @@ let package = Package(
         .executable(name: "toastty-agent-shim", targets: ["toastty-agent-shim"]),
         // gtk-shell: the GTK4 + libadwaita frontend.
         .executable(name: "toastty-linux", targets: ["ToasttyLinux"]),
+        // Starts swift-backtrace for a crash so a dying app cannot leave it
+        // waiting forever (see linux/Sources/ToasttyCrashBacktrace/main.c).
+        .executable(name: "toastty-crash-backtrace", targets: ["ToasttyCrashBacktrace"]),
         // app-logic: the UI-free Sources/App layer (AppStore, automation socket, agents, remote access).
         .library(name: "ToasttyAppLogic", targets: ["ToasttyAppLogic"]),
     ],
@@ -125,6 +128,7 @@ let package = Package(
             dependencies: ["ToasttyLinuxUI"],
             path: "Sources/ToasttyLinux/Executable"
         ),
+        .executableTarget(name: "ToasttyCrashBacktrace", path: "Sources/ToasttyCrashBacktrace"),
         .testTarget(
             name: "ToasttyLinuxTests",
             dependencies: ["ToasttyLinuxUI", "CoreState"],

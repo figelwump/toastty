@@ -60,9 +60,9 @@ step "Web panel tests" run_web_panel_tests
   || fail "libghostty is missing; run linux/ghostty/build-libghostty.sh first"
 step "Ghostty widget test" linux/ghostty/test/run-tests.sh --no-build
 
-step "Debug build" scripts/linux/build.sh --product toastty-linux --product toastty --product toastty-agent-shim
+step "Debug build" scripts/linux/build.sh --product toastty-linux --product toastty --product toastty-agent-shim --product toastty-crash-backtrace
 if "$full"; then
-  step "Release build" scripts/linux/build.sh --release --product toastty-linux --product toastty --product toastty-agent-shim
+  step "Release build" scripts/linux/build.sh --release --product toastty-linux --product toastty --product toastty-agent-shim --product toastty-crash-backtrace
 fi
 
 # Smoke runs use the shared smoke scripts on Broadway.
