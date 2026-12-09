@@ -4134,6 +4134,10 @@ final class RemoteAccessService: ObservableObject {
                 broadcastSessionList()
             } else {
                 notifyLocalSubscribers(of: conversationID)
+                // The whole conversation is known only now, so the card
+                // list the phone gets can change even when the read
+                // published no events.
+                coordinatorCardMessagesChanged(in: conversationID)
             }
 
         case .fileReplaced:
