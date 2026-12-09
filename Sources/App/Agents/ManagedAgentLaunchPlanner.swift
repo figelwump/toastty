@@ -479,6 +479,13 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
         let cliExecutablePath = try resolveCLIExecutablePath()
         let sessionID = UUID().uuidString
         let codexStatusTrackingSource = statusTrackingSource(for: request.agent)
+        if request.agent == .antigravity,
+           ManagedAgentResumeResolver.expectedNativeSessionID(agent: request.agent, argv: request.argv) != nil {
+            // agy restores previously added directories with the conversation
+            // and can pick their plugins before the new launch's plugins.
+            let activeSessionIDs = Set(sessionRuntimeStore.sessionRegistry.sessionsByID.values.filter(\.isActive).map(\.sessionID))
+            managedAgentLaunchArtifactStore?.sweep(activeSessionIDs: activeSessionIDs, skipGraceFor: .antigravity)
+        }
         let preparedLaunch = try prepareLaunch(
             agent: request.agent,
             argv: request.argv,

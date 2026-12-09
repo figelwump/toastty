@@ -166,7 +166,7 @@ final class ManagedAgentLaunchArtifactStore {
         }
     }
 
-    func sweep(activeSessionIDs: Set<String>) {
+    func sweep(activeSessionIDs: Set<String>, skipGraceFor agent: AgentKind? = nil) {
         guard validateExistingRootDirectory() else { return }
         guard let childURLs = try? fileManager.contentsOfDirectory(
             at: rootDirectoryURL,
@@ -189,7 +189,8 @@ final class ManagedAgentLaunchArtifactStore {
                 // Dead Grok launches no longer need a globally discovered
                 // hook link. Their private files still get the usual grace.
                 guard removeOwnedGrokHookLink(metadata: metadata, directoryURL: directoryURL),
-                      now.timeIntervalSince(owner.observedAt) >= cleanupGraceInterval else { continue }
+                      agent?.rawValue == metadata.agent || now.timeIntervalSince(owner.observedAt) >= cleanupGraceInterval
+                else { continue }
                 try? fileManager.removeItem(at: directoryURL)
             case .alive, .unknown:
                 continue

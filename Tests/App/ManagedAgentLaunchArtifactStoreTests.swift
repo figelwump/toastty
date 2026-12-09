@@ -146,6 +146,25 @@ final class ManagedAgentLaunchArtifactStoreTests: XCTestCase {
         XCTAssertTrue(fixture.fileManager.fileExists(atPath: owned.artifacts.directoryURL.path))
     }
 
+    func testAntigravityResumeRetiresOnlyStoppedPluginsBeforeTheGracePeriod() throws {
+        let now = Date(timeIntervalSince1970: 10_000)
+        let deadPID: Int32 = 43001
+        let fixture = try makeFixture(now: now, ownerProcessStateProvider: { $0 == deadPID ? .dead : .alive })
+        defer { try? fixture.fileManager.removeItem(at: fixture.root.deletingLastPathComponent()) }
+
+        let stopped = try makeOwnedArtifacts(pid: deadPID, observedAt: now, agent: .antigravity, fixture: fixture)
+        let active = try makeOwnedArtifacts(pid: deadPID, observedAt: now, agent: .antigravity, fixture: fixture)
+        let live = try makeOwnedArtifacts(pid: 43002, observedAt: now, agent: .antigravity, fixture: fixture)
+        let codex = try makeOwnedArtifacts(pid: deadPID, observedAt: now, fixture: fixture)
+
+        fixture.store.sweep(activeSessionIDs: [active.sessionID], skipGraceFor: .antigravity)
+
+        XCTAssertFalse(fixture.fileManager.fileExists(atPath: stopped.artifacts.directoryURL.path))
+        for owned in [active, live, codex] {
+            XCTAssertTrue(fixture.fileManager.fileExists(atPath: owned.artifacts.directoryURL.path))
+        }
+    }
+
     func testSweepPreservesSymlinkOwnerRecord() throws {
         let fixture = try makeFixture(
             now: Date(timeIntervalSince1970: 10_000),
@@ -480,11 +499,12 @@ private extension ManagedAgentLaunchArtifactStoreTests {
     func makeOwnedArtifacts(
         pid: Int32,
         observedAt: Date = Date(timeIntervalSince1970: 1_000),
+        agent: AgentKind = .codex,
         fixture: Fixture
     ) throws -> OwnedArtifacts {
         let sessionID = UUID().uuidString
         let artifacts = try fixture.store.makeDirectory(
-            agent: .codex,
+            agent: agent,
             sessionID: sessionID,
             lifetime: .agentProcess
         )
