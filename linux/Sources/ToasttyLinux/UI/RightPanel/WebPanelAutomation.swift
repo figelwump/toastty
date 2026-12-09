@@ -74,7 +74,7 @@ enum WebPanelAutomation {
                 script.settleWindows(app)
             },
             // Waits until this app runs <count> WebKit web processes: a
-            // released page's process exits shortly after its view goes.
+            // released page's process is ended when its view closes.
             "wait-web-processes": { app, argument, script in
                 guard let expected = Int(argument) else { script.reportFailure("wait-web-processes needs a count"); return }
                 let deadline = Date().addingTimeInterval(15)

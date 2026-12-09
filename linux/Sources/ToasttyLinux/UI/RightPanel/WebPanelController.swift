@@ -71,8 +71,10 @@ public class WebPanelController {
         gtk_widget_add_controller(root, cast(click))
 
         Signal.connectUInt(viewWidget, "web-process-terminated") { [weak self] reason in
-            self?.record("web process terminated (reason \(reason))")
-            self?.webProcessTerminated()
+            guard let self else { return }
+            self.record("web process terminated (reason \(reason))")
+            // `close()` ends the process itself; that is not a failure.
+            if self.isClosed == false { self.webProcessTerminated() }
         }
     }
 
@@ -107,6 +109,14 @@ public class WebPanelController {
         guard isClosed == false else { return }
         isClosed = true
         webkit_web_view_stop_loading(webView)
+        // End the page's web process now instead of letting it exit when the
+        // view is freed. With the forced DMA-BUF renderer
+        // (`WebKitRendererSelection`), NVIDIA's EGL driver segfaults in most
+        // web processes that exit on their own (libnvidia-eglcore 595.99.02,
+        // `segfault at 1230`); WebKit's termination kills the process
+        // outright, so its driver teardown never runs. Each panel's view has
+        // its own process; only this panel's popup captures share it.
+        webkit_web_view_terminate_web_process(webView)
         Gtk.detachFromParent(root)
     }
 
