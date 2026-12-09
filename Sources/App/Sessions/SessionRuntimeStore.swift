@@ -2894,16 +2894,20 @@ final class SessionRuntimeStore: ObservableObject {
         return true
     }
 
-    func trackAntigravityLaunch(sessionID: String, expectedConversationID: String?) {
-        antigravityTaskStatesBySessionID[sessionID] = AntigravityTaskState(expectedConversationID: expectedConversationID)
+    func trackAntigravityLaunch(sessionID: String, expectedConversationID: String?, hookWorkspaceDirectory: URL) {
+        antigravityTaskStatesBySessionID[sessionID] = AntigravityTaskState(
+            expectedConversationID: expectedConversationID, hookWorkspaceDirectory: hookWorkspaceDirectory
+        )
     }
 
     func handleAntigravityTaskEvent(sessionID: String, event: AntigravityTaskEvent, at now: Date) -> Bool {
         guard let session = sessionRegistry.activeSession(sessionID: sessionID), session.agent == .antigravity,
-              let cwd = session.cwd,
-              ManagedAgentExecutableResolver.canonicalPath(for: cwd)
-                == ManagedAgentExecutableResolver.canonicalPath(for: event.cwd),
-              var state = antigravityTaskStatesBySessionID[sessionID],
+              let cwd = ManagedAgentExecutableResolver.canonicalPath(for: session.cwd),
+              let eventCWD = ManagedAgentExecutableResolver.canonicalPath(for: event.cwd),
+              var state = antigravityTaskStatesBySessionID[sessionID] else { return false }
+        // agy reports the added workspace directory when its plugin runs a
+        // hook. The title command still reports the terminal's directory.
+        guard eventCWD == cwd || (event.kind.isLifecycleHook && eventCWD == state.hookWorkspacePath),
               let update = state.apply(event) else { return false }
         antigravityTaskStatesBySessionID[sessionID] = state
         if let status = update.status {

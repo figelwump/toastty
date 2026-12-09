@@ -1,4 +1,5 @@
 import CoreState
+import Foundation
 
 /// One agy terminal launch owns one conversation. The title command observes
 /// the interactive prompt and approval dialog, while hooks report execution.
@@ -9,9 +10,11 @@ struct AntigravityTaskState {
 
     private var phase = Phase.starting
     private var conversationID: String?
+    let hookWorkspacePath: String?
 
-    init(expectedConversationID: String?) {
+    init(expectedConversationID: String?, hookWorkspaceDirectory: URL) {
         conversationID = expectedConversationID
+        hookWorkspacePath = ManagedAgentExecutableResolver.canonicalPath(for: hookWorkspaceDirectory.path)
     }
 
     struct Update {

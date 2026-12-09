@@ -553,12 +553,13 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
         if preparedLaunch.allowsProgramStatusFallback {
             sessionRuntimeStore.allowProgramStatusFallback(sessionID: sessionID)
         }
-        if request.agent == .antigravity {
+        if request.agent == .antigravity, let artifacts = preparedLaunch.artifacts {
             sessionRuntimeStore.trackAntigravityLaunch(
                 sessionID: sessionID,
                 expectedConversationID: ManagedAgentResumeResolver.expectedNativeSessionID(
                     agent: request.agent, argv: request.argv
-                )
+                ),
+                hookWorkspaceDirectory: AntigravityLaunchInstrumentation.customizationDirectory(in: artifacts.directoryURL)
             )
         }
         logCodexStatusTrackingSourceIfNeeded(

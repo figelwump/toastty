@@ -58,7 +58,7 @@ enum AntigravityLaunchInstrumentation {
             guard let ownerURL = artifacts.ownerRecordURL else { throw CocoaError(.fileWriteUnknown) }
             // agy discovers .agents/plugins in each directory in its workspace.
             // Keep only the generated plugins in the additional directory.
-            let overlay = directory.appendingPathComponent("customizations", isDirectory: true)
+            let overlay = customizationDirectory(in: directory)
             let pluginDirectory = overlay.appendingPathComponent(".agents/plugins", isDirectory: true)
             let shippedPlugin = try createPlugin(
                 "toastty-managed", in: pluginDirectory, skillsRootPath: skillsIntegration?.skillsRootPath,
@@ -136,6 +136,10 @@ enum AntigravityLaunchInstrumentation {
     }
 
     static let promptOptionPrefix = "--prompt-interactive="
+
+    static func customizationDirectory(in directory: URL) -> URL {
+        directory.appendingPathComponent("customizations", isDirectory: true)
+    }
 
     private static func createPlugin(
         _ name: String, in directory: URL, skillsRootPath: String?, fileManager: FileManager

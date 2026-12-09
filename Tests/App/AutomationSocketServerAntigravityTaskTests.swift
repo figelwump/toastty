@@ -19,6 +19,8 @@ struct AutomationSocketServerAntigravityTaskTests: AutomationSocketServerTestSup
         try waitForSocket(at: socketPath)
         let directory = try makeShortTemporaryDirectory(prefix: "tta")
         defer { try? FileManager.default.removeItem(at: directory) }
+        let hookWorkspace = directory.appendingPathComponent("customizations", isDirectory: true)
+        try FileManager.default.createDirectory(at: hookWorkspace, withIntermediateDirectories: true)
         let transcript = directory.appendingPathComponent("transcript.jsonl")
         try Data("{}\n".utf8).write(to: transcript)
         let nativeID = UUID().uuidString.lowercased()
@@ -32,13 +34,15 @@ struct AutomationSocketServerAntigravityTaskTests: AutomationSocketServerTestSup
                 codexStatusTrackingSource: .externallyReported, cwd: directory.path, repoRoot: directory.path, at: Date()
             )
             server.sessionRuntimeStore.trackAntigravityLaunch(
-                sessionID: sessionID, expectedConversationID: resuming ? nativeID : nil
+                sessionID: sessionID, expectedConversationID: resuming ? nativeID : nil,
+                hookWorkspaceDirectory: hookWorkspace
             )
         }
         func send(_ kind: AntigravityTaskEvent.Kind, id: String? = nil, cwd: String? = nil) throws -> String? {
             let event = try #require(AntigravityTaskEvent(
                 kind: kind, conversationID: id ?? nativeID,
-                transcriptPath: transcript.path, cwd: cwd ?? directory.path
+                transcriptPath: kind.isLifecycleHook ? transcript.path : nil,
+                cwd: cwd ?? (kind.isLifecycleHook ? hookWorkspace.path : directory.path)
             ))
             return try sendEvent(
                 AutomationEventEnvelope(
@@ -61,6 +65,7 @@ struct AutomationSocketServerAntigravityTaskTests: AutomationSocketServerTestSup
         #expect(try send(.invoking, cwd: "/another/worktree") == "ignored")
         #expect(try send(.invoking) == "accepted")
         #expect(await status() == .working)
+        #expect(try send(.approval, cwd: hookWorkspace.path) == "ignored")
         #expect(try send(.approval) == "accepted")
         #expect(await status() == .needsApproval)
         #expect(try send(.approvalCleared) == "accepted")

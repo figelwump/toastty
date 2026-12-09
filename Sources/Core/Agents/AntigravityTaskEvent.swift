@@ -6,6 +6,13 @@ public struct AntigravityTaskEvent: Sendable, Equatable {
     public enum Kind: String, Sendable {
         case started, invoking, stopped, cancelled, failed
         case authenticating, idle, approval, approvalCleared
+
+        public var isLifecycleHook: Bool {
+            switch self {
+            case .started, .invoking, .stopped, .cancelled, .failed: true
+            case .authenticating, .idle, .approval, .approvalCleared: false
+            }
+        }
     }
 
     public let kind: Kind

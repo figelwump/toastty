@@ -36,6 +36,7 @@ struct AntigravityTaskEventParserTests {
     func reportsAnActualConfirmationAndOmitsTheAccountAndQuota() throws {
         var event: [String: Any] = [
             "conversation_id": conversationID, "cwd": "/tmp/worktree", "agent_state": "tool_use",
+            "transcript_path": "/tmp/antigravity/transcript.jsonl",
             "email": "private@example.invalid", "plan_tier": "Pro", "quota": ["anything": 0],
         ]
         var envelope = try #require(envelopes(event, source: .antigravityTitle).first)

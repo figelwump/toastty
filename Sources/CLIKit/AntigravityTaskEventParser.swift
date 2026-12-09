@@ -16,7 +16,9 @@ enum AntigravityTaskEventParser {
         let kind: AntigravityTaskEvent.Kind
         if isTitleCommand {
             nativeID = object["conversation_id"] as? String
-            transcript = object["transcript_path"] as? String
+            // agy reports a different path here from its native CLI hook
+            // transcript. Only lifecycle hooks supply the resume path.
+            transcript = nil
             if object["tool_confirmation_pending"] as? Bool == true {
                 kind = .approval
             } else {
