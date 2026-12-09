@@ -29,10 +29,15 @@ protocol SessionRemoteInputProbe: AnyObject {
     /// into the panel without a confirmed Return. Its text can still be in
     /// the agent's prompt.
     func lastUnconfirmedRemoteDeliveryAt(panelID: UUID) -> Date?
+    /// When Toastty last typed a message or a steer from a phone or an
+    /// in-app sender into the panel's prompt, confirmed or not. Stops,
+    /// refused sends and queued messages not typed yet do not count.
+    func lastRemotePromptDeliveryAt(panelID: UUID) -> Date?
 }
 
 extension SessionRemoteInputProbe {
     func lastUnconfirmedRemoteDeliveryAt(panelID: UUID) -> Date? { nil }
+    func lastRemotePromptDeliveryAt(panelID: UUID) -> Date? { nil }
 }
 
 /// Two exits that clean up after an agent:

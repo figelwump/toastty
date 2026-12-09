@@ -839,17 +839,69 @@ struct SessionRuntimeStoreTests {
         report(.ready)
         report(.working)
         #expect(isDone == false)
+
+        // A message from the phone, which Remote Access types without
+        // noting local input, is new work too.
+        let phone = PhoneMessages()
+        let exitController = SessionExitController(
+            store: appStore,
+            sessionRuntimeStore: sessionStore,
+            sessionCloseController: SessionCloseController(
+                store: appStore,
+                sessionRuntimeStore: sessionStore,
+                focusedPanelCommandController: FocusedPanelCommandController(
+                    store: appStore,
+                    runtimeRegistry: TerminalRuntimeRegistry(),
+                    slotFocusRestoreCoordinator: SlotFocusRestoreCoordinator()
+                ),
+                terminalCloseAssessment: { _ in nil },
+                localDocumentCloseConfirmationState: { _ in nil },
+                shouldBypassConfirmation: true
+            ),
+            sendText: { _, _ in true }
+        )
+        exitController.remoteInputProbe = phone
+        sessionStore.sessionExitController = exitController
+        report(.ready)
+        #expect(appStore.send(.setWorkspaceDone(workspaceID: taskSpaceID, doneAt: Date())))
+        report(.working)
+        #expect(isDone)
+        report(.ready)
+        // A stop from the phone, or a message that waits in the queue, is
+        // no prompt input: the agent's own next turn keeps the mark.
+        phone.hasInput = true
+        report(.working)
+        #expect(isDone)
+        report(.ready)
+        phone.typedAt = Date()
+        report(.working)
+        #expect(isDone == false)
+    }
+
+    /// What Remote Access reports about phone input for a panel.
+    @MainActor
+    private final class PhoneMessages: SessionRemoteInputProbe {
+        /// Any phone input, such as a stop or a queued message.
+        var hasInput = false
+        /// When a message was typed into the panel's prompt.
+        var typedAt: Date?
+        func hasRemoteInput(panelID _: UUID, since _: Date) -> Bool { hasInput }
+        func lastRemoteUserInputAt(panelID _: UUID) -> Date? { nil }
+        func lastRemotePromptDeliveryAt(panelID _: UUID) -> Date? { typedAt }
     }
 
     @Test
     func aTurnStartFollowsNewInputOnlyAfterInputSinceThePreviousTurn() {
         let ended = Date(timeIntervalSince1970: 1_800_000_000)
-        func follows(local: TimeInterval? = nil, prompt: TimeInterval? = nil, ended: Date? = ended) -> Bool {
+        func follows(
+            local: TimeInterval? = nil, prompt: TimeInterval? = nil, remote: TimeInterval? = nil, ended: Date? = ended
+        ) -> Bool {
             SessionRuntimeStore.turnStartFollowsNewInput(
                 previousTurnEndedAt: ended,
                 previousTurnDuration: 60,
                 lastLocalInputAt: local.map { ended?.addingTimeInterval($0) ?? Date(timeIntervalSince1970: $0) },
-                lastPromptInputAt: prompt.map { ended?.addingTimeInterval($0) ?? Date(timeIntervalSince1970: $0) }
+                lastPromptInputAt: prompt.map { ended?.addingTimeInterval($0) ?? Date(timeIntervalSince1970: $0) },
+                lastRemotePromptInputAt: remote.map { ended?.addingTimeInterval($0) ?? Date(timeIntervalSince1970: $0) }
             )
         }
         // A session without a finished turn in this run: new work, as before.
@@ -861,6 +913,11 @@ struct SessionRuntimeStoreTests {
         // A prompt typed during the previous turn, but not before it.
         #expect(follows(prompt: -30))
         #expect(follows(prompt: -61) == false)
+        // A phone message or steer, which Remote Access types without
+        // noting local input: during or after the previous turn, not before.
+        #expect(follows(remote: 1))
+        #expect(follows(remote: -30))
+        #expect(follows(remote: -61) == false)
     }
 
     @Test
