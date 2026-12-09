@@ -388,7 +388,7 @@ final class ManagedAgentLaunchArtifactStore {
     }
 
     private func sessionID(fromDirectoryName name: String) -> String? {
-        for agent in [AgentKind.claude, .codex, .grok] {
+        for agent in [AgentKind.claude, .codex, .grok, .antigravity] {
             let prefix = "toastty-\(agent.rawValue)-launch-"
             guard name.hasPrefix(prefix) else { continue }
             let sessionID = String(name.dropFirst(prefix.count))

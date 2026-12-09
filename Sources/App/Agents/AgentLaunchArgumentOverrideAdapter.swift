@@ -65,6 +65,7 @@ enum AgentLaunchArgumentOverrideAdapter {
         .claude,
         .cursor,
         .grok,
+        .antigravity,
         .opencode,
         .mimocode,
         .pi,
@@ -74,6 +75,7 @@ enum AgentLaunchArgumentOverrideAdapter {
         .codex,
         .claude,
         .grok,
+        .antigravity,
         .pi,
     ]
 

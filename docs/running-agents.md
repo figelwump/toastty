@@ -22,8 +22,10 @@ profile, [tasks](tasks.md) also offer the installed built-in agents that take a
 first message (Claude Code, Codex, Cursor, Grok Build and Pi), and Toastty
 Mobile the installed ones whose sessions it can show. Configure `agents.toml` when
 you want manual UI launch entries, shortcuts, custom argv, wrapper shim names,
-or custom initial-prompt support. Once it has a profile, tasks and Toastty
-Mobile offer only its profiles.
+or custom initial-prompt support. When it has a profile, tasks and Toastty
+Mobile use those configured profiles.
+
+The Mac task picker also offers installed [Google Antigravity](tasks.md#google-antigravity).
 
 ## agents.toml
 

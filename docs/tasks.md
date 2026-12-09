@@ -61,6 +61,26 @@ to each agent it starts; **Toastty > Manage Toastty Skills…** lists them.
 In their default modes, Claude Code and Codex ask before most of these
 commands. See [Approval prompts](#approval-prompts).
 
+### Google Antigravity
+
+Install the official [Antigravity CLI](https://antigravity.google/docs/cli-getting-started/)
+(`agy` 1.5.26 or later) and run it in a terminal to sign in with a personal
+Google Account that has access to Gemini 4 Neon through Google AI Pro or
+Ultra. Choose **Google Antigravity** in the Mac task picker. Toastty uses
+Gemini 4 Neon with Medium effort by default. Choose Low, High, or Extra
+(`xhigh`) from the effort picker when you need a different setting.
+
+Toastty stages its shipped and user skills for the task launch. Antigravity's
+own workspace trust and permission settings apply. Approve tool requests
+in the task terminal. If your plan quota runs out, check `/usage` there.
+Toastty turns off AI-credit overages for the task launch.
+
+To start directly in a worktree, use
+`toastty task create "…" --agent antigravity --start-work`.
+Moving an existing Antigravity task into a worktree starts a fresh
+conversation. Restarting a stopped task can resume its saved conversation
+in the same directory.
+
 ### Then start the coordinator
 
 The coordinator is one long-lived agent session that follows all your tasks:

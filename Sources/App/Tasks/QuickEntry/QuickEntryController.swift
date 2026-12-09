@@ -740,7 +740,9 @@ final class QuickEntryController: ObservableObject {
             .filter { $0.isInstalled && $0.acceptsInitialPrompt && includeProfile($0) }
             .map { summary in
                 var models: [String] = []
-                if summary.supportsModel {
+                if summary.agent == .antigravity {
+                    models = [AntigravityTaskModel.name]
+                } else if summary.supportsModel {
                     let saved = presetUsage?.recent(agents: [summary.profileID]).compactMap(\.model) ?? []
                     var seen: Set<String> = []
                     models = Array((saved + recentModels(summary.agent))

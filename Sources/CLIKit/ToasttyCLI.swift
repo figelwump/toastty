@@ -125,6 +125,7 @@ enum CLICommand: Equatable {
     case sessionCodexNotifyCompletion(sessionID: String, panelID: UUID?, completion: CodexNotifyCompletion)
     case sessionCursorHookEvent(sessionID: String, panelID: UUID?, event: CursorHookEvent)
     case sessionGrokHookEvent(sessionID: String, panelID: UUID?, event: GrokHookEvent)
+    case sessionAntigravityTaskEvent(sessionID: String, panelID: UUID?, event: AntigravityTaskEvent)
     case sessionUpdateFiles(sessionID: String, panelID: UUID?, files: [String], cwd: String?, repoRoot: String?)
     case sessionUpdateResumeRecord(sessionID: String, panelID: UUID?, agent: AgentKind, nativeSessionID: String, sessionFilePath: String, cwd: String?)
     /// A session name the provider reported through Toastty's plugin or
@@ -159,7 +160,7 @@ enum CLICommand: Equatable {
         requestID: String = UUID().uuidString
     ) -> AutomationRequestEnvelope? {
         switch self {
-        case .agentPrepareManagedLaunch, .agentManagedLaunchPreflightDecision, .doctor, .diagnosticsCollect, .diagnosticsSubmit, .notify, .setup, .sessionStart, .sessionStatus, .sessionBackgroundActivity, .sessionBackgroundActivitySync, .sessionClaudeSubagentEvent, .sessionCodexHookEvent, .sessionCodexNotifyCompletion, .sessionCursorHookEvent, .sessionGrokHookEvent, .sessionUpdateFiles, .sessionUpdateResumeRecord, .sessionProviderSessionName, .sessionProviderConversationReset, .sessionProviderConversationObservation, .sessionIngestAgentEvent, .sessionStop:
+        case .agentPrepareManagedLaunch, .agentManagedLaunchPreflightDecision, .doctor, .diagnosticsCollect, .diagnosticsSubmit, .notify, .setup, .sessionStart, .sessionStatus, .sessionBackgroundActivity, .sessionBackgroundActivitySync, .sessionClaudeSubagentEvent, .sessionCodexHookEvent, .sessionCodexNotifyCompletion, .sessionCursorHookEvent, .sessionGrokHookEvent, .sessionAntigravityTaskEvent, .sessionUpdateFiles, .sessionUpdateResumeRecord, .sessionProviderSessionName, .sessionProviderConversationReset, .sessionProviderConversationObservation, .sessionIngestAgentEvent, .sessionStop:
             return nil
         case .appControlList(let kind):
             let command = kind == .action ? "app_control.list_actions" : "app_control.list_queries"
@@ -542,6 +543,15 @@ enum CLICommand: Equatable {
                 payload: payload
             )
 
+        case .sessionAntigravityTaskEvent(let sessionID, let panelID, let event):
+            return AutomationEventEnvelope(
+                eventType: "session.antigravity_task_event",
+                sessionID: sessionID,
+                panelID: panelID?.uuidString,
+                requestID: requestID,
+                payload: event.payload
+            )
+
         case .sessionUpdateFiles(let sessionID, let panelID, let files, let cwd, let repoRoot):
             var payload: [String: AutomationJSONValue] = [
                 "files": .array(files.map(AutomationJSONValue.string)),
@@ -695,6 +705,8 @@ enum CLICommand: Equatable {
             return "processed Codex notify completion for \(sessionID)"
         case .sessionCursorHookEvent(let sessionID, _, let event):
             return "processed Cursor hook \(event.hookEventName) for \(sessionID)"
+        case .sessionAntigravityTaskEvent(let sessionID, _, let event):
+            return "processed Antigravity event \(event.kind.rawValue) for \(sessionID)"
         case .sessionGrokHookEvent(let sessionID, _, let event):
             return "processed Grok hook \(event.kind.rawValue) for \(sessionID)"
         case .sessionUpdateFiles(let sessionID, _, let files, _, _):
@@ -1226,7 +1238,7 @@ public enum ToasttyCLI {
       toastty [--json] [--socket-path <path>] session scope set [--session <id>] --workspace <id> [--workspace <id> ...]
       toastty [--json] [--socket-path <path>] session scope add [--session <id>] --workspace <id> [--workspace <id> ...]
       toastty [--json] [--socket-path <path>] session scope clear [--session <id>]
-      toastty [--json] [--socket-path <path>] session ingest-agent-event --source claude-hooks|codex-hooks|codex-notify|cursor-hooks|grok-hooks|opencode-plugin|mimocode-plugin|pi-extension [--session <id>] [--panel <id>] [--respond-to-questions]
+      toastty [--json] [--socket-path <path>] session ingest-agent-event --source claude-hooks|codex-hooks|codex-notify|cursor-hooks|grok-hooks|antigravity-hooks|antigravity-title|opencode-plugin|mimocode-plugin|pi-extension [--session <id>] [--panel <id>] [--respond-to-questions]
       toastty [--json] [--socket-path <path>] session stop --session <id> [--panel <id>] [--reason <text>]
     """
 
@@ -1782,7 +1794,7 @@ public enum ToasttyCLI {
 
             let sourceValue = try requireValue("--source", in: parsed)
             guard let source = AgentEventSource(rawValue: sourceValue) else {
-                throw ToasttyCLIError.usage("source must be one of: claude-hooks, codex-hooks, codex-notify, cursor-hooks, grok-hooks, opencode-plugin, mimocode-plugin, pi-extension")
+                throw ToasttyCLIError.usage("source must be one of: claude-hooks, codex-hooks, codex-notify, cursor-hooks, grok-hooks, antigravity-hooks, antigravity-title, opencode-plugin, mimocode-plugin, pi-extension")
             }
 
             return .sessionIngestAgentEvent(
@@ -3342,6 +3354,8 @@ public enum ToasttyCLI {
             maximumPayloadByteCount = CursorHookEventParser.maximumPayloadByteCount
         case .grokHooks:
             maximumPayloadByteCount = GrokHookEventParser.maximumPayloadByteCount
+        case .antigravityHooks, .antigravityTitle:
+            maximumPayloadByteCount = AntigravityTaskEventParser.maximumPayloadByteCount
         default:
             return FileHandle.standardInput.readDataToEndOfFile()
         }
@@ -3469,6 +3483,9 @@ public enum ToasttyCLI {
             // provider failure messages never enter CLI diagnostics.
             let kind = (object["hookEventName"] as? String).flatMap(GrokHookEvent.Kind.init(rawValue:))
             return "hook_event_name=\(kind?.rawValue ?? "unknown") payload_bytes=\(payload.count)"
+
+        case .antigravityHooks, .antigravityTitle:
+            return "payload_bytes=\(payload.count)"
 
         case .mimocodePlugin, .opencodePlugin:
             let event = (object["event"] as? [String: Any]) ?? object

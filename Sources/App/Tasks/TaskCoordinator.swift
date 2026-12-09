@@ -61,7 +61,7 @@ extension AgentLaunchService: TaskAgentLaunching {
             profileID: conversation.agent.rawValue, workspaceID: workspaceID, panelID: panelID,
             cwd: conversation.cwd, model: model, reasoningEffort: reasoningEffort,
             focusPolicy: .preserveFirstResponder, resume: conversation,
-            settleFirstPromptAfterResume: true, beforeDispatch: beforeDispatch
+            settleFirstPromptAfterResume: conversation.agent != .antigravity, beforeDispatch: beforeDispatch
         )
     }
 
@@ -1830,6 +1830,9 @@ final class TaskCoordinator: ObservableObject {
 
     /// With no profile, only the value's form is checked.
     func checkModel(_ model: String, profile: AgentLaunchProfileSummary?) throws {
+        if profile?.agent == .antigravity, AntigravityTaskModel.variant(model: model, effort: nil) == nil {
+            throw TaskError("Google Antigravity tasks use Gemini 4 Neon.")
+        }
         if let profile, profile.supportsModel == false {
             throw TaskError("Agent \(profile.profileID) does not accept a model.")
         }
@@ -1839,6 +1842,9 @@ final class TaskCoordinator: ObservableObject {
     }
 
     func checkEffort(_ effort: String, profile: AgentLaunchProfileSummary?) throws {
+        if profile?.agent == .antigravity, !AntigravityTaskModel.efforts.contains(effort) {
+            throw TaskError("Gemini 4 Neon supports low, medium, high, and xhigh effort.")
+        }
         if let profile, profile.supportsReasoningEffort == false {
             throw TaskError("Agent \(profile.profileID) does not accept an effort.")
         }

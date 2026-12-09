@@ -159,6 +159,7 @@ final class SessionRuntimeStore: ObservableObject {
     private var cursorHookCorrelationBySessionID: [String: CursorHookCorrelationState] = [:]
     private var pendingCursorPromptBySessionID: [String: CursorHookEvent] = [:]
     private var grokHookStatesBySessionID: [String: GrokHookState] = [:]
+    private var antigravityTaskStatesBySessionID: [String: AntigravityTaskState] = [:]
     private var grokSessionNameSourceBySessionID: [String: ProviderSessionNameSource] = [:]
     private var nativeBindingConfirmationBySessionID: [
         String: ManagedNativeSessionBindingConfirmation
@@ -2893,6 +2894,24 @@ final class SessionRuntimeStore: ObservableObject {
         return true
     }
 
+    func trackAntigravityLaunch(sessionID: String, expectedConversationID: String?) {
+        antigravityTaskStatesBySessionID[sessionID] = AntigravityTaskState(expectedConversationID: expectedConversationID)
+    }
+
+    func handleAntigravityTaskEvent(sessionID: String, event: AntigravityTaskEvent, at now: Date) -> Bool {
+        guard let session = sessionRegistry.activeSession(sessionID: sessionID), session.agent == .antigravity,
+              let cwd = session.cwd,
+              ManagedAgentExecutableResolver.canonicalPath(for: cwd)
+                == ManagedAgentExecutableResolver.canonicalPath(for: event.cwd),
+              var state = antigravityTaskStatesBySessionID[sessionID],
+              let update = state.apply(event) else { return false }
+        antigravityTaskStatesBySessionID[sessionID] = state
+        if let status = update.status {
+            updateStatus(sessionID: sessionID, status: status, at: now)
+        }
+        return true
+    }
+
     @discardableResult
     func handleGrokHookEvent(sessionID: String, event: GrokHookEvent, at now: Date) -> GrokHookState.Update? {
         guard sessionRegistry.activeSession(sessionID: sessionID)?.agent == .grok else { return nil }
@@ -3512,6 +3531,7 @@ final class SessionRuntimeStore: ObservableObject {
         cursorHookCorrelationBySessionID.removeValue(forKey: sessionID)
         pendingCursorPromptBySessionID.removeValue(forKey: sessionID)
         grokHookStatesBySessionID.removeValue(forKey: sessionID)
+        antigravityTaskStatesBySessionID.removeValue(forKey: sessionID)
         grokSessionNameSourceBySessionID.removeValue(forKey: sessionID)
         nativeBindingConfirmationBySessionID.removeValue(forKey: sessionID)
         nativeBindingIDBySessionID.removeValue(forKey: sessionID)
