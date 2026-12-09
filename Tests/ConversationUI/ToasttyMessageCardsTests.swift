@@ -355,10 +355,10 @@ final class ToasttyMessageCardsTests: XCTestCase {
         // A stop with no action of its own and no terminal to show.
         let stop = Self.stoppedTask(attention: .setupFailed, taskSpace: nil, actions: [Self.archiveItem])
         XCTAssertEqual(ToasttyMessageCards.replyCardArchive(Self.stoppedCard, task: stop, canActOnTasks: true), Self.archiveItem)
-        // A stop that waits in the terminal: the Mac shows Show Terminal,
-        // and the phone, which has no terminal to show, offers the archive.
+        // Both desktop apps show Show Terminal. The phone, which cannot
+        // show the terminal, offers the archive.
         let inTerminal = Self.stoppedTask(attention: .agentNeedsInput, actions: [Self.archiveItem])
-        #if os(macOS)
+        #if os(macOS) || os(Linux)
         XCTAssertNil(ToasttyMessageCards.replyCardArchive(Self.stoppedCard, task: inTerminal, canActOnTasks: true))
         #else
         XCTAssertEqual(ToasttyMessageCards.replyCardArchive(Self.stoppedCard, task: inTerminal, canActOnTasks: true), Self.archiveItem)
