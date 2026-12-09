@@ -239,6 +239,7 @@ struct CodexSkillsLaunchConfiguration: Equatable, Sendable {
 
 enum CodexSkillsInjectionResult: Equatable, Sendable {
     case notRequested
+    case notApplicable(reason: String)
     case injected
     case refused(reason: String)
 

@@ -348,6 +348,59 @@ struct AgentShimExecutableTests {
         #expect(try fixture.cliLogContents().contains("session background-activity start"))
         #expect(try fixture.agentLogContents().contains("agent --typed-in-terminal"))
     }
+
+    @Test(arguments: [
+        ["login"],
+        ["login", "status"],
+        ["logout"],
+        ["--version"],
+        ["-V"],
+        ["--help"],
+        ["-h"],
+        ["-m", "gpt-5", "login", "status"],
+        ["debug", "models"],
+        ["doctor"],
+    ])
+    func codexShimPassesNonProfileCommandsThroughUnchanged(arguments: [String]) throws {
+        let fixture = try AgentShimExecutableFixture.make(shimCommandName: "codex")
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+
+        let result = try fixture.run(
+            arguments: arguments,
+            preflightDecision: .cancel
+        )
+
+        #expect(result.exitStatus == 7)
+        #expect(result.stderr.isEmpty)
+        #expect(try fixture.cliLogContents().isEmpty)
+        let agentLog = try fixture.agentLogContents()
+        let expectedInvocationLine = (["agent"] + arguments).joined(separator: " ")
+        #expect(agentLog.contains("\(expectedInvocationLine)\n"))
+        #expect(agentLog.contains("session=\n"))
+    }
+
+    @Test(arguments: [
+        [],
+        ["resume", "thread-123"],
+        ["debug", "prompt-input"],
+        ["mcp", "list"],
+    ])
+    func codexShimStillPreparesManagedLaunchForAllowlistedCommands(arguments: [String]) throws {
+        let fixture = try AgentShimExecutableFixture.make(shimCommandName: "codex")
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+
+        let result = try fixture.run(
+            arguments: arguments,
+            preflightDecision: .runAnyway
+        )
+
+        #expect(result.exitStatus == 7)
+        #expect(result.stderr.isEmpty)
+        #expect(try fixture.cliLogContents().contains("agent prepare-managed-launch"))
+        let agentLog = try fixture.agentLogContents()
+        #expect(agentLog.contains("agent --managed-plan\n"))
+        #expect(agentLog.contains("session=sess-preflight\n"))
+    }
 }
 
 private struct AgentShimExecutableFixture {
@@ -446,6 +499,7 @@ private struct AgentShimExecutableFixture {
     }
 
     func run(
+        arguments: [String] = ["--typed-in-terminal"],
         preflightDecision: ManagedAgentLaunchPreflightDecisionKind,
         preflightDecisionMessage: String? = nil,
         inheritedSessionID: String? = nil,
@@ -455,7 +509,7 @@ private struct AgentShimExecutableFixture {
     ) throws -> AgentShimRunResult {
         let process = Process()
         process.executableURL = shimLinkURL
-        process.arguments = ["--typed-in-terminal"]
+        process.arguments = arguments
 
         var environment = ProcessInfo.processInfo.environment
         var pathEntries = [

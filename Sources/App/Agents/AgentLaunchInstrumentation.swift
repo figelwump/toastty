@@ -420,10 +420,14 @@ enum AgentLaunchInstrumentation {
             environment["CODEX_TUI_RECORD_SESSION"] = "1"
             environment["CODEX_TUI_SESSION_LOG_PATH"] = logURL.path
             let safeExecutableIndex = safeCodexSkillsExecutableIndex(in: argv)
+            let codexAcceptsProfile = safeExecutableIndex.map {
+                CodexCommandProfilePolicy.supportsProfile(argv: argv, executableIndex: $0)
+            } ?? true
             let skillsPreparation = prepareCodexSkills(
                 argv: argv,
                 configuration: skillsIntegration,
                 executableIndex: safeExecutableIndex,
+                codexAcceptsProfile: codexAcceptsProfile,
                 launchEnvironment: launchEnvironment
             )
             if skillsPreparation.result == .injected,
@@ -432,7 +436,7 @@ enum AgentLaunchInstrumentation {
             }
 
             var preparedArgv = skillsPreparation.argv
-            if statusTrackingSource != .hooks {
+            if statusTrackingSource != .hooks, codexAcceptsProfile {
                 let notifyScriptURL = artifactsDirectoryURL.appendingPathComponent("codex-notify.sh", isDirectory: false)
                 let telemetryErrorLogURL = telemetryErrorLogURL(in: artifactsDirectoryURL)
                 try writeExecutableScript(
@@ -2613,6 +2617,7 @@ private extension AgentLaunchInstrumentation {
         argv: [String],
         configuration: CodexSkillsLaunchConfiguration?,
         executableIndex: Int?,
+        codexAcceptsProfile: Bool,
         launchEnvironment: [String: String]
     ) -> CodexSkillsPreparation {
         guard let configuration else {
@@ -2625,6 +2630,12 @@ private extension AgentLaunchInstrumentation {
             return CodexSkillsPreparation(
                 argv: argv,
                 result: .refused(reason: "opaque_or_unsafe_codex_argv")
+            )
+        }
+        guard codexAcceptsProfile else {
+            return CodexSkillsPreparation(
+                argv: argv,
+                result: .notApplicable(reason: "unsupported_codex_subcommand")
             )
         }
         guard containsCallerProfileFlag(in: argv, after: insertionIndex) == false else {

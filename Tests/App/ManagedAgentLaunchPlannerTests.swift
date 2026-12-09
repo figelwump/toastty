@@ -239,6 +239,47 @@ final class ManagedAgentLaunchPlannerTests: XCTestCase {
         XCTAssertTrue(fixture.planner.lacksShippedSkills(sessionID: plan.sessionID))
     }
 
+    func testCodexNonProfileSubcommandDoesNotPostSkillsUnavailableNotice() throws {
+        let resolver = RecordingCodexManagedLaunchSkillsResolver(
+            decision: CodexManagedLaunchSkillsDecision(
+                configuration: CodexSkillsLaunchConfiguration(
+                    profileName: CodexSkillsContract.profileName,
+                    codexHomePath: "/tmp/codex-home",
+                    skillsRootPath: "/tmp/codex-skills",
+                    version: "1.0.0",
+                    contentDigest: "digest"
+                ),
+                status: nil
+            )
+        )
+        let fixture = try makePlannerFixture(codexSkillsResolver: resolver)
+        let recorder = CodexSkillsUnavailableNoticeRecorder()
+        let windowID = try XCTUnwrap(fixture.store.state.windows.first?.id)
+        let observer = NotificationCenter.default.addObserver(
+            forName: .toasttyManagedAgentSkillsUnavailable,
+            object: nil,
+            queue: nil
+        ) { notification in
+            guard let notice = notification.object as? ManagedAgentSkillsUnavailableNotice,
+                  notice.windowID == windowID else { return }
+            recorder.record(notice)
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let plan = try fixture.planner.prepareManagedLaunch(
+            ManagedAgentLaunchRequest(
+                agent: .codex,
+                panelID: fixture.panelID,
+                argv: ["codex", "login", "status"],
+                cwd: "/tmp/repo"
+            )
+        )
+        defer { fixture.sessionRuntimeStore.stopSession(sessionID: plan.sessionID, at: Date()) }
+
+        XCTAssertEqual(plan.argv, ["codex", "login", "status"])
+        XCTAssertTrue(recorder.notices.isEmpty)
+    }
+
     /// A Claude launch whose skills plugin could not be staged, or whose
     /// command Toastty does not add it to, shows the banner Codex shows and
     /// is known to lack the skills. One with the plugin is not.
