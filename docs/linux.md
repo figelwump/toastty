@@ -128,9 +128,43 @@ behaves the same: an isolated runtime home owns its config, `logs/`, and
 | macOS | Linux |
 |---|---|
 | `~/Library/Logs/Toastty/toastty.log` | `$XDG_STATE_HOME/toastty/toastty.log` (default `~/.local/state/...`) |
+| `~/Library/Logs/DiagnosticReports/` (system crash reports) | `$XDG_STATE_HOME/toastty/crashes/toastty-linux-<pid>-<time>.log`, or `<runtime home>/logs/crashes/` (see below) |
 | `$TMPDIR/toastty-<uid>/events-v1-<pid>.sock` | `$XDG_RUNTIME_DIR/toastty/events-v1-<pid>.sock` |
 | `$TMPDIR/toastty-runtime-<hash>/events-v1.sock` (isolated runtime) | `$XDG_RUNTIME_DIR/toastty-runtime-<hash>/events-v1.sock` |
 | UserDefaults suite `com.GiantThings.toastty.runtime.<hash>` | same suite name; swift-corelibs stores it as `$XDG_CONFIG_HOME/<suite>.plist` |
+
+Crash backtraces: the Swift runtime reads `SWIFT_BACKTRACE` only when it
+loads, so `LinuxCrashBacktrace.prepareProcess()` (first in `main.swift`) sets
+it to write each backtrace (all threads) to a file in the `crashes` folder
+beside the log, and re-executes its own binary (the `/proc/self/exe` target,
+so the process keeps the name `toastty-linux`) once. The re-executed process
+removes the variable so terminals, agents and the CLI do not inherit it. It is
+skipped when `SWIFT_BACKTRACE` is already set (yours wins) and for automation
+runs (`--automation`, `TOASTTY_AUTOMATION=1`, `TOASTTY_LINUX_SMOKE_SCRIPT`),
+which keep the backtrace on stdout. At startup the log names the folder and
+the newest report, and reports past the newest 20 are removed. Before this,
+backtraces went only to the journal.
+
+The installed app starts swift-backtrace through `toastty-crash-backtrace`
+(`linux/Sources/ToasttyCrashBacktrace/main.c`), found at
+`<bin>/../libexec/swift/linux/` beside the installed swift-backtrace it runs
+(`swift-backtrace=` in the settings, and `launcher` in the startup log line).
+It is found from the app binary, not the runtime's own lookup: a build linked
+on a machine with the toolchain loads libswiftCore from the toolchain (its
+RUNPATH lists it first), and the runtime would pick the toolchain's
+swift-backtrace. The Swift runtime cannot pause threads that block
+every signal, such as GLib's `gmain`, so every Toastty crash logs `failed to
+suspend thread` and the process can die while the backtrace runs. The
+runtime also leaves the memory-server end of its socketpair, and every other
+app descriptor, open in swift-backtrace. On 2026-12-09 that left
+swift-backtrace waiting forever on a socket whose other end it held itself:
+no report, and a process that kept 1.9 GB and 4,500 descriptors in the dead
+app's systemd scope. The launcher closes everything but fds 0-2 and the
+backtracer's socket on fd 4, so a dead app ends the backtrace. A watchdog
+stops a backtrace that runs past 120 s; until it ends, the crashed window
+stays frozen.
+Dev builds use the toolchain's swift-backtrace directly (no launcher beside
+it).
 
 If `$XDG_RUNTIME_DIR` is unset, relative, or missing, socket paths fall back
 to the macOS layout under an absolute `$TMPDIR`, and without one under
@@ -1175,8 +1209,8 @@ code hops back to the main thread with `MainLoop.dispatch` (g_idle_add), not
 - `scripts/linux/install.sh [--prefix ~/.local] [--debug] [--no-build]
   [--build-dir DIR] [--uninstall] [--dry-run]`: installs under
   `PREFIX/lib/toastty/{bin,lib,share}` (Ghostty libs + the Swift runtime in
-  `lib`, the Swift crash backtracer in `libexec/swift/linux` so crashes
-  print a backtrace to the journal, `Resources` incl. WebPanels, the Toastty agent skills as
+  `lib`, the Swift crash backtracer and `toastty-crash-backtrace` in
+  `libexec/swift/linux` so crashes save a backtrace (see Runtime paths), `Resources` incl. WebPanels, the Toastty agent skills as
   `ToasttyAgentPluginBundle/{.agents/plugins/marketplace.json,plugins/toastty}`
   laid out as on macOS, Ghostty
   `share/{ghostty,terminfo}`),

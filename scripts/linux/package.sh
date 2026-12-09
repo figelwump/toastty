@@ -69,7 +69,7 @@ ghostty_hash="$( { echo "$ghostty_pin"; cat "$repo_root"/linux/ghostty/patches/*
 
 if [[ "$build" == "1" ]]; then
   log "Release build"
-  "$repo_root/scripts/linux/build.sh" --release --product toastty-linux --product toastty --product toastty-agent-shim
+  "$repo_root/scripts/linux/build.sh" --release --product toastty-linux --product toastty --product toastty-agent-shim --product toastty-crash-backtrace
   if [[ -n "$ghostty_pin" && -f "$ghostty_prefix/ghostty-metadata.env" ]] &&
     grep -qxF "GHOSTTY_COMMIT=$ghostty_pin" "$ghostty_prefix/ghostty-metadata.env" &&
     grep -qxF "GHOSTTY_SOURCE_HASH=$ghostty_hash" "$ghostty_prefix/ghostty-metadata.env"; then

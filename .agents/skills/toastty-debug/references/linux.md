@@ -9,7 +9,7 @@ file only replaces paths, process names and repro routing.
 
 | Target | Where to look |
 |---|---|
-| Installed app (`~/.local/lib/toastty/bin/toastty-linux`, launched from the desktop) | Log: `$XDG_STATE_HOME/toastty/toastty.log` (default `~/.local/state/toastty/toastty.log`). Crashes and stderr: `journalctl --user _COMM=toastty-linux` (the installed `swift-backtrace` writes crash backtraces there). |
+| Installed app (`~/.local/lib/toastty/bin/toastty-linux`, launched from the desktop) | Log: `$XDG_STATE_HOME/toastty/toastty.log` (default `~/.local/state/toastty/toastty.log`). Crash backtraces: one file per crash, `toastty-linux-<pid>-<time>.log`, in `$XDG_STATE_HOME/toastty/crashes/` (an isolated runtime uses `<runtime home>/logs/crashes/`); the log's `Crash backtraces are saved to a file` line at startup names the newest and the launcher. Other stderr, including `swift-runtime:` crash messages: `journalctl --user _COMM=toastty-linux`. An empty report means the app died mid-backtrace. |
 | Worktree, dev or test run | `instance.json` under `artifacts/dev-runs/worktree-*/runtime-home/` (or the run's `TOASTTY_RUNTIME_HOME`), then its `logFilePath`. Its stderr goes wherever the launch redirected it. |
 | Linux test run | `scripts/linux/test.sh` deletes its isolation directory on exit. Rerun with `TOASTTY_LINUX_TEST_KEEP=1` to keep homes, logs and sockets. |
 
