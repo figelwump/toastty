@@ -158,6 +158,7 @@ extension ToasttyLinuxMain {
             options.simulateTailnet(origin: origin, port: environment["TOASTTY_LINUX_FAKE_TAILNET_PORT"].flatMap { UInt16($0) })
         }
         let logic = LinuxAppLogic(options: options)
+        LinuxCrashBacktrace.logStartup()
         let binding = AppLogicStoreBinding(logic: logic)
         // Saved preferences load here, before startup applies the style and
         // the first window is built.

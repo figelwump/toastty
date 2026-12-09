@@ -128,9 +128,25 @@ behaves the same: an isolated runtime home owns its config, `logs/`, and
 | macOS | Linux |
 |---|---|
 | `~/Library/Logs/Toastty/toastty.log` | `$XDG_STATE_HOME/toastty/toastty.log` (default `~/.local/state/...`) |
+| `~/Library/Logs/DiagnosticReports/` (system crash reports) | `$XDG_STATE_HOME/toastty/crashes/toastty-linux-<pid>-<time>.log`, or `<runtime home>/logs/crashes/` (see below) |
 | `$TMPDIR/toastty-<uid>/events-v1-<pid>.sock` | `$XDG_RUNTIME_DIR/toastty/events-v1-<pid>.sock` |
 | `$TMPDIR/toastty-runtime-<hash>/events-v1.sock` (isolated runtime) | `$XDG_RUNTIME_DIR/toastty-runtime-<hash>/events-v1.sock` |
 | UserDefaults suite `com.GiantThings.toastty.runtime.<hash>` | same suite name; swift-corelibs stores it as `$XDG_CONFIG_HOME/<suite>.plist` |
+
+Crash backtraces: the Swift runtime reads `SWIFT_BACKTRACE` only when it
+loads, so `LinuxCrashBacktrace.prepareProcess()` (first in `main.swift`) sets
+it to write each backtrace (all threads) to a file in the `crashes` folder
+beside the log, and re-executes its own binary (the `/proc/self/exe` target,
+so the process keeps the name `toastty-linux`) once. The re-executed process
+removes the variable so terminals, agents and the CLI do not inherit it. It is
+skipped when `SWIFT_BACKTRACE` is already set (yours wins) and for automation
+runs (`--automation`, `TOASTTY_AUTOMATION=1`, `TOASTTY_LINUX_SMOKE_SCRIPT`),
+which keep the backtrace on stdout. At startup the log names the folder and
+the newest report, and reports past the newest 20 are removed. Before this,
+backtraces went only to the journal. A hung backtracer still leaves no
+report: on 2026-12-09 the crashed app exited while `swift-backtrace` waited
+on its memory-server socket (it had inherited the other end), so it printed
+nothing and stayed running in the app's systemd scope.
 
 If `$XDG_RUNTIME_DIR` is unset, relative, or missing, socket paths fall back
 to the macOS layout under an absolute `$TMPDIR`, and without one under
@@ -1176,7 +1192,7 @@ code hops back to the main thread with `MainLoop.dispatch` (g_idle_add), not
   [--build-dir DIR] [--uninstall] [--dry-run]`: installs under
   `PREFIX/lib/toastty/{bin,lib,share}` (Ghostty libs + the Swift runtime in
   `lib`, the Swift crash backtracer in `libexec/swift/linux` so crashes
-  print a backtrace to the journal, `Resources` incl. WebPanels, the Toastty agent skills as
+  save a backtrace (see Runtime paths), `Resources` incl. WebPanels, the Toastty agent skills as
   `ToasttyAgentPluginBundle/{.agents/plugins/marketplace.json,plugins/toastty}`
   laid out as on macOS, Ghostty
   `share/{ghostty,terminfo}`),

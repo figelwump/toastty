@@ -122,7 +122,7 @@ if [[ "$dry_run" != "1" ]]; then
   done
   # The Swift runtime hands crashes to swift-backtrace, which it looks up
   # relative to libswiftCore (<root>/libexec/swift/linux). Without it a crash
-  # leaves no backtrace in the journal.
+  # leaves no backtrace (the app saves them under $XDG_STATE_HOME/toastty/crashes).
   swift_bin="$(dirname "$(readlink -f "$(command -v swift)")")"
   backtracer="$swift_bin/../libexec/swift/linux/swift-backtrace-static"
   if [[ -x "$backtracer" ]]; then
