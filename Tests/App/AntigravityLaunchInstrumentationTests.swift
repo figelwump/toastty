@@ -35,7 +35,7 @@ struct AntigravityLaunchInstrumentationTests {
         let settingsURL = directory.appendingPathComponent("settings.json")
         #expect(Array(plan.argv.dropFirst(2)) == [
             "agy", "--settings", settingsURL.path, "--add-dir", overlay.path,
-            "--conversation", nativeID, "--model", "gemini-4-neon-xhigh", "--prompt-interactive", prompt,
+            "--conversation", nativeID, "--model", "gemini-4-neon-xhigh", "--prompt-interactive=\(prompt)",
         ])
         let settings = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: settingsURL)) as? [String: Any])
         #expect(settings["useG1Credits"] as? Bool == false)
@@ -63,27 +63,27 @@ struct AntigravityLaunchInstrumentationTests {
         }
     }
 
-    @Test
-    func invocationHookHoldsThePromptUntilTheExpectedSubscriptionAndConversation() throws {
+    @Test(arguments: [false, true])
+    func invocationHookHoldsThePromptUntilTheExpectedSubscriptionAndConversation(resuming: Bool) throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent("Toastty agy gate \(UUID())")
         defer { try? files.removeItem(at: root) }
         let nativeID = UUID().uuidString.lowercased()
         let sessionID = UUID().uuidString
         let plan = try AntigravityLaunchInstrumentation.prepare(
-            argv: ["agy", "--conversation", nativeID], cliExecutablePath: "/usr/bin/true",
+            argv: resuming ? ["agy", "--conversation", nativeID] : ["agy"], cliExecutablePath: "/usr/bin/true",
             sessionID: sessionID, fileManager: files,
             artifactStore: ManagedAgentLaunchArtifactStore(rootDirectoryURL: root),
             skillsIntegration: nil, userSkillsRootPath: nil
         )
         let launch = try #require(plan.artifacts?.directoryURL)
         let hook = launch.appendingPathComponent("customizations/.agents/plugins/toastty-managed/scripts/toastty-hook")
-        func check(conversation: String, model: String) throws -> String? {
+        func check(conversation: String, model: String = "gemini-4-neon-high", event: String = "PreInvocation") throws -> String? {
             let process = Process()
             let input = Pipe()
             let output = Pipe()
             process.executableURL = hook
-            process.arguments = ["PreInvocation"]
+            process.arguments = [event]
             process.environment = [ToasttyLaunchContextEnvironment.sessionIDKey: sessionID]
             process.standardInput = input
             process.standardOutput = output
@@ -97,10 +97,18 @@ struct AntigravityLaunchInstrumentationTests {
             #expect(process.terminationStatus == 0)
             return (try JSONSerialization.jsonObject(with: response) as? [String: Any])?["terminationBehavior"] as? String
         }
-        #expect(try check(conversation: nativeID, model: "gemini-4-neon-high") == "terminate")
-        try Data().write(to: launch.appendingPathComponent("subscription"))
-        #expect(try check(conversation: UUID().uuidString, model: "gemini-4-neon-high") == "terminate")
+        let subscription = launch.appendingPathComponent("subscription")
+        try Data().write(to: subscription)
+        if !resuming {
+            #expect(try check(conversation: nativeID) == "terminate")
+            #expect(try check(conversation: nativeID, event: "SessionStart") == nil)
+            #expect(try check(conversation: UUID().uuidString, event: "SessionStart") == nil)
+        }
+        #expect(try check(conversation: "") == "terminate")
+        #expect(try check(conversation: UUID().uuidString) == "terminate")
         #expect(try check(conversation: nativeID, model: "gemini-4-hydrogen") == "terminate")
-        #expect(try check(conversation: nativeID, model: "gemini-4-neon-high") == nil)
+        #expect(try check(conversation: nativeID) == nil)
+        try files.removeItem(at: subscription)
+        #expect(try check(conversation: nativeID) == "terminate")
     }
 }

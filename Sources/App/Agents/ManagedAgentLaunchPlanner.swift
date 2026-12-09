@@ -2083,9 +2083,10 @@ extension ManagedAgentLaunchPlan {
     /// as a first message that has to say more. Unchanged when argv has no
     /// such argument.
     func replacingLastArgument(_ argument: String, with replacement: String) -> ManagedAgentLaunchPlan {
-        guard let index = argv.lastIndex(of: argument) else { return self }
+        let prefix = agent == .antigravity ? AntigravityLaunchInstrumentation.promptOptionPrefix : ""
+        guard let index = argv.lastIndex(of: prefix + argument) else { return self }
         var argv = argv
-        argv[index] = replacement
+        argv[index] = prefix + replacement
         return ManagedAgentLaunchPlan(
             sessionID: sessionID,
             agent: agent,

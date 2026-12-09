@@ -4,8 +4,8 @@ import Testing
 @testable import ToasttyApp
 
 struct AutomationSocketServerAntigravityTaskTests: AutomationSocketServerTestSupport {
-    @Test
-    func trackedLaunchUsesTheSameConversationAcrossCallsAndCompletion() async throws {
+    @Test(arguments: [false, true])
+    func trackedLaunchUsesTheSameConversationAcrossCallsAndCompletion(resuming: Bool) async throws {
         let socketPath = temporarySocketPath()
         let server = try await MainActor.run {
             try makeServer(
@@ -31,7 +31,9 @@ struct AutomationSocketServerAntigravityTaskTests: AutomationSocketServerTestSup
                 workspaceID: server.workspaceID, usesSessionStatusNotifications: true,
                 codexStatusTrackingSource: .externallyReported, cwd: directory.path, repoRoot: directory.path, at: Date()
             )
-            server.sessionRuntimeStore.trackAntigravityLaunch(sessionID: sessionID, expectedConversationID: nativeID)
+            server.sessionRuntimeStore.trackAntigravityLaunch(
+                sessionID: sessionID, expectedConversationID: resuming ? nativeID : nil
+            )
         }
         func send(_ kind: AntigravityTaskEvent.Kind, id: String? = nil, cwd: String? = nil) throws -> String? {
             let event = try #require(AntigravityTaskEvent(
@@ -50,6 +52,11 @@ struct AutomationSocketServerAntigravityTaskTests: AutomationSocketServerTestSup
             await MainActor.run { server.sessionRuntimeStore.sessionRegistry.activeSession(sessionID: sessionID)?.status?.kind }
         }
 
+        if !resuming {
+            #expect(try send(.idle, id: UUID().uuidString) == "ignored")
+            #expect(try send(.invoking) == "ignored")
+            #expect(try send(.started) == "accepted")
+        }
         #expect(try send(.started, id: UUID().uuidString) == "ignored")
         #expect(try send(.invoking, cwd: "/another/worktree") == "ignored")
         #expect(try send(.invoking) == "accepted")

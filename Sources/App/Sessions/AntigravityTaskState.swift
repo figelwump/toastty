@@ -28,7 +28,7 @@ struct AntigravityTaskState {
         // Only an identity report from the launch itself can claim a new
         // conversation. A late tool, approval, or Stop event cannot claim it.
         if conversationID == nil {
-            guard [.started, .invoking, .idle].contains(event.kind) else { return nil }
+            guard event.kind == .started else { return nil }
             conversationID = nativeID
         }
         let status: SessionStatus?

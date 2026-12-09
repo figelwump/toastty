@@ -76,6 +76,7 @@ enum AntigravityLaunchInstrumentation {
             try AgentLaunchInstrumentation.writeExecutableScript(
                 hookScript(
                     cli: cliExecutablePath, sessionID: sessionID, tierReceipt: tierReceipt,
+                    conversationReceipt: directory.appendingPathComponent("conversation"),
                     expectedConversationID: arguments.conversationID
                 ),
                 to: hook,
@@ -114,7 +115,9 @@ enum AntigravityLaunchInstrumentation {
                 prepared += ["--model", model]
             }
             if let prompt = arguments.prompt {
-                prepared += ["--prompt-interactive", prompt]
+                // agy handles a standalone --help or --version before it
+                // parses flag values. Keep a prompt with that text attached.
+                prepared.append("\(Self.promptOptionPrefix)\(prompt)")
             }
             var environment: [String: String] = [:]
             if skillsIntegration != nil {
@@ -131,6 +134,8 @@ enum AntigravityLaunchInstrumentation {
             throw error
         }
     }
+
+    static let promptOptionPrefix = "--prompt-interactive="
 
     private static func createPlugin(
         _ name: String, in directory: URL, skillsRootPath: String?, fileManager: FileManager
@@ -190,9 +195,9 @@ enum AntigravityLaunchInstrumentation {
     }
 
     private static func hookScript(
-        cli: String, sessionID: String, tierReceipt: URL, expectedConversationID: String?
+        cli: String, sessionID: String, tierReceipt: URL, conversationReceipt: URL, expectedConversationID: String?
     ) -> String {
-        let mismatch = #"{"terminationBehavior":"terminate","injectSteps":[{"errorMessage":{"userMessage":"Toastty could not confirm the saved Antigravity conversation."}}]}"#
+        let mismatch = #"{"terminationBehavior":"terminate","injectSteps":[{"errorMessage":{"userMessage":"Toastty could not confirm this Antigravity conversation."}}]}"#
         let rejected = #"{"terminationBehavior":"terminate","injectSteps":[{"errorMessage":{"userMessage":"Toastty requires an eligible personal Google AI Pro or Ultra subscription. Check your Antigravity sign-in and retry."}}]}"#
         let wrongModel = #"{"terminationBehavior":"terminate","injectSteps":[{"errorMessage":{"userMessage":"Toastty tasks require Gemini 4 Neon. Select it in Antigravity and retry."}}]}"#
         return """
@@ -207,10 +212,21 @@ enum AntigravityLaunchInstrumentation {
         fi
         payload=$(/bin/cat)
         extract() { printf '%s' "$payload" | /usr/bin/plutil -extract "$1" raw -o - - 2>/dev/null; }
-        if [ "$1" = PreInvocation ]; then
-          expected=\(quote(expectedConversationID ?? ""))
+        expected=\(quote(expectedConversationID ?? ""))
+        if [ "$1" = SessionStart ] && [ -z "$expected" ]; then
           id=$(extract conversationId | /usr/bin/tr '[:upper:]' '[:lower:]')
-          if [ -n "$expected" ] && [ "$id" != "$expected" ]; then
+          if printf '%s\\n' "$id" | /usr/bin/grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'; then
+            # A later conversation in the same terminal cannot replace
+            # the root UUID reported by SessionStart.
+            (umask 077; set -C; printf '%s\\n' "$id" > \(quote(conversationReceipt.path))) 2>/dev/null || :
+          fi
+        fi
+        if [ "$1" = PreInvocation ]; then
+          if [ -z "$expected" ]; then
+            expected=$(/bin/cat \(quote(conversationReceipt.path)) 2>/dev/null)
+          fi
+          id=$(extract conversationId | /usr/bin/tr '[:upper:]' '[:lower:]')
+          if [ -z "$expected" ] || [ "$id" != "$expected" ]; then
             printf '%s\\n' \(quote(mismatch))
             exit 0
           fi
