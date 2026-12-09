@@ -49,7 +49,7 @@ enum ManagedAgentResumeResolver {
                     "TOASTTY_MANAGED_AGENT_RESUME_PROVIDER": record.agent.rawValue,
                     "TOASTTY_MANAGED_AGENT_NATIVE_SESSION_ID": record.nativeSessionID,
                 ], uniquingKeysWith: { _, new in new }),
-                initialInput: ShellCommandRenderer.render(argv: argv),
+                initialInput: record.agent == .antigravity ? nil : ShellCommandRenderer.render(argv: argv),
                 workingDirectoryOverride: cwd
             )
         )
@@ -68,6 +68,9 @@ enum ManagedAgentResumeResolver {
             // native conversation. Never bind the child to the source ID.
             guard !argv.contains("--fork-session") else { return nil }
             resumeToken = "--resume"
+        case .antigravity:
+            let arguments = AntigravityLaunchInstrumentation.launchArguments(argv)
+            return arguments?.conversationID
         case .grok:
             // Grok forks create a new conversation even when --resume names
             // the source. Only UUID resume arguments identify this launch.
@@ -161,6 +164,8 @@ enum ManagedAgentResumeResolver {
             ["resume", record.nativeSessionID]
         case .claude, .grok:
             ["--resume", record.nativeSessionID]
+        case .antigravity:
+            UUID(uuidString: record.nativeSessionID).map { ["--conversation", $0.uuidString.lowercased()] }
         case .opencode, .mimocode:
             ["--session", record.nativeSessionID]
         case .pi:
@@ -202,6 +207,9 @@ enum ManagedAgentResumeResolver {
 private extension ManagedAgentResumeResolver {
     static func missingWorkingDirectoryNotice(record: ManagedAgentResumeRecord, resumeArgv: [String]) -> String {
         let path = record.cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        if record.agent == .antigravity {
+            return "Toastty: \(path) no longer exists. Restore that directory, then use Restart Agent in the task."
+        }
         return """
         Toastty: \(path) no longer exists.
         \(record.agent.displayName) session \(record.nativeSessionID) was not resumed. \
@@ -210,6 +218,9 @@ private extension ManagedAgentResumeResolver {
     }
 
     static func defaultResumeExecutableName(for agent: AgentKind) -> String {
+        if agent == .antigravity {
+            return "agy"
+        }
         if agent == .mimocode {
             return "mimo"
         }

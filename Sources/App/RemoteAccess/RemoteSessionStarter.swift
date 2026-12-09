@@ -182,6 +182,7 @@ final class RemoteSessionStarter {
         switch summary.agent {
         case .claude: return ["low", "medium", "high", "xhigh", "max"]
         case .codex: return ["low", "medium", "high", "xhigh"]
+        case .antigravity: return AntigravityTaskModel.efforts
         case .pi: return ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
         default: return []
         }

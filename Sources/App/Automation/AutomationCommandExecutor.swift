@@ -1263,6 +1263,34 @@ final class AutomationCommandExecutor: @unchecked Sendable {
                 "stateVersion": .int(stateVersion),
             ]
 
+        case "session.antigravity_task_event":
+            guard let sessionID = event.sessionID, !sessionID.isEmpty,
+                  let observation = AntigravityTaskEvent(payload: event.payload) else {
+                throw AutomationSocketError.invalidPayload("Antigravity task event requires a valid session and observation")
+            }
+            let activeSession = try resolveActiveSession(sessionID: sessionID, rawPanelID: event.panelID)
+            let accepted = sessionRuntimeStore.handleAntigravityTaskEvent(sessionID: sessionID, event: observation, at: now)
+            var capturedResumeRecord = false
+            if accepted, let nativeID = observation.conversationID, let transcript = observation.transcriptPath,
+               let cwd = activeSession.cwd {
+                capturedResumeRecord = updateManagedAgentResumeRecordFromHook(
+                    sessionID: sessionID, activeSession: activeSession,
+                    resumeRecord: ManagedAgentResumeRecord(
+                        agent: .antigravity, nativeSessionID: nativeID, sessionFilePath: transcript,
+                        cwd: cwd, capturedAt: now
+                    ),
+                    captureSource: "antigravity_task_event"
+                )
+            }
+            if capturedResumeRecord || activeSession.status != sessionRuntimeStore.sessionRegistry.activeSession(sessionID: sessionID)?.status {
+                stateVersion += 1
+            }
+            return [
+                "eventType": .string(event.eventType),
+                "status": .string(accepted ? "accepted" : "ignored"),
+                "stateVersion": .int(stateVersion),
+            ]
+
         case "session.grok_hook_event":
             guard let sessionID = event.sessionID, !sessionID.isEmpty else {
                 throw AutomationSocketError.invalidPayload("sessionID is required")

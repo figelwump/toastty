@@ -40,6 +40,7 @@ public struct AgentKind: RawRepresentable, Codable, Hashable, Equatable, Sendabl
     public static let codex = Self(rawValue: "codex")!
     public static let cursor = Self(rawValue: "cursor")!
     public static let grok = Self(rawValue: "grok")!
+    public static let antigravity = Self(rawValue: "antigravity")!
     public static let mimocode = Self(rawValue: "mimocode")!
     public static let opencode = Self(rawValue: "opencode")!
     public static let pi = Self(rawValue: "pi")!
@@ -59,6 +60,8 @@ public extension AgentKind {
             return "Cursor"
         case .grok:
             return "Grok Build"
+        case .antigravity:
+            return "Google Antigravity"
         case .mimocode:
             return "MiMo Code"
         case .opencode:

@@ -117,6 +117,13 @@ enum AgentLaunchInstrumentation {
         deliveredUserSkillsRootPath: String? = nil,
         isCoordinator: Bool = false
     ) throws -> PreparedAgentLaunchCommand {
+        if agent == .antigravity {
+            return try AntigravityLaunchInstrumentation.prepare(
+                argv: argv, cliExecutablePath: cliExecutablePath, sessionID: sessionID,
+                fileManager: fileManager, artifactStore: artifactStore, skillsIntegration: stagedSkillsIntegration,
+                userSkillsRootPath: deliveredUserSkillsRootPath
+            )
+        }
         if agent == .grok {
             let prepared = try GrokLaunchInstrumentation.prepare(
                 argv: argv,

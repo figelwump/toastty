@@ -382,10 +382,9 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
         userSkillSnapshot: UserSkillPluginSnapshot?
     ) {
         let windowID = plan.windowID
-        // Grok discovers staged skills only after native folder trust permits
-        // it, and preserves caller-owned workspace variables at exec time.
-        // Preparation alone cannot establish that its skills are loaded.
-        guard request.agent != .grok else { return }
+        // Preparation does not establish whether native trust permitted
+        // Grok or Antigravity to discover the staged skills.
+        guard request.agent != .grok, request.agent != .antigravity else { return }
         // A launch that left the skills out, such as a wrapper command or a
         // refused Codex profile, did not get them, whatever was prepared;
         // its unavailable notice must stay.
@@ -457,6 +456,12 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
 
         let target = try resolveManagedLaunchTarget(panelID: request.panelID)
         let resolvedCWD = normalizedNonEmpty(request.cwd) ?? target.cwd
+        if request.agent == .antigravity,
+           request.isCoordinator || store?.state.workspacesByID[target.workspaceID]?.taskID == nil {
+            throw AgentLaunchError.invalidLaunchOverride(
+                parameter: "agent", message: "Google Antigravity is available in Toastty task spaces"
+            )
+        }
         let effectiveCodexSkillsConfiguration: CodexSkillsLaunchConfiguration? = if request.agent == .codex,
                                                                                     resolvedCWD != assessedWorkingDirectory {
             nil
@@ -474,7 +479,14 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
         let cliExecutablePath = try resolveCLIExecutablePath()
         let sessionID = UUID().uuidString
         let codexStatusTrackingSource = statusTrackingSource(for: request.agent)
-        let preparedLaunch = prepareLaunch(
+        if request.agent == .antigravity,
+           ManagedAgentResumeResolver.expectedNativeSessionID(agent: request.agent, argv: request.argv) != nil {
+            // agy restores previously added directories with the conversation
+            // and can pick their plugins before the new launch's plugins.
+            let activeSessionIDs = Set(sessionRuntimeStore.sessionRegistry.sessionsByID.values.filter(\.isActive).map(\.sessionID))
+            managedAgentLaunchArtifactStore?.sweep(activeSessionIDs: activeSessionIDs, skipGraceFor: .antigravity)
+        }
+        let preparedLaunch = try prepareLaunch(
             agent: request.agent,
             argv: request.argv,
             cliExecutablePath: cliExecutablePath,
@@ -548,6 +560,15 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
         if preparedLaunch.allowsProgramStatusFallback {
             sessionRuntimeStore.allowProgramStatusFallback(sessionID: sessionID)
         }
+        if request.agent == .antigravity, let artifacts = preparedLaunch.artifacts {
+            sessionRuntimeStore.trackAntigravityLaunch(
+                sessionID: sessionID,
+                expectedConversationID: ManagedAgentResumeResolver.expectedNativeSessionID(
+                    agent: request.agent, argv: request.argv
+                ),
+                hookWorkspaceDirectory: AntigravityLaunchInstrumentation.customizationDirectory(in: artifacts.directoryURL)
+            )
+        }
         logCodexStatusTrackingSourceIfNeeded(
             agent: request.agent,
             source: codexStatusTrackingSource,
@@ -561,7 +582,7 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
             sessionID: sessionID,
             codexStatusTrackingSource: codexStatusTrackingSource
         )
-        if let resolvedCWD {
+        if let resolvedCWD, request.agent != .antigravity {
             nativeSessionObserverRegistry.startObservation(
                 ManagedAgentNativeSessionObservationContext(
                     managedSessionID: sessionID,
@@ -575,7 +596,7 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
                     )
                 )
             )
-        } else {
+        } else if resolvedCWD == nil {
             ToasttyLog.warning(
                 "Skipping managed agent native session observation because launch cwd is unavailable",
                 category: .terminal,
@@ -749,7 +770,7 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
         stagedSkillsIntegration: ClaudeSkillsLaunchConfiguration?,
         deliveredUserSkillsRootPath: String? = nil,
         isCoordinator: Bool
-    ) -> PreparedAgentLaunchCommand {
+    ) throws -> PreparedAgentLaunchCommand {
         do {
             return try AgentLaunchInstrumentation.prepare(
                 agent: agent,
@@ -767,6 +788,7 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
                 isCoordinator: isCoordinator
             )
         } catch {
+            if agent == .antigravity { throw error }
             ToasttyLog.warning(
                 "Launching agent without instrumentation after launch preparation failed",
                 category: .automation,
@@ -2069,9 +2091,10 @@ extension ManagedAgentLaunchPlan {
     /// as a first message that has to say more. Unchanged when argv has no
     /// such argument.
     func replacingLastArgument(_ argument: String, with replacement: String) -> ManagedAgentLaunchPlan {
-        guard let index = argv.lastIndex(of: argument) else { return self }
+        let prefix = agent == .antigravity ? AntigravityLaunchInstrumentation.promptOptionPrefix : ""
+        guard let index = argv.lastIndex(of: prefix + argument) else { return self }
         var argv = argv
-        argv[index] = replacement
+        argv[index] = prefix + replacement
         return ManagedAgentLaunchPlan(
             sessionID: sessionID,
             agent: agent,
