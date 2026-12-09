@@ -133,6 +133,11 @@ public enum CodexAppServerLaunch {
             case "--no-alt-screen" where attached == nil:
                 // Only the terminal program has a screen.
                 break
+            case "--no-daemon" where attached == nil:
+                // Managed terminal launches opt out of Codex's shared
+                // background server. The app-server started here is a
+                // process of this session alone.
+                break
             case "resume" where settings.resumeThreadID == nil && index + 1 < options.count
                 && options[index + 1].isEmpty == false && options[index + 1].hasPrefix("-") == false:
                 // The terminal program's command to go on with a
