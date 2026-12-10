@@ -946,6 +946,97 @@ final class AgentLaunchInstrumentationTests: XCTestCase {
         }
     }
 
+    func testPrepareCodexLaunchInjectsProfileForEveryAllowlistedSubcommand() throws {
+        let configuration = codexSkillsConfiguration()
+        let allowedCases: [[String]] = [
+            ["codex"],
+            ["codex", "Fix the failing test"],
+            ["codex", "--", "login"],
+            ["codex", "exec", "prompt"],
+            ["codex", "e", "prompt"],
+            ["codex", "review"],
+            ["codex", "resume", "abc"],
+            ["codex", "queue", "abc"],
+            ["codex", "archive", "abc"],
+            ["codex", "delete", "abc"],
+            ["codex", "unarchive", "abc"],
+            ["codex", "fork", "abc"],
+            ["codex", "mcp", "list"],
+            ["codex", "migrate-nfs-db"],
+            ["codex", "sandbox", "ls", "-h"],
+            ["codex", "debug", "prompt-input"],
+            ["codex", "debug", "-c", "foo=bar", "prompt-input"],
+        ]
+
+        for argv in allowedCases {
+            let prepared = try prepareCodex(argv: argv, source: .hooks, configuration: configuration)
+            defer { cleanup([prepared]) }
+
+            XCTAssertEqual(prepared.codexSkillsInjectionResult, .injected, "\(argv)")
+            XCTAssertEqual(
+                prepared.argv,
+                [argv[0], "--profile", "toastty-managed"] + Array(argv.dropFirst()),
+                "\(argv)"
+            )
+            XCTAssertEqual(prepared.environment["TOASTTY_SKILLS_ROOT"], configuration.skillsRootPath, "\(argv)")
+        }
+    }
+
+    func testPrepareCodexLaunchSkipsProfileAndNotifyForNonProfileSubcommandsAndHelpOrVersion() throws {
+        let configuration = codexSkillsConfiguration()
+        let skippedCases: [[String]] = [
+            ["codex", "login"],
+            ["codex", "login", "status"],
+            ["codex", "logout"],
+            ["codex", "--version"],
+            ["codex", "-V"],
+            ["codex", "--help"],
+            ["codex", "-h"],
+            ["codex", "help"],
+            ["codex", "-m", "gpt-5", "login", "status"],
+            ["codex", "debug", "models"],
+            ["codex", "debug"],
+            ["codex", "doctor"],
+            ["codex", "plugin", "list"],
+            ["codex", "completion", "zsh"],
+            ["codex", "future-subcommand"],
+            ["run-sandboxed.sh", "codex", "login", "status"],
+        ]
+
+        for argv in skippedCases {
+            for source in [CodexStatusTrackingSource.hooks, .sessionLogFallback(reason: "hooks_untrusted")] {
+                let prepared = try prepareCodex(
+                    argv: argv,
+                    source: source,
+                    configuration: configuration,
+                    supportsNoDaemon: true
+                )
+                defer { cleanup([prepared]) }
+
+                XCTAssertEqual(
+                    prepared.codexSkillsInjectionResult,
+                    .notApplicable(reason: "unsupported_codex_subcommand"),
+                    "\(argv) (\(source))"
+                )
+                XCTAssertEqual(prepared.argv, argv, "\(argv) (\(source))")
+                XCTAssertNil(prepared.environment["TOASTTY_SKILLS_ROOT"], "\(argv) (\(source))")
+            }
+        }
+    }
+
+    func testPrepareCodexLaunchSkipsNotifyFallbackWhenPathEndsInCodexBeforeNonProfileSubcommand() throws {
+        let argv = ["codex", "-C", "/tmp/codex", "login"]
+        let prepared = try prepareCodex(
+            argv: argv,
+            source: .sessionLogFallback(reason: "hooks_untrusted"),
+            configuration: codexSkillsConfiguration()
+        )
+        defer { cleanup([prepared]) }
+
+        XCTAssertEqual(prepared.argv, argv)
+        XCTAssertNil(prepared.environment["TOASTTY_SKILLS_ROOT"])
+    }
+
     func testPrepareOpenCodeLaunchInjectsFilePluginThroughConfigContent() throws {
         let fileManager = FileManager.default
         let sessionID = "test-\(UUID().uuidString)"

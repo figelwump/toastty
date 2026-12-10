@@ -932,6 +932,29 @@ struct AgentLaunchServiceTests {
         #expect(command.contains("codex '/work-on POP-1234'"))
     }
 
+    @Test(arguments: ["continue", "login", "review"])
+    func launchDelimitsSingleWordCodexInitialPromptsWithEndOfOptionsMarker(prompt: String) throws {
+        let store = AppStore(persistTerminalFontPreference: false)
+        let sessionRuntimeStore = SessionRuntimeStore()
+        sessionRuntimeStore.bind(store: store)
+        let terminalRouter = TestTerminalCommandRouter()
+        terminalRouter.defaultPromptState = .idleAtPrompt
+        let service = AgentLaunchService(
+            store: store,
+            terminalCommandRouter: terminalRouter,
+            sessionRuntimeStore: sessionRuntimeStore,
+            agentCatalogProvider: TestAgentCatalogProvider(profiles: []),
+            cliExecutablePathProvider: { "/bin/sh" },
+            socketPathProvider: { "/tmp/toastty-tests.sock" },
+            codexStatusTrackingSourceProvider: { .hooks }
+        )
+
+        let result = try service.launch(profileID: "codex", initialPrompt: prompt)
+        let command = try #require(terminalRouter.sentTextByPanelID[result.panelID])
+
+        #expect(command.contains("codex -- \(prompt)"))
+    }
+
     @Test
     func launchWithFirstPromptShowsWorkingUntilTheAgentReportsItsTurn() throws {
         let fixture = makePromptStatusFixture()

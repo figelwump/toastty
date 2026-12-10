@@ -1379,10 +1379,14 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         if forkRecord != nil || !additionalDirectories.isEmpty {
             return overrideArgv + ["--", prompt]
         }
-        // A prompt that starts with a dash would be read as an option, so it
-        // goes after the standard end-of-options marker. Only the first-party
-        // commands are known to accept the marker.
-        if prompt.hasPrefix("-"),
+        // A prompt that starts with a dash would be read as an option, and for
+        // Codex a single lowercase word would be read as a subcommand (by both
+        // Codex CLI and Toastty's `--profile` allowlist), so put it after the
+        // standard end-of-options marker. Only the first-party commands are
+        // known to accept the marker.
+        let needsEndOfOptionsMarker = prompt.hasPrefix("-")
+            || (agent == .codex && CodexCommandProfilePolicy.isSubcommandShapedToken(prompt))
+        if needsEndOfOptionsMarker,
            Self.argvRunsFirstPartyPromptCommand(profile.argv, for: agent),
            // A configured marker already ends the options; a second one
            // would itself be read as the prompt.

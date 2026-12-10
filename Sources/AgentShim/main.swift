@@ -70,7 +70,10 @@ private enum AgentCommandShim {
             )
         }
 
-        let passThroughReasons = passThroughReasons(environment: environment)
+        let passThroughReasons = passThroughReasons(
+            invocation: invocation,
+            environment: environment
+        )
         if passThroughReasons.isEmpty == false {
             ToasttyLog.info(
                 "Passing through managed agent shim invocation without Toastty session management",
@@ -108,10 +111,14 @@ private enum AgentCommandShim {
                     environment: resolvedLaunchEnvironment
                 )
             }
+            let passThroughEnvironment = passThroughReasons.contains("session_id_present")
+                && passThroughReasons.contains("managed_agent_shim_bypass") == false
+                ? nestedAgentEnvironment(from: resolvedLaunchEnvironment, invocation: invocation)
+                : resolvedLaunchEnvironment
             return spawnAndWait(
                 executablePath: realBinaryPath,
                 argv: invocation.argv,
-                environment: resolvedLaunchEnvironment,
+                environment: passThroughEnvironment,
                 recordsManagedArtifactOwner: (invocation.agent == .codex || invocation.agent == .grok)
                     && passThroughReasons.contains("managed_agent_shim_bypass")
             )
@@ -225,10 +232,17 @@ private enum AgentCommandShim {
         return exitStatus
     }
 
-    private static func passThroughReasons(environment: [String: String]) -> [String] {
+    private static func passThroughReasons(
+        invocation: Invocation,
+        environment: [String: String]
+    ) -> [String] {
         var reasons: [String] = []
         if environment[ToasttyLaunchContextEnvironment.managedAgentShimBypassKey] == "1" {
             reasons.append("managed_agent_shim_bypass")
+        }
+        if invocation.agent == .codex,
+           CodexCommandProfilePolicy.supportsProfile(argv: invocation.argv) == false {
+            reasons.append("codex_non_profile_command")
         }
         if environment[ToasttyLaunchContextEnvironment.sessionIDKey] != nil {
             reasons.append("session_id_present")

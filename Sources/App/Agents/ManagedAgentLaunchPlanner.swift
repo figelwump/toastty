@@ -864,7 +864,7 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
         case .notRequested:
             reasonCode = "injection_not_requested"
             detail = "Toastty prepared its Codex skills but could not add the managed profile to this launch."
-        case .injected:
+        case .notApplicable, .injected:
             return
         }
 
