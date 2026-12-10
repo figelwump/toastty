@@ -40,7 +40,7 @@ Read `.agents/skills/toastty-verify/SKILL.md` before the first validation comman
 - Do not probe `TOASTTY_REMOTE_GUI_HOST` outside `sv exec`; remote GUI/test env is injected there.
 - Cheap source checks and read-only inspection may run locally. Preserve failed-run evidence when switching authorized verification Macs. For Linux checks, see Linux Port. Use `--require-remote` for `validate.sh`.
 - In handoffs, name the execution target and any explicitly requested local run.
-- Artifacts are stored in `artifacts/` (gitignored). Manual captures go in `artifacts/manual/`. Committed planning docs belong in `docs/plans/`, not `artifacts/`.
+- Artifacts are stored in `artifacts/` (gitignored). Manual captures go in `artifacts/manual/`.
 
 ## Live App Runs
 
