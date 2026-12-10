@@ -4688,6 +4688,9 @@ final class SidebarViewTests: XCTestCase {
         try writeSidebarEvidence(rootView, name: "sidebar-subspace-done")
 
         // The user prompts the subspace's agent again.
+        harness.sessionRuntimeStore.noteLocalInputForActiveSession(
+            panelID: try XCTUnwrap(harness.store.state.workspacesByID[ids.readyUnreadID]?.focusedPanelID)
+        )
         harness.sessionRuntimeStore.updateStatus(
             sessionID: "ready-agent",
             status: SessionStatus(kind: .working, summary: "Working", detail: "Adding the billing checks"),

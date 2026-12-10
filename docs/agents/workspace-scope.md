@@ -48,6 +48,8 @@ Use `set-current` from inside a managed session to fence that session to its cur
 
 V1 enforcement focuses on orchestration-relevant app-control paths, including workspace and terminal targeting, reading terminal state or visible text, sending terminal text, browser/local-document/Scratchpad panel targets, workspace creation, and agent launch.
 
+On Linux, `toastty browser list --all` returns only panels in workspaces the caller can automate. Explicit browser targets, including the destination of `toastty browser open --new`, must be in scope.
+
 `workspace.set-annotation` and `workspace.clear-annotation` enforce access to
 their target workspace. The read-only `annotation.keys` query is an intentional
 exception: it returns runtime-global current and historical annotation key

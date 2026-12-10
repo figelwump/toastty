@@ -193,7 +193,12 @@ extension AppControlExecutor {
             return .init(didMutateState: true, result: Self.taskSnapshot(updated))
         case .taskMarkDone:
             let record = try visibleTask(args: args, coordinator: coordinator)
-            let updated = try perform { try coordinator.markDone(taskID: record.id) }
+            let updated = try perform {
+                #if os(Linux)
+                try coordinator.requireAgentPromptForCompletion(taskID: record.id)
+                #endif
+                return try coordinator.markDone(taskID: record.id)
+            }
             return .init(didMutateState: true, result: Self.taskSnapshot(updated))
         case .taskArchive:
             throw AutomationSocketError.invalidPayload("task.archive checks git before it returns; send it through app_control.run_action")
@@ -510,7 +515,7 @@ extension AppControlExecutor {
     }
 
     /// The named task, or without a taskID the calling agent's own task.
-    private func ownOrVisibleTask(args: [String: AutomationJSONValue], coordinator: TaskCoordinator) throws -> TaskRecord {
+    func ownOrVisibleTask(args: [String: AutomationJSONValue], coordinator: TaskCoordinator) throws -> TaskRecord {
         if args.taskString("taskID") == nil {
             guard let own = coordinator.task(inWorkspace: callerManagedSession()?.workspaceID) else {
                 throw AutomationSocketError.invalidPayload("taskID is required outside a task's agent session")
@@ -671,6 +676,9 @@ extension AppControlExecutor {
             cleanup["taskSpaceClosesAt"] = .string(ISO8601DateFormatter().string(from: until))
             snapshot["cleanup"] = .object(cleanup)
         }
+        // The folder for the task's temporary files, which Toastty removes
+        // once the task is finished and its task space closed.
+        snapshot["temporaryDirectory"] = coordinator.temporaryDirectoryPath(taskID: record.id).map(AutomationJSONValue.string) ?? .null
         let status = coordinator.agentStatus(of: record)
         func optional(_ value: String?) -> AutomationJSONValue { value.map(AutomationJSONValue.string) ?? .null }
         let modelRecovery: AutomationJSONValue
@@ -972,6 +980,7 @@ extension AppControlExecutor {
         let open = choices.open.filter { callerMayAutomateWorkspace($0.id) }.map { workspace -> AutomationJSONValue in
             var object: [String: AutomationJSONValue] = ["workspaceID": .string(workspace.id.uuidString), "title": .string(workspace.title)]
             if let root = workspace.rootDirectory { object["rootDirectory"] = .string(root) }
+            if let synopsis = workspace.synopsis { object["synopsis"] = .string(synopsis) }
             return .object(object)
         }
         let recent = isScoped ? [] : choices.recent.map { item -> AutomationJSONValue in
@@ -1244,6 +1253,19 @@ extension AppControlExecutor {
                 "stepsDone": .array(cleanup.stepsDone.map(AutomationJSONValue.string)),
                 "problem": optional(cleanup.problem),
                 "finishedAt": date(cleanup.finishedAt),
+            ])
+        }
+        if let temporaryFiles = record.temporaryFiles {
+            snapshot["temporaryFiles"] = .object([
+                "removed": .array(temporaryFiles.removed.map(AutomationJSONValue.string)),
+                "kept": .array(temporaryFiles.kept.map { kept in
+                    .object([
+                        "path": .string(kept.path),
+                        "reason": .string(kept.reason.rawValue),
+                        "detail": optional(kept.detail),
+                    ])
+                }),
+                "lastPassAt": date(temporaryFiles.lastPassAt),
             ])
         }
         if let release = record.release {

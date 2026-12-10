@@ -51,7 +51,7 @@ struct CoordinatorMessageCardsTests {
 
     @Test func aBrokenBlockIsNoGroup() {
         let tooMany = (0...CoordinatorMessageCardGroup.maximumCardCount).map { Self.card(id: "card-\($0)") }
-        for json in [
+        let invalidBlocks: [String] = [
             "not json",
             #"{"cards": "#,
             #"{"cards": []}"#,
@@ -67,7 +67,8 @@ struct CoordinatorMessageCardsTests {
             "[" + Self.card(task: "Fix the unread dot") + "]",
             "[" + Self.card(kind: "") + "]",
             "[" + Self.card(kind: "review now") + "]",
-        ] {
+        ]
+        for json in invalidBlocks {
             #expect(CoordinatorMessageCardGroup(json: json) == nil, "\(json)")
         }
     }

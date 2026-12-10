@@ -180,6 +180,11 @@ public enum AppAction: Equatable, Sendable {
     case setTerminalPanelAgentReadPolicy(panelID: UUID, policy: TerminalAgentReadPolicy?)
     case updateWebPanelMetadata(panelID: UUID, title: String?, url: String?)
     case updateScratchpadPanelState(panelID: UUID, scratchpad: ScratchpadState, title: String?)
+    /// Moves the original right-panel tabs and their bindings together when a
+    /// task's managed session continues in a different tab of its task space.
+    case moveTaskScratchpads(
+        workspaceID: UUID, sourceTabID: UUID, targetTabID: UUID, scratchpadsByPanelID: [UUID: ScratchpadState]
+    )
     // Session provenance is transient; saved unread state remains panel-scoped.
     case recordDesktopNotification(workspaceID: UUID, panelID: UUID?, sessionID: String? = nil)
     case markPanelNotificationsRead(workspaceID: UUID, panelID: UUID)
@@ -357,6 +362,8 @@ public extension AppAction {
             return "updateWebPanelMetadata"
         case .updateScratchpadPanelState:
             return "updateScratchpadPanelState"
+        case .moveTaskScratchpads:
+            return "moveTaskScratchpads"
         case .recordDesktopNotification:
             return "recordDesktopNotification"
         case .markPanelNotificationsRead:

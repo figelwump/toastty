@@ -1,23 +1,27 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import picomatch from 'picomatch';
 import { parse } from 'yaml';
 
 const root = new URL('../../', import.meta.url);
 const read = (path) => readFileSync(new URL(path, root), 'utf8');
 const workflow = parse(read('.github/workflows/mobile-ios.yml'));
-const jobResults = {
-  ios: 'IOS_RESULT', ios_fixture: 'IOS_FIXTURE_RESULT', ios_release: 'IOS_RELEASE_RESULT',
-  macos: 'MACOS_RESULT', scripts: 'SCRIPTS_RESULT', web: 'WEB_RESULT',
-};
 const iosJobIDs = ['ios', 'ios_fixture', 'ios_release'];
 test('only PR runs cancel superseded runs', () => {
   assert.equal(workflow.concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' }}");
   // run_id rather than sha: two runs of one commit must not replace each other while pending.
   assert.ok(workflow.concurrency.group.includes("github.event_name == 'pull_request' && github.ref || github.run_id"));
 });
+
+const jobResults = {
+  ios: 'IOS_RESULT', ios_fixture: 'IOS_FIXTURE_RESULT', ios_release: 'IOS_RELEASE_RESULT',
+  macos: 'MACOS_RESULT', scripts: 'SCRIPTS_RESULT', web: 'WEB_RESULT',
+};
 
 test('pull requests run only the workflow tests and the gate; test jobs run by hand', () => {
   assert.deepEqual(Object.keys(workflow.on).sort(), ['pull_request', 'workflow_dispatch']);
@@ -30,21 +34,32 @@ test('pull requests run only the workflow tests and the gate; test jobs run by h
   assert.equal(workflow.jobs.gate.if, 'always()');
   assert.equal(workflow.jobs.workflow.if, undefined);
   assert.equal(workflow.jobs.workflow['runs-on'], 'ubuntu-latest');
-  for (const name of Object.keys(jobResults)) {
+  assert.equal(workflow.jobs.workflow.outputs, undefined);
+  for (const name of [...Object.keys(jobResults), 'linux']) {
     assert.equal(workflow.jobs[name].if, "github.event_name == 'workflow_dispatch'", name);
     assert.equal(workflow.jobs[name].needs, 'workflow', name);
   }
   for (const id of iosJobIDs) assert.equal(workflow.jobs[id].permissions.contents, 'read');
+  for (const name of ['macos', 'linux']) {
+    assert.deepEqual(workflow.jobs[name].permissions, { contents: 'read' });
+    assert.equal(workflow.jobs[name].steps[0].with['persist-credentials'], false);
+  }
+  // Linux runs in a full manual run, but it neither holds nor fails the gate
+  // that TestFlight's release evidence reads.
   assert.deepEqual([...workflow.jobs.gate.needs].sort(), [...Object.keys(jobResults), 'workflow'].sort());
+  assert.equal(workflow.jobs.worker, undefined);
 });
 
 const gateStep = workflow.jobs.gate.steps[0];
 function gate(overrides = {}) {
   const fullRun = overrides.FULL_RUN === 'true';
   const results = Object.fromEntries(Object.values(jobResults).map((key) => [key, fullRun ? 'success' : 'skipped']));
-  return spawnSync('bash', ['-e', '-o', 'pipefail', '-c', gateStep.run], {
-    env: { ...process.env, WORKFLOW_RESULT: 'success', FULL_RUN: 'false', ...results, ...overrides },
-    encoding: 'utf8',
+  return bash(gateStep.run, { WORKFLOW_RESULT: 'success', FULL_RUN: 'false', ...results, ...overrides });
+}
+
+function bash(command, env, options = {}) {
+  return spawnSync('bash', ['-e', '-o', 'pipefail', '-c', command], {
+    env: { ...process.env, ...env }, encoding: 'utf8', ...options,
   });
 }
 
@@ -60,17 +75,19 @@ test('PR gate requires the workflow tests and rejects any test job that ran', ()
   }
 });
 
-test('release evidence job names match the full manual workflow', () => {
-  const names = Object.entries(workflow.jobs).filter(([id]) => id !== 'workflow').map(([, job]) => job.name);
+test('release evidence job names match the full manual workflow without Linux', () => {
+  const names = Object.entries(workflow.jobs).filter(([id]) => !['workflow', 'linux'].includes(id)).map(([, job]) => job.name);
   assert.deepEqual(JSON.parse(read('.github/ios-release-ci-jobs.json')).sort(), names.sort());
 });
 
-test('manual full validation requires every job to pass', () => {
+test('manual full validation requires every job but Linux to pass', () => {
   assert.equal(gate({ FULL_RUN: 'true' }).status, 0);
   assert.notEqual(gate({ FULL_RUN: 'true', WORKFLOW_RESULT: 'failure' }).status, 0);
+  assert.equal(gateStep.env.FULL_RUN, "${{ github.event_name == 'workflow_dispatch' }}");
   for (const [id, variable] of Object.entries(jobResults)) {
     assert.equal(gateStep.env[variable], `\${{ needs.${id}.result }}`);
   }
+  assert.equal(gateStep.env.LINUX_RESULT, undefined);
 });
 
 test('manual native validation retains both configurations, full UI, and performance budgets', () => {
@@ -136,9 +153,92 @@ test('every web-panel package is covered by the web test command', () => {
   }
 });
 
-test('Mac artifacts include result bundles without uploading DerivedData', () => {
-  const upload = workflow.jobs.macos.steps.find((step) => step.uses?.startsWith('actions/upload-artifact@'));
+test('hosted Mac runs Ghostty-backed Debug tests, a Release build, and GUI smoke', () => {
+  const job = workflow.jobs.macos;
+  assert.equal(job['runs-on'], 'macos-26');
+  assert.equal(job.env.TUIST_DISABLE_GHOSTTY, undefined);
+  assert.equal(job.env.TUIST_TOASTTY_DISABLE_PUSH, 1);
+  assert.ok(job.steps.some((step) => step.run?.includes('build-macos-ghostty.sh')));
+  assert.ok(job.steps.some((step) => step.run?.includes('grep -q TOASTTY_HAS_GHOSTTY_KIT')));
+  assert.match(job.steps.find((step) => step.id === 'debug-build').run, /-configuration Debug[\s\S]+build-for-testing$/m);
+  const tests = job.steps.find((step) => step.name === 'Run macOS XCTest');
+  assert.match(tests.run, /-parallel-testing-enabled NO[\s\S]+test-without-building 2>&1 \| tee artifacts\/ci-macos\/xctest\.log$/m);
+  assert.match(tests.run, /set -o pipefail/);
+  assert.ok(job.steps.some((step) => step.name === 'Report failed Mac test attempts'));
+  assert.match(tests.run, /-retry-tests-on-failure -test-iterations 2/);
+  assert.doesNotMatch(tests.run, /-only-testing/);
+  assert.equal(tests.env, undefined);
+  const release = job.steps.find((step) => step.name.includes('Release app'));
+  assert.equal(release.if, "${{ !cancelled() && steps.debug-build.outcome == 'success' }}");
+  assert.match(release.run, /-configuration Release[\s\S]+build$/m);
+  const smoke = job.steps.find((step) => step.name === 'Smoke test the macOS GUI');
+  assert.match(smoke.if, /steps\.debug-build\.outcome == 'success'/);
+  assert.ok(job.steps.indexOf(job.steps.find((step) => step.id === 'debug-build')) < job.steps.indexOf(smoke));
+  assert.ok(job.steps.indexOf(smoke) < job.steps.indexOf(tests));
+  assert.equal(smoke.env.TOASTTY_MACOS_SMOKE_PREBUILT, 1);
+  assert.match(smoke.env.GHOSTTY_RESOURCES_DIR, /ghostty-share\/ghostty$/);
+  assert.match(smoke.run, /if \[\[ "\$smoke" == smoke-ui \]\]; then[\s\S]+SHELL=\/bin\/zsh TOASTTY_SMOKE_RESTORE_FRONT_APP=0/);
+  for (const action of ['restore', 'save']) {
+    const cache = job.steps.find((step) => step.uses?.startsWith(`actions/cache/${action}@`));
+    assert.ok(cache.with.path.trim().split('\n').includes('artifacts/ci-macos/ghostty-share'));
+  }
+  for (const script of ['smoke-ui', 'workspace-tabs-smoke', 'workspace-scope-smoke', 'shortcut-hints-smoke']) {
+    assert.ok(smoke.run.includes(script));
+  }
+  const smokeUpload = job.steps.find((step) => step.name === 'Upload macOS smoke artifacts');
+  assert.ok(job.steps.indexOf(smoke) < job.steps.indexOf(smokeUpload));
+  assert.ok(job.steps.indexOf(smokeUpload) < job.steps.indexOf(tests));
+  assert.match(smokeUpload.if, /steps\.debug-build\.outcome == 'success'/);
+  assert.equal(smokeUpload.with.path, 'artifacts/dev-runs/ci-*/artifacts/');
+  const upload = job.steps.find((step) => step.name === 'Upload macOS build and test results');
+  assert.equal(upload.if, 'always()');
   assert.equal(upload.with.path, 'artifacts/ci-macos/*.xcresult');
+});
+
+test('Linux runs the full check on Ubuntu 24.04 and 26.04 by hand', () => {
+  const job = workflow.jobs.linux;
+  assert.equal(job['runs-on'], '${{ matrix.runner }}');
+  assert.deepEqual(job.strategy.matrix.runner, ['ubuntu-24.04', 'ubuntu-26.04']);
+  assert.equal(job.strategy['fail-fast'], false);
+  assert.ok(job.steps.some((step) => step.run === 'linux/ghostty/build-libghostty.sh'));
+  const setup = job.steps.find((step) => step.id === 'linux-setup');
+  const restore = job.steps.find((step) => step.id === 'linux-ghostty-cache');
+  assert.equal(setup.run, 'bash scripts/ci/setup-linux.sh');
+  assert.ok(job.steps.indexOf(setup) < job.steps.indexOf(restore));
+  assert.match(restore.with.key, /^\$\{\{ steps\.linux-setup\.outputs\.image \}\}-x64-ghostty-/);
+  assert.match(read('scripts/ci/setup-linux.sh'), /image=ubuntu-%s.*\$VERSION_ID.*GITHUB_OUTPUT/);
+  const desktopGate = job.steps.find((step) => step.run?.includes('dbus-run-session -- scripts/linux/check.sh'));
+  assert.equal(desktopGate.env.APPIMAGE_EXTRACT_AND_RUN, 1);
+  assert.equal(desktopGate.env.QUICK, undefined);
+  assert.match(desktopGate.run, /^dbus-run-session -- scripts\/linux\/check\.sh$/m);
+  assert.equal(job.steps.find((step) => step.uses?.startsWith('actions/upload-artifact@')).if, 'always()');
+});
+
+test('Ghostty installer works in a fresh checkout without Dependencies', (t) => {
+  const checkout = mkdtempSync(join(tmpdir(), 'toastty-ghostty-install-'));
+  t.after(() => rmSync(checkout, { recursive: true, force: true }));
+  const script = join(checkout, 'scripts/ghostty/install-local-xcframework.sh');
+  const framework = join(checkout, 'fixture/GhosttyKit.xcframework');
+  mkdirSync(join(checkout, 'scripts/ghostty'), { recursive: true });
+  mkdirSync(framework, { recursive: true });
+  copyFileSync(new URL('scripts/ghostty/install-local-xcframework.sh', root), script);
+  writeFileSync(join(framework, 'Info.plist'), 'framework fixture\n');
+
+  const result = spawnSync('bash', [script], {
+    env: {
+      ...process.env,
+      GHOSTTY_XCFRAMEWORK_SOURCE: framework,
+      GHOSTTY_XCFRAMEWORK_VARIANT: 'debug',
+      GHOSTTY_COMMIT: '0123456789012345678901234567890123456789',
+      GHOSTTY_SOURCE_DIRTY: '0',
+      GHOSTTY_BUILD_FLAGS: '-Demit-xcframework=true',
+    },
+    encoding: 'utf8',
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(join(checkout, 'Dependencies/GhosttyKit.Debug.xcframework/Info.plist'), 'utf8'), 'framework fixture\n');
+  assert.match(readFileSync(join(checkout, 'Dependencies/GhosttyKit.Debug.metadata.env'), 'utf8'), /GHOSTTY_COMMIT=0123456789012345678901234567890123456789/);
 });
 
 const releaseWorkflow = parse(read('.github/workflows/ios-testflight.yml'));
@@ -211,4 +311,49 @@ test('full CI gate blocks every non-success graph result, including abandoned ru
       assert.notEqual(gate({ FULL_RUN: 'true', [name]: result }).status, 0, `${name} ${result}`);
     }
   }
+});
+
+test('Linux quick gate never builds or launches packages and preserves the full default', (t) => {
+  const checkout = mkdtempSync(join(tmpdir(), 'toastty-linux-gate-'));
+  t.after(() => rmSync(checkout, { recursive: true, force: true }));
+  const script = 'scripts/linux/check.sh';
+  mkdirSync(join(checkout, 'scripts/linux'), { recursive: true });
+  copyFileSync(new URL(script, root), join(checkout, script));
+  const fixturePaths = [
+    'bin/jq', 'bin/node', 'bin/npm', 'bin/python3', 'bin/nc', 'bin/uuidgen', 'bin/gtk4-broadwayd',
+    'scripts/automation/runtime-ownership-self-test.sh', 'scripts/automation/cleanup-artifacts-self-test.sh',
+    'scripts/automation/tailscale-serve-auth-probe-self-test.sh', 'scripts/agents/toastty-plugin-self-test.sh',
+    'linux/ghostty/test/run-tests.sh', 'scripts/linux/build.sh', 'scripts/automation/workspace-tabs-smoke.sh',
+    'scripts/automation/smoke-ui.sh', 'scripts/linux/e2e-tasks.sh', 'scripts/linux/e2e-install.sh',
+    'scripts/linux/fetch-appimagetool.sh', 'scripts/linux/package.sh', 'scripts/linux/test-package.sh', 'scripts/linux/test.sh',
+  ];
+  for (const path of fixturePaths) {
+    const fullPath = join(checkout, path);
+    mkdirSync(join(fullPath, '..'), { recursive: true });
+    writeFileSync(fullPath, '#!/bin/bash\nprintf "%s %s\\n" "${0##*/}" "$*" >> "$COMMANDS"\n');
+    chmodSync(fullPath, 0o755);
+  }
+  for (const dir of ['linux/.deps/ghostty/lib', 'WebPanels/LocalDocumentApp', 'WebPanels/ScratchpadApp']) {
+    mkdirSync(join(checkout, dir), { recursive: true });
+  }
+  const invoke = (...args) => {
+    const commands = join(checkout, 'commands');
+    writeFileSync(commands, '');
+    const result = spawnSync('bash', [script, ...args], {
+      cwd: checkout, env: { ...process.env, COMMANDS: commands, PATH: `${join(checkout, 'bin')}:${process.env.PATH}` }, encoding: 'utf8',
+    });
+    return { status: result.status, proof: readFileSync(commands, 'utf8'), error: result.stderr };
+  };
+  for (const args of [[], ['--quick'], ['--quick', '--swift-tests']]) {
+    const { status, proof, error } = invoke(...args);
+    assert.equal(status, 0, error);
+    for (const command of ['build.sh --product', 'run-tests.sh --no-build', 'smoke-ui.sh', 'workspace-tabs-smoke.sh', 'e2e-tasks.sh']) {
+      assert.ok(proof.includes(command), command);
+    }
+    for (const command of ['build.sh --release', 'e2e-install.sh --release', 'fetch-appimagetool.sh', 'package.sh --version', 'test-package.sh']) {
+      assert.equal(proof.includes(command), args.length === 0, command);
+    }
+    assert.equal(/^test\.sh /m.test(proof), args.length !== 1);
+  }
+  assert.equal(invoke('--swift-tests').status, 64);
 });

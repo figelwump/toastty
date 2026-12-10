@@ -1336,6 +1336,62 @@ final class AppStore: ObservableObject {
         )
     }
 
+    /// The worktree terminal is in a new tab, so a link update alone would
+    /// leave the Scratchpad behind in the tab that is about to close.
+    func moveTaskScratchpads(
+        workspaceID: UUID,
+        sourceSessionID: String,
+        sourcePanelID: UUID,
+        targetLink: ScratchpadSessionLink?,
+        documentStore: ScratchpadDocumentStore
+    ) throws {
+        let moving = linkedScratchpadPanels(sessionID: sourceSessionID).filter {
+            $0.workspaceID == workspaceID && $0.webState.scratchpad?.sessionLink?.sourcePanelID == sourcePanelID
+        }
+        guard let first = moving.first else { return }
+        guard let targetLink, targetLink.sourceWorkspaceID == workspaceID,
+              let targetTabID = state.workspacesByID[workspaceID]?.tabID(containingPanelID: targetLink.sourcePanelID)
+        else { throw ScratchpadPanelError.updatePanelFailed(first.panelID) }
+
+        let sourceDefaultID = defaultScratchpadPanel(sessionID: sourceSessionID, panels: moving)?.documentID
+        var updated: [UUID: ScratchpadState] = [:]
+        var previousDocuments: [ScratchpadDocument] = []
+        do {
+            for panel in moving {
+                guard let previous = try documentStore.load(documentID: panel.documentID) else {
+                    throw ScratchpadPanelError.missingDocument(panel.documentID)
+                }
+                let document = try documentStore.updateSessionLink(documentID: panel.documentID, sessionLink: targetLink)
+                previousDocuments.append(previous)
+                updated[panel.panelID] = ScratchpadState(
+                    documentID: document.documentID, sessionLink: targetLink,
+                    revision: document.revision, purpose: document.purpose
+                )
+            }
+            guard send(.moveTaskScratchpads(
+                workspaceID: workspaceID, sourceTabID: first.tabID, targetTabID: targetTabID, scratchpadsByPanelID: updated
+            )) else { throw ScratchpadPanelError.updatePanelFailed(first.panelID) }
+        } catch {
+            // The source tab stays open on failure. Restore persisted links
+            // before a retry so the layout and documents still agree.
+            for previous in previousDocuments {
+                do {
+                    _ = try documentStore.updateSessionLink(
+                        documentID: previous.documentID, sessionLink: previous.sessionLink, now: previous.updatedAt
+                    )
+                } catch {
+                    ToasttyLog.warning("Could not restore a Scratchpad link after a failed move", category: .state, metadata: [
+                        "document_id": previous.documentID.uuidString, "error": error.localizedDescription,
+                    ])
+                }
+            }
+            throw error
+        }
+        if let sourceDefaultID {
+            defaultScratchpadDocumentIDsBySessionID[targetLink.sessionID] = sourceDefaultID
+        }
+    }
+
     func unbindScratchpadPanel(
         panelID: UUID,
         documentStore: ScratchpadDocumentStore
@@ -1570,18 +1626,22 @@ final class AppStore: ObservableObject {
 
     /// Closes a task space the user finished. When the front window shows
     /// it, focus moves in that window to what Jump to Next Active would pick
-    /// from the task space, instead of the neighboring workspace. Without
-    /// such a target, the close keeps its usual selection.
+    /// from the task space, instead of the neighboring workspace. The
+    /// caller can open Tasks when there is no such target.
     @discardableResult
     func closeTaskSpaceFocusingNextActive(
         workspaceID: UUID,
-        sessionRuntimeStore: SessionRuntimeStore?
+        sessionRuntimeStore: SessionRuntimeStore?,
+        showTasksWhenNoTarget: Bool = false,
+        closingWith action: AppAction? = nil
     ) -> Bool {
+        var origin: (windowID: UUID, parentWorkspaceID: UUID?)?
         var target: PanelNavigationTarget?
         if let windowID = state.selectedWindowID,
            let window = state.window(id: windowID),
            window.selectedWorkspaceID == workspaceID,
            window.showsTasksView == false {
+            origin = (windowID, state.workspacesByID[workspaceID]?.parentWorkspaceID)
             target = nextUnreadOrActivePanelTarget(
                 preferredWindowID: windowID,
                 sessionRuntimeStore: sessionRuntimeStore,
@@ -1589,9 +1649,20 @@ final class AppStore: ObservableObject {
                 allowing: { $0.windowID == windowID && $0.workspaceID != workspaceID }
             )
         }
-        guard send(.closeWorkspace(workspaceID: workspaceID)) else { return false }
+        guard send(action ?? .closeWorkspace(workspaceID: workspaceID)) else { return false }
+        guard state.workspacesByID[workspaceID] == nil else { return true }
         if let target {
             _ = focusPanelTarget(target)
+        } else if showTasksWhenNoTarget, let origin {
+            let source = AppActionSource.ui("task_space_closed")
+            // Tasks covers a workspace. Return to the task's project when
+            // the user dismisses it, if the project is still in this window.
+            if let parentID = origin.parentWorkspaceID,
+               let window = state.window(id: origin.windowID),
+               window.selectedWorkspaceID != parentID, window.workspaceIDs.contains(parentID) {
+                _ = send(.selectWorkspace(windowID: origin.windowID, workspaceID: parentID), source: source)
+            }
+            _ = send(.setTasksViewShown(windowID: origin.windowID, shown: true), source: source)
         }
         return true
     }

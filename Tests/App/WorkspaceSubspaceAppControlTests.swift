@@ -373,7 +373,14 @@ struct WorkspaceSubspaceAppControlTests {
         report(.ready, at: 5)
         #expect(try isDone())
 
+        // The agent starts a turn by itself, as when a background command
+        // it started finishes: no new work.
+        report(.working, at: 5.5)
+        #expect(try isDone())
+        report(.ready, at: 5.8)
+
         // The user sends another prompt.
+        fixture.sessionRuntimeStore.noteLocalInputForActiveSession(panelID: taskPanelID)
         report(.working, at: 6)
         #expect(try isDone() == false)
 

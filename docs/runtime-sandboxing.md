@@ -53,9 +53,9 @@ Toastty also prepares a few support paths inside the runtime home:
 - The app bundle and DerivedData location are only sandboxed if the caller chooses per-run paths. The automation helpers do this by default, but the app itself does not force it.
 - Shell integration installation is disabled while runtime sandboxing is enabled so isolated dev/test runs never rewrite the user's login shell files. In `DEBUG` builds only, `TOASTTY_DEBUG_ALLOW_REAL_SHELL_INTEGRATION_INSTALL=1` provides an explicit opt-in bypass for manual installer validation against the real shell config from an Xcode-launched run.
 
-## One app for each state folder
+## One Mac app for each state folder
 
-Only one Toastty process at a time uses a state folder: `~/.toastty`, or the runtime home. Two processes on one folder would each load their own copy of the task records and layout, resume the same agents, and save whole files over each other.
+On macOS, only one Toastty process at a time uses a state folder: `~/.toastty`, or the runtime home. Two processes on one folder would each load their own copy of the task records and layout, resume the same agents, and save whole files over each other.
 
 At launch, before Toastty reads, prunes or writes anything in the folder, it takes an exclusive `flock` on `toastty.lock` in the folder and keeps it until the process exits. A crash also releases it. When another process holds the lock, the launch quits: an interactive launch shows a system alert that names the running copy and can ask macOS to bring it forward, and quits after two minutes without an answer, and an automation launch writes the reason to stderr. Both exit with status 1 and write a `bootstrap` warning to the folder's log. Separate runtime homes have separate locks, so they still run side by side. A test host skips the lock.
 

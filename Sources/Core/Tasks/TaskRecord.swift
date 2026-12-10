@@ -19,6 +19,10 @@ public struct TaskRecord: Codable, Equatable, Identifiable, Sendable {
     /// When Toastty removed its copies of the attached files, a week after
     /// the task finished. `attachments` keeps their names.
     public var attachmentsRemovedAt: Date?
+    /// What Toastty removed of the task's temporary folders once it
+    /// finished with its task space closed; see `TaskTemporaryFiles`.
+    /// Optional so records saved before it existed still load.
+    public var temporaryFiles: TaskTemporaryFilesCleanup?
     public var title: String
     /// Lowercase words joined by hyphens: the task space's name, and later
     /// its branch name.

@@ -24,6 +24,10 @@ struct TaskBoardItem: Identifiable, Equatable {
     /// because its child tasks finished: it has no merge to release.
     var finishedThroughChildren = false
     var agent: TaskAgentActivity
+    /// At least one live agent is at a prompt and no live agent in the
+    /// space is mid-turn. Unlike Idle, this is false when no agent runs.
+    var hasOpenAgentPrompt = false
+
     /// When the latest turn that failed in the task space ended, while its
     /// agent still shows the error.
     var agentErrorAt: Date? = nil
@@ -92,13 +96,27 @@ struct TaskBoardItem: Identifiable, Equatable {
         pullRequest != nil && record?.mergedAt == nil && pullRequestState?.state != .merged && pullRequestState?.state != .closed
     }
 
-    /// Whether the task space's done checkbox may mark the task done. A
-    /// task with an open pull request, or a merge under way, finishes
-    /// through Merge or Archive, so a done mark would skip the merge and
-    /// To ship. Clearing a mark is always allowed. A task space without a
-    /// task record keeps the checkbox.
+    /// Linux requires a live agent waiting at its prompt. Mac adoption
+    /// also needs to cover its separate close-task-space confirmation.
+    var permitsMarkDoneAtPrompt: Bool {
+        #if os(Linux)
+        guard hasOpenAgentPrompt, !stage.isBeforeStart else { return false }
+        switch stage {
+        case .running, .needsYou(.startWaitsInTerminal), .needsYou(.agentNeedsInput), .needsYou(.agentError):
+            return false
+        default:
+            return true
+        }
+        #else
+        true
+        #endif
+    }
+
+    /// A tracked task with an open PR or merge finishes through Merge or
+    /// Archive. An untracked space keeps its checkbox, and clearing a mark
+    /// remains allowed.
     var acceptsDoneMark: Bool {
-        record == nil || (hasOpenPullRequest == false && merge == nil)
+        record == nil || (!hasOpenPullRequest && merge == nil && permitsMarkDoneAtPrompt)
     }
 }
 
@@ -286,6 +304,17 @@ enum TaskBoard {
         return statuses.contains(where: \.isStartingRestore) ? .starting : .idle
     }
 
+    static func hasOpenAgentPrompt(_ statuses: [WorkspaceSessionStatus]) -> Bool {
+        var foundAgent = false
+        for status in statuses where status.isActive && status.agent != .processWatch {
+            guard status.projection == .none, status.status.kind == .idle || status.status.kind == .ready else {
+                return false
+            }
+            foundAgent = true
+        }
+        return foundAgent
+    }
+
     /// Whether an agent in the task space was started with its first prompt
     /// and never reported that it began it. An agent there that works or
     /// asks for something comes first; see `TaskStage`.
@@ -454,6 +483,7 @@ enum TaskBoard {
             stage: derived.stage,
             finishedThroughChildren: derived.finishedThroughChildren,
             agent: agent,
+            hasOpenAgentPrompt: hasOpenAgentPrompt(statuses),
             agentErrorAt: statuses.filter { $0.status.kind == .error }.compactMap(\.lastTurnEndedAt).max(),
             hasUnreadTurn: hasUnreadTurn(statuses, in: taskSpace),
             taskSpaceStatus: taskSpaceID.map(isNested) == true
@@ -651,6 +681,11 @@ final class TaskBoardStore: ObservableObject {
     /// Opens the quick entry panel, for the sidebar's ＋ and the Tasks
     /// view's New Task. `nil` hides them.
     var newTask: (@MainActor () -> Void)?
+    #if os(Linux)
+    /// Opens the quick entry panel with a finished task's context attached,
+    /// for Continue as New Task. `nil` does nothing.
+    var continueAsNewTask: (@MainActor (UUID) -> Void)?
+    #endif
     /// The quick entry shortcut, shown on New Task, the sidebar's ＋ and the
     /// empty Tasks view; nil when it is off. Published so a configuration
     /// reload redraws them.
@@ -1117,14 +1152,18 @@ final class TaskBoardStore: ObservableObject {
         default: return
         }
         guard previousState.workspacesByID.count > nextState.workspacesByID.count else { return }
-        let closed = previousState.workspacesByID.values
+        let closedSpaces = previousState.workspacesByID.values
             .filter { $0.taskID != nil && nextState.workspacesByID[$0.id] == nil }
-            .map(\.id)
-        guard closed.isEmpty == false else { return }
+        guard closedSpaces.isEmpty == false else { return }
+        let closed = closedSpaces.map(\.id)
+        let tasks = Set(closedSpaces.compactMap(\.taskID))
         Task { @MainActor [weak self] in
             for workspaceID in closed {
                 self?.coordinator?.mergedTaskSpaceClosed(workspaceID: workspaceID)
             }
+            // A finished task ends when its task space closes: its
+            // temporary folders go once its sessions have exited.
+            self?.coordinator?.scheduleTemporaryFilesPass(for: tasks)
         }
     }
 
@@ -1197,10 +1236,14 @@ extension SessionRuntimeStore {
     /// Whether a task space takes a done mark from its checkbox, on the Mac
     /// or from a remote client; see `TaskBoardItem.acceptsDoneMark`.
     func taskSpaceAcceptsDoneMark(workspaceID: UUID) -> Bool {
+        taskSpaceDoneMarkItem(workspaceID: workspaceID)?.acceptsDoneMark ?? true
+    }
+
+    func taskSpaceDoneMarkItem(workspaceID: UUID) -> TaskBoardItem? {
         guard let board = taskCoordinator?.board,
               let workspace = taskCoordinator?.store.state.workspacesByID[workspaceID],
-              workspace.taskID != nil else { return true }
-        return board.item(taskSpace: workspace, statuses: workspaceStatuses(for: workspaceID))?.acceptsDoneMark ?? true
+              workspace.taskID != nil else { return nil }
+        return board.item(taskSpace: workspace, statuses: workspaceStatuses(for: workspaceID))
     }
 
     /// Whether a task space's task has merged, through Toastty or on

@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: faraz <farazrkhan@gmail.com>
+Date: Mon, 7 Dec 2026 19:30:42 -0800
+Subject: [PATCH 10/10] Surface: let a closing surface's threads give up on a
+ full app mailbox
+
+Surface.deinit runs on the app thread and joins the surface's renderer,
+IO and search threads. Those threads send surface messages (redraw,
+renderer health, titles, child exit, password input...) to the app
+mailbox with a `.forever` push, and only the app thread drains that
+mailbox. When it was full as the app thread freed a surface, the joined
+thread waited for room that never came and the app froze: an embedder
+closing many busy terminals in a row (Toastty on Linux closing 13 task
+spaces) hit it.
+
+Each surface now has `mailbox_closed`, which deinit sets before any join,
+and its app mailbox handle carries a pointer to it. A `.forever` push
+from that surface, which already waits in 10 ms slices since the previous
+commit, drops its message once the flag is set: the surface is going
+away, so nothing needs it.
+
+diff --git a/src/App.zig b/src/App.zig
+index ed07f5fbf..4a9211097 100644
+--- a/src/App.zig
++++ b/src/App.zig
+@@ -628,12 +628,18 @@ pub const Mailbox = struct {
+     rt_app: *apprt.App,
+     mailbox: *Queue,
+ 
++    /// The sending surface's `mailbox_closed`, when a surface sends. Its
++    /// deinit sets it before it joins the surface's threads: only the app
++    /// thread drains this mailbox, and it is the thread doing the join.
++    closed: ?*const std.atomic.Value(bool) = null,
++
+     /// Send a message to the surface.
+     pub fn push(self: Mailbox, msg: Message, timeout: Queue.Timeout) Queue.Size {
+         const result = switch (timeout) {
+-            // Wait in slices so a waiter notices `beginShutdown`.
++            // Wait in slices so a waiter notices `beginShutdown` or that
++            // its surface is closing, and drops its message instead.
+             .forever => while (true) {
+-                if (shutting_down.load(.acquire)) {
++                if (shutting_down.load(.acquire) or self.isClosed()) {
+                     break self.mailbox.push(global.io(), msg, .{ .instant = {} });
+                 }
+                 const pushed = self.mailbox.push(global.io(), msg, .{ .ns = 10 * std.time.ns_per_ms });
+@@ -647,6 +653,11 @@ pub const Mailbox = struct {
+ 
+         return result;
+     }
++
++    fn isClosed(self: Mailbox) bool {
++        const closed = self.closed orelse return false;
++        return closed.load(.acquire);
++    }
+ };
+ 
+ // Wasm API.
+diff --git a/src/Surface.zig b/src/Surface.zig
+index c883ede31..03d7a985d 100644
+--- a/src/Surface.zig
++++ b/src/Surface.zig
+@@ -82,6 +82,11 @@ supports_program_status: bool = false,
+ 
+ /// Set before joining workers so blocked status writers can stop.
+ program_status_closed: std.atomic.Value(bool) = .init(false),
++
++/// Set before joining workers: a worker blocked on a full app mailbox then
++/// drops its message. The app thread joins the workers in `deinit`, so it
++/// cannot drain the mailbox for them; waiting would deadlock.
++mailbox_closed: std.atomic.Value(bool) = .init(false),
+ program_status_order: Message.ProgramStatusOrder = .{},
+ rt_surface: *apprt.runtime.Surface,
+ 
+@@ -566,7 +571,11 @@ pub fn init(
+     };
+ 
+     // Create our terminal grid with the initial size
+-    const app_mailbox: App.Mailbox = .{ .rt_app = rt_app, .mailbox = &app.mailbox };
++    const app_mailbox: App.Mailbox = .{
++        .rt_app = rt_app,
++        .mailbox = &app.mailbox,
++        .closed = &self.mailbox_closed,
++    };
+     var renderer_impl = try Renderer.init(alloc, .{
+         .device = &app.device,
+         .config = try .init(alloc, config),
+@@ -814,6 +823,8 @@ pub fn init(
+ 
+ pub fn deinit(self: *Surface) void {
+     self.program_status_closed.store(true, .release);
++    // Before any join below: see `mailbox_closed`.
++    self.mailbox_closed.store(true, .release);
+     // Stop search thread
+     if (self.search) |*s| s.deinit();
+ 
+@@ -875,7 +886,11 @@ pub fn close(self: *Surface) void {
+ inline fn surfaceMailbox(self: *Surface) Mailbox {
+     return .{
+         .surface = self,
+-        .app = .{ .rt_app = self.rt_app, .mailbox = &self.app.mailbox },
++        .app = .{
++            .rt_app = self.rt_app,
++            .mailbox = &self.app.mailbox,
++            .closed = &self.mailbox_closed,
++        },
+     };
+ }
+ 
