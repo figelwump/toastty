@@ -64,20 +64,15 @@ The workflow, scopes, decision tree and handoff apply to both apps. The verifica
 
 ## CI Coverage
 
-`Toastty CI` always runs the workflow tests and the required **CI gate**.
-On pull requests the changed-path plan selects desktop jobs and any portable
-suites. A selected Linux job uses a single `ubuntu-latest` runner. The selected
-Mac job builds and smokes with GhosttyKit on macOS 26. A PR that changes no
-macOS tests or fixtures runs the CoreState, CLI and reconciliation XCTest
-suites only, not the full `ToasttyAppTests` suite. A docs-only PR runs neither
-desktop build. The gate requires exactly the jobs selected by that plan.
-
-Main pushes and full manual dispatches keep the full desktop checks, including
-Ubuntu 24.04 and 26.04. Full native iOS still runs by manual dispatch only.
-Use the verification host allowed by the project for agent-driven macOS and
-focused iOS checks and behaviors not covered by hosted smoke. See `docs/agents/automation.md` for exact tiers
-and portable commands. For push-worker changes, run `npm run check` in
-`workers/push`.
+PR CI runs no tests for the change. On every PR, `Toastty CI` runs only the
+CI workflow tests and the **CI gate** that branch protection requires. A push
+to `main` starts no run, and every test job runs only on manual dispatch. Your
+own checks are the verification: native checks run in the host order above.
+Run the local script and web-panel commands in `docs/agents/automation.md`
+when a change touches those files. For push-worker changes, run `npm run check`
+in `workers/push`. The full macOS suite must use Ghostty, as the hosted Mac job
+does. Linux checks run locally (`references/linux.md`) or in a manual run,
+whose Linux jobs neither hold nor fail the CI gate.
 
 The selected Mac's Xcode can differ from the pinned hosted Xcode in
 `.github/ios-xcode-version`. For changes to shared Swift or iOS code, report the

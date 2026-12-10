@@ -7,7 +7,6 @@ import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import picomatch from 'picomatch';
 import { parse } from 'yaml';
-import { plan } from '../../scripts/ci/pr-plan.mjs';
 
 const root = new URL('../../', import.meta.url);
 const read = (path) => readFileSync(new URL(path, root), 'utf8');
@@ -19,10 +18,14 @@ test('only PR runs cancel superseded runs', () => {
   assert.ok(workflow.concurrency.group.includes("github.event_name == 'pull_request' && github.ref || github.run_id"));
 });
 
-test('PRs keep the stable gate, full desktop runs on main/manual, and publishing stays manual', () => {
-  assert.deepEqual(Object.keys(workflow.on).sort(), ['pull_request', 'push', 'workflow_dispatch']);
+const jobResults = {
+  ios: 'IOS_RESULT', ios_fixture: 'IOS_FIXTURE_RESULT', ios_release: 'IOS_RELEASE_RESULT',
+  macos: 'MACOS_RESULT', scripts: 'SCRIPTS_RESULT', web: 'WEB_RESULT',
+};
+
+test('pull requests run only the workflow tests and the gate; test jobs run by hand', () => {
+  assert.deepEqual(Object.keys(workflow.on).sort(), ['pull_request', 'workflow_dispatch']);
   assert.equal(workflow.on.pull_request, null);
-  assert.deepEqual(workflow.on.push, { branches: ['main'] });
   for (const path of ['.github/workflows/push-worker.yml', '.github/workflows/ios-testflight.yml']) {
     assert.deepEqual(Object.keys(parse(read(path)).on), ['workflow_dispatch'], path);
   }
@@ -31,41 +34,28 @@ test('PRs keep the stable gate, full desktop runs on main/manual, and publishing
   assert.equal(workflow.jobs.gate.if, 'always()');
   assert.equal(workflow.jobs.workflow.if, undefined);
   assert.equal(workflow.jobs.workflow['runs-on'], 'ubuntu-latest');
-  for (const name of ['scripts', 'web']) {
-    assert.equal(workflow.jobs[name].if, `github.event_name == 'workflow_dispatch' || needs.workflow.outputs.${name} == 'true'`, name);
+  assert.equal(workflow.jobs.workflow.outputs, undefined);
+  for (const name of [...Object.keys(jobResults), 'linux']) {
+    assert.equal(workflow.jobs[name].if, "github.event_name == 'workflow_dispatch'", name);
     assert.equal(workflow.jobs[name].needs, 'workflow', name);
   }
   for (const id of iosJobIDs) assert.equal(workflow.jobs[id].permissions.contents, 'read');
   for (const name of ['macos', 'linux']) {
-    assert.equal(workflow.jobs[name].if, `github.event_name != 'pull_request' || needs.workflow.outputs.${name} == 'true'`, name);
-    assert.equal(workflow.jobs[name].needs, 'workflow', name);
     assert.deepEqual(workflow.jobs[name].permissions, { contents: 'read' });
     assert.equal(workflow.jobs[name].steps[0].with['persist-credentials'], false);
   }
-  assert.equal(workflow.jobs.worker.if, "github.event_name == 'pull_request' && needs.workflow.outputs.worker == 'true'");
-  assert.equal(workflow.jobs.worker.strategy.matrix.package, '${{ fromJSON(needs.workflow.outputs.worker_packages) }}');
-  assert.deepEqual([...workflow.jobs.gate.needs].sort(), ['ios', 'ios_fixture', 'ios_release', 'linux', 'macos', 'scripts', 'web', 'worker', 'workflow']);
+  // Linux runs in a full manual run, but it neither holds nor fails the gate
+  // that TestFlight's release evidence reads.
+  assert.deepEqual([...workflow.jobs.gate.needs].sort(), [...Object.keys(jobResults), 'workflow'].sort());
+  assert.equal(workflow.jobs.worker, undefined);
 });
 
 const gateStep = workflow.jobs.gate.steps[0];
-const lanes = ['macos', 'linux', 'scripts', 'web', 'worker'];
-const gate = (event, changed, overrides = {}) => {
-  const expected = plan(changed);
-  const outputs = Object.fromEntries(lanes.flatMap((job) => {
-    const selected = event === 'pull_request' ? expected[job]
-      : job !== 'worker' && (event === 'workflow_dispatch' || ['macos', 'linux'].includes(job));
-    return [[`${job.toUpperCase()}_RESULT`, selected ? 'success' : 'skipped'], [`${job.toUpperCase()}_PLAN`, String(expected[job])]];
-  }));
-  for (const job of iosJobIDs) {
-    const result = `${job.toUpperCase()}_RESULT`;
-    assert.equal(gateStep.env[result], `\${{ needs.${job}.result }}`);
-    outputs[result] = event === 'workflow_dispatch' ? 'success' : 'skipped';
-  }
-  for (const job of ['macos', 'linux']) {
-    outputs[`${job.toUpperCase()}_TESTS_PLAN`] = String(expected[`${job}_tests`]);
-  }
-  return bash(gateStep.run, { WORKFLOW_RESULT: 'success', EVENT: event, ...outputs, ...overrides });
-};
+function gate(overrides = {}) {
+  const fullRun = overrides.FULL_RUN === 'true';
+  const results = Object.fromEntries(Object.values(jobResults).map((key) => [key, fullRun ? 'success' : 'skipped']));
+  return bash(gateStep.run, { WORKFLOW_RESULT: 'success', FULL_RUN: 'false', ...results, ...overrides });
+}
 
 function bash(command, env, options = {}) {
   return spawnSync('bash', ['-e', '-o', 'pipefail', '-c', command], {
@@ -73,44 +63,31 @@ function bash(command, env, options = {}) {
   });
 }
 
-test('PR gate requires selected jobs to succeed and unselected jobs to skip', () => {
-  assert.equal(gate('pull_request', ['docs/tasks.md']).status, 0);
-  const mixed = ['linux/Package.swift', 'ios/scripts/toastty-ios.mjs'];
-  assert.equal(gate('pull_request', mixed).status, 0);
-  for (const job of ['WORKFLOW', 'LINUX', 'SCRIPTS']) {
-    for (const state of ['failure', 'cancelled', 'skipped', '']) {
-      assert.notEqual(gate('pull_request', mixed, { [`${job}_RESULT`]: state }).status, 0);
-    }
+test('PR gate requires the workflow tests and rejects any test job that ran', () => {
+  assert.equal(gate().status, 0);
+  for (const state of ['failure', 'cancelled', 'skipped', '']) {
+    assert.notEqual(gate({ WORKFLOW_RESULT: state }).status, 0);
   }
-  for (const job of ['MACOS', 'IOS', 'IOS_FIXTURE', 'IOS_RELEASE', 'WEB', 'WORKER']) {
+  for (const name of Object.values(jobResults)) {
     for (const state of ['success', 'failure', 'cancelled', '']) {
-      assert.notEqual(gate('pull_request', mixed, { [`${job}_RESULT`]: state }).status, 0);
+      assert.notEqual(gate({ [name]: state }).status, 0);
     }
   }
-  for (const output of ['MACOS_PLAN', 'LINUX_PLAN', 'SCRIPTS_PLAN', 'WEB_PLAN', 'WORKER_PLAN', 'MACOS_TESTS_PLAN', 'LINUX_TESTS_PLAN']) {
-    assert.notEqual(gate('pull_request', mixed, { [output]: '' }).status, 0, output);
-  }
-  assert.notEqual(gate('pull_request', mixed, { MACOS_TESTS_PLAN: 'true' }).status, 0);
 });
 
-test('release evidence job names match the full manual workflow', () => {
-  const names = Object.entries(workflow.jobs).filter(([id]) => !['workflow', 'worker'].includes(id)).flatMap(([id, job]) => {
-    const matrix = job.strategy?.matrix;
-    if (!matrix) return [job.name];
-    const [[key, value]] = Object.entries(matrix);
-    const values = id === 'linux' ? JSON.parse(value.match(/\|\| '([^']+)'/)[1]) : value;
-    return values.map((value) => job.name.replace(`\${{ matrix.${key} }}`, value));
-  });
+test('release evidence job names match the full manual workflow without Linux', () => {
+  const names = Object.entries(workflow.jobs).filter(([id]) => !['workflow', 'linux'].includes(id)).map(([, job]) => job.name);
   assert.deepEqual(JSON.parse(read('.github/ios-release-ci-jobs.json')).sort(), names.sort());
 });
 
-test('main push retains both desktop jobs but is not a full manual run', () => {
-  assert.equal(gate('push', []).status, 0);
-  assert.notEqual(gate('push', [], { MACOS_RESULT: 'skipped' }).status, 0);
-  assert.notEqual(gate('push', [], { LINUX_RESULT: 'failure' }).status, 0);
-  assert.notEqual(gate('push', [], { IOS_RESULT: 'success' }).status, 0);
-  assert.notEqual(gate('workflow_dispatch', [], { IOS_RESULT: 'skipped' }).status, 0);
-  assert.equal(gate('workflow_dispatch', []).status, 0);
+test('manual full validation requires every job but Linux to pass', () => {
+  assert.equal(gate({ FULL_RUN: 'true' }).status, 0);
+  assert.notEqual(gate({ FULL_RUN: 'true', WORKFLOW_RESULT: 'failure' }).status, 0);
+  assert.equal(gateStep.env.FULL_RUN, "${{ github.event_name == 'workflow_dispatch' }}");
+  for (const [id, variable] of Object.entries(jobResults)) {
+    assert.equal(gateStep.env[variable], `\${{ needs.${id}.result }}`);
+  }
+  assert.equal(gateStep.env.LINUX_RESULT, undefined);
 });
 
 test('manual native validation retains both configurations, full UI, and performance budgets', () => {
@@ -189,10 +166,10 @@ test('hosted Mac runs Ghostty-backed Debug tests, a Release build, and GUI smoke
   assert.match(tests.run, /set -o pipefail/);
   assert.ok(job.steps.some((step) => step.name === 'Report failed Mac test attempts'));
   assert.match(tests.run, /-retry-tests-on-failure -test-iterations 2/);
-  assert.match(tests.run, /-only-testing:CoreStateTests -only-testing:ToasttyCLITests -only-testing:CodexReconciliationTests/);
-  assert.equal(tests.env.QUICK_TESTS, "${{ github.event_name == 'pull_request' && needs.workflow.outputs.macos_tests == 'false' }}");
+  assert.doesNotMatch(tests.run, /-only-testing/);
+  assert.equal(tests.env, undefined);
   const release = job.steps.find((step) => step.name.includes('Release app'));
-  assert.match(release.if, /github\.event_name != 'pull_request'/);
+  assert.equal(release.if, "${{ !cancelled() && steps.debug-build.outcome == 'success' }}");
   assert.match(release.run, /-configuration Release[\s\S]+build$/m);
   const smoke = job.steps.find((step) => step.name === 'Smoke test the macOS GUI');
   assert.match(smoke.if, /steps\.debug-build\.outcome == 'success'/);
@@ -218,10 +195,10 @@ test('hosted Mac runs Ghostty-backed Debug tests, a Release build, and GUI smoke
   assert.equal(upload.with.path, 'artifacts/ci-macos/*.xcresult');
 });
 
-test('Linux uses just ubuntu-latest on PRs and keeps 24.04 and 26.04 for full runs', () => {
+test('Linux runs the full check on Ubuntu 24.04 and 26.04 by hand', () => {
   const job = workflow.jobs.linux;
   assert.equal(job['runs-on'], '${{ matrix.runner }}');
-  assert.equal(job.strategy.matrix.runner, `\${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-24.04","ubuntu-26.04"]') }}`);
+  assert.deepEqual(job.strategy.matrix.runner, ['ubuntu-24.04', 'ubuntu-26.04']);
   assert.equal(job.strategy['fail-fast'], false);
   assert.ok(job.steps.some((step) => step.run === 'linux/ghostty/build-libghostty.sh'));
   const setup = job.steps.find((step) => step.id === 'linux-setup');
@@ -232,8 +209,8 @@ test('Linux uses just ubuntu-latest on PRs and keeps 24.04 and 26.04 for full ru
   assert.match(read('scripts/ci/setup-linux.sh'), /image=ubuntu-%s.*\$VERSION_ID.*GITHUB_OUTPUT/);
   const desktopGate = job.steps.find((step) => step.run?.includes('dbus-run-session -- scripts/linux/check.sh'));
   assert.equal(desktopGate.env.APPIMAGE_EXTRACT_AND_RUN, 1);
-  assert.equal(desktopGate.env.QUICK, "${{ github.event_name == 'pull_request' }}");
-  assert.equal(desktopGate.env.SWIFT_TESTS, '${{ needs.workflow.outputs.linux_tests }}');
+  assert.equal(desktopGate.env.QUICK, undefined);
+  assert.match(desktopGate.run, /^dbus-run-session -- scripts\/linux\/check\.sh$/m);
   assert.equal(job.steps.find((step) => step.uses?.startsWith('actions/upload-artifact@')).if, 'always()');
 });
 
@@ -329,94 +306,11 @@ test('iOS CI and archiving select the same pinned Xcode before generation', () =
 });
 
 test('full CI gate blocks every non-success graph result, including abandoned runners', () => {
-  for (const name of ['WORKFLOW', 'IOS', 'IOS_FIXTURE', 'IOS_RELEASE', 'MACOS', 'LINUX', 'SCRIPTS', 'WEB']) {
+  for (const name of Object.values(jobResults)) {
     for (const result of ['skipped', 'failure', 'cancelled', 'abandoned', '', 'pending']) {
-      assert.notEqual(gate('workflow_dispatch', [], { [`${name}_RESULT`]: result }).status, 0);
+      assert.notEqual(gate({ FULL_RUN: 'true', [name]: result }).status, 0, `${name} ${result}`);
     }
   }
-});
-
-test('PR routing follows platform consumers and unions a mixed diff', () => {
-  const cases = [
-    [['docs/tasks.md', 'README.md', 'Tests/CI/workflow.test.mjs'], []],
-    [['Project.swift', 'Sources/App/AppWindowView.swift'], ['macos']],
-    [['linux/Package.swift', 'scripts/linux/package.sh'], ['linux']],
-    [['scripts/ci/keys/release-key-swift-6.x.asc'], ['linux']],
-    [['ios/Project.swift', 'ios/Sources/Example.swift', 'ios/Tests/ToasttyMobileAppTests/Example.swift'], []],
-    [['ios/scripts/toastty-ios.mjs'], ['scripts']],
-    [['Sources/Core/State.swift'], ['macos', 'linux']],
-    [['Sources/RemoteProtocol/Wire.swift'], ['macos', 'linux']],
-    [['Sources/ConversationUI/CoordinatorChatTranscript.swift'], ['macos', 'linux']],
-    [['Sources/ConversationUI/ToasttyLayerAnimationView.swift'], ['macos']],
-    [['Sources/App/Resources/WebPanels/scratchpad-panel/index.html'], ['macos', 'linux', 'web']],
-    [['WebPanels/LocalDocumentApp/src/index.ts'], ['web']],
-    [['docs/ghostty-integration.md'], ['macos']],
-    [['docs/keyboard-shortcuts.md'], ['macos', 'linux']],
-    [['.github/ios-xcode-version'], ['macos', 'scripts']],
-    [['Tests/RemoteScripts/RemoteTests.mjs'], ['scripts']],
-    [['workers/diagnostics/src/index.ts'], ['worker']],
-    [['workers/push/src/index.ts', 'linux/Package.swift'], ['linux', 'worker']],
-    [['.github/workflows/mobile-ios.yml'], lanes],
-    [['new-dependency-manifest.lock'], lanes],
-  ];
-  for (const [paths, expected] of cases) {
-    const result = plan(paths);
-    assert.deepEqual(lanes.filter((lane) => result[lane]), expected, paths.join(', '));
-    assert.equal(gate('pull_request', paths).status, 0);
-  }
-  assert.deepEqual(plan(['workers/diagnostics/src/index.ts']).worker_packages, ['diagnostics']);
-  assert.deepEqual(plan(['.github/workflows/push-worker.yml']).worker_packages, ['push']);
-  assert.deepEqual(plan(['workers/diagnostics/src/index.ts', 'workers/push/src/index.ts']).worker_packages, ['diagnostics', 'push']);
-});
-
-test('changes to native tests select their expanded test tier', () => {
-  assert.ok(plan(['Tests/App/AppWindowViewTests.swift']).macos_tests);
-  assert.ok(!plan(['Tests/App/AppWindowViewTests.swift']).linux_tests);
-  assert.ok(plan(['Tests/Core/ExampleTests.swift']).linux_tests);
-  assert.ok(plan(['linux/Tests/Example.swift']).linux_tests);
-  assert.ok(plan(['Tests/RemoteProtocol/Fixtures/v1/fixture.json']).macos_tests);
-  assert.ok(plan(['Tests/RemoteProtocol/Fixtures/v1/fixture.json']).linux_tests);
-});
-
-test('shallow PR merge diff includes both sides of renames and more than 300 paths', (t) => {
-  const repo = mkdtempSync(join(tmpdir(), 'toastty-pr-plan-'));
-  t.after(() => rmSync(repo, { recursive: true, force: true }));
-  const git = (cwd, ...args) => {
-    const result = spawnSync('git', ['-c', 'user.name=CI fixture', '-c', 'user.email=ci@example.invalid', ...args], { cwd, encoding: 'utf8' });
-    assert.equal(result.status, 0, result.stderr);
-  };
-  git(repo, 'init', '-b', 'base');
-  writeFileSync(join(repo, 'Project.swift'), 'move this file\n');
-  git(repo, 'add', '.');
-  git(repo, 'commit', '-m', 'root');
-  git(repo, 'switch', '-c', 'head');
-  mkdirSync(join(repo, 'docs'));
-  git(repo, 'mv', 'Project.swift', 'docs/renamed\nproject.md');
-  for (let i = 0; i < 305; i += 1) writeFileSync(join(repo, `docs/example-${i}.md`), 'docs\n');
-  mkdirSync(join(repo, 'linux'));
-  writeFileSync(join(repo, 'linux/Package.swift'), 'affected\n');
-  git(repo, 'add', '.');
-  git(repo, 'commit', '-m', 'PR change');
-  git(repo, 'switch', 'base');
-  mkdirSync(join(repo, 'workers/push'), { recursive: true });
-  writeFileSync(join(repo, 'workers/push/index.ts'), 'base-only change\n');
-  git(repo, 'add', '.');
-  git(repo, 'commit', '-m', 'advance base');
-  git(repo, 'merge', '--no-ff', 'head');
-  const shallow = join(repo, 'tested-merge');
-  git(repo, 'clone', '--depth=2', pathToFileURL(repo).href, shallow);
-  const step = workflow.jobs.workflow.steps.find((entry) => entry.id === 'plan');
-  assert.equal(workflow.jobs.workflow.steps[0].with['fetch-depth'], 2);
-  const output = join(repo, 'outputs');
-  const result = bash(step.run.replace('scripts/ci/pr-plan.mjs', '"$PLAN_SCRIPT"'), {
-    GITHUB_OUTPUT: output, PLAN_SCRIPT: fileURLToPath(new URL('scripts/ci/pr-plan.mjs', root)),
-  }, { cwd: shallow });
-  assert.equal(result.status, 0, result.stderr);
-  const outputs = Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map((line) => line.split('=')));
-  assert.deepEqual(Object.keys(outputs).sort(), Object.keys(workflow.jobs.workflow.outputs).sort());
-  assert.equal(outputs.macos, 'true', 'deleted Swift path is selected');
-  assert.equal(outputs.linux, 'true', 'path after 300 documentation files is selected');
-  assert.equal(outputs.worker, 'false', 'base-only change is ignored');
 });
 
 test('Linux quick gate never builds or launches packages and preserves the full default', (t) => {

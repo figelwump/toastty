@@ -30,7 +30,7 @@
 - `./scripts/automation/check.sh` is the full gate for an explicitly requested local run (generate, artifact self-tests, web-panel tests, build, smoke, and app tests; Ghostty-backed unless fallback is explicitly requested).
 - After any code, project, dependency, or merge-related change, ensure the generated Xcode project is current and the app builds cleanly on the selected verification Mac before handoff. This includes branch merges and branch switches that may leave generated project state stale.
 - Avoid deriving `ARCH` from `uname -m` in translated shells or inside `sv exec`; it may report `x86_64` on arm64 hosts. Set `ARCH=arm64` explicitly for agent/remote runs unless intentionally validating Rosetta. Prefer invocation-scoped overrides such as `ARCHS` and `ONLY_ACTIVE_ARCH=YES` over mutating project settings.
-- Use the verify skill for focused iOS Simulator runs. Full hosted iOS tests are manual and require authorization. Do not boot or drive a local simulator unless the user explicitly requests local validation.
+- Use the verify skill for focused iOS Simulator runs. PRs run no hosted tests, and a push to main starts no run. The full hosted suite runs before a TestFlight release or when the user asks. Do not boot or drive a local simulator unless the user explicitly requests local validation.
 
 ## Validation
 
