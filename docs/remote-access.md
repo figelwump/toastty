@@ -486,6 +486,9 @@ it can read; a tool permission request may require action on the Mac. Upload
 acceptance does not mean the agent has read or understood the files.
 
 The same prompt, permission, and duplicate checks apply to attachment sends.
+A message whose `clientRequestID` is the ID of a message that waits in the
+coordinator's own queue is rejected (`epoch_mismatch`): Toastty would take one
+for a repeat of the other. The phone app gives each message a new ID.
 A definite host rejection restores the attachment draft when it will not
 replace a newer draft. Dismissing a rejected send discards any saved attachment
 recovery for that send. For an uncertain delivery, inspect the conversation on
@@ -494,7 +497,9 @@ accepted or uncertain deliveries remain available for delayed agent reads.
 The Mac removes copies older than seven days when starting attachment storage
 or staging another send, and refuses new uploads when its 256 MiB storage
 budget is full. While a queued message waits, its files stay at any age; the
-seven days start again when it is sent. Removing an unsent attachment only removes its local draft.
+seven days start again when it is sent. The same holds for a message to the
+coordinator that a quit cut off, while the chat offers it or it waits as
+**Paused**. Removing an unsent attachment only removes its local draft.
 
 ### Structured questions
 
@@ -1011,7 +1016,7 @@ Opening the app from a link, notification, or shared draft opens that destinatio
   text under the quote, on the phone and on the Mac, also while it waits.
   **Edit** on a waiting reply brings it back as a reply. A message that
   starts with Toastty's line for another sender cannot become a reply.
-  Digests, sender cards and other sessions' chats have neither button.
+  Digests, senders' lines and other sessions' chats have neither button.
 - **Offer cards.** The coordinator's offers show as cards, as in the Mac's
   chat (see [Offer cards](tasks.md#offer-cards)), with the same shared code.
   A tap on an offer's line opens what the offer is. **Yes** and **Skip**
@@ -1037,7 +1042,7 @@ Opening the app from a link, notification, or shared draft opens that destinatio
   last card's corner.
   The Mac shares the state of the pull request's checks with the task;
   an older Mac does not, and the card then shows no checks.
-- **Stopped and released cards, notes, and the count of cards that wait.**
+- **Stopped and released cards, and notes.**
   As in the Mac's chat (see
   [Stopped cards, released cards and notes](tasks.md#stopped-and-released-cards)).
   Retry and Clean Up run as in the task's menu; Archive opens the archive
@@ -1046,9 +1051,24 @@ Opening the app from a link, notification, or shared draft opens that destinatio
   for an agent error, that the error is in that terminal). The Mac shares why a task needs you (`attention`) and a release
   task's tags (`release`) with each task; with an older Mac, a stopped card
   shows as one line and a released card as a plain box.
-- **Question cards.** A task's choice question shows as a card, as in the
-  Mac's chat (see [Question cards](tasks.md#question-cards)). Tap a row to
-  choose, then **Send answers**: the phone asks the Mac to run the task
+- <a id="waiting-cards"></a>**Cards that wait for you.** Each of the
+  coordinator's cards that waits is one row above the message field, as on the
+  Mac (see [Cards that wait for you](tasks.md#waiting-cards)), also when the
+  phone has not loaded its message. A tap on the row opens the card above it,
+  and a tap on the same place closes it. An answered card stays for a moment.
+  A row leaves after any action on its card, as on the Mac: a reply sent from
+  the phone or from the Mac ends it on both. The Mac's list of messages with
+  cards (`/api/coordinator.card_messages`) names, in each message's optional
+  `repliedCardIDs`, the cards that got a reply, read from the whole
+  conversation and from the messages that wait on the Mac; an older phone
+  ignores the field. While the keyboard is up, the rows are one line that says how many cards
+  wait; a tap on it shows the rows. Drag the bar above the rows for more or
+  less; the phone keeps that height for itself. A task's permission request
+  has no row here: answer it on the Mac.
+- **Question cards.** A task's question shows as a card, as in the
+  Mac's chat (see [Question cards](tasks.md#question-cards)). A card without
+  choices has **Reply**, for an answer in your own words. Otherwise, tap a row
+  to choose, then **Send answers**: the phone asks the Mac to run the task
   action `answer_question` with the question's ID, the card's ID and each
   answer's words, and the Mac checks that the task still waits for that
   question before it types the answer into the task. The phone does not ask
@@ -1227,6 +1247,27 @@ before `doneAt` omits it, and the phone shows that Mac's finished tasks in the
 mention list only for a search; a `doneAt` the phone cannot read reads as
 none and keeps the task. When a Mac first sends `doneAt`, the revision changes
 once, so each phone reads the list once more.
+
+A card of the coordinator can wait for longer than the part of the chat that a
+phone loads, so the Mac shares the messages with cards that can still wait: an
+agent's message with a review, stopped or question card for a task that is
+neither merged, done nor archived, the newest 200. The session snapshot carries
+only `coordinatorCardMessagesRevision` on the coordinator's workspace: the first
+16 hex digits of the SHA-256 of the conversation's ID, the projection's run and
+generation, and the messages' sequences, one per line. A device reads the
+messages with `GET /api/coordinator.card_messages`, which needs native Bearer
+authentication and read scope, as showing the chat does, and answers
+`protocolVersion`, `revision`, `conversationID`, `projectionRunID`,
+`projectionGeneration` and `messages`, oldest first, each with `sequence`,
+`timestamp` and `text`. A message is the event of that sequence in the same
+projection, so **Show in chat** can load and scroll to it. The message says only
+what the coordinator wrote: whether a card waits, and its buttons, come from the
+task board. The phone adds the cards of the messages that it has loaded, which
+can be newer than the list. The Mac names no revision while it reads the
+coordinator's transcript, as after its relaunch, and answers `404` to a read
+then: the phone keeps the list that it has. No capability advertises the route.
+With an older Mac, which names no revision, the rows show the cards of the
+loaded messages. An older phone ignores the field.
 
 The coordinator has two queues. Its conversation's send queue holds what a
 device's chat queued and is part of `inputControl`, at most 5 messages. The
@@ -1620,9 +1661,24 @@ network connections, forms, and embedded frames blocked. This can prevent a
 local page that depends on external services from working completely.
 
 A regular website panel opens its URL in an independent mobile browser
-session; desktop cookies and page state are not copied. A development server
-address such as `localhost` belongs to the Mac and cannot be opened as the
-phone's `localhost`.
+session; desktop cookies and page state are not copied.
+
+A development server on the Mac's own address, such as `http://localhost:5173`
+or `http://127.0.0.1:8082`, cannot be opened as the phone's `localhost`. When
+the phone previews one, Toastty adds a tailnet-only Tailscale Serve mapping on
+the same port number, forwarding to `127.0.0.1:<port>`, and sends the phone
+`https://<mac>.ts.net:5173/…`. Serve passes the `ts.net` host name on, so a
+dev server that checks hosts must allow it, for example Vite's
+`server.allowedHosts: ['.ts.net']`. The Toastty capabilities skill tells agents
+to set this up. Only plain `http` servers listening on IPv4 loopback can be
+previewed; HTTPS servers and `[::1]` addresses still show as unavailable. If
+the port already has a Serve mapping straight to the server, Toastty uses it
+as is; any other mapping on that port is left alone and the preview stays
+unavailable.
+
+Toastty removes the mappings it created once no right-panel browser shows that
+port, when the last phone disconnects, and when Remote Access turns off. It
+records them so the next launch removes any left behind by a quit or crash.
 
 The Mac must remain connected while loading previews. Missing content,
 unsupported previews, and files exceeding the preview size limits show an
@@ -1661,6 +1717,10 @@ Sensitive level, a phone build with that entitlement; see
   through Funnel, a public reverse proxy, port forwarding, or another ingress.
 - Tailscale terminates HTTPS. The hop from Tailscale Serve to Toastty is plain
   HTTP confined to loopback.
+- While a phone previews a local development server, that server is reachable
+  from your whole tailnet on its port, not only from the paired phone, with no
+  Toastty pairing check in front of it. Previewing a local server from the
+  phone is what turns this on.
 - Toastty stores only a SHA-256 hash of each browser or native credential,
   never the credential itself. Browser profiles paired by earlier builds hold
   their credential in an HttpOnly cookie; the native app receives its Bearer

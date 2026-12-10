@@ -86,6 +86,24 @@ extension CoordinatorController {
         return true
     }
 
+    /// A card's Merge started, or its Complete Task marked the task done:
+    /// what a card's shortcut opened for the task closes, in each window.
+    /// That is a preview, or a tab of the coordinator's own right panel. The
+    /// panels of the task's own space stay.
+    func closeTaskScratchpads(taskID: UUID) {
+        for window in store.state.windows where window.scratchpadPreview?.taskID == taskID {
+            closeScratchpadPreview(windowID: window.id)
+        }
+        guard let location, let workspace = store.state.workspacesByID[location.workspaceID],
+              let scratchpads = sessionRuntimeStore.taskCoordinator?.records.record(id: taskID)?.scratchpads else { return }
+        let documentIDs = Set(scratchpads.map(\.documentID))
+        for tab in workspace.orderedTabs.flatMap(\.rightAuxPanel.orderedTabs) {
+            guard case .web(let web) = tab.panelState, let scratchpad = web.scratchpad,
+                  documentIDs.contains(scratchpad.documentID) else { continue }
+            _ = store.send(.closeRightAuxPanelTab(workspaceID: location.workspaceID, tabID: tab.id))
+        }
+    }
+
     /// Open task in the preview: the task's space, with the Scratchpad
     /// selected in it, and the chat still beside it in the dock. A task
     /// whose space is closed shows in the Tasks view, as for its link.

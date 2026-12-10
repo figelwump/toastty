@@ -404,6 +404,7 @@ struct TaskBoardTests {
         #expect(jump() == reviewPanelID)
     }
 
+    #if os(macOS)
     @Test(arguments: [false, true])
     func hiddenWebPanelReleasesWhenTaskRecordFinishes(archive: Bool) async throws {
         let fixture = try TaskCoordinatorTests.Fixture()
@@ -441,7 +442,10 @@ struct TaskBoardTests {
         }
         #expect(store.state.workspacesByID[workspaceID]?.doneAt == nil)
     }
+    #endif
 
+    #if os(macOS)
+    // Reads SwiftUI views (`WorkspaceView`, `SidebarView`) or the macOS menus.
     @Test(arguments: [TaskStage.done, .archived, .toShip])
     func jumpSkipsQuietUnreadInCompletedTasks(stage: TaskStage) async throws {
         let fixture = try TaskCoordinatorTests.Fixture()
@@ -490,7 +494,10 @@ struct TaskBoardTests {
         ))
         #expect(fixture.store.selectedWorkspace?.id == workspaceID)
     }
+    #endif
 
+    #if os(macOS)
+    // Reads SwiftUI views (`WorkspaceView`, `SidebarView`) or the macOS menus.
     @Test(arguments: [false, true])
     func jumpUsesSavedMergeAcceptanceWithoutARestoredMergeRequest(skillStopped: Bool) async throws {
         let fixture = try TaskCoordinatorTests.Fixture()
@@ -523,20 +530,24 @@ struct TaskBoardTests {
         #expect(fixture.store.selectedWorkspace?.focusedPanelID == panelID)
         #expect(fixture.store.state.workspacesByID[workspaceID]?.doneAt != nil)
     }
+    #endif
 
     /// Complete and Archive both move focus on. An unread panel in another
     /// window outranks a review, but focus stays in the window that showed
-    /// the task space.
-    @Test(arguments: [false, true], [false, true])
-    func finishingTheShownTaskMovesFocusToTheNextActiveTaskSpace(unreadInAnotherWindow: Bool, archive: Bool) async throws {
+    /// the task space. When enabled, Tasks is the fallback for Needs you.
+    @Test(arguments: [false, true], [(false, false), (true, false), (true, true)])
+    func finishingTheShownTaskMovesFocusOn(archive: Bool, destinations: (hasReview: Bool, unreadInAnotherWindow: Bool)) async throws {
         let fixture = try TaskCoordinatorTests.Fixture()
         let board = makeBoard(fixture, gitHub: FakeGitHub())
         fixture.coordinator.board = board
         fixture.sessionRuntimeStore.taskCoordinator = fixture.coordinator
         let store = fixture.store
         let runtime = fixture.sessionRuntimeStore
-        fixture.coordinator.closeFinishedTaskSpace = { [unowned store, unowned runtime] workspaceID in
-            store.closeTaskSpaceFocusingNextActive(workspaceID: workspaceID, sessionRuntimeStore: runtime)
+        fixture.coordinator.closeFinishedTaskSpace = { [unowned store, unowned runtime] workspaceID, stage in
+            #expect(stage == .needsYou(.readyForReview))
+            return store.closeTaskSpaceFocusingNextActive(
+                workspaceID: workspaceID, sessionRuntimeStore: runtime, showTasksWhenNoTarget: stage?.needsUser == true
+            )
         }
         let windowID = try #require(store.state.windows.first?.id)
 
@@ -548,18 +559,21 @@ struct TaskBoardTests {
             )
         }
         try fixture.coordinator.readyForReview(taskID: task.id)
-        // The workspace after the task space has nothing to do; the one
-        // after that waits for review.
-        let quietID = try makeUntrackedTaskSpace(fixture, title: "Nothing to do")
-        let reviewID = try makeUntrackedTaskSpace(fixture, title: "Review the linked PR")
-        let reviewPanelID = try #require(store.state.workspacesByID[reviewID]?.focusedPanelID)
-        _ = store.send(.setWorkspaceAnnotation(
-            workspaceID: reviewID, key: "github-pr",
-            annotation: WorkspaceAnnotation(text: "PR #124", url: pullRequestURL)
-        ))
+        // The neighboring workspace is already done.
+        let quietID = try makeUntrackedTaskSpace(fixture, title: "Already done")
+        _ = store.send(.setWorkspaceDone(workspaceID: quietID, doneAt: Date()))
         #expect(store.state.window(id: windowID)?.workspaceIDs.firstIndex(of: quietID)
             == store.state.window(id: windowID)?.workspaceIDs.firstIndex(of: taskSpaceID).map { $0 + 1 })
-        if unreadInAnotherWindow {
+        var review: (workspaceID: UUID, panelID: UUID)?
+        if destinations.hasReview {
+            let id = try makeUntrackedTaskSpace(fixture, title: "Review the linked PR")
+            _ = store.send(.setWorkspaceAnnotation(
+                workspaceID: id, key: "github-pr",
+                annotation: WorkspaceAnnotation(text: "PR #124", url: pullRequestURL)
+            ))
+            review = (id, try #require(store.state.workspacesByID[id]?.focusedPanelID))
+        }
+        if destinations.unreadInAnotherWindow {
             #expect(store.send(.createWindow(seed: nil, initialFrame: nil)))
             let otherWindow = try #require(store.state.windows.first { $0.id != windowID })
             let otherWorkspaceID = try #require(otherWindow.selectedWorkspaceID)
@@ -582,9 +596,14 @@ struct TaskBoardTests {
         }
 
         #expect(store.state.workspacesByID[taskSpaceID] == nil)
-        // A plain close would select the quiet neighbor.
-        #expect(store.selectedWorkspace?.id == reviewID)
-        #expect(store.selectedWorkspace?.focusedPanelID == reviewPanelID)
+        if let review {
+            #expect(store.state.window(id: windowID)?.showsTasksView == false)
+            #expect(store.selectedWorkspace?.id == review.workspaceID)
+            #expect(store.selectedWorkspace?.focusedPanelID == review.panelID)
+        } else {
+            #expect(store.state.window(id: windowID)?.showsTasksView == true)
+            #expect(store.selectedWorkspace?.id == fixture.workspaceID)
+        }
     }
 
     @Test func completingATaskThatIsNotShownLeavesTheSelectionAlone() async throws {
@@ -594,12 +613,15 @@ struct TaskBoardTests {
         fixture.sessionRuntimeStore.taskCoordinator = fixture.coordinator
         let store = fixture.store
         let runtime = fixture.sessionRuntimeStore
-        fixture.coordinator.closeFinishedTaskSpace = { [unowned store, unowned runtime] workspaceID in
-            store.closeTaskSpaceFocusingNextActive(workspaceID: workspaceID, sessionRuntimeStore: runtime)
+        fixture.coordinator.closeFinishedTaskSpace = { [unowned store, unowned runtime] workspaceID, stage in
+            store.closeTaskSpaceFocusingNextActive(
+                workspaceID: workspaceID, sessionRuntimeStore: runtime, showTasksWhenNoTarget: stage?.needsUser == true
+            )
         }
         let windowID = try #require(store.state.windows.first?.id)
         let task = try await startTask(fixture, text: "Answer the question")
         let taskSpaceID = try #require(task.taskSpaceWorkspaceID)
+        try fixture.coordinator.readyForReview(taskID: task.id)
         let reviewID = try makeUntrackedTaskSpace(fixture, title: "Review the linked PR")
         _ = store.send(.setWorkspaceAnnotation(
             workspaceID: reviewID, key: "github-pr",
@@ -607,10 +629,16 @@ struct TaskBoardTests {
         ))
         _ = store.send(.selectWorkspace(windowID: windowID, workspaceID: fixture.workspaceID))
 
+        #if os(Linux)
+        runtime.updateStatus(
+            sessionID: try #require(task.currentSessionID), status: SessionStatus(kind: .ready, summary: "Ready"), at: Date()
+        )
+        #endif
         try fixture.coordinator.complete(taskID: task.id)
 
         #expect(store.state.workspacesByID[taskSpaceID] == nil)
         #expect(store.selectedWorkspace?.id == fixture.workspaceID)
+        #expect(store.state.window(id: windowID)?.showsTasksView == false)
     }
 
     @Test func jumpKeepsReviewCycleStableWithLaterPaneAndPreservesUnreadAndApprovalPriority() throws {
@@ -703,6 +731,8 @@ struct TaskBoardTests {
         )
     }
 
+    #if os(macOS)
+    // Reads SwiftUI views (`WorkspaceView`, `SidebarView`) or the macOS menus.
     @Test func providerTitlesReachTheBoardAndSidebarAndSurviveClosingTheTaskSpace() async throws {
         let fixture = try TaskCoordinatorTests.Fixture()
         let gitHub = FakeGitHub()
@@ -759,7 +789,10 @@ struct TaskBoardTests {
         #expect(board.items().first { $0.taskID == task.id }?.title == "Unread dot fixed")
         #expect(gitHub.calls.isEmpty, "A title change does not query GitHub")
     }
+    #endif
 
+    #if os(macOS)
+    // Reads SwiftUI views (`WorkspaceView`, `SidebarView`) or the macOS menus.
     @Test func aMovedTaskUsesItsOwnerAndKeepsExplicitTitles() async throws {
         let fixture = try TaskCoordinatorTests.Fixture()
         let board = makeBoard(fixture, gitHub: FakeGitHub())
@@ -800,7 +833,10 @@ struct TaskBoardTests {
             for: topLevel, taskBoard: board, registry: fixture.sessionRuntimeStore.sessionRegistry
         ) == "My title")
     }
+    #endif
 
+    #if os(macOS)
+    // Reads SwiftUI views (`WorkspaceView`, `SidebarView`) or the macOS menus.
     @Test func olderTaskSpacesUseTheFirstNamedAgentAcrossStopsAndRestores() async throws {
         let fixture = try TaskCoordinatorTests.Fixture()
         let workspaceID = try makeUntrackedTaskSpace(fixture, title: "temporary-task-name")
@@ -832,6 +868,7 @@ struct TaskBoardTests {
         #expect(reportTitle("Provider title", sessionID: "first-restored", fixture: fixture))
         #expect(title() == "Chosen session title")
     }
+    #endif
 
     @Test func aMergeSeenOnGitHubStaysOnTheTaskAfterItsTaskSpaceCloses() async throws {
         let fixture = try TaskCoordinatorTests.Fixture()
@@ -1726,7 +1763,7 @@ struct TaskBoardTests {
         let panel = try #require(task.operation.taskSpace?.panelID)
         let runtime = fixture.sessionRuntimeStore
         func item() throws -> TaskBoardItem { try #require(board.items().first { $0.id == .task(task.id) }) }
-        let start = Date()
+        let start = Date().addingTimeInterval(-10)
 
         // The agent marks its question while it works, then ends its turn.
         runtime.updateStatus(sessionID: session, status: SessionStatus(kind: .working, summary: "Working"), at: start)
@@ -1751,8 +1788,15 @@ struct TaskBoardTests {
         #expect(fixture.record(task.id)?.replyRequest != nil)
         runtime.stopSession(sessionID: "helper", at: start.addingTimeInterval(4))
 
-        // The user's answer starts the agent's next turn and clears it.
+        // A turn from an automated message does not answer it.
         runtime.updateStatus(sessionID: session, status: SessionStatus(kind: .working, summary: "Working"), at: start.addingTimeInterval(5))
+        runtime.updateStatus(sessionID: session, status: SessionStatus(kind: .ready, summary: "Ready"), at: start.addingTimeInterval(6))
+        #expect(fixture.record(task.id)?.replyRequest != nil)
+        #expect(try item().stage == .needsYou(.awaitingReply))
+
+        // The user's answer starts the agent's next turn and clears it.
+        runtime.noteUserInput(panelID: panel)
+        runtime.updateStatus(sessionID: session, status: SessionStatus(kind: .working, summary: "Working"), at: Date())
         #expect(fixture.record(task.id)?.replyRequest == nil)
         #expect(try item().stage == .running)
 
@@ -1798,7 +1842,7 @@ struct TaskBoardTests {
         let runtime = fixture.sessionRuntimeStore
         func item() throws -> TaskBoardItem { try #require(board.items().first { $0.id == .task(parent.id) }) }
         /// One turn of the parent's agent, which the user reads.
-        var clock = Date().addingTimeInterval(1)
+        var clock = Date().addingTimeInterval(-10)
         func turn(_ work: () throws -> Void) throws {
             runtime.updateStatus(sessionID: session, status: SessionStatus(kind: .working, summary: "Working"), at: clock)
             try work()
@@ -1836,6 +1880,8 @@ struct TaskBoardTests {
         try turn { _ = try fixture.coordinator.needsReply(taskID: parent.id, question: "Send the draft?") }
         read()
         #expect(try item().stage == .needsYou(.awaitingReply))
+        runtime.noteUserInput(panelID: panel)
+        clock = Date()
         try turn {}
         read()
         #expect(fixture.record(parent.id)?.replyRequest == nil)
@@ -2065,7 +2111,9 @@ struct TaskBoardTests {
         let sections = SidebarStatusSections.make([parent, child])
         #expect(sections.idle.isEmpty && sections.needsYou.isEmpty)
         #expect(sections.toShip.map(\.count) == [2])
+        #if os(macOS) // The label comes from a SwiftUI view (`SidebarToShipGroupToggle`).
         #expect(sections.toShipLabel(isExpanded: false) == "To ship, 2 tasks, collapsed, emptyos 2")
+        #endif
         // With its children in another project, the parent's lane counts
         // only the parent.
         let alone = SidebarStatusSections.make([parent])

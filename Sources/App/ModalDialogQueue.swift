@@ -1,4 +1,5 @@
 import AppKit
+import CoreFoundation
 import Foundation
 
 /// Starts Toastty's app-modal dialogs from a run-loop block, one at a time.
@@ -63,6 +64,14 @@ enum ModalDialogQueue {
     }
 
     private static func startInRunLoopBlock(_ work: @escaping @MainActor () -> Void) {
+        #if os(Linux)
+        // GTK pumps Foundation's run loop. Headless async tests instead
+        // drive the main actor through libdispatch without a run-loop pump.
+        if LinuxMainLoopIntegration.mainQueueFileDescriptor == nil {
+            Task { @MainActor in work() }
+            return
+        }
+        #endif
         RunLoop.main.perform(inModes: [.common]) {
             MainActor.assumeIsolated { work() }
         }
@@ -73,6 +82,7 @@ enum ModalDialogQueue {
 
     private static func runWaiting() {
         while waiting.isEmpty == false {
+            #if !os(Linux)
             // Another app-modal dialog shows, and its modal run loop runs
             // this block. AppKit posts no notice when it closes, so look again
             // a moment later.
@@ -83,6 +93,7 @@ enum ModalDialogQueue {
                 RunLoop.main.add(timer, forMode: .common)
                 return
             }
+            #endif
             waiting.removeFirst()()
         }
         isRunning = false

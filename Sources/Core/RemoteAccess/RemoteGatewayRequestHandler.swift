@@ -380,6 +380,12 @@ public final class RemoteGatewayRequestHandler {
     /// is.
     public var finishedTasksHandler: (() -> RemoteFinishedTasks)?
 
+    /// The coordinator's messages with cards that can still wait, or `nil`
+    /// while there are none to share. The coordinator's workspace names their
+    /// revision, so no capability advertises it. Invoked on the main thread,
+    /// as the chat read handler is.
+    public var coordinatorCardMessagesHandler: (() -> RemoteCoordinatorCardMessages?)?
+
     /// The events of the coordinator's conversation, as this Mac has them,
     /// when `conversationID` names it, and `nil` for any other
     /// conversation. A device's request for an attached image is checked
@@ -951,6 +957,16 @@ public final class RemoteGatewayRequestHandler {
             // Without the task system, no task is finished.
             let finished = finishedTasksHandler?() ?? RemoteFinishedTasks(tasks: [])
             return .respond(.json(body: (try? encoder.encode(finished)) ?? Data()))
+        case .coordinatorCardMessages:
+            // A device asks only after a snapshot named a revision. When the
+            // coordinator's transcript is read again in between, it keeps
+            // what it has and asks again after the next snapshot.
+            guard let messages = coordinatorCardMessagesHandler?() else {
+                return .respond(errorResponse(
+                    status: 404, reason: "Not Found", code: "unavailable", message: "No coordinator cards to share"
+                ))
+            }
+            return .respond(.json(body: (try? encoder.encode(messages)) ?? Data()))
         case .coordinatorQueue:
             guard let coordinatorQueueHandler else {
                 return .respond(errorResponse(

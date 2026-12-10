@@ -8,15 +8,6 @@ Keep `Sources/RemoteProtocol/` as the single source-owned wire-contract director
 
 Both targets compile with Swift 6. The iOS graph additionally pins complete strict-concurrency checking at the project and shared-target levels. Shared sources remain Foundation-only, enforced from both macOS and iOS protocol-boundary tests.
 
-## Stop/go evidence
-
-The external source glob passed generation, source-file/build ownership, strict fixture decoding, simulator execution, and the macOS regression gate on toastty-mini:
-
-- `phase1-ios-source-sharing-stop-go`: remote iOS generation plus the complete `ToasttyMobileApp` test scheme passed. The generated graph contained a standalone dependency-free `RemoteProtocol` target, all 25 canonical `Tests/RemoteProtocol/Fixtures/v1/` cases decoded through their concrete shared models, and the domain/app/UI tests passed on an iPhone Simulator.
-- `phase1-mac-remote-protocol-regression-final`: the merged child worktree generated and built the root macOS graph; `RemoteProtocolGoldenTests` and `RemoteProtocolBoundaryTests` passed (3 tests across 2 suites), including byte-identical host encoding of the canonical fixtures.
-
-The local artifact summaries for these ignored validation runs are under `artifacts/remote-tests/<label>/result.json`. Both record `executionTarget: remote`, `status: pass`, and no local fallback.
-
 ## Ownership rules
 
 - Add or change wire models only under `Sources/RemoteProtocol/`.

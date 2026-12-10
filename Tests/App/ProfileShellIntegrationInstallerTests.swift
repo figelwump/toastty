@@ -686,24 +686,25 @@ final class ProfileShellIntegrationInstallerTests: XCTestCase {
         )
         defer { try? FileManager.default.removeItem(at: snippetURL.deletingLastPathComponent()) }
 
-        let originalPath = "/Users/vishal/.bun/bin:/usr/bin"
-        let output = try runProcess(
+        _ = try runProcess(
             executableURL: URL(fileURLWithPath: "/bin/zsh"),
             arguments: [
                 "-fic",
-                "source \"$1\"; print -r -- \"$PATH\"",
+                #"""
+                path_before_snippet=$PATH
+                source "$1" || exit $?
+                if [[ "$PATH" != "$path_before_snippet" ]]; then
+                    printf 'PATH before: %s\nPATH after: %s\n' "$path_before_snippet" "$PATH" >&2
+                    exit 1
+                fi
+                """#,
                 "toastty-zsh-test",
                 snippetURL.path,
             ],
             environment: [
-                "PATH": originalPath,
+                "PATH": "/Users/vishal/.bun/bin:/usr/bin",
                 "ZDOTDIR": snippetURL.deletingLastPathComponent().path,
             ]
-        )
-
-        XCTAssertEqual(
-            output.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines),
-            originalPath
         )
     }
 
@@ -1845,7 +1846,11 @@ final class ProfileShellIntegrationInstallerTests: XCTestCase {
             ]
         )
 
+        #if os(macOS)
+        // macOS /bin/bash 3.2 pins HISTCMD here; bash 5 (Linux) advances it.
+        // The journal append below is the behavior under test on both.
         XCTAssertTrue(output.contains("histcmd=1"))
+        #endif
         XCTAssertTrue(output.contains("echo toastty-bash"))
     }
 
@@ -2432,6 +2437,10 @@ private func runProcess(
     arguments: [String],
     environment: [String: String]
 ) throws -> String {
+    // zsh is not installed by default on Linux distributions.
+    guard FileManager.default.isExecutableFile(atPath: executableURL.path) else {
+        throw XCTSkip("\(executableURL.path) is not installed")
+    }
     let process = Process()
     process.executableURL = executableURL
     process.arguments = arguments

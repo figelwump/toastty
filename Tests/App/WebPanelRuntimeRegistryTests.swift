@@ -5,6 +5,7 @@ import XCTest
 
 @MainActor
 final class WebPanelRuntimeRegistryTests: XCTestCase {
+    #if os(macOS)
     func testSwitchingWorkspacesReleasesAllThreeWebViewsAndReloadsFromStoredState() async throws {
         let fixture = try makePageFixture()
         XCTAssertTrue(fixture.store.send(.setRightAuxPanelVisibility(workspaceID: fixture.workspaceID, isVisible: true)))
@@ -108,6 +109,7 @@ final class WebPanelRuntimeRegistryTests: XCTestCase {
         await nextMainQueueTurn()
         XCTAssertNil(fixture.registry.loadedLocalDocumentRuntime(for: fixture.documentID))
     }
+    #endif
 
     func testLiveScratchpadPanelIDsIncludesRightAuxPanelScratchpads() {
         let workspaceID = UUID()
@@ -171,6 +173,9 @@ final class WebPanelRuntimeRegistryTests: XCTestCase {
         )
     }
 
+    #if os(macOS)
+    // These drive the WKWebView runtime (bridge messages, NSAppearance, the
+    // context menu); the WebKitGTK runtime has none of them yet.
     func testMarkdownPanelLinkOpensLinkedDocumentAndViewChoiceCarriesToLaterPanels() async throws {
         let fileManager = FileManager.default
         let rootURL = fileManager.temporaryDirectory
@@ -370,8 +375,11 @@ final class WebPanelRuntimeRegistryTests: XCTestCase {
         }
         throw BootstrapTimeoutError()
     }
+    #endif
 }
 
+#if os(macOS)
 private struct BootstrapTimeoutError: Error, CustomStringConvertible {
     var description: String { "The local document runtime did not load its document in time" }
 }
+#endif

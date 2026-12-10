@@ -30,11 +30,15 @@ for (const script of ["workspace-scope-smoke.sh", "smoke-cli-live-control.sh"]) 
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, text, { mode: 0o755 });
     }
-    for (const path of [`scripts/automation/${script}`, "scripts/automation/runtime-ownership.sh"]) {
+    for (const path of [
+      `scripts/automation/${script}`, "scripts/automation/runtime-ownership.sh", "scripts/automation/smoke-platform.sh",
+    ]) {
       mkdirSync(dirname(join(repo, path)), { recursive: true });
       copyFileSync(join(source, path), join(repo, path));
     }
     put(join(repo, "scripts/dev/bootstrap-worktree.sh"), "#!/bin/bash\nexit 0\n");
+    // The fixture uses a fake macOS app bundle and needs no GTK display on Linux.
+    put(join(bin, "uname"), "#!/bin/bash\nif [[ \"$1\" == -s ]]; then echo Darwin; else exec /usr/bin/uname \"$@\"; fi\n");
     put(join(bin, "xcodebuild"), "#!/bin/bash\nexit 0\n");
     put(join(bin, "lsappinfo"), "#!/bin/bash\nexit 1\n");
     const products = join(run, "Derived/Build/Products/Debug");

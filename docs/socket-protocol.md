@@ -49,8 +49,8 @@ Default socket path resolution:
 
 Runtime-isolated resolution note:
 
-- If the preferred runtime-home-derived socket path is already owned by a live Toastty listener, the app keeps that listener in place and resolves the new launch to a per-process sibling path such as `events-v1-<pid>.sock`.
-- In that case, treat the resolved `socketPath` written to `instance.json`, the automation ready file, or an injected `TOASTTY_SOCKET_PATH` as authoritative.
+- Only one Toastty process at a time uses a runtime home (see `docs/runtime-sandboxing.md`). A second launch on the same home exits with status 1 before it binds a socket or writes `instance.json`, so a client must not wait for that launch's ready file.
+- Treat the `socketPath` written to `instance.json`, the automation ready file, or an injected `TOASTTY_SOCKET_PATH` as authoritative.
 
 Automation config defaults:
 
@@ -551,8 +551,10 @@ Notable action-specific behavior:
   - `task.ready-for-review` takes optional `taskID`, sets
     `readyForReviewAt`, and clears a reply request. `task.needs-reply` takes
     optional `taskID` and `question` and sets `replyRequest`: the task waits in
-    Needs you with attention `awaitingReply`, even after the user reads the
-    turn, until the task's own agent starts its next turn.
+    Needs you with attention `awaitingReply`. Reading or running an
+    unrelated turn leaves the question open. An answer closes it. The
+    task's active agent can withdraw it with `clear: true` and no question,
+    approval or fleet options.
 - `task.waiting`
   - takes optional `taskID`, and either `on`, the text of what the task
     waits for, with optional `wakeAt`, an ISO 8601 time in the future; or
@@ -566,7 +568,8 @@ Notable action-specific behavior:
     there since its last turn ended, and sets `wokenAt`; the mark clears
     when that agent's next turn starts.
     `task.mark-done` requires `taskID`, sets `doneAt`, and marks the task space
-    done.
+    done. Linux also requires an agent waiting at the prompt in that task's
+    space.
 - `task.production-down`
   - takes optional `taskID`, and either `service`, one line of plain text
     of at most 120 characters naming the production service that is down
@@ -929,7 +932,13 @@ text), `slug`,
 `text`, `createdAt`, `source`, `clientRequestID`, `workspaceID`, `projectRoot`,
 `agent`, `model`, `effort`, `prompt`, `files`, `filesRemovedAt`
 (when Toastty removed its copies of the files, a week after the task finished),
-and `setup` with
+`temporaryDirectory` (the folder for the task's temporary files,
+`toastty-task-<taskID>` in the system temporary directory, which Toastty
+removes when the task ends: Done or Archived with its task space closed),
+`temporaryFiles` when Toastty has looked at the ended task's temporary
+folders (`removed`, the folders it removed; `kept`, each with `path`, `reason`
+`inUse`, `linkedFromScratchpad`, `namedInSavedContext` or `removeFailed`, and `detail`, checked again
+only when the task ends again; and `lastPassAt`), and `setup` with
 `state` (`needsWorkspace` with `reason`, `settingUp`, `setupFailed`
 with `reason`, or `started`), `taskSpaceWorkspaceID` and `sessionID`. For older
 clients, `triageNote` and `suggestedWorkspace` are returned as `null`. It also
@@ -992,7 +1001,8 @@ with `firedAt`, `reason`, and `delivered`). Fired watches stay listed for up to
 a day; Toastty removes older ones when it next checks watches or relaunches. A
 watch whose message may have been typed without being submitted counts as
 delivered and is not sent again. It takes optional `watchID`, `taskID`, and `notifyTaskID` filters. `task.workspace-choices` returns `open`
-(`workspaceID`, `title`, `rootDirectory` when known) and `recent`
+(`workspaceID`, `title`, `rootDirectory` when known, and `synopsis` on Linux
+when available) and `recent`
 (`recentWorkspace`, `title`, `rootDirectory`, `closedAt`) for
 `task.set-workspace`. Older callers may still pass `taskID`. With `name`, it
 also returns

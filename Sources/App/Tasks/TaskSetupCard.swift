@@ -24,11 +24,7 @@ struct TaskSetupCard: View {
     }
 
     static func isAvailable(_ choice: TaskWorkspaceChoice, in choices: TaskWorkspaceChoices) -> Bool {
-        switch choice {
-        case .open(let id): return choices.open.contains { $0.id == id }
-        case .recent(let id): return choices.recent.contains { $0.id == id }
-        case .directory: return false
-        }
+        TaskSetupCardPresentation.isAvailable(choice, in: choices)
     }
 
     // Colors from the design that the theme has no token for.
@@ -124,21 +120,8 @@ struct TaskSetupCard: View {
         }
     }
 
-    private struct Note {
-        var text: String
-        var isProblem: Bool
-    }
-
-    /// Why the task waits, as quiet notes.
-    private func notes(_ record: TaskRecord) -> [Note] {
-        var notes: [Note] = []
-        if case .needsWorkspace(let reason) = record.setup {
-            notes.append(Note(text: reason, isProblem: false))
-        }
-        if let failure = TaskSetupPresentation.failureReason(record) {
-            notes.append(Note(text: failure, isProblem: true))
-        }
-        return notes
+    private func notes(_ record: TaskRecord) -> [TaskSetupCardPresentation.Note] {
+        TaskSetupCardPresentation.notes(record)
     }
 
     private func errorText(_ message: String) -> some View {
@@ -253,26 +236,15 @@ struct TaskSetupCard: View {
     }
 
     static func rootDirectory(of choice: TaskWorkspaceChoice, in choices: TaskWorkspaceChoices) -> String? {
-        switch choice {
-        case .open(let id): return choices.open.first { $0.id == id }?.rootDirectory
-        case .recent(let id): return choices.recent.first { $0.id == id }?.rootDirectory
-        case .directory(let path): return path
-        }
+        TaskSetupCardPresentation.rootDirectory(of: choice, in: choices)
     }
 
-    /// What choosing a workspace that is not open will do.
     static func hint(for choice: TaskWorkspaceChoice?) -> String? {
-        switch choice {
-        case .recent?, .directory?:
-            "Not open. Toastty opens it with one terminal in this folder."
-        case .open?, nil:
-            nil
-        }
+        TaskSetupCardPresentation.hint(for: choice)
     }
 
-    /// A path with the home folder as `~`.
     static func abbreviated(_ path: String) -> String {
-        (path as NSString).abbreviatingWithTildeInPath
+        TaskSetupCardPresentation.abbreviated(path)
     }
 
     // MARK: - Actions
@@ -302,11 +274,7 @@ struct TaskSetupCard: View {
     }
 
     static func startTitle(for choice: TaskWorkspaceChoice?, choices: TaskWorkspaceChoices) -> String {
-        guard let choice, let title = choices.title(of: choice) else { return "Start" }
-        switch choice {
-        case .open: return "Start in \(title)"
-        case .recent, .directory: return "Open \(title) & Start"
-        }
+        TaskSetupCardPresentation.startTitle(for: choice, choices: choices)
     }
 
     private func deleteButton(_ record: TaskRecord) -> some View {

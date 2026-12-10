@@ -650,12 +650,14 @@ test("explicit all UI tests keeps the full Debug suite", () => {
 
 test("invalid test selectors fail before starting Tuist or a simulator", () => {
   for (const [args, environment, expectedError] of [
-    [["test", "--ui-tests"], {}, /--ui-tests requires smoke or all/],
-    [["test", "--ui-tests", "none"], {}, /--ui-tests requires smoke or all/],
+    [["test", "--ui-tests"], {}, /--ui-tests requires one of:/],
+    [["test", "--ui-tests", "none"], {}, /--ui-tests requires one of:/],
     [["test", "--ui-tests", "smoke", "--ui-tests", "all"], {}, /unexpected test argument: --ui-tests/],
     [["build", "--ui-tests", "smoke"], {}, /unexpected build argument: --ui-tests/],
     [["test", "--ui-tests", "smoke"], { TOASTTY_IOS_CONFIGURATION: "Release" }, /--ui-tests requires Debug configuration/],
     [["test", "--ui-tests", "all"], { TOASTTY_IOS_CONFIGURATION: "Release" }, /--ui-tests requires Debug configuration/],
+    [["test", "--ui-tests", "all-except-fixture"], { TOASTTY_IOS_CONFIGURATION: "Release" }, /--ui-tests requires Debug configuration/],
+    [["test", "--ui-tests", "fixture-only"], { TOASTTY_IOS_CONFIGURATION: "Release" }, /--ui-tests requires Debug configuration/],
     [["test", "--skip-performance-budgets", "--skip-performance-budgets"], {}, /unexpected test argument: --skip-performance-budgets/],
     [["build", "--skip-performance-budgets"], {}, /unexpected build argument: --skip-performance-budgets/],
     [["test", "--retry-tests-on-failure", "--retry-tests-on-failure"], {}, /unexpected test argument: --retry-tests-on-failure/],

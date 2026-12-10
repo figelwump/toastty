@@ -7,8 +7,13 @@ enum TaskMergeRoute: Equatable {
     /// `merge_prompt`, checks the pull request with its merge skill, and
     /// calls `task.merge`.
     case agent
-    /// Toastty merges at once: "Merge Without Checks", or `merge = "direct"`.
+    /// Toastty merges at once: `merge = "direct"`. Failing checks refuse
+    /// the merge.
     case direct
+    /// "Merge Without Checks": Toastty merges at once, and failing checks
+    /// that GitHub does not require do not refuse the merge. The user's
+    /// click is the override; GitHub's merge state still decides.
+    case withoutChecks
 }
 
 extension TaskCoordinator {
@@ -133,7 +138,14 @@ extension TaskCoordinator {
     /// sidebar's menu, and the Tasks view. With the agent route, the
     /// task's agent gets the merge prompt and decides; `nil` takes the
     /// route from tasks.toml.
-    func requestMerge(taskID: UUID, route requestedRoute: TaskMergeRoute? = nil) throws {
+    ///
+    /// `onStart` runs once, when this merge starts: the task's agent has the
+    /// merge prompt, or the pull request script took a direct merge. It can
+    /// be long after the call, and it never runs for a merge that is
+    /// refused, cancelled or not delivered, or whose agent does not start.
+    func requestMerge(
+        taskID: UUID, route requestedRoute: TaskMergeRoute? = nil, onStart: @escaping @MainActor () -> Void = {}
+    ) throws {
         guard let record = records.record(id: taskID) else {
             throw TaskError("No task has ID \(taskID.uuidString).")
         }
@@ -142,8 +154,16 @@ extension TaskCoordinator {
         let workspaceConfig = record.projectRoot.flatMap { config?.workspace(forProjectRoot: $0, homeDirectoryPath: homeDirectoryPath) }
         let mode = workspaceConfig?.merge ?? config?.defaults.merge ?? .agent
         let route = requestedRoute ?? (mode == .direct ? .direct : .agent)
-        if route == .direct {
-            _ = try startMerge(record, target: target, expectedHead: nil)
+        if route != .agent {
+            let answer = try startMerge(
+                record, target: target, expectedHead: nil, allowsFailingChecks: route == .withoutChecks
+            ).answer
+            Task {
+                switch await answer.value {
+                case .merged, .waitingForChecks: onStart()
+                case .stopped, .replaced: break
+                }
+            }
             return
         }
         let mergeSkill = workspaceConfig?.mergeSkill ?? config?.defaults.mergeSkill
@@ -165,7 +185,7 @@ extension TaskCoordinator {
         }
         mergeDeliveryTasks.removeValue(forKey: taskID)?.cancel()
         do {
-            try deliverMergePrompt(prompt, taskID: taskID, target: target, requestedAt: requestedAt)
+            try deliverMergePrompt(prompt, taskID: taskID, target: target, requestedAt: requestedAt, onStart: onStart)
         } catch {
             try? saveMergeState(taskID: taskID) { $0.mergeRequestedAt = nil }
             throw error
@@ -351,9 +371,8 @@ extension TaskCoordinator {
     }
 
     /// `task.needs-reply`: the agent ends its turn with a question for the
-    /// user. The task waits in Needs you, even after the user reads the
-    /// turn, until the task's agent starts new work. `askingSessionID` is
-    /// the managed session that ran the command: a question that the
+    /// user. The question stays open until answered or withdrawn.
+    /// `askingSessionID` is the managed session that ran the command. A question that the
     /// task's own agent asked gets an ID and its conversation, so that a
     /// coordinator's question card can answer it, and only into that
     /// conversation.
@@ -399,26 +418,59 @@ extension TaskCoordinator {
         return records.record(id: taskID)!
     }
 
-    /// Clears the marks that end with the next turn of the task whose task
-    /// space is `workspaceID`, when the task's own agent, `sessionID`,
-    /// starts new work: a reply request, since the user answered or the
-    /// work went on without an answer; and a wait whose wake Toastty sent,
-    /// since this is the turn the wake started. Another agent in the task
-    /// space does neither.
-    func clearMarksForNewWork(taskSpaceWorkspaceID workspaceID: UUID, sessionID: String) {
-        guard let record = records.record(taskSpaceWorkspaceID: workspaceID),
-              record.replyRequest != nil || record.waiting?.wokenAt != nil,
-              liveAgentSession(of: record)?.sessionID == sessionID else { return }
+    /// The task's own agent can explicitly withdraw its open question.
+    @discardableResult
+    func withdrawReply(taskID: UUID, sessionID: String?) throws -> TaskRecord {
+        guard let record = records.record(id: taskID), let sessionID,
+              liveAgentSession(of: record, ownAgentOnly: true)?.sessionID == sessionID else {
+            throw TaskError("Only the task's active agent can withdraw its question.")
+        }
+        guard record.replyRequest != nil else { return record }
         let endsQuestion = noteQuestionEnds(record, at: now())
-        saveOrDefer(taskID: record.id) {
+        try saveMergeState(taskID: taskID) {
             if $0.lastApprovalAnswer?.delivery == .queued { $0.lastApprovalAnswer?.delivery = .cancelled }
             endsQuestion?(&$0)
             $0.replyRequest = nil
+        }
+        return records.record(id: taskID)!
+    }
+
+    /// A new turn from the task's agent consumes a delivered wake. It only
+    /// closes the question when the user started that turn or an answer was
+    /// delivered to this session.
+    func clearMarksForNewWork(taskSpaceWorkspaceID workspaceID: UUID, sessionID: String) {
+        guard let record = records.record(taskSpaceWorkspaceID: workspaceID),
+              let session = liveAgentSession(of: record), session.sessionID == sessionID else { return }
+        let startedByChild = noteChildMessageTurnStart(in: session)
+        guard record.replyRequest != nil || record.waiting?.wokenAt != nil else { return }
+        let request = record.replyRequest
+        let answeredInTask: Bool
+        if let request, !startedByChild, let typedAt = sessions?.lastUserInputAt(panelID: session.panelID) {
+            answeredInTask = typedAt > max(request.askedAt, session.lastTurnEndedAt ?? .distantPast)
+                && liveAgentSession(of: record, ownAgentOnly: true)?.sessionID == sessionID
+        } else {
+            answeredInTask = false
+        }
+        let cardAnswer = request?.id.flatMap { record.questionAnswer(requestID: $0) }
+        let approvalAnswer = record.lastApprovalAnswer
+        let answeredByCard = cardAnswer?.sessionID == sessionID
+            && (cardAnswer?.delivery == .sent || cardAnswer?.delivery == .sentUnconfirmed)
+        let answeredByApproval = approvalAnswer?.questionID == request?.approvalID && approvalAnswer?.sessionID == sessionID
+            && (approvalAnswer?.delivery == .sent || approvalAnswer?.delivery == .sentUnconfirmed)
+        let closesQuestion = answeredInTask || answeredByCard || answeredByApproval
+        guard closesQuestion || record.waiting?.wokenAt != nil else { return }
+        let endsQuestion = closesQuestion ? noteQuestionEnds(record, at: now(), answeredInTask: answeredInTask) : nil
+        saveOrDefer(taskID: record.id) {
+            if closesQuestion {
+                if $0.lastApprovalAnswer?.delivery == .queued { $0.lastApprovalAnswer?.delivery = .cancelled }
+                endsQuestion?(&$0)
+                $0.replyRequest = nil
+            }
             if $0.waiting?.wokenAt != nil { $0.waiting = nil }
         }
         ToasttyLog.info("Cleared a task's turn marks for new work", category: .tasks, metadata: [
             "task_id": record.id.uuidString,
-            "reply_request": String(record.replyRequest != nil),
+            "reply_request": String(closesQuestion),
             "woken_wait": String(record.waiting?.wokenAt != nil),
         ])
     }
@@ -443,9 +495,24 @@ extension TaskCoordinator {
         }
         if let taskSpaceID = record.taskSpaceWorkspaceID, store.state.workspacesByID[taskSpaceID] != nil {
             _ = store.send(.setWorkspaceDone(workspaceID: taskSpaceID, doneAt: doneAt))
+        } else {
+            // With its task space already closed, the task's temporary
+            // folders can go now.
+            scheduleTemporaryFilesPass(for: [taskID])
         }
         return records.record(id: taskID)!
     }
+
+    #if os(Linux)
+    @discardableResult
+    func requireAgentPromptForCompletion(taskID: UUID) throws -> TaskStage {
+        guard let item = board?.items().first(where: { $0.taskID == taskID }),
+              item.permitsMarkDoneAtPrompt else {
+            throw TaskError("Mark Done is only available when the task's agent is waiting at the prompt.")
+        }
+        return item.stage
+    }
+    #endif
 
     /// What completing the task closes, read before the user confirms.
     struct CompleteCheck: Equatable {
@@ -482,9 +549,15 @@ extension TaskCoordinator {
         if let taskSpaceID, unsavedDocumentCount(taskSpaceID) > 0 {
             throw TaskError("The task space has unsaved documents. Save or close them, then complete the task.")
         }
+        #if os(Linux)
+        // The agent can start another turn while the confirmation is open.
+        let previousStage = try requireAgentPromptForCompletion(taskID: taskID)
+        #else
+        let previousStage = board?.items().first { $0.taskID == taskID }?.stage
+        #endif
         let done = try markDone(taskID: taskID)
         guard let taskSpaceID else { return done }
-        let closed = closeFinishedTaskSpace?(taskSpaceID) ?? store.send(.closeWorkspace(workspaceID: taskSpaceID))
+        let closed = closeFinishedTaskSpace?(taskSpaceID, previousStage) ?? store.send(.closeWorkspace(workspaceID: taskSpaceID))
         guard closed else {
             throw TaskError("Toastty marked \(record.title) done but could not close its task space.")
         }
@@ -767,7 +840,7 @@ extension TaskCoordinator {
 
     @discardableResult
     private func startMerge(
-        _ record: TaskRecord, target: MergeTarget, expectedHead: String?
+        _ record: TaskRecord, target: MergeTarget, expectedHead: String?, allowsFailingChecks: Bool = false
     ) throws -> (record: TaskRecord, answer: Task<WorkspaceMergeCoordinator.MergeAnswer, Never>) {
         guard let merges else {
             throw TaskError("Merging is not available in this Toastty instance.")
@@ -798,7 +871,8 @@ extension TaskCoordinator {
             repoPath: target.repoPath,
             thenCleanUp: record.release == nil,
             releasePreparation: record.release != nil,
-            expectedHead: expectedHead
+            expectedHead: expectedHead,
+            allowsFailingChecks: allowsFailingChecks
         ) else {
             throw TaskError("A merge of \(record.title) is already under way.")
         }
@@ -806,6 +880,7 @@ extension TaskCoordinator {
             "task_id": record.id.uuidString,
             "pull_request": String(target.pullRequest.number),
             "expected_head": expectedHead ?? "",
+            "allows_failing_checks": String(allowsFailingChecks),
         ])
         return (records.record(id: record.id) ?? record, answer)
     }
@@ -864,13 +939,16 @@ extension TaskCoordinator {
 
     /// Sends the merge prompt when the task's agent has an open prompt, or
     /// starts an agent for it when none runs.
-    private func deliverMergePrompt(_ prompt: MergePrompt, taskID: UUID, target: MergeTarget, requestedAt: Date) throws {
+    private func deliverMergePrompt(
+        _ prompt: MergePrompt, taskID: UUID, target: MergeTarget, requestedAt: Date, onStart: @escaping @MainActor () -> Void
+    ) throws {
         guard let record = records.record(id: taskID) else { return }
         if let session = liveAgentSession(of: record) {
             if let turnEnd = automaticPromptTurnEnd(for: session) {
                 try submitTaskMessage(
                     prompt.text(for: session, launcher: launcher), to: session, for: record, automaticPromptTurnEnd: turnEnd
                 )
+                onStart()
                 return
             }
             let timeout = mergePromptTurnTimeout
@@ -895,6 +973,7 @@ extension TaskCoordinator {
                             prompt.text(for: current, launcher: self.launcher),
                             to: current, for: record, automaticPromptTurnEnd: turnEnd
                         )
+                        onStart()
                     } catch {
                         self.mergePromptFailed(taskID: taskID, reason: error.localizedDescription)
                     }
@@ -906,12 +985,14 @@ extension TaskCoordinator {
             }
             return
         }
-        try launchMergeAgent(prompt: prompt, record: record, target: target, requestedAt: requestedAt)
+        try launchMergeAgent(prompt: prompt, record: record, target: target, requestedAt: requestedAt, onStart: onStart)
     }
 
     /// Starts the task's agent in a new terminal tab in its checkout, with
     /// the merge prompt as its first message.
-    private func launchMergeAgent(prompt: MergePrompt, record: TaskRecord, target: MergeTarget, requestedAt: Date) throws {
+    private func launchMergeAgent(
+        prompt: MergePrompt, record: TaskRecord, target: MergeTarget, requestedAt: Date, onStart: @escaping @MainActor () -> Void
+    ) throws {
         guard let launcher else {
             throw TaskError("The agent launcher is not available.")
         }
@@ -928,7 +1009,7 @@ extension TaskCoordinator {
         mergeDeliveryTasks[taskID] = Task { [weak self] in
             guard let self else { return }
             do {
-                _ = try await Self.launchWhenTerminalIsReady(timeout: self.terminalReadinessTimeout) {
+                let launch = try await Self.launchWhenTerminalIsReady(timeout: self.terminalReadinessTimeout) {
                     try await launcher.launchTask(
                         profileID: profileID,
                         workspaceID: target.taskSpaceID,
@@ -952,10 +1033,29 @@ extension TaskCoordinator {
                     )
                 }
                 self.mergeDeliveryTasks[taskID] = nil
+                self.runWhenAgentStarts(sessionID: launch.sessionID, taskID: taskID, requestedAt: requestedAt, onStart)
             } catch {
                 self.mergeDeliveryTasks[taskID] = nil
                 if error is CancellationError { return }
                 self.mergePromptFailed(taskID: taskID, reason: Self.launchFailureReason(for: error))
+            }
+        }
+    }
+
+    /// The launch only typed the agent's command. The agent has the merge
+    /// prompt once it reports its conversation; it can also exit first, or
+    /// wait for a login or a folder-trust answer.
+    private func runWhenAgentStarts(
+        sessionID: String, taskID: UUID, requestedAt: Date, _ onStart: @escaping @MainActor () -> Void
+    ) {
+        let interval = timing.pollInterval
+        let deadline = ContinuousClock.now.advanced(by: mergePromptTurnTimeout)
+        Task { [weak self] in
+            while ContinuousClock.now < deadline,
+                  let self, self.records.record(id: taskID)?.mergeRequestedAt == requestedAt,
+                  let session = self.sessions?.session(sessionID), session.isActive {
+                if session.nativeConversationID != nil { return onStart() }
+                try? await Task.sleep(for: interval)
             }
         }
     }

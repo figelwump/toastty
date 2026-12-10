@@ -7,6 +7,16 @@ import Testing
 
 @MainActor
 struct RemotePreviewProviderTests {
+    @Test(arguments: ["http://localhost:8080/", "http://panel.localhost:8080/", "http://127.0.0.42:8080/", "http://[::1]:8080/"])
+    func loopbackBrowserURLsAreNotReturnedToThePhone(address: String) throws {
+        let target = RemotePreviewTarget.panel(workspaceID: UUID(), panelID: UUID())
+        let operation = RemoteGatewayPreviewOperation(deviceID: UUID(), request: .preview(.init(target: target)))
+        let context = RemotePreviewContext(title: "Local", source: .web(try #require(URL(string: address))))
+        #expect(throws: RemotePreviewError.unsupported) {
+            try RemotePreviewProvider.response(operation: operation, context: context)
+        }
+    }
+
     @Test func inventoryPreservesEmptyWorkspacesAndAllHiddenInactiveTabsInOrder() throws {
         var state = AppState.bootstrap()
         let workspaceID = try #require(state.windows.first?.workspaceIDs.first)

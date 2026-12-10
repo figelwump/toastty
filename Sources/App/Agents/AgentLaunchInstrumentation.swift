@@ -113,10 +113,18 @@ enum AgentLaunchInstrumentation {
         launchEnvironment: [String: String] = [:],
         codexStatusTrackingSource: CodexStatusTrackingSource = .sessionLogFallback(reason: "default"),
         codexSkillsIntegration: CodexSkillsLaunchConfiguration? = nil,
+        codexSupportsNoDaemon: Bool = false,
         stagedSkillsIntegration: ClaudeSkillsLaunchConfiguration? = nil,
         deliveredUserSkillsRootPath: String? = nil,
         isCoordinator: Bool = false
     ) throws -> PreparedAgentLaunchCommand {
+        if agent == .antigravity {
+            return try AntigravityLaunchInstrumentation.prepare(
+                argv: argv, cliExecutablePath: cliExecutablePath, sessionID: sessionID,
+                fileManager: fileManager, artifactStore: artifactStore, skillsIntegration: stagedSkillsIntegration,
+                userSkillsRootPath: deliveredUserSkillsRootPath
+            )
+        }
         if agent == .grok {
             let prepared = try GrokLaunchInstrumentation.prepare(
                 argv: argv,
@@ -168,7 +176,8 @@ enum AgentLaunchInstrumentation {
                 artifactStore: artifactStore,
                 launchEnvironment: launchEnvironment,
                 statusTrackingSource: codexStatusTrackingSource,
-                skillsIntegration: codexSkillsIntegration
+                skillsIntegration: codexSkillsIntegration,
+                supportsNoDaemon: codexSupportsNoDaemon
             )
         }
 
@@ -392,7 +401,8 @@ enum AgentLaunchInstrumentation {
         artifactStore: ManagedAgentLaunchArtifactStore?,
         launchEnvironment: [String: String],
         statusTrackingSource: CodexStatusTrackingSource,
-        skillsIntegration: CodexSkillsLaunchConfiguration?
+        skillsIntegration: CodexSkillsLaunchConfiguration?,
+        supportsNoDaemon: Bool
     ) throws -> PreparedAgentLaunchCommand {
         let artifactsDirectory = try makeArtifactsDirectory(
             agent: .codex,
@@ -413,10 +423,14 @@ enum AgentLaunchInstrumentation {
             environment["CODEX_TUI_RECORD_SESSION"] = "1"
             environment["CODEX_TUI_SESSION_LOG_PATH"] = logURL.path
             let safeExecutableIndex = safeCodexSkillsExecutableIndex(in: argv)
+            let codexAcceptsProfile = safeExecutableIndex.map {
+                CodexCommandProfilePolicy.supportsProfile(argv: argv, executableIndex: $0)
+            } ?? CodexCommandProfilePolicy.supportsProfile(argv: argv)
             let skillsPreparation = prepareCodexSkills(
                 argv: argv,
                 configuration: skillsIntegration,
                 executableIndex: safeExecutableIndex,
+                codexAcceptsProfile: codexAcceptsProfile,
                 launchEnvironment: launchEnvironment
             )
             if skillsPreparation.result == .injected,
@@ -425,7 +439,10 @@ enum AgentLaunchInstrumentation {
             }
 
             var preparedArgv = skillsPreparation.argv
-            if statusTrackingSource != .hooks {
+            if supportsNoDaemon, codexAcceptsProfile {
+                preparedArgv = insertingCodexNoDaemonFlag(into: preparedArgv)
+            }
+            if statusTrackingSource != .hooks, codexAcceptsProfile {
                 let notifyScriptURL = artifactsDirectoryURL.appendingPathComponent("codex-notify.sh", isDirectory: false)
                 let telemetryErrorLogURL = telemetryErrorLogURL(in: artifactsDirectoryURL)
                 try writeExecutableScript(
@@ -2606,6 +2623,7 @@ private extension AgentLaunchInstrumentation {
         argv: [String],
         configuration: CodexSkillsLaunchConfiguration?,
         executableIndex: Int?,
+        codexAcceptsProfile: Bool,
         launchEnvironment: [String: String]
     ) -> CodexSkillsPreparation {
         guard let configuration else {
@@ -2618,6 +2636,12 @@ private extension AgentLaunchInstrumentation {
             return CodexSkillsPreparation(
                 argv: argv,
                 result: .refused(reason: "opaque_or_unsafe_codex_argv")
+            )
+        }
+        guard codexAcceptsProfile else {
+            return CodexSkillsPreparation(
+                argv: argv,
+                result: .notApplicable(reason: "unsupported_codex_subcommand")
             )
         }
         guard containsCallerProfileFlag(in: argv, after: insertionIndex) == false else {
@@ -2723,6 +2747,32 @@ private extension AgentLaunchInstrumentation {
 private final class AgentLaunchInstrumentationBundleMarker {}
 
 extension AgentLaunchInstrumentation {
+    /// Keeps a managed Codex session out of Codex's shared app-server daemon,
+    /// which would run this session's hooks with another session's Toastty
+    /// environment (see `CodexDaemonOptOutProbe`). Uses the same executable
+    /// and wrapper rules as the profile injection, and leaves alone a launch
+    /// that already passes `--no-daemon` or connects to a `--remote` server
+    /// (Codex rejects the two together).
+    static func insertingCodexNoDaemonFlag(into argv: [String]) -> [String] {
+        guard let executableIndex = safeCodexSkillsExecutableIndex(in: argv) else {
+            return argv
+        }
+        let boundaryIndex = argv[(executableIndex + 1)...].firstIndex(of: "--") ?? argv.endIndex
+        let hasConflictingFlag = argv[(executableIndex + 1)..<boundaryIndex].contains { argument in
+            argument == CodexDaemonOptOutProbe.flag
+                || argument == "--remote"
+                || argument.hasPrefix("--remote=")
+        }
+        guard hasConflictingFlag == false else {
+            return argv
+        }
+        return insertingArguments(
+            [CodexDaemonOptOutProbe.flag],
+            into: argv,
+            afterIndex: executableIndex
+        )
+    }
+
     static func safeCodexExecutableIndex(in argv: [String]) -> Int? {
         guard argv.isEmpty == false else { return nil }
         let boundaryIndex = argv.firstIndex(of: "--") ?? argv.endIndex

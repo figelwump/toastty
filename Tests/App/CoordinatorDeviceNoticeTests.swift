@@ -670,6 +670,43 @@ struct CoordinatorDeviceNoticeTests {
         #expect(attachments.isStagedCopy(typedCopy))
     }
 
+    /// A device chooses the ID of its message, and can choose the one of a
+    /// message that waits on the Mac. The gateway refuses it, so the device
+    /// knows that it was not sent, and the Mac's message is typed. Sent
+    /// again under an ID of its own, the device's message is typed too.
+    @MainActor
+    @Test(arguments: [RemoteMessageDeliveryMode.queue, .steer])
+    func aDevicesMessageCannotTakeTheIDOfAWaitingMessage(mode: RemoteMessageDeliveryMode) async throws {
+        let fixture = try CoordinatorChatFixture(pairsNativeDevice: true)
+        defer { fixture.tearDown() }
+        let conversations = fixture.conversations
+        conversations.enableGateway()
+        conversations.service.installCoordinatorQueue(from: fixture.controller)
+        fixture.chat.show(panelID: fixture.panelID)
+        try fixture.startTurn(1, userText: "Check the build")
+        let turnEpoch = try await fixture.waitFor("the running turn") { fixture.chat.summary?.inputControl?.turnEpoch }
+        let conversationID = try #require(fixture.chat.summary?.conversationID)
+        #expect(try fixture.controller.send("From the Mac", byUser: true, id: "shared").isQueued)
+
+        var fromPhone = RemoteMessageSendRequest(
+            conversationID: conversationID, clientRequestID: "shared",
+            expectedInputEpoch: turnEpoch, text: "From the phone", deliveryMode: mode
+        )
+        let refused = try conversations.gatewaySend(fromPhone, credential: conversations.nativeCredential)
+        #expect(refused.result == .rejected(reason: .epochMismatch))
+        #expect(fixture.delivered.texts.isEmpty)
+        fromPhone.clientRequestID = "phone-1"
+        fromPhone.deliveryMode = .queue
+        let queued = try conversations.gatewaySend(fromPhone, credential: conversations.nativeCredential)
+        #expect(queued.result == .queued(position: 1))
+
+        try fixture.endTurn(1)
+        try await fixture.waitUntil("the phone's message") { fixture.delivered.texts.count == 1 }
+        try fixture.runTurn(2, userText: "From the phone")
+        try await fixture.waitUntil("the Mac's message") { fixture.controller.queuedEntries.isEmpty }
+        #expect(fixture.delivered.texts == ["From the phone", "From the Mac"])
+    }
+
     /// Toastty quit while a device's message waited. After the relaunch it
     /// waits with the paused entries, under its own ID and marked as not
     /// sent, and a device reads it so. Nothing is sent without the user,
@@ -861,28 +898,5 @@ struct CoordinatorDeviceNoticeTests {
     @MainActor
     private static func coordinatorRevision(_ conversations: LocalConversationFixture) -> String? {
         conversations.service.facadeSessionList(at: .now).workspaces.first(where: \.isCoordinator)?.coordinatorQueueRevision
-    }
-}
-
-extension LocalConversationFixture {
-    /// Sends a message with files through the gateway's own request
-    /// handler, as a phone's send with attachments does.
-    func gatewaySendWithAttachments(
-        _ request: RemoteMessageSendRequest,
-        credential: String?
-    ) async throws -> RemoteMessageSendResult? {
-        var headers = ["tailscale-user-login": "owner@example.com"]
-        if let credential { headers["authorization"] = "Bearer \(credential)" }
-        let http = RemoteGatewayHTTPRequest(
-            method: "POST",
-            path: RemoteAttachmentPolicy.sendPath,
-            headers: headers,
-            body: try JSONEncoder().encode(request)
-        )
-        guard case .deferredAttachments(let deviceID, let body) = gatewayHandler.handle(http, at: .now) else {
-            throw LocalConversationFixtureError.unexpectedGatewayOutcome
-        }
-        let response = await gatewayHandler.resolveAttachments(deviceID: deviceID, body: body)
-        return try? JSONDecoder().decode(RemoteMessageSendResult.self, from: response.body)
     }
 }

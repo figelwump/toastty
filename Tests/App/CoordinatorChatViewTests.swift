@@ -66,33 +66,6 @@ final class CoordinatorChatViewTests: XCTestCase {
         XCTAssertEqual(text.selectedRange(), selection)
     }
 
-    func testSenderCardShowsShortMessagesAndOnlyShortensLongMessages() throws {
-        let short = "How should we prevent GUI checks from failing while Screen Sharing is connected?"
-        XCTAssertNil(ToasttySenderMessageCard.preview(of: short))
-        let long = short + "\n\n" + String(repeating: "Evidence from the validation Mac. ", count: 30) + "End of the evidence."
-        let preview = try XCTUnwrap(ToasttySenderMessageCard.preview(of: long))
-        XCTAssertTrue(preview.hasPrefix(short))
-        XCTAssertFalse(preview.contains("End of the evidence."))
-
-        let message = ToasttyHostMessagePresentation(
-            summary: "From task Coordinator left panel design · 10:05",
-            text: long,
-            style: .sender(name: "task Coordinator left panel design", timeText: "10:05")
-        )
-        for expanded in [false, true] {
-            let card = ToasttySenderMessageCard(
-                sender: "task Coordinator left panel design", timeText: "10:05", text: message.text,
-                isExpanded: expanded, toggleExpansion: {}, accessibilitySuffix: "sender-test"
-            )
-            let (host, window) = Self.host(card.padding(30))
-            defer { window.close() }
-            let text = Self.descendants(of: host, as: ToasttyTranscriptTextView.self).map(\.string).joined(separator: "\n")
-            XCTAssertTrue(text.contains(short))
-            XCTAssertEqual(text.contains("End of the evidence."), expanded)
-            try attachImage(of: host, name: expanded ? "sender-card-expanded" : "sender-card-preview")
-        }
-    }
-
     func testTaskMessageAndAnswerStayVisibleBeforeAFoldedWakeTurn() throws {
         guard #available(macOS 15.0, *) else { throw XCTSkip("The transcript requires macOS 15.") }
         let conversationID = RemoteConversationID()
@@ -124,7 +97,9 @@ final class CoordinatorChatViewTests: XCTestCase {
         let (host, window) = Self.host(transcript)
         defer { window.close() }
         let text = Self.descendants(of: host, as: ToasttyTranscriptTextView.self).map(\.string).joined(separator: "\n")
-        XCTAssertTrue(text.contains(question))
+        // The task's message shows as its line, which reads its first line.
+        guard case .hostMessage(let line) = rows[0].content else { return XCTFail("The task's message is not a line") }
+        XCTAssertEqual(line.summary, "From task Coordinator left panel design · \(question) · 10:05")
         XCTAssertTrue(text.contains(answer))
         XCTAssertFalse(text.contains("[Toastty] From"))
         XCTAssertFalse(text.contains("Nothing needs you."), "Only the quiet digest's own answer folds")
@@ -277,7 +252,7 @@ final class CoordinatorChatViewTests: XCTestCase {
     }
 
     /// Keeps a picture of the view on the test result for visual review.
-    private func attachImage(of hostingView: NSView, name: String) throws {
+    func attachImage(of hostingView: NSView, name: String) throws {
         let bitmap = try XCTUnwrap(hostingView.bitmapImageRepForCachingDisplay(in: hostingView.bounds))
         hostingView.cacheDisplay(in: hostingView.bounds, to: bitmap)
         let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
@@ -806,13 +781,13 @@ final class CoordinatorChatViewTests: XCTestCase {
         }
     }
 
-    private static func pump(_ duration: TimeInterval) {
+    static func pump(_ duration: TimeInterval) {
         RunLoop.main.run(until: Date().addingTimeInterval(duration))
     }
 
     /// Sends a mouse event at a point measured from the view's top leading
     /// corner.
-    private static func send(_ type: NSEvent.EventType, at point: CGPoint, in view: NSView) throws {
+    static func send(_ type: NSEvent.EventType, at point: CGPoint, in view: NSView, clickCount: Int = 1) throws {
         let viewPoint = view.isFlipped ? point : CGPoint(x: point.x, y: view.bounds.height - point.y)
         let window = try XCTUnwrap(view.window)
         let event = try XCTUnwrap(NSEvent.mouseEvent(
@@ -823,7 +798,7 @@ final class CoordinatorChatViewTests: XCTestCase {
             windowNumber: window.windowNumber,
             context: nil,
             eventNumber: 0,
-            clickCount: type == .mouseMoved ? 0 : 1,
+            clickCount: type == .mouseMoved ? 0 : clickCount,
             pressure: type == .leftMouseDown ? 1 : 0
         ))
         // A moved event through the window does not reach SwiftUI's hover
@@ -1022,12 +997,14 @@ final class CoordinatorChatViewTests: XCTestCase {
             }
         }
         let width: CGFloat = 440
-        /// The cards as the chat draws them, and the card's own height.
+        /// The first item's card as its row opens it, and the card's own height.
         func render(_ items: [TaskBoardItem], name: String) throws -> (texts: [String], height: CGFloat) {
             final class Height { var value: CGFloat = 0 }
             let height = Height()
-            let cards = CoordinatorTaskApprovalCards(
-                items: items, coordinator: coordinator, webhooks: webhooks, sessionRuntimeStore: sessionRuntimeStore
+            let record = try XCTUnwrap(items.first?.record)
+            let cards = CoordinatorTaskApprovalCard(
+                requestID: try XCTUnwrap(record.replyRequest?.approvalID), record: record,
+                coordinator: coordinator, webhooks: webhooks, sessionRuntimeStore: sessionRuntimeStore
             ) { _, _ in }
                 .environment(\.conversationLinkPresenter, CoordinatorTaskChips(items: items).presenter)
                 .frame(width: width)
@@ -1046,6 +1023,37 @@ final class CoordinatorChatViewTests: XCTestCase {
 
         let mergeTitle = "Fix sidebar badge flicker"
         let signingTitle = "EmptyOS Mac app from the Swift target"
+        // Each question that waits is one row.
+        func requests() throws -> [ToasttyWaitingRequest] {
+            CoordinatorTaskApprovals.requests(
+                items: try items([(merge, mergeTitle), (signing, signingTitle)]), coordinator: coordinator
+            )
+        }
+        let asked = try requests()
+        XCTAssertEqual(asked.map(\.taskID), [merge.id, signing.id])
+        XCTAssertEqual(asked.map(\.detail), ["Permission", "Permission"])
+        XCTAssertEqual(asked.first?.id, mergeQuestion)
+        // A sent Reply on a request's card ends that request's row, also while
+        // it waits for the coordinator's prompt: the reply quotes the task
+        // and its question, as the card's Reply writes them.
+        let mergeRequest = try XCTUnwrap(fixture.record(merge.id)?.replyRequest)
+        func replyText(askedAt: Date) -> String {
+            CoordinatorReplyTarget(
+                text: CoordinatorMessageHeader.quoteText(CoordinatorMessageHeader.taskQuestionQuote(
+                    taskID: merge.id, title: mergeTitle, question: CoordinatorTaskApprovals.replyQuestion(of: mergeRequest)
+                )),
+                time: CoordinatorMessageHeader.replyTime(CoordinatorChatTranscript.timeText(askedAt))
+            ).message(text: "Only after the checks pass.")
+        }
+        func replied(_ replies: ToasttyCardReplies) -> [Bool] {
+            asked.map { CoordinatorTaskApprovals.isReplied($0, record: fixture.record($0.taskID), replies: replies) }
+        }
+        let waiting = ToasttyCardReplies().adding(waitingMessages: [replyText(askedAt: mergeRequest.askedAt)])
+        XCTAssertEqual(replied(waiting), [true, false])
+        XCTAssertEqual(replied(ToasttyCardReplies()), [false, false], "A reply taken back gives the row back")
+        // The same question, asked again later, is another request.
+        let earlier = ToasttyCardReplies().adding(waitingMessages: [replyText(askedAt: mergeRequest.askedAt - 3_600)])
+        XCTAssertEqual(replied(earlier), [false, false], "A reply to an earlier ask does not end this one")
         let short = try render(items([(merge, mergeTitle), (signing, signingTitle)]), name: "task-approval-short")
         XCTAssertTrue(short.texts.contains { $0.hasPrefix("from") && $0.contains(mergeTitle) },
                       "The card must name the task that asks: \(short.texts)")
@@ -1065,6 +1073,12 @@ final class CoordinatorChatViewTests: XCTestCase {
 
         let answer = try coordinator.answerApproval(taskID: merge.id, questionID: mergeQuestion, decision: .approve)
         XCTAssertEqual(answer.delivery, .queued)
+        let queued = try requests()
+        XCTAssertEqual(queued.map(\.taskID), [merge.id, signing.id], "An answer stays in view until the task's prompt takes it")
+        XCTAssertEqual(queued.first?.detail, "Approved, not sent yet")
+        XCTAssertEqual(queued.map(\.isAnswered), [true, false])
+        XCTAssertEqual(CoordinatorTaskApprovals.ending(of: asked[0], record: fixture.record(merge.id)), "Approved")
+        XCTAssertEqual(CoordinatorTaskApprovals.ending(of: asked[1], record: fixture.record(merge.id)), "No longer waits")
         let answered = try render(items([(merge, mergeTitle)]), name: "task-approval-answered")
         XCTAssertTrue(answered.texts.contains { $0.hasPrefix("Approved by you for") && $0.contains(mergeTitle) },
                       "The answered card must say what was answered for which task: \(answered.texts)")
@@ -1223,6 +1237,6 @@ final class CoordinatorChatViewTests: XCTestCase {
 }
 
 /// A window that remembers whether the test's pointer has entered it.
-private final class PointerWindow: NSWindow {
+final class PointerWindow: NSWindow {
     var hasEntered = false
 }

@@ -14,7 +14,7 @@ In a terminal or agent session that Toastty manages, the same CLI is also on `PA
 | `--socket-path <path>` | Override the automation socket path |
 | `-h`, `--help` | Print usage information |
 
-**Socket resolution order:** `--socket-path` flag > `TOASTTY_SOCKET_PATH` env var > app-resolved default socket path. For runtime-isolated launches, that default starts from the stable runtime-home-derived socket path and can resolve to a per-process sibling such as `events-v1-<pid>.sock` if the stable path is already owned by a live listener.
+**Socket resolution order:** `--socket-path` flag > `TOASTTY_SOCKET_PATH` env var > app-resolved default socket path. For runtime-isolated launches, that default is the stable runtime-home-derived socket path.
 
 ## Smoke test
 
@@ -350,7 +350,10 @@ when you merge or archive it, as the sidebar's box and Toastty Mobile already
 require. The sidebar shows a done task space with a check in place of its
 idle box and keeps its place; the box also toggles the mark by click. The mark
 clears itself when an agent in the workspace starts new work: a newly launched
-agent, or a turn that begins from idle, ready, or error. The rest of the turn
+agent, or a turn that begins from idle, ready, or error after new input reached
+the agent's terminal, typed, pasted, or sent by Toastty or Toastty Mobile. A
+turn that the agent starts on its own, such as when a background command it
+started finishes, does not count. The rest of the turn
 that set the mark, including its end, keeps it, and restored sessions and
 process watches do not count. While a merge waits for checks, new work keeps
 the mark, because the merge is of the commit that was accepted. `workspace.list` and `workspace.snapshot` report
@@ -1015,8 +1018,8 @@ the Merge button does: the task's agent checks the pull request and then
 merges it, also in a project with `merge = "direct"`. It refuses where the
 Merge button is not offered. Toastty merges at the checkout's
 commit, refuses with `--head` when the checkout moved past the checked commit,
-waits for checks that still run, and cleans up 24 hours after the merge,
-once the agent's turn has ended; `task get` reports that time as
+waits for checks that still run, and cleans up 24 hours after the merge
+(on Linux right after it), once the agent's turn has ended; `task get` reports that time as
 `cleanup.taskSpaceClosesAt` while the task space waits.
 `task cancel-merge` stops a merge the user accepted. `task archive` closes a
 task without merging; it refuses with the reason, and `--close-pr`,
@@ -1046,7 +1049,9 @@ agent session, such as you at a terminal, can only clear it. Setting it
 wakes the coordinator. See
 [Production outage](tasks.md#production-outage-the-critical-level).
 `task ready-for-review` marks work without a pull request ready, and
-`task mark-done` finishes it. `task release` starts a release task for a
+`task mark-done` finishes it. On Linux, the agent must be back at its
+prompt. A running turn, a pending approval, an agent error, or no running
+agent prevents it. `task release` starts a release task for a
 project with `release_skill` or `release_prompt`. `--agent`, `--model` and
 `--effort` choose its agent as for `task create`; `[defaults]` fills what
 they leave out. See [Merge a task](tasks.md#merge-a-task),
@@ -1408,7 +1413,7 @@ toastty session ingest-agent-event --source <source> [--session <id>] [--panel <
 
 This command is not intended for third-party integrations. Custom agents should use `session status` and `session stop` directly.
 
-Toastty's built-in Claude, Codex, Cursor, Grok Build, OpenCode, MiMo Code, and Pi launch helpers invoke this command with an explicit `TOASTTY_SOCKET_PATH` injected at launch time. That injected value is the authoritative resolved socket path for the target app instance, including runtime-isolated fallback cases. If a helper cannot reach the app, it keeps the agent process alive. Cursor's launch-scoped forwarder suppresses delivery failures and writes no separate log; Codex's installed status-hook forwarder writes to `~/.toastty/codex-hooks/telemetry-failures.log`; Claude and Codex per-launch helpers write under `~/.toastty/run/managed-agent-launches/` (or the runtime-isolated equivalent), where files remain available until Toastty can prove the owning process exited. OpenCode and MiMo Code helper failures remain in their temporary per-session launch directories, and Pi writes its compact telemetry there while the session is active.
+Toastty's built-in Claude, Codex, Cursor, Grok Build, OpenCode, MiMo Code, and Pi launch helpers invoke this command with an explicit `TOASTTY_SOCKET_PATH` injected at launch time. That injected value is the authoritative resolved socket path for the target app instance. If a helper cannot reach the app, it keeps the agent process alive. Cursor's launch-scoped forwarder suppresses delivery failures and writes no separate log; Codex's installed status-hook forwarder writes to `~/.toastty/codex-hooks/telemetry-failures.log`; Claude and Codex per-launch helpers write under `~/.toastty/run/managed-agent-launches/` (or the runtime-isolated equivalent), where files remain available until Toastty can prove the owning process exited. OpenCode and MiMo Code helper failures remain in their temporary per-session launch directories, and Pi writes its compact telemetry there while the session is active.
 
 ## Environment variables
 

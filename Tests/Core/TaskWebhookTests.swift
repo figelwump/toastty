@@ -59,6 +59,20 @@ struct TaskWebhookEventDetectorTests {
         #expect(changes.map(\.events) == [[.needsYou]])
     }
 
+    @Test func addingIdentityToAnExistingQuestionDoesNotReportANewQuestion() {
+        var waiting = state("needsYou", "awaitingReply")
+        waiting.question = "Which check should run next?"
+        var detector = primed(waiting)
+        waiting.key.questionIdentity = "original-question"
+        #expect(detector.observe([task: waiting], now: t0.addingTimeInterval(1), settleInterval: 0).isEmpty)
+
+        // Once the question has an identity, replacing it counts even if
+        // the text is the same.
+        waiting.key.questionIdentity = "new-question"
+        let changes = detector.observe([task: waiting], now: t0.addingTimeInterval(2), settleInterval: 0)
+        #expect(changes.first?.state.key.questionIdentity == "new-question")
+    }
+
     @Test func runningAndIdleAreReportedForWebhooksThatOptIn() {
         var detector = primed(state("needsYou", "agentFinished"))
         _ = detector.observe([task: state("running")], now: t0.addingTimeInterval(1))

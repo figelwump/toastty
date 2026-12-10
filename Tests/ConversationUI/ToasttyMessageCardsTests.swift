@@ -21,16 +21,14 @@ import XCTest
 /// checks said twice; the tasks of cards in a user's message counted; a
 /// card's labeled lines folded after the first line.
 ///
-/// For stopped cards, released cards, notes and the count of cards that
-/// wait: a stopped card that stays open after its task moved on, or that
+/// For stopped cards, released cards and notes: a stopped card that stays open after its task moved on, or that
 /// opens for an unread turn or a question; a stopped card's button that
 /// the task does not offer, or one on a device that may not act; a stopped
 /// cleanup after a merge drawn as a merged card; a released card for a task
 /// that is not a release; a note that repeats its task's title or keeps a
 /// link that opens from the line; one-line cards that do not share a box,
-/// or a card inside a run of lines; a count that counts lines, closed
-/// cards, the same task twice, or a user's message; a count that names a
-/// block other than the oldest card's, also in a long message.
+/// or a card inside a run of lines; a message with cards that the rows above
+/// the message field do not list, or a block that Show in chat does not find.
 @MainActor
 final class ToasttyMessageCardsTests: XCTestCase {
     private static let taskID = UUID(uuidString: "DB714709-3A70-4557-9319-0A10D54A7FC6")!
@@ -154,11 +152,13 @@ final class ToasttyMessageCardsTests: XCTestCase {
 
     /// The message's accessibility label names the cards, which have their
     /// own labels, and leaves out their data.
+    #if !os(Linux)
     func testTheSpokenMessageNamesTheCards() {
         let spoken = ToasttyOfferGroupView.spokenText(of: Self.message(Self.cardJSON))
         XCTAssertTrue(spoken.hasSuffix("1 card"), spoken)
         XCTAssertFalse(spoken.contains("review-506"), spoken)
     }
+    #endif
 
     /// Reply on a card quotes the whole message, and the reply's strip
     /// shows the words before the block, not its data.
@@ -317,6 +317,127 @@ final class ToasttyMessageCardsTests: XCTestCase {
         XCTAssertEqual(closed.text, "Done")
     }
 
+    // MARK: - Archive Task… on a card with only Reply
+
+    /// A card that shows no other button for its task offers the task's
+    /// own Archive, while the record offers it and the device may act: a
+    /// review of a task with no pull request that is not ready, or one whose
+    /// pull request cannot merge yet, and a stop with no action of its own.
+    func testACardWithOnlyReplyOffersTheTasksArchive() throws {
+        let notReady = Self.task(pullRequest: nil, mergeControl: RemoteTaskMergeControl(
+            kind: .archive, title: "Archive Task…", action: Self.archive
+        ))
+        let failing = Self.task(
+            pullRequest: RemoteTaskPullRequest(number: 506, url: Self.pullRequestURL, state: .open, checks: .failing),
+            mergeControl: RemoteTaskMergeControl(
+                kind: .openPullRequest, title: "Open PR #506", detail: "Checks failing", menu: [Self.merge, Self.archive]
+            )
+        )
+        for task in [notReady, failing] {
+            guard case .review(let review) = Self.presentation(task) else { return XCTFail("not a review") }
+            XCTAssertNil(review.buttonTitle)
+            XCTAssertEqual(review.archive, Self.archive)
+            XCTAssertEqual(ToasttyMessageCards.replyCardArchive(Self.card, task: task, canActOnTasks: true), Self.archive)
+            // A device that may not act on tasks shows no button.
+            XCTAssertNil(ToasttyMessageCards.replyCardArchive(Self.card, task: task, canActOnTasks: false))
+            // The task's menu is the record's own word for the archive.
+            var inMenu = task
+            inMenu.mergeControl = nil
+            inMenu.actions = [Self.archiveItem]
+            XCTAssertEqual(ToasttyMessageCards.replyCardArchive(Self.card, task: inMenu, canActOnTasks: true), Self.archiveItem)
+            // A record that offers no archive gets no button.
+            var noArchive = task
+            noArchive.mergeControl?.menu.removeAll { $0.action == .archive }
+            if noArchive.mergeControl?.action?.action == .archive { noArchive.mergeControl?.action = nil }
+            XCTAssertNil(ToasttyMessageCards.replyCardArchive(Self.card, task: noArchive, canActOnTasks: true))
+        }
+
+        // A stop with no action of its own and no terminal to show.
+        let stop = Self.stoppedTask(attention: .setupFailed, taskSpace: nil, actions: [Self.archiveItem])
+        XCTAssertEqual(ToasttyMessageCards.replyCardArchive(Self.stoppedCard, task: stop, canActOnTasks: true), Self.archiveItem)
+        // Both desktop apps show Show Terminal. The phone, which cannot
+        // show the terminal, offers the archive.
+        let inTerminal = Self.stoppedTask(attention: .agentNeedsInput, actions: [Self.archiveItem])
+        #if os(macOS) || os(Linux)
+        XCTAssertNil(ToasttyMessageCards.replyCardArchive(Self.stoppedCard, task: inTerminal, canActOnTasks: true))
+        #else
+        XCTAssertEqual(ToasttyMessageCards.replyCardArchive(Self.stoppedCard, task: inTerminal, canActOnTasks: true), Self.archiveItem)
+        #endif
+
+        // The hosts check a click with the same rule, for the card clicked.
+        XCTAssertEqual(ToasttyMessageCards.cardAction(.archive, for: notReady, card: Self.card), Self.archive)
+        XCTAssertNil(ToasttyMessageCards.cardAction(.archive, for: notReady))
+    }
+
+    /// A card with another button for its task keeps that button alone.
+    func testACardWithAnotherButtonOffersNoArchiveTask() {
+        let merging = Self.task(mergeControl: RemoteTaskMergeControl(kind: .merging, title: "Merging PR #506…", menu: [Self.archive]))
+        let cases: [(RemoteTaskSummary, CoordinatorMessageCard)] = [
+            (Self.task(), Self.card),
+            (merging, Self.card),
+            (Self.readyWithoutPullRequest(), Self.card),
+            (Self.stoppedTask(attention: .setupFailed, actions: [Self.retry, Self.archiveItem]), Self.stoppedCard),
+            (Self.stoppedTask(attention: .taskSpaceClosed, actions: [Self.archiveItem]), Self.stoppedCard),
+        ]
+        for (task, card) in cases {
+            XCTAssertNil(ToasttyMessageCards.replyCardArchive(card, task: task, canActOnTasks: true), "\(task.mergeControl?.title ?? task.statusLine)")
+        }
+        // The stopped card's own Archive stays its amber button.
+        guard case .stopped(let closedSpace) = Self.presentation(
+            Self.stoppedTask(attention: .taskSpaceClosed, actions: [Self.archiveItem]), card: Self.stoppedCard
+        ) else { return XCTFail("not stopped") }
+        XCTAssertEqual(closedSpace.action, Self.archiveItem)
+        XCTAssertNil(closedSpace.archive)
+
+        // Released cards, notes, closed lines and plain cards have none.
+        let archivable = Self.task(pullRequest: nil, mergeControl: RemoteTaskMergeControl(
+            kind: .archive, title: "Archive Task…", action: Self.archive
+        ))
+        for kind in ["released", "note", "poll"] {
+            let card = CoordinatorMessageCard(id: kind, taskID: Self.taskID, kindName: kind, text: "Text.")
+            XCTAssertNil(ToasttyMessageCards.replyCardArchive(card, task: archivable, canActOnTasks: true), kind)
+        }
+        XCTAssertNil(ToasttyMessageCards.replyCardArchive(Self.card, task: Self.task(group: .done), canActOnTasks: true))
+        // A card for another task never archives this one.
+        let other = CoordinatorMessageCard(id: "other", taskID: UUID(), kindName: "review", text: "")
+        XCTAssertNil(ToasttyMessageCards.replyCardArchive(other, task: archivable, canActOnTasks: true))
+    }
+
+    /// The host reads the record again on a click and on the archive's
+    /// confirm: a card that now shows another button does not archive,
+    /// and the user reads why. After the archive the card is one line.
+    func testALateArchiveTaskClickIsRefusedAndTheArchiveClosesTheCard() throws {
+        let failing = Self.task(
+            pullRequest: RemoteTaskPullRequest(number: 506, url: Self.pullRequestURL, state: .open, checks: .failing),
+            mergeControl: RemoteTaskMergeControl(
+                kind: .openPullRequest, title: "Open PR #506", detail: "Checks failing", menu: [Self.merge, Self.archive]
+            )
+        )
+        XCTAssertNil(ToasttyMessageCards.cardArchiveRefusal(Self.card, current: failing, canActOnTasks: true))
+        // The checks passed: the card offers Merge now.
+        XCTAssertEqual(
+            ToasttyMessageCards.cardArchiveRefusal(Self.card, current: Self.task(), canActOnTasks: true),
+            "The card now offers Merge PR #506 instead. Nothing was archived."
+        )
+        XCTAssertEqual(
+            ToasttyMessageCards.cardArchiveRefusal(Self.card, current: nil, canActOnTasks: true),
+            "Toastty no longer has this task."
+        )
+        XCTAssertEqual(
+            ToasttyMessageCards.cardArchiveRefusal(Self.card, current: failing, canActOnTasks: false),
+            "The task does not offer Archive Task now: Ready for review"
+        )
+
+        guard case .closed(let closed) = Self.presentation(Self.task(group: .archived, pullRequest: nil, mergeControl: nil)) else {
+            return XCTFail("open after the archive")
+        }
+        XCTAssertEqual(closed.text, "Archived")
+        guard case .closed(let stopped) = Self.presentation(
+            Self.stoppedTask(group: .archived, attention: nil), card: Self.stoppedCard
+        ) else { return XCTFail("open after the archive") }
+        XCTAssertEqual(stopped.text, "Archived")
+    }
+
     // MARK: - The message's buttons
 
     /// The message's Copy and Reply go in its last card only when the block
@@ -418,11 +539,11 @@ final class ToasttyMessageCardsTests: XCTestCase {
         XCTAssertEqual(try stopped(Self.stoppedTask(attention: .taskSpaceClosed, actions: [Self.archiveItem])).action, Self.archiveItem)
 
         // A stop that waits in the terminal opens the task's space, on the
-        // Mac: the phone has no terminal.
+        // Mac and on Linux: the phone has no terminal.
         for attention in [RemoteTaskAttention.startWaitsInTerminal, .agentNeedsInput, .agentError] {
             let waiting = try stopped(Self.stoppedTask(attention: attention, actions: [Self.archiveItem]))
             XCTAssertNil(waiting.action, "\(attention)")
-            #if os(macOS)
+            #if os(macOS) || os(Linux)
             XCTAssertTrue(waiting.showsTerminal, "\(attention)")
             XCTAssertNil(waiting.hint, "\(attention)")
             #else
@@ -561,7 +682,7 @@ final class ToasttyMessageCardsTests: XCTestCase {
         XCTAssertEqual(Set(lookalike.map(\.id)).count, 2)
     }
 
-    // MARK: - The cards that wait
+    // MARK: - The transcript's cards
 
     private static func row(_ sequence: UInt64, _ content: ToasttyTranscriptRow.Content) -> ToasttyTranscriptRow {
         ToasttyTranscriptRow(
@@ -583,72 +704,28 @@ final class ToasttyMessageCardsTests: XCTestCase {
         return "\(before)\n\n```toastty-cards\n[\(json.joined(separator: ","))]\n```"
     }
 
-    func testTheCountCountsTheCardsThatWaitOnceForEachTaskAndKind() throws {
-        let reviewID = Self.taskID
-        let stoppedID = UUID()
-        let mergedID = UUID()
-        let noteID = UUID()
-        let stopped = RemoteTaskSummary(
-            id: stoppedID, title: "Share the mods site", group: .needsYou, statusLine: "Claude may be waiting in its terminal",
-            stageTitle: "Needs you", stageReason: "the agent has not started", taskSpaceWorkspaceID: UUID(),
-            activityAt: Date(timeIntervalSince1970: 0), attention: .startWaitsInTerminal
-        )
-        var merged = Self.task(group: .toShip)
-        merged.id = mergedID
-        var noted = Self.task(group: .running)
-        noted.id = noteID
-        let tasks = [reviewID: Self.task(), stoppedID: stopped, mergedID: merged, noteID: noted]
-        let cards = ToasttyMessageCards(tasks: tasks, canActOnTasks: false, actions: ToasttyMessageCardActions(run: { _, _ in }))
-
+    /// The transcript's messages with cards: the rows above the message field
+    /// list them, and Show in chat scrolls to the block that draws the card,
+    /// also in a long message that draws as several.
+    func testTheTranscriptFindsItsMessagesWithCards() throws {
+        let long = String(repeating: "A long paragraph about the work that the task did and what it checked. ", count: 60)
         let rows = [
             // A user's message with a block is not the coordinator's.
-            Self.row(1, .userMessage(text: Self.cardsMessage([("u", stoppedID, "stopped")]), origin: .local)),
-            Self.row(2, .assistantMessage(text: Self.cardsMessage([("note-1", noteID, "note"), ("review-1", reviewID, "review")]), phase: .final)),
+            Self.row(1, .userMessage(text: Self.cardsMessage([("u", Self.taskID, "stopped")]), origin: .local)),
+            Self.row(2, .assistantMessage(text: Self.cardsMessage([("review-1", Self.taskID, "review")]), phase: .final)),
             Self.row(3, .assistantMessage(text: "No cards here.", phase: .final)),
-            Self.row(4, .assistantMessage(text: Self.cardsMessage([
-                ("stopped-1", stoppedID, "stopped"), ("review-merged", mergedID, "review"), ("released-1", noteID, "released"),
-            ]), phase: .final)),
-            // The same review again: it counts once.
-            Self.row(5, .assistantMessage(text: Self.cardsMessage([("review-2", reviewID, "review")]), phase: .final)),
+            Self.row(4, .assistantMessage(
+                text: long + "\n\n" + Self.cardsMessage([("review-2", Self.taskID, "review")], before: "And the card:"), phase: .final
+            )),
         ]
         let transcript = ToasttyPreparedTranscript(rows: rows)
-        XCTAssertEqual(transcript.cardBlocks.map(\.blockID.rowID), [rows[1].id, rows[3].id, rows[4].id])
-
-        let waiting = try XCTUnwrap(cards.waitingCards(in: transcript.cardBlocks))
-        XCTAssertEqual(waiting.count, 2)
-        XCTAssertEqual(waiting.title, "2 cards wait for you")
-        // The oldest is the first card that waits: the review in the first
-        // message. The note before it waits for nothing.
-        XCTAssertEqual(waiting.oldestCardID, "review-1")
-        XCTAssertEqual(waiting.oldestBlockID, ToasttyTranscriptBlockID(rowID: rows[1].id))
-        XCTAssertEqual(waiting.oldestScrollID, ToasttyMessageCardScrollID(rowID: rows[1].id, cardID: "review-1"))
-
-        // When the stop is over, the review alone waits; when it merges too,
-        // none does.
-        var moved = cards
-        moved.tasks[stoppedID]?.group = .running
-        moved.tasks[stoppedID]?.attention = nil
-        XCTAssertEqual(moved.waitingCards(in: transcript.cardBlocks)?.title, "1 card waits for you")
-        XCTAssertEqual(moved.waitingCards(in: transcript.cardBlocks)?.oldestCardID, "review-1")
-        // With the first review gone from the loaded rows, its repeat is the
-        // oldest.
-        let later = ToasttyPreparedTranscript(rows: Array(rows.dropFirst(2)))
-        XCTAssertEqual(moved.waitingCards(in: later.cardBlocks)?.oldestCardID, "review-2")
-        moved.tasks[reviewID] = Self.task(group: .done)
-        XCTAssertNil(moved.waitingCards(in: transcript.cardBlocks))
-    }
-
-    /// In a long message, the count names the piece that holds the cards.
-    func testTheCountNamesThePieceOfALongMessageThatHoldsTheCards() throws {
-        let long = String(repeating: "A long paragraph about the work that the task did and what it checked. ", count: 60)
-        let text = long + "\n\n" + Self.cardsMessage([("review-1", Self.taskID, "review")], before: "And the card:")
-        let rows = [Self.row(1, .assistantMessage(text: text, phase: .final))]
-        let transcript = ToasttyPreparedTranscript(rows: rows)
-        let block = try XCTUnwrap(transcript.cardBlocks.first)
+        XCTAssertEqual(transcript.cardMessages.map(\.rowID), [rows[1].id, rows[3].id])
+        XCTAssertEqual(transcript.cardMessages.map(\.timestamp), [rows[1].timestamp, rows[3].timestamp])
+        XCTAssertEqual(transcript.cardMessages.flatMap(\.cards).map(\.id), ["review-1", "review-2"])
+        XCTAssertEqual(transcript.cardBlocks.map(\.blockID.rowID), [rows[1].id, rows[3].id])
+        let block = try XCTUnwrap(transcript.cardBlocks.last)
         XCTAssertGreaterThan(block.blockID.chunkIndex, 0)
         XCTAssertTrue(transcript.blocks.contains { $0.id == block.blockID })
-        let cards = ToasttyMessageCards(tasks: [Self.taskID: Self.task()], canActOnTasks: true, actions: ToasttyMessageCardActions(run: { _, _ in }))
-        XCTAssertEqual(cards.waitingCards(in: transcript.cardBlocks)?.oldestBlockID, block.blockID)
     }
 
     // MARK: - The card's text
@@ -658,8 +735,8 @@ final class ToasttyMessageCardsTests: XCTestCase {
     /// counts as one block.
     func testAFoldedTextShowsItsFirstBlockOrTheListItStartsWith() {
         func shown(_ text: String) -> (shown: Int, all: Int) {
-            let blocks = ToasttyMarkdownText.blocks(text)
-            return (ToasttyMessageCardText.firstBlockCount(blocks), blocks.count)
+            let blocks = ToasttyMarkdownParser.cachedBlocks(text)
+            return (ToasttyMessageCardTextFold.firstBlockCount(blocks), blocks.count)
         }
         let labeled = "- **Changes:** rows take one line.\n- **Proof:** screenshots.\n- **Not covered:** the iPad.\n- **For you:** merge it."
         XCTAssertEqual(shown(labeled).shown, 4)

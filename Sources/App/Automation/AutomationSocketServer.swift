@@ -38,10 +38,12 @@ enum AutomationSocketStartupError: LocalizedError, Equatable {
     }
 }
 
-private enum AutomationSocketBindingAvailability: Equatable {
+enum AutomationSocketBindingAvailability: Equatable {
     case available
     case stale
-    case live
+    /// A listener accepted a connection. `listenerProcessID` is the
+    /// listener's process, when the kernel reports it.
+    case live(listenerProcessID: Int32?)
     case inspectionFailed(Int32)
 }
 
@@ -123,6 +125,8 @@ final class AutomationSocketServer: @unchecked Sendable {
         stopListening()
     }
 
+    #if os(Linux)
+    // The GTK launcher still uses this fallback for an occupied default socket.
     static func recommendedSocketPath(
         preferredSocketPath: String,
         environment: [String: String],
@@ -153,13 +157,15 @@ final class AutomationSocketServer: @unchecked Sendable {
             .appendingPathComponent("events-v1-\(processID).sock", isDirectory: false)
             .path
     }
+    #endif
 
     private func startListening() throws {
         isStopping = false
         let socketURL = URL(fileURLWithPath: socketPath, isDirectory: false)
         let directoryURL = socketURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
-        _ = chmod(directoryURL.path, 0o700)
+        // Never listen in a directory another user owns or can write to: they
+        // could replace the socket after it is bound.
+        try AutomationSocketDirectory.prepareSocketDirectory(at: directoryURL)
 
         switch Self.socketBindingAvailability(for: socketPath) {
         case .available:
@@ -650,7 +656,7 @@ final class AutomationSocketServer: @unchecked Sendable {
         String(cString: strerror(errorNumber))
     }
 
-    private static func socketBindingAvailability(
+    static func socketBindingAvailability(
         for socketPath: String,
         fileManager: FileManager = .default
     ) -> AutomationSocketBindingAvailability {
@@ -688,8 +694,16 @@ final class AutomationSocketServer: @unchecked Sendable {
                 }
             }
             if connectResult == 0 {
+                #if os(Linux)
                 close(fileDescriptor)
-                return .live
+                return .live(listenerProcessID: nil)
+                #else
+                var listenerProcessID: pid_t = 0
+                var length = socklen_t(MemoryLayout<pid_t>.size)
+                let peerResult = getsockopt(fileDescriptor, SOL_LOCAL, LOCAL_PEERPID, &listenerProcessID, &length)
+                close(fileDescriptor)
+                return .live(listenerProcessID: peerResult == 0 && listenerProcessID > 0 ? listenerProcessID : nil)
+                #endif
             }
 
             let errorNumber = errno

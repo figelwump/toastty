@@ -2,37 +2,33 @@
 
 Use this reference when a task needs smoke automation, remote validation, shortcut tracing, local dev runs, or custom launch flows.
 
+The smoke scripts (`smoke-ui`, `workspace-tabs`, `workspace-scope`, `smoke-cli-live-control`, `shortcut-hints`) and `scripts/automation/check.sh` also run on the Linux port, locally: `scripts/automation/smoke-platform.sh` builds with `scripts/linux/build.sh` and starts a private Broadway display, and `check.sh` hands off to `scripts/linux/check.sh`. On macOS, general UI, workspace tabs, and shortcut hints use the shared Python 3 socket client for raw automation requests. `shortcut-trace` and the remote wrappers below are macOS-only. See `.agents/skills/toastty-verify/references/linux.md`.
+
 ## GitHub CI
 
-`.github/workflows/mobile-ios.yml` displays as **Toastty CI**. Hosted CI is mostly manual: one developer works on Toastty, and the task's own toastty-mini runs are the review check.
+`.github/workflows/mobile-ios.yml` displays as **Toastty CI**.
 
 - **On every PR**, Toastty CI runs only **CI workflow tests** (`npm test --prefix Tests/CI` on Linux, about a minute) and the **CI gate**. Branch protection on `main` requires the **CI gate** check, so this part must stay. A newer PR commit cancels that PR's older run.
-- **On manual dispatch**, it runs every job: **Script tests**, **Web panel tests**, **macOS contract tests**, and **iOS tests** in Debug and Release. Full dispatches have separate groups so they can retain evidence for their own source.
-- There is no nightly schedule.
+- **A push to `main`** starts no run.
+- **On manual dispatch** (`gh workflow run mobile-ios.yml --ref <branch>`), it runs every job: **macOS build, tests and smoke**, **Linux build, tests and smoke** on Ubuntu 24.04 and 26.04, **Script tests**, **Web panel tests**, and **iOS tests** in Debug, Debug Fixture UI, and Release. Full dispatches have separate groups so they can retain evidence for their own source. There is no nightly schedule.
 
-The **CI gate** requires the workflow tests on every run. On a PR it also requires every test job to be skipped; on a manual run it requires every job to pass. `npm ci --prefix Tests/CI && npm test --prefix Tests/CI` runs the gate's shell logic locally without launching an app.
+The Mac job builds Ghostty-backed Debug and its XCTest bundles, runs the four GUI smokes, the full macOS Debug XCTest suite, and an unsigned arm64 Release build. The Linux jobs build Ghostty-backed Debug and Release and run the widget test, private Broadway UI and workspace-tab smokes, Tasks end-to-end, release install and launch checks for the `.deb` and AppImage (extraction mode, no FUSE), and the Swift suites. Hosted builds do not sign, archive, or publish releases. Broadway does not exercise hardware OpenGL.
+
+The **CI gate** requires the workflow tests on every run. On a PR it also requires every test job to be skipped; on a manual run it requires every job except Linux to pass. The gate does not wait for the Linux jobs, and TestFlight's release evidence does not include them, so a Linux failure shows in the run without holding a release. `npm ci --prefix Tests/CI && npm test --prefix Tests/CI` runs the gate's shell logic and the Linux quick/full command routing locally without launching an app.
 
 The separate `.github/workflows/push-worker.yml` runs the push-worker checks and bundle dry runs only by manual dispatch (`gh workflow run push-worker.yml --ref <branch>`). For push-worker changes, run `npm run check` in `workers/push` locally or start the workflow. The `iOS TestFlight` archive/upload workflow is also manual-only.
 
-Because PRs run no test jobs, run the checks that match a change yourself: toastty-mini runs for native code (see `.agents/skills/toastty-verify/SKILL.md`), and these local Linux-portable checks for scripts and web panels:
+Before TestFlight, run full `Toastty CI` manually on `main`, wait for success, and confirm its source SHA matches the release. A green PR gate does not qualify as release evidence. See [iOS Release CI](../ios-release-ci.md#validation-performed-by-the-workflow).
 
-- Script tests: `node --test ios/Tests/ScriptTests/native-device.test.mjs ios/Tests/ScriptTests/physical-device.test.mjs ios/Tests/ScriptTests/toastty-ios.test.mjs ios/Tests/ReleaseScriptTests/require-ios-ci.test.mjs ios/Tests/ReleaseScriptTests/select-ios-xcode.test.mjs Tests/RemoteScripts/*Tests.mjs`
-- Web panel tests: `npm ci --prefix <panel> && npm test --prefix <panel>` for `WebPanels/LocalDocumentApp` and `WebPanels/ScratchpadApp`.
+Use the allowed verification Mac for agent-driven native checks outside hosted coverage (see `.agents/skills/toastty-verify/SKILL.md`). For local web-panel tests, run `npm ci --prefix <panel> && npm test --prefix <panel>` for `WebPanels/LocalDocumentApp` or `WebPanels/ScratchpadApp`.
 
-Use **Run workflow** to request full validation on a branch or the exact `main` release commit. Mac-only release-script and device-plist fixtures use `sips` and Apple plist tools, so they stay in the manual macOS job. The workflow tests check that every script fixture is assigned to Linux or manual macOS coverage.
+## Mac mini worker capacity
 
-A manual run includes the Linux checks, macOS Debug tests and an unsigned Release build, and iOS Debug and Release simulator tests. Debug includes the full UI suite; both iOS configurations include the provisional performance budget. Before TestFlight, run full `Toastty CI` on `main`, wait for success, and confirm its source SHA matches the release. A green PR gate does not qualify as release evidence. See [iOS Release CI](../ios-release-ci.md#validation-performed-by-the-workflow).
-
-Native implementation checks follow the remote workflows below and `.agents/skills/toastty-verify/SKILL.md`. A green PR gate shows only that the CI workflow tests passed; it is not evidence for the change. For push manifest or build-configuration changes, run `node --test Tests/BuildConfig/PushManifestTests.mjs` on a Mac with Tuist, or include it in a full manual CI run.
-
-GitHub jobs use disposable runners and no production host. Manual macOS jobs build/test the `ToasttyApp` scheme with `TUIST_DISABLE_GHOSTTY=1`; Release uses `CODE_SIGNING_ALLOWED=NO` and does not archive or publish. This arm64 Release compile check does not cover Intel compilation, signing, the embedded Ghostty runtime, or GUI smoke flows. Ghostty-backed pre-release validation still uses the existing remote workflows below with the required local artifact.
-
-## Remote worker capacity
-
-Agent-driven native builds, macOS suites, focused iOS Simulator tests and GUI
-checks run on toastty-mini. The full iOS suite runs on hosted CI (see CI
-Coverage in `.agents/skills/toastty-verify/SKILL.md`). Cheap source checks and read-only inspection may run locally;
-remote failures never authorize local native execution.
+When hosted verification is allowed, the remote wrappers use [NoMac](nomac-verification.md)
+first, and the Mac mini when NoMac gives no result or the check needs the
+prepared host. Use `--host mini` for local-runner-only work. The queues and
+SSH details below apply to the Mac mini. Local native execution needs explicit
+authorization for the specific run.
 
 The wrappers share two worker slots and one desktop reservation. macOS tests,
 smoke checks, custom validation commands and Computer Use need the desktop by
@@ -128,13 +124,13 @@ any deletion. More storage does not add CPU/RAM or independent GUI desktops.
 
 ## Remote Smoke Validation
 
-Agent-driven smoke validation runs on toastty-mini. Read the verification skill before the first check:
+Run smoke checks through the remote wrapper, which chooses the Mac:
 
 ```bash
 sv exec -- scripts/remote/validate.sh --require-remote --smoke-test smoke-ui
 ```
 
-`validate.sh` requires remote execution and fails on remote setup or execution errors. `--require-remote` remains accepted for compatibility. It never falls back to a local app or build. Supported smoke tests are:
+`validate.sh` requires remote execution. `--require-remote` remains accepted for compatibility. It never falls back to a local app or build. Supported smoke tests are:
 
 - `smoke-ui`
 - `workspace-tabs`
@@ -282,9 +278,9 @@ does not cover the Mac sidebar menu or the iOS screens.
 Run the live input check against the provider whose input behavior changed:
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-queue-steer-check.py --provider claude --gui-session'
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-queue-steer-check.py --provider codex'
 ```
 
@@ -322,16 +318,16 @@ released and existing windows stay open. It uses a fixture in place of a
 provider login.
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope head \
+sv exec -- scripts/remote/validate.sh --host mini --scope head \
   --validation-command 'python3 scripts/automation/terminal-gui-session-self-test.py'
 ```
 
 ### Task send with steer
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-task-steer-check.py --provider claude --gui-session'
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-task-steer-check.py --provider codex'
 ```
 
@@ -369,7 +365,7 @@ transcript under the run's artifacts directory.
 ```bash
 sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-check.py'
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-check.py --provider claude --gui-session'
 ```
 
@@ -408,7 +404,7 @@ the run's artifacts directory.
 ```bash
 sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-wake-check.py'
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-wake-check.py --provider claude --gui-session'
 ```
 
@@ -459,7 +455,7 @@ event log and the final `task-webhook-outbox.json`.
 ### Coordinator direct session
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-direct-session-check.py --gui-session'
 ```
 
@@ -645,7 +641,7 @@ in the real window, so keep `--gui-session`: it serves those presses from
 the SSH side, which Accessibility trusts.
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-direct-session-check.py --agent codex --gui-session'
 ```
 
@@ -687,7 +683,7 @@ in the host's Codex sessions folder.
 ### Coordinator direct session: the Mac's permission card
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-permission-card-check.py --gui-session'
 ```
 
@@ -750,7 +746,7 @@ output ends in `-codex`.
 ```bash
 sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-prompt-reopen-check.py --scenario lost-send'
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-prompt-reopen-check.py --scenario failed-turn --gui-session'
 sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-prompt-reopen-check.py --scenario stalled-stop'
@@ -801,7 +797,7 @@ transcripts and the stub's request list (methods and paths).
 ### Coordinator chat
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-chat-check.py --gui-session'
 ```
 
@@ -844,7 +840,7 @@ and the check records that and continues.
 device, with Remote Access on from the start:
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-chat-check.py --gui-session --waiting-messages'
 ```
 
@@ -866,9 +862,9 @@ writes `remote-coordinator-chat-check-waiting-messages.json` and the app log.
 ### Coordinator review card
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-review-card-check.py --gui-session'
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-review-card-check.py --gui-session --direct-session'
 ```
 
@@ -879,7 +875,7 @@ check below: the real, authenticated Claude CLI with the shipped
 instructions as the coordinator (subscription usage), a fake task agent and a
 fake `gh` that serves the task's pull request. `--direct-session` runs the
 coordinator's Claude Code as a direct session. It needs the remote Mac's
-screen unlocked, and takes about 10 minutes.
+screen unlocked, and takes about 15 minutes.
 
 A task with an open pull request and good proof goes to review. The check
 proves that the coordinator brings it with a valid `toastty-cards` block for
@@ -896,7 +892,9 @@ chip opens the task's space with the chat in the dock; Merge PR in the dock
 sends the task's agent the merge request and the card shows the merge under
 way; the merged pull request closes the card to one line; a second task,
 ready for review with no pull request, comes as a card with Complete Task,
-whose alert's default button marks the task Done and closes the card; a third
+whose alert's default button marks the task Done and closes the card; Merge PR
+and Complete Task close the task's open report, in the dock and in the full
+view, and leave another task's report and a cancelled one open; another
 task's card keeps its Scratchpad after the task's space closes; and a
 relaunch draws the same cards. It
 writes `result.json`, the app log, Claude's transcripts and the task agent's
@@ -907,9 +905,9 @@ also writes PNG frames under `frames/`.
 ### Coordinator stopped cards, notes and the count of cards that wait
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-stopped-card-check.py --gui-session'
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-stopped-card-check.py --gui-session --direct-session'
 ```
 
@@ -921,13 +919,17 @@ about 15 minutes.
 
 A task whose agent never starts its first prompt, a task with an open pull
 request and good proof, and a task that the user asks for in the chat's
-composer. The check proves that the coordinator brings them as a `stopped`,
-a `review` and a `note` card (see
+composer. The check proves that the coordinator brings the first two as a
+`stopped` and a `review` card (see
 [Stopped cards, released cards and notes](../tasks.md#stopped-and-released-cards)),
-and then, through the real UI with `ax-drive.swift`, that the stopped card
-says why and offers Show Terminal and no task action; the count says that two
-cards wait and its click shows the oldest; the note is one line that opens
-and stays after its task is done; Show Terminal opens the task's space with
+and reports the new task in the text of its message, with no card. Then,
+through the real UI with `ax-drive.swift`, it proves that the stopped card
+says why and offers Show Terminal and no task action; the rows above the
+message field say that two cards wait, and Show in chat in the stopped card's
+row scrolls to it; the new task's link, project, agent, model and effort show
+as text; a correction that the coordinator passes on to that task comes as a
+`note` card or as a sentence with the task's link, and a note is one line
+that opens and stays after its task is done; Show Terminal opens the task's space with
 the chat in the dock; the task's start closes the stopped card to
 "Resolved" and the count to one; a relaunch draws the same; and the ready
 task's merge closes its card and hides the count. It writes `result.json`,
@@ -936,12 +938,92 @@ the app log, Claude's transcripts and the task agents' events under
 artifacts, and PNG frames under `frames/` when the build can capture its
 window.
 
-### Coordinator question card
+### Coordinator chat: the rows of cards that wait
+
+```bash
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-waiting-cards-check.py --gui-session'
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-waiting-cards-check.py --gui-session --direct-session'
+```
+
+This check mutates one disposable Toastty instance on the dedicated
+validation Mac, as the stopped card check above does. It needs the remote
+Mac's screen unlocked, and takes about 25 minutes. With real clicks and drags
+it proves the rows above the message field (see
+[Cards that wait for you](../tasks.md#waiting-cards)): none, one, three and
+eight cards; the arrow that opens and closes a card at the same point, while
+the field keeps the keyboard; a card that arrives while one is open; a
+permission request above its task's review; an answered card that keeps its
+place until the pointer leaves; a question's choice that the user makes in the
+full view and sends from the dock's row; the divider in both places; a
+relaunch that keeps the heights and lists cards from before the newest 200
+events; and a row that leaves after an action on its card: Merge while the
+merge runs, a sent Reply on one of two review cards of one message, a
+Reply on a permission request, and Archive Task… on a card with only Reply,
+which ends the row with "Archived", also after a relaunch. Add `--phone` to pair an
+iPhone simulator with the check's Mac (`live_phone.py`, as the cards check
+does): after the Mac's reply, the phone has no row for that card. It writes
+the same evidence under `remote-coordinator-waiting-cards-check` (or
+`…-direct`).
+
+### Coordinator chat: a sender's message as one line
+
+```bash
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-sender-line-check.py --gui-session'
+```
+
+This check mutates one disposable Toastty instance on the dedicated
+validation Mac, with a throwaway runtime home and user home, as the review
+card check above does, and uses the same real Claude coordinator and fake
+task agent. It needs the remote Mac's screen unlocked, and takes about 8
+minutes.
+
+A task's agent sends a Markdown message with a block of cards with a real
+`toastty coordinator send`, and a terminal command sends a message whose
+first line imitates a digest's line. Through the real UI with
+`ax-drive.swift`, the check proves that the task's message is one line,
+"From task <title> · <first line> · <time>", that a click opens the whole
+message as Markdown with the block as text and a second click closes it;
+that the terminal command's message is its own sender's line; that the dock
+beside the task's space draws the same line; and that a relaunch draws the
+same closed line. It writes `result.json`, the app log and Claude's
+transcripts under `remote-coordinator-sender-line-check` in the run's
+artifacts, and PNG frames under `frames/` when the build can capture its
+window.
+
+### Coordinator cards on every surface, with a paired iPhone
 
 ```bash
 sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
-  --validation-command 'python3 scripts/automation/remote-coordinator-question-card-check.py --gui-session'
+  --validation-command 'python3 scripts/automation/remote-coordinator-cards-check.py --gui-session'
 sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-cards-check.py --gui-session --direct-session'
+```
+
+This check mutates one disposable Toastty instance on the dedicated
+validation Mac, with a throwaway runtime home and user home, as the review
+card check above does, and uses the same real Claude coordinator, fake task
+agents and fake `gh`. It needs the remote Mac's screen unlocked, and takes
+about an hour. `--only <section> …` runs some sections; most need `reviews`.
+
+It makes the tasks' events for every kind of card, waits for the coordinator
+to write the card, and looks at it in the Mac's full view, in the dock and on
+an iPhone that is paired with that Mac. The iPhone app runs in a simulator of
+its own (`scripts/automation/live_phone.py`): the check changes the iOS
+sources of the run's disposable worktree, so that the app takes a seeded
+device credential and a UI test follows the check's commands. None of that
+ships. `result.json`, under `remote-coordinator-cards-check` (or `…-direct`)
+in the run's artifacts, has one cell for each card state and surface; `frames/`
+has the phone's screens, and the Mac's when the build can capture its window.
+
+### Coordinator question card
+
+```bash
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
+  --validation-command 'python3 scripts/automation/remote-coordinator-question-card-check.py --gui-session'
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-question-card-check.py --gui-session --direct-session'
 ```
 
@@ -966,15 +1048,17 @@ is not the suggested one and Send answers in the dock send the task's agent
 one message with Toastty's card-answer first line, which the agent acts on
 as the user's answer; that the card closes to "You answered …"; that the
 coordinator gets the `[Toastty] Card answer sent` note and neither passes the
-answer on nor asks again; and that a relaunch keeps the card closed. It
-writes `result.json`, the app log, both Claude transcripts and PNG frames
+answer on nor asks again; that a question with nothing to choose from gets a
+card with Reply alone, whose reply the coordinator sends to the task; and that
+a relaunch keeps the card closed. It writes `result.json`, the app log, both
+Claude transcripts and PNG frames
 under `remote-coordinator-question-card-check` (or `…-direct`) in the run's
 artifacts.
 
 ### Coordinator composer attachments
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-attachments-check.py --gui-session'
 ```
 
@@ -1011,7 +1095,7 @@ with a consent prompt that stays on the shared screen.
 ### Coordinator first run
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-first-run-check.py --gui-session'
 ```
 
@@ -1073,7 +1157,7 @@ Claude CLI than the one on the `PATH`.
 ### Coordinator compact offer
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-compact-offer-check.py --gui-session'
 ```
 
@@ -1118,7 +1202,7 @@ the user's to answer.
 ### Launch failures
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-launch-failure-check.py --gui-session'
 ```
 
@@ -1141,7 +1225,7 @@ runs one scenario; the default is both.
 ### Coordinator skill
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-skill-check.py --gui-session'
 ```
 
@@ -1174,7 +1258,9 @@ session, where the Claude login is readable.
   coordinator saves nothing. `first-run-request`
   runs Claude with `--disallowedTools AskUserQuestion`, so the coordinator asks
   in plain text, as it does with Codex or pi. The result counts the cards that
-  each run answered (`cardsAnswered`).
+  each run answered (`cardsAnswered`). Every scenario fails when the
+  coordinator asks with the question tool outside the first-run setup, or in
+  a turn that a wake digest started: such a question holds its turn open.
 - GitHub is a fake `gh`, first on the PATH of the app and of the
   coordinator. It serves pull requests from a state file, records each call
   with the calling session, and refuses every call that changes something.
@@ -1322,7 +1408,7 @@ hour with `--jobs 1`.
 ### Quick entry to the coordinator
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-coordinator-quick-entry-check.py --gui-session'
 ```
 
@@ -1370,7 +1456,7 @@ records that and continues.
 ### Fresh install
 
 ```bash
-sv exec -- scripts/remote/validate.sh --require-remote --scope working-tree \
+sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
   --validation-command 'python3 scripts/automation/remote-fresh-install-check.py --gui-session'
 ```
 
@@ -1398,6 +1484,41 @@ A build that can capture its windows outside automation mode also writes PNG
 frames of every visible window, the quick entry panel and its Agent list
 among them.
 
+### Tailscale Serve authorization forwarding
+
+`scripts/automation/tailscale-serve-auth-probe.mjs` checks, through the node's
+real `https://*.ts.net` Serve URL, that a generated Bearer value reaches a
+loopback REST handler unchanged, that the same is true on a WebSocket upgrade,
+and that both requests carry exactly one non-empty `Tailscale-User-Login`.
+`scripts/automation/tailscale-serve-auth-probe-self-test.sh` covers the script
+with a fake Tailscale CLI only; it does not prove live forwarding.
+
+Run the live probe only on the dedicated remote validation host. It changes
+that host's Tailscale Serve configuration for the length of the run:
+
+```bash
+sv exec -- scripts/remote/validate.sh \
+  --scope working-tree \
+  --host mini \
+  --run-label tailscale-serve-auth-forwarding \
+  --validation-command './scripts/automation/tailscale-serve-auth-probe.mjs'
+```
+
+The probe keeps the Bearer value, the identity, the MagicDNS hostname and the
+raw Tailscale status documents in memory. Its result file and stdout hold only
+booleans and counts. It chooses an HTTPS port that neither Serve nor Funnel
+uses, removes only the mapping it added, closes its loopback listener, and
+checks that the Serve and Funnel status documents match their state before
+the probe. The copied result is
+`artifacts/remote-gui/tailscale-serve-auth-forwarding/remote/artifacts/tailscale-serve-auth-probe-result.json`.
+
+The remote node must belong to a signed-in user; a tagged node gives no user
+login. Run the probe only when no other person or automation edits the Serve
+or Funnel configuration. If the result reports that cleanup failed, inspect
+`tailscale serve status` on the remote host and remove only the probe's
+high-port loopback proxy. Never use `tailscale serve reset`: it also removes
+unrelated mappings.
+
 ## Remote Computer Use
 
 Use `.agents/skills/toastty-computer-use/SKILL.md` when a GUI bug or fix needs human-like remote interaction beyond the supported smoke tests. That skill owns prompt templates, scope selection, `scripts/remote/computer-use-run.sh` invocation, and artifact interpretation.
@@ -1422,7 +1543,7 @@ delivery. Normal developer generation still requires a configured relay; see
 Tuist manifest evaluation locally without changing the generated project or
 contacting a push service. It also runs in macOS CI and the full local gate.
 
-Agent-driven `xcodebuild test` runs use the mini:
+For agent-driven `xcodebuild test`, run the remote wrapper, which chooses the Mac:
 
 ```bash
 sv exec -- scripts/remote/test.sh -- ...
@@ -1449,7 +1570,7 @@ node ios/scripts/toastty-ios.mjs generate
 node ios/scripts/toastty-ios.mjs test
 ```
 
-Each dispatcher command accepts `--dry-run`. For agent-driven focused testing (`-only-testing`), keep simulator work on toastty-mini. See CI Coverage in `.agents/skills/toastty-verify/SKILL.md` for when to run the full hosted suite.
+Each dispatcher command accepts `--dry-run`. For agent-driven focused testing (`-only-testing`), follow the host order in [Toastty Verify](../../.agents/skills/toastty-verify/SKILL.md). Its CI Coverage section defines when to run the full hosted suite.
 
 ```bash
 sv exec -- scripts/remote/test.sh \
@@ -1461,11 +1582,11 @@ sv exec -- scripts/remote/test.sh \
 
 `--platform ios` makes the wrapper run the iOS dispatcher generation step in the disposable remote worktree and default to `ios/ToasttyMobile.xcworkspace`, scheme `ToasttyMobileApp`, Debug, and serial test execution. Custom xcodebuild flags after `--` supplement those defaults; an explicit workspace or project, scheme, configuration, parallel-testing setting, or destination wins. When no `-destination` is passed, the wrapper clones a clean shutdown `Toastty Remote Template`, records immutable run and simulator ownership, boots and targets that exact clone, and deletes it during run-scoped cleanup. Explicit destinations remain caller-owned and are never shut down or deleted by the wrapper. Do not pass `-derivedDataPath`, `-resultBundlePath`, or an action.
 
-The full manual `Toastty CI` dispatch runs all Debug UI tests and both unit configurations with the performance budgets. Full Debug has a 150-minute limit, and Release has 45 minutes. PRs run no hosted iOS tests, and there is no nightly run. The dispatch runs tests on disposable hosted runners and creates CI artifacts. The release task separately requires green full evidence for the exact TestFlight commit on `main`.
+The full manual `Toastty CI` dispatch runs all Debug UI tests and both unit configurations with the performance budgets. The Debug job runs the App and Domain suites and all UI classes except `ToasttyMobileFixtureUITests`. The Debug Fixture UI job runs that entire class on a separate disposable hosted runner. Each Debug job has a 150-minute limit, and Release has 45 minutes. PRs run no hosted iOS tests, and there is no nightly run. The release task separately requires green full evidence for the exact TestFlight commit on `main`.
 
 Each hosted simulator invocation passes `--retry-tests-on-failure`, which maps to `xcodebuild -retry-tests-on-failure -test-iterations 2`. The uploaded xcresult records both attempts. Investigate tests that need a retry. Local dispatcher runs and the remote wrapper keep single attempts so flaky and deterministic failures remain distinguishable.
 
-Select the branch in **Run workflow** for broader validation, and select `main` before TestFlight. The default dispatcher is unchanged: `node ios/scripts/toastty-ios.mjs test` includes all Debug tests. `--ui-tests all` explicitly selects that coverage, and both UI selector values require Debug. `--ui-tests smoke` selects the four smoke UI tests and `--skip-performance-budgets` skips only the numeric budget; both remain available for focused checks, but full manual CI does not use them. Use the [controlled remote benchmark](../architecture/mobile-ios-domain-performance.md#reference-evidence) to distinguish a performance regression from hosted-runner contention.
+Select the branch in **Run workflow** for broader validation, and select `main` before TestFlight. The dispatcher runs all Debug tests by default or with `--ui-tests all`. The hosted Debug jobs use `--ui-tests all-except-fixture` and `--ui-tests fixture-only`. `--ui-tests smoke` selects the four smoke UI tests alongside the unit suites, and `--skip-performance-budgets` skips only the numeric budget. Those focused options are for triage. All UI selectors require Debug. Use the [controlled remote benchmark](../architecture/mobile-ios-domain-performance.md#reference-evidence) to distinguish a performance regression from hosted-runner contention.
 
 The `iOS TestFlight` workflow reuses a successful full manual `Toastty CI` run for the exact release SHA. It does not repeat simulator tests. Its evidence check and toolchain pin are described in [iOS Release CI](../ios-release-ci.md#validation-performed-by-the-workflow). Both the manual simulator jobs and the archive job verify `.github/ios-xcode-version`; missing full CI evidence or an unavailable pinned Xcode blocks release validation.
 

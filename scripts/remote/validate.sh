@@ -16,9 +16,11 @@ SMOKE_TEST=""
 VALIDATION_COMMAND=""
 KEEP_REMOTE=0
 FULL_ARTIFACTS=0
+RUN_HOST=auto
 SYNC_GHOSTTY_ARTIFACTS=0
 REQUIRE_REMOTE=1
 SETUP_ERROR_EXIT_CODE=78
+NOMAC_TIME_LIMIT_SECONDS=3600
 
 DEFAULT_REMOTE_REPO_ROOT="$ROOT_DIR"
 REMOTE_HOST="${TOASTTY_REMOTE_GUI_HOST:-}"
@@ -38,11 +40,17 @@ usage() {
 Usage:
   ./scripts/remote/validate.sh [options]
 
-Runs Toastty validation on a remote macOS host over SSH. The wrapper creates a
-disposable remote worktree, syncs the requested change scope into it, runs the
-selected validation flow, and copies the artifacts back locally.
+Runs Toastty validation on a disposable NoMac cloud Mac, or on the Mac mini when
+NoMac gives no result. A failed check is a result: it does not move to the Mac
+mini. On the Mac mini, the wrapper creates a disposable worktree over SSH, syncs
+the requested change scope into it, runs the selected validation flow, and
+copies the artifacts back locally.
 
 Options:
+  --host auto|nomac|mini                Where to run: a disposable NoMac Mac first and the Mac mini when
+                                        NoMac gives no result (auto, the default), or only one of them.
+                                        A check that needs a signed-in Claude or Codex, Tailscale or a paired
+                                        phone needs the Mac mini.
   --smoke-test smoke-ui|workspace-tabs|workspace-scope|shortcut-hints|shortcut-trace
                                       Remote smoke test to run
   --scope working-tree|head|ref         Local change scope to validate (default: working-tree)
@@ -50,14 +58,15 @@ Options:
   --run-label <label>                   Stable run label used for local and remote artifacts
   --require-remote                      Compatibility flag; remote execution is always required
   --full-artifacts                      Copy build products and caches as well as evidence
-  --keep-remote                         Keep the remote worktree and run directory after completion
+  --keep-remote                         Keep the remote worktree and run directory after completion (Mac mini only)
   --sync-ghostty-artifacts              Copy this checkout's Dependencies/GhosttyKit.* into the remote worktree,
                                         instead of linking the remote primary checkout's artifacts
   --remote-exec                         Internal mode used on the remote host
   -h, --help                            Show this help
 
-Required local environment:
-  TOASTTY_REMOTE_GUI_HOST               SSH host for the dedicated remote validation machine
+Local environment, which sv exec gives:
+  NOMAC_API_KEY                         NoMac account key; without it, runs go to the Mac mini
+  TOASTTY_REMOTE_GUI_HOST               SSH host of the Mac mini
 
 Optional local environment:
   TOASTTY_REMOTE_GUI_REPO_ROOT          Absolute Toastty repo path on the remote host
@@ -593,8 +602,13 @@ run_local_mode() {
     smoke_script_path "$SMOKE_TEST" >/dev/null || fail "Unsupported smoke test: $SMOKE_TEST"
   fi
 
+  if [[ "$KEEP_REMOTE" == 1 ]]; then
+    [[ "$RUN_HOST" != nomac ]] || fail "--keep-remote needs the Mac mini"
+    RUN_HOST=mini
+  fi
+
   local request_key="" reattach_label="" source_identity smoke_env_identity=""
-  if [[ -n "$REMOTE_HOST" ]] && source_identity="$(toastty_source_identity)"; then
+  if [[ -n "$REMOTE_HOST" && "$RUN_HOST" != nomac ]] && source_identity="$(toastty_source_identity)"; then
     [[ -z "$SMOKE_TEST" ]] || smoke_env_identity="$(build_smoke_env_script "$SMOKE_TEST")"
     request_key="$(toastty_request_key validate "$ROOT_DIR" "$VALIDATION_SCOPE" "$source_identity" \
       "$(toastty_controller_identity)" "$REMOTE_REPO_ROOT" "$REMOTE_GUI_ROOT" "${TOASTTY_REMOTE_QUEUE_TIMEOUT_SECONDS:-3600}" \
@@ -606,7 +620,7 @@ run_local_mode() {
     else
       reattach_label=""
     fi
-  elif [[ -n "$REMOTE_HOST" ]]; then
+  elif [[ -n "$REMOTE_HOST" && "$RUN_HOST" != nomac ]]; then
     warn "Could not identify the selected source; a rerun cannot reattach to this run"
   fi
 
@@ -623,6 +637,38 @@ run_local_mode() {
 
   if [[ -n "$VALIDATION_COMMAND" ]]; then
     REQUIRE_REMOTE=1
+  fi
+
+  local validation_command_b64="" smoke_env_b64=""
+  if [[ -n "$VALIDATION_COMMAND" ]]; then
+    validation_command_b64="$(encode_base64 "$VALIDATION_COMMAND")"
+  else
+    smoke_env_b64="$(encode_base64 "$(build_smoke_env_script "$SMOKE_TEST")")"
+  fi
+
+  if [[ -z "$reattach_label" && "$RUN_HOST" != mini ]]; then
+    toastty_run_phase nomac
+    local nomac_status=0
+    toastty_run_on_nomac "$SCRIPT_PATH" "$LOCAL_ARTIFACTS_DIR/remote" Debug "$NOMAC_TIME_LIMIT_SECONDS" \
+      TOASTTY_REMOTE_VALIDATE_RUN_LABEL "$RUN_LABEL" \
+      TOASTTY_REMOTE_VALIDATE_SMOKE_TEST "$SMOKE_TEST" \
+      TOASTTY_REMOTE_VALIDATE_VALIDATION_COMMAND_B64 "$validation_command_b64" \
+      TOASTTY_REMOTE_VALIDATE_SMOKE_ENV_B64 "$smoke_env_b64" || nomac_status=$?
+    if [[ "$nomac_status" != 75 ]]; then
+      copy_remote_result_to_root
+      if [[ "$nomac_status" != 0 && -n "$VALIDATION_COMMAND" ]]; then
+        warn "If this check needs a signed-in Claude or Codex, Tailscale or a paired phone, run it with --host mini"
+      fi
+      return "$nomac_status"
+    fi
+    warn "NoMac gave no result: $TOASTTY_FALLBACK_REASON"
+    if [[ "$RUN_HOST" == nomac ]]; then
+      write_result_json "$LOCAL_ARTIFACTS_DIR/result.json" nomac nomac setup_error "$SMOKE_TEST" "$started_at" "$(timestamp_utc)" "" "" \
+        "NoMac gave no result: $TOASTTY_FALLBACK_REASON"
+      return 1
+    fi
+    log "Using the Mac mini"
+    toastty_run_phase setup
   fi
 
   local fallback_reason=""
@@ -727,19 +773,6 @@ $(toastty_emit_cache_policy)
   if [[ "$SYNC_GHOSTTY_ARTIFACTS" == "1" ]] || { [[ -n "$SMOKE_TEST" ]] && smoke_test_requires_ghostty "$SMOKE_TEST"; }; then
     log "Syncing local Ghostty artifacts to remote worktree"
     sync_local_ghostty_artifacts_to_remote "$remote_worktree_dir"
-  fi
-
-  local validation_command_b64=""
-  if [[ -n "$VALIDATION_COMMAND" ]]; then
-    validation_command_b64="$(encode_base64 "$VALIDATION_COMMAND")"
-  fi
-  local smoke_env_b64=""
-  if [[ -n "$SMOKE_TEST" ]]; then
-    local smoke_env_script
-    smoke_env_script="$(build_smoke_env_script "$SMOKE_TEST")"
-    if [[ -n "$smoke_env_script" ]]; then
-      smoke_env_b64="$(encode_base64 "$smoke_env_script")"
-    fi
   fi
 
   toastty_run_phase buildAndValidation
@@ -948,14 +981,19 @@ run_remote_custom_mode() {
 
   TUIST_TOASTTY_DISABLE_PUSH=1 ./scripts/dev/bootstrap-worktree.sh >/dev/null
 
-  xcodebuild \
+  if ! xcodebuild \
     -workspace toastty.xcworkspace \
     -scheme ToasttyApp \
     -configuration Debug \
     -jobs 4 \
     -destination "platform=macOS,arch=${arch}" \
     -derivedDataPath "$derived_path" \
-    build >/dev/null
+    build >"$remote_run_root/build.log" 2>&1; then
+    tail -n 40 "$remote_run_root/build.log" >&2
+    write_result_json "$remote_run_root/result.json" remote remote fail "" "$started_at" "$(timestamp_utc)" \
+      "$remote_run_root" "" "The app build failed; see build.log"
+    return 1
+  fi
 
   if [[ "${TOASTTY_REMOTE_DESKTOP_AFTER_BUILD:-0}" == 1 ]]; then
     /usr/bin/python3 "$remote_run_root/controller/scripts/remote/admission.py" acquire-desktop \
@@ -1114,6 +1152,14 @@ while [[ $# -gt 0 ]]; do
     --require-remote)
       REQUIRE_REMOTE=1
       shift
+      ;;
+    --host)
+      [[ $# -ge 2 ]] || fail "--host requires a value"
+      case "$2" in
+        auto|nomac|mini) RUN_HOST="$2" ;;
+        *) fail "--host must be auto, nomac or mini" ;;
+      esac
+      shift 2
       ;;
     --full-artifacts)
       FULL_ARTIFACTS=1

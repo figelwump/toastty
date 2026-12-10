@@ -828,6 +828,8 @@ final class LocalConversationFixture {
     let server: LocalConversationGatewayServerSpy
     let gatewayHandler: RemoteGatewayRequestHandler
     let service: RemoteAccessService
+    /// The tasks, for a fixture with the task system on.
+    let taskBoard: TaskBoardStore?
     let panelID: UUID
     let secondPanelID: UUID?
     let sessionID: String
@@ -845,6 +847,7 @@ final class LocalConversationFixture {
         inCoordinatorWorkspace: Bool = false,
         agent: AgentKind = .codex,
         initialTranscript: Data = Data(),
+        tasks: [TaskRecord]? = nil,
         sendConfirmationTimeout: Duration = .seconds(10),
         terminalRuntimeRegistry: TerminalRuntimeRegistry = TerminalRuntimeRegistry()
     ) throws {
@@ -943,10 +946,27 @@ final class LocalConversationFixture {
         } else {
             nativeCredential = nil
         }
+        taskBoard = try tasks.map { [store, sessionRuntimeStore, runtimeHome] tasks in
+            let records = TaskRecordStore(fileURL: URL(filePath: runtimeHome + "-tasks.json"))
+            for task in tasks { try records.insert(task) }
+            let coordinator = TaskCoordinator(
+                records: records, store: store, launcher: nil, configLoader: { TasksConfig() },
+                attachmentsDirectoryURL: URL(filePath: runtimeHome + "-task-attachments"),
+                hasActiveSession: { _ in false }, grantScope: { _, _ in }
+            )
+            let board = TaskBoardStore(
+                coordinator: coordinator, store: store, sessionRuntimeStore: sessionRuntimeStore,
+                pullRequests: PullRequestStateCache(runner: TaskBoardTests.FakeGitHub()),
+                refreshInterval: nil, releaseCheckInterval: nil
+            )
+            coordinator.board = board
+            return board
+        }
         var capturedHandler: RemoteGatewayRequestHandler?
         service = RemoteAccessService(
             store: store,
             annotationStyleStore: AnnotationStyleStore(runtimePaths: runtimePaths),
+            taskBoard: taskBoard,
             sessionRuntimeStore: sessionRuntimeStore,
             terminalRuntimeRegistry: terminalRuntimeRegistry,
             runtimePaths: runtimePaths,
@@ -1041,6 +1061,50 @@ final class LocalConversationFixture {
         return (response.status, result)
     }
 
+    /// Sends a message with files through the gateway's own request
+    /// handler, as a phone's send with attachments does.
+    func gatewaySendWithAttachments(
+        _ request: RemoteMessageSendRequest,
+        credential: String?
+    ) async throws -> RemoteMessageSendResult? {
+        var headers = ["tailscale-user-login": "owner@example.com"]
+        if let credential { headers["authorization"] = "Bearer \(credential)" }
+        let http = RemoteGatewayHTTPRequest(
+            method: "POST",
+            path: RemoteAttachmentPolicy.sendPath,
+            headers: headers,
+            body: try JSONEncoder().encode(request)
+        )
+        guard case .deferredAttachments(let deviceID, let body) = gatewayHandler.handle(http, at: .now) else {
+            throw LocalConversationFixtureError.unexpectedGatewayOutcome
+        }
+        let response = await gatewayHandler.resolveAttachments(deviceID: deviceID, body: body)
+        return try? JSONDecoder().decode(RemoteMessageSendResult.self, from: response.body)
+    }
+
+    /// Changes a queue through the gateway's own request handler, as a
+    /// device would.
+    func gatewayQueueUpdate(
+        _ request: RemoteConversationQueueUpdateRequest,
+        credential: String?
+    ) throws -> (status: Int, result: RemoteConversationQueueUpdateResult?) {
+        var headers = ["tailscale-user-login": "owner@example.com"]
+        if let credential { headers["authorization"] = "Bearer \(credential)" }
+        let http = RemoteGatewayHTTPRequest(
+            method: "POST",
+            path: "/api/conversation.queue.update",
+            headers: headers,
+            body: try ConversationEventCoding.makeEncoder().encode(request)
+        )
+        guard case .respond(let response) = gatewayHandler.handle(http, at: .now) else {
+            throw LocalConversationFixtureError.unexpectedGatewayOutcome
+        }
+        let decoded = try? ConversationEventCoding.makeDecoder().decode(
+            RemoteConversationQueueUpdateResponse.self, from: response.body
+        )
+        return (response.status, decoded?.result)
+    }
+
     /// Stops a turn through the gateway's own request handler, as a phone's
     /// Stop does.
     func gatewayInterrupt(
@@ -1068,6 +1132,7 @@ final class LocalConversationFixture {
         try? transcript?.close()
         service.setEnabled(false, persist: false)
         try? FileManager.default.removeItem(atPath: runtimeHome)
+        try? FileManager.default.removeItem(atPath: runtimeHome + "-tasks.json")
         try? FileManager.default.removeItem(atPath: resumeRecord.sessionFilePath)
     }
 }

@@ -224,7 +224,9 @@ final class WorkspaceMergeCoordinator {
     }
 
     static let pollInterval: Duration = .seconds(30)
-    /// How long a task space stays open after its pull request merged.
+    /// How long a task space stays open after its pull request merged, on
+    /// macOS. Linux passes 0: its task space closes at once (see
+    /// `docs/linux.md`, "Tasks and the coordinator").
     static let taskSpaceCleanupHold: TimeInterval = 24 * 60 * 60
     /// Failed runs in a row before the request shows as failed: `gh`
     /// checks of a merged pull request, or runs of an accepted merge.
@@ -322,8 +324,10 @@ final class WorkspaceMergeCoordinator {
     /// merge and cleans up after it. A refusal changes nothing; it is
     /// reported to the task through `cleanupObserver` and as a notification.
     /// With `expectedHead`, the merge is refused unless the checkout's
-    /// commit is that one: the version the merge skill checked. The task
-    /// gives the script's first answer for this request.
+    /// commit is that one: the version the merge skill checked. With
+    /// `allowsFailingChecks`, from Merge Without Checks, failing checks that
+    /// GitHub does not require do not refuse it. The task gives the script's
+    /// first answer for this request.
     @discardableResult
     func merge(
         workspaceID: UUID,
@@ -331,12 +335,14 @@ final class WorkspaceMergeCoordinator {
         repoPath: String,
         thenCleanUp: Bool,
         releasePreparation: Bool = false,
-        expectedHead: String? = nil
+        expectedHead: String? = nil,
+        allowsFailingChecks: Bool = false
     ) -> Task<MergeAnswer, Never>? {
         guard requests[workspaceID]?.isRunning != true else { return nil }
         let thenCleanUp = thenCleanUp && !releasePreparation
         var request = WorkspaceMergeRequest(pullRequest: pullRequest, repoPath: repoPath, phase: .merging(thenCleanUp: thenCleanUp))
         if releasePreparation { request.releasePreparation = true }
+        if allowsFailingChecks { request.allowsFailingChecks = true }
         update(workspaceID, request)
         return Task { [weak self] in
             await self?.runMerge(
@@ -936,7 +942,12 @@ final class WorkspaceMergeCoordinator {
     /// turn, and no window shows the workspace. Returns whether to check
     /// again later.
     private func runHeldCleanupIfDue(workspaceID: UUID, request: WorkspaceMergeRequest, until: Date) async -> Bool {
-        guard now() >= until else { return true }
+        // A build without the hold (Linux) ends a merged task space's hold
+        // saved by an earlier version at once; a cleanup's retry still waits.
+        let holdDropped = taskSpaceCleanupHold == 0
+            && request.cleanupHoldEnded != true
+            && request.cleanupRetries == nil
+        guard holdDropped || now() >= until else { return true }
         if let busy = agentInTurn(workspaceID: workspaceID) {
             ToasttyLog.info(
                 "Held workspace cleanup waits for an agent's turn to end",
@@ -945,7 +956,8 @@ final class WorkspaceMergeCoordinator {
             )
             return true
         }
-        if store?.state.windows.contains(where: { $0.selectedWorkspaceID == workspaceID && $0.showsTasksView == false }) == true {
+        if holdDropped == false,
+           store?.state.windows.contains(where: { $0.selectedWorkspaceID == workspaceID && $0.showsTasksView == false }) == true {
             return true
         }
         pollTasks[workspaceID] = nil
@@ -1066,6 +1078,8 @@ final class WorkspaceMergeCoordinator {
                 return ScriptOutcome(status: nil, detail: "The task's recorded worktree metadata is unavailable. Cleanup stopped.")
             }
             let releasePreparationArguments = request.releasePreparation == true ? ["--release-preparation"] : []
+            let failingChecksArguments = action == "merge" && request.allowsFailingChecks == true
+                ? ["--allow-failing-checks"] : []
             let result = await runner.run(
                 arguments: [
                     "python3", scriptPath, action,
@@ -1073,7 +1087,7 @@ final class WorkspaceMergeCoordinator {
                     "--pr-url", request.pullRequest.url,
                     "--workspace", workspaceID.uuidString,
                     "--repo", context.directory,
-                ] + context.arguments + releasePreparationArguments + extraArguments,
+                ] + context.arguments + releasePreparationArguments + failingChecksArguments + extraArguments,
                 directory: context.directory,
                 timeout: Self.scriptTimeout
             )

@@ -849,20 +849,16 @@ enum ToasttySendPresentationAdapter {
 
     /// A digest or a message from `coordinator send` that waits in the
     /// coordinator's queue, as its row will show it: the digest's line, or
-    /// the sender's card. The Mac sends a sender's message without
+    /// the sender's line. The Mac sends a sender's message without
     /// Toastty's first line and names the sender apart; a digest comes as
     /// Toastty typed it.
     static func hostMessage(of entry: RemoteCoordinatorQueueEntry) -> ToasttyHostMessagePresentation? {
         let waiting = "waiting"
         if let sender = entry.sender {
-            return ToasttyHostMessagePresentation(
-                summary: "From \(sender) · \(waiting)",
-                text: entry.text,
-                style: .sender(name: sender, timeText: waiting)
-            )
+            return .sender(sender, text: entry.text, timeText: waiting)
         }
         guard var digest = CoordinatorChatTranscript.hostMessage(entry.text, timeText: waiting),
-              digest.isLine else { return nil }
+              digest.isToasttyLine else { return nil }
         // A shortened digest lost some of its lines, so its count is not
         // the digest's.
         if entry.isTextShortened {

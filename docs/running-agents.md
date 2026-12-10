@@ -22,8 +22,10 @@ profile, [tasks](tasks.md) also offer the installed built-in agents that take a
 first message (Claude Code, Codex, Cursor, Grok Build and Pi), and Toastty
 Mobile the installed ones whose sessions it can show. Configure `agents.toml` when
 you want manual UI launch entries, shortcuts, custom argv, wrapper shim names,
-or custom initial-prompt support. Once it has a profile, tasks and Toastty
-Mobile offer only its profiles.
+or custom initial-prompt support. When it has a profile, tasks and Toastty
+Mobile use those configured profiles.
+
+The Mac task picker also offers installed [Google Antigravity](tasks.md#google-antigravity).
 
 ## agents.toml
 
@@ -364,7 +366,7 @@ When the profile ID is `claude`, Toastty:
 2. **Creates a hook script** that calls `toastty session ingest-agent-event --source claude-hooks`
 3. **Resolves existing Claude settings** — if the profile's `argv` includes `--settings`, Toastty reads and merges with those settings rather than replacing them
 4. **Injects lifecycle hooks** into the merged Claude settings JSON under `hooks`:
-   - `SessionStart` — captures Claude's native session ID, transcript path, and working directory for restored-session resume. A `compact` start refreshes this metadata and preserves the conversation and its current input state.
+   - `SessionStart` — captures Claude's native session ID, transcript path, and working directory for restored-session resume. A `compact` start, including Claude's idle compaction, continues the same conversation, so it refreshes this metadata without resetting the paired-device conversation feed or closing its open prompt
    - `UserPromptSubmit` — fires when the user submits a prompt
    - `Stop` — fires when Claude stops
    - `StopFailure` — fires in place of `Stop` when an API error (rate limit, overload, authentication, output limit) ends the turn. Toastty shows **Error** with Claude's error text and ends the turn, so the next message can be typed
@@ -426,8 +428,6 @@ When the profile ID is `opencode` or `mimocode`, Toastty:
 6. **Captures native resume metadata** when plugin hooks expose a provider session ID. An explicit `--session` / `-s` launch argument seeds an initial root-identity hint, which the first root message or root-creation event confirms or replaces; fresh launches claim the same identity from those hooks. The plugin writes a Toastty-owned per-session marker under `~/.toastty/managed-agent-resume/` (or `<runtime-home>/managed-agent-resume/` for isolated runs) and reports only the native session ID, marker path, and working directory back to Toastty.
 7. **Logs helper delivery failures** to `telemetry-failures.log` inside the temporary launch artifacts directory. The plugin logs event type, session context, exit status, and CLI stderr; it does not write full provider event payloads to the failure log.
 
-Capability evidence: `docs/plans/evidence/opencode-session-scoped-skills-2026-08-05.md` and `docs/plans/evidence/mimo-session-scoped-skills-2026-08-05.md`.
-
 Typed `opencode`, `mimo`, and `mimocode` launches use the same instrumentation path when Toastty's managed command shims are enabled. The built-in `mimocode` shim falls back to the real `mimo` executable when no `mimocode` executable exists on `PATH`.
 
 ### What `pi` enables
@@ -442,8 +442,6 @@ When the profile ID is `pi`, Toastty:
 6. **Captures native resume metadata** from Pi's extension context, including the native session ID, session file path, and working directory.
 7. **Tracks the standard Pi `subagent` extension when it is observable**. Single and parallel invocations create one child row per unambiguous task and add the model reported by Pi's streamed result metadata. Sequential chains reuse one row for the currently reported step so future steps are not shown as concurrently running. Pi's standard result contract does not expose a child thinking level, so Toastty does not infer one. Other custom subagent tools remain untracked unless they emit the same exact lifecycle metadata.
 8. **Avoids prompt and tool-output forwarding**. The extension records bounded metadata only and is a no-op outside Toastty when required `TOASTTY_*` environment variables are absent.
-
-Capability evidence: `docs/plans/evidence/pi-session-scoped-skills-2026-08-05.md`.
 
 ### What `grok` enables
 
@@ -590,7 +588,9 @@ anything:
   merge uses the pull request's current target branch, including a feature
   branch. That branch does not need to merge into the default branch first.
 - Toastty refuses a pull request with merge conflicts, failing checks, or a
-  branch that GitHub requires to be updated first. It does not read the
+  branch that GitHub requires to be updated first. A task's **Merge Without
+  Checks** lets failing checks through when GitHub does not require them. It
+  does not read the
   description: check its merge prerequisites before you click. For a task,
   the merge skill does that check.
 - Toastty also refuses a pull request that already has auto-merge on, because

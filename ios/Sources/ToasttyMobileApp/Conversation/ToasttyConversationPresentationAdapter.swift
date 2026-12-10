@@ -5,7 +5,7 @@ import ToasttyMobileDomain
 
 enum ToasttyConversationPresentationAdapter {
     /// `coordinatorMessages` is set for the coordinator's chat only: its
-    /// digests, sender cards, quick entry messages and replies then show as
+    /// digests, senders' lines, quick entry messages and replies then show as
     /// the Mac's coordinator chat shows them.
     static func makeState(
         events: [CompatibleConversationEvent],
@@ -58,6 +58,16 @@ enum ToasttyConversationPresentationAdapter {
             guard case .known(let value) = event else { return nil }
             return value
         }).adding(waitingMessages: waitingMessages)
+    }
+
+    /// The user's replies to the coordinator's messages in `events`, for
+    /// the rows of the coordinator's cards that wait. The caller adds those
+    /// of the messages that wait, as for the offers.
+    static func cardReplies(events: [CompatibleConversationEvent]) -> ToasttyCardReplies {
+        ToasttyCardReplies(events: events.compactMap { event -> ConversationEvent? in
+            guard case .known(let value) = event else { return nil }
+            return value
+        })
     }
 
     /// How the coordinator's chat on this phone shows the messages that

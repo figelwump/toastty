@@ -125,6 +125,7 @@ enum CLICommand: Equatable {
     case sessionCodexNotifyCompletion(sessionID: String, panelID: UUID?, completion: CodexNotifyCompletion)
     case sessionCursorHookEvent(sessionID: String, panelID: UUID?, event: CursorHookEvent)
     case sessionGrokHookEvent(sessionID: String, panelID: UUID?, event: GrokHookEvent)
+    case sessionAntigravityTaskEvent(sessionID: String, panelID: UUID?, event: AntigravityTaskEvent)
     case sessionUpdateFiles(sessionID: String, panelID: UUID?, files: [String], cwd: String?, repoRoot: String?)
     case sessionUpdateResumeRecord(sessionID: String, panelID: UUID?, agent: AgentKind, nativeSessionID: String, sessionFilePath: String, cwd: String?)
     /// A session name the provider reported through Toastty's plugin or
@@ -159,7 +160,7 @@ enum CLICommand: Equatable {
         requestID: String = UUID().uuidString
     ) -> AutomationRequestEnvelope? {
         switch self {
-        case .agentPrepareManagedLaunch, .agentManagedLaunchPreflightDecision, .doctor, .diagnosticsCollect, .diagnosticsSubmit, .notify, .setup, .sessionStart, .sessionStatus, .sessionBackgroundActivity, .sessionBackgroundActivitySync, .sessionClaudeSubagentEvent, .sessionCodexHookEvent, .sessionCodexNotifyCompletion, .sessionCursorHookEvent, .sessionGrokHookEvent, .sessionUpdateFiles, .sessionUpdateResumeRecord, .sessionProviderSessionName, .sessionProviderConversationReset, .sessionProviderConversationObservation, .sessionIngestAgentEvent, .sessionStop:
+        case .agentPrepareManagedLaunch, .agentManagedLaunchPreflightDecision, .doctor, .diagnosticsCollect, .diagnosticsSubmit, .notify, .setup, .sessionStart, .sessionStatus, .sessionBackgroundActivity, .sessionBackgroundActivitySync, .sessionClaudeSubagentEvent, .sessionCodexHookEvent, .sessionCodexNotifyCompletion, .sessionCursorHookEvent, .sessionGrokHookEvent, .sessionAntigravityTaskEvent, .sessionUpdateFiles, .sessionUpdateResumeRecord, .sessionProviderSessionName, .sessionProviderConversationReset, .sessionProviderConversationObservation, .sessionIngestAgentEvent, .sessionStop:
             return nil
         case .appControlList(let kind):
             let command = kind == .action ? "app_control.list_actions" : "app_control.list_queries"
@@ -542,6 +543,15 @@ enum CLICommand: Equatable {
                 payload: payload
             )
 
+        case .sessionAntigravityTaskEvent(let sessionID, let panelID, let event):
+            return AutomationEventEnvelope(
+                eventType: "session.antigravity_task_event",
+                sessionID: sessionID,
+                panelID: panelID?.uuidString,
+                requestID: requestID,
+                payload: event.payload
+            )
+
         case .sessionUpdateFiles(let sessionID, let panelID, let files, let cwd, let repoRoot):
             var payload: [String: AutomationJSONValue] = [
                 "files": .array(files.map(AutomationJSONValue.string)),
@@ -695,6 +705,8 @@ enum CLICommand: Equatable {
             return "processed Codex notify completion for \(sessionID)"
         case .sessionCursorHookEvent(let sessionID, _, let event):
             return "processed Cursor hook \(event.hookEventName) for \(sessionID)"
+        case .sessionAntigravityTaskEvent(let sessionID, _, let event):
+            return "processed Antigravity event \(event.kind.rawValue) for \(sessionID)"
         case .sessionGrokHookEvent(let sessionID, _, let event):
             return "processed Grok hook \(event.kind.rawValue) for \(sessionID)"
         case .sessionUpdateFiles(let sessionID, _, let files, _, _):
@@ -750,6 +762,18 @@ enum ToasttyCLIError: Error, LocalizedError, Equatable {
 public enum ToasttyCLI {
     public static func run(arguments: [String], environment: [String: String]) -> Int32 {
         do {
+            #if os(Linux)
+            // `toastty browser …` (Linux only; linux/Sources/ToasttyCLIKit/BrowserCLICommand.swift).
+            let (browserOptions, browserArguments) = try parseGlobalOptions(arguments: arguments, environment: environment)
+            if browserArguments.first == "browser" {
+                return try BrowserCLICommand.run(
+                    arguments: Array(browserArguments.dropFirst()),
+                    options: browserOptions,
+                    callerSessionID: callerSessionID(from: environment),
+                    environment: environment
+                )
+            }
+            #endif
             let invocation = try parse(arguments: arguments, environment: environment)
             let callerSessionID = callerSessionID(from: environment)
             switch invocation.command {
@@ -1186,6 +1210,7 @@ public enum ToasttyCLI {
       toastty [--json] [--socket-path <path>] task ready-for-review [<task-id>]
       toastty [--json] [--socket-path <path>] task needs-reply [<task-id>] [--question <text>] [--approval]
       toastty [--json] [--socket-path <path>] task needs-reply --fleet-version <version> --fleet-targets <id,id>
+      toastty [--json] [--socket-path <path>] task needs-reply --clear
       toastty [--json] [--socket-path <path>] task answer <task-id> <question-id> <approve|decline> --webhook <id> < signature.txt
       toastty [--json] [--socket-path <path>] task waiting [<task-id>] (--on <text> [--wake <ISO time>] | --clear)
       toastty [--json] [--socket-path <path>] task production-down [<task-id>] (--service <name> | --clear)
@@ -1225,7 +1250,7 @@ public enum ToasttyCLI {
       toastty [--json] [--socket-path <path>] session scope set [--session <id>] --workspace <id> [--workspace <id> ...]
       toastty [--json] [--socket-path <path>] session scope add [--session <id>] --workspace <id> [--workspace <id> ...]
       toastty [--json] [--socket-path <path>] session scope clear [--session <id>]
-      toastty [--json] [--socket-path <path>] session ingest-agent-event --source claude-hooks|codex-hooks|codex-notify|cursor-hooks|grok-hooks|opencode-plugin|mimocode-plugin|pi-extension [--session <id>] [--panel <id>] [--respond-to-questions]
+      toastty [--json] [--socket-path <path>] session ingest-agent-event --source claude-hooks|codex-hooks|codex-notify|cursor-hooks|grok-hooks|antigravity-hooks|antigravity-title|opencode-plugin|mimocode-plugin|pi-extension [--session <id>] [--panel <id>] [--respond-to-questions]
       toastty [--json] [--socket-path <path>] session stop --session <id> [--panel <id>] [--reason <text>]
     """
 
@@ -1781,7 +1806,7 @@ public enum ToasttyCLI {
 
             let sourceValue = try requireValue("--source", in: parsed)
             guard let source = AgentEventSource(rawValue: sourceValue) else {
-                throw ToasttyCLIError.usage("source must be one of: claude-hooks, codex-hooks, codex-notify, cursor-hooks, grok-hooks, opencode-plugin, mimocode-plugin, pi-extension")
+                throw ToasttyCLIError.usage("source must be one of: claude-hooks, codex-hooks, codex-notify, cursor-hooks, grok-hooks, antigravity-hooks, antigravity-title, opencode-plugin, mimocode-plugin, pi-extension")
             }
 
             return .sessionIngestAgentEvent(
@@ -2662,7 +2687,7 @@ public enum ToasttyCLI {
             default: []
             }
             let parsed = try parseCommandArguments(
-                remaining, valueOptions: valueOptions, flagOptions: verb == "needs-reply" ? ["--approval"] : []
+                remaining, valueOptions: valueOptions, flagOptions: verb == "needs-reply" ? ["--approval", "--clear"] : []
             )
             guard parsed.positionals.count <= 1 else {
                 throw ToasttyCLIError.usage("task \(verb) takes at most one task ID\n\n\(usage)")
@@ -2683,6 +2708,12 @@ public enum ToasttyCLI {
             if parsed.hasFlag("--approval") { args["approval"] = .bool(true) }
             if let version = parsed.singleValue("--fleet-version") { args["fleetVersion"] = .string(version) }
             if let targets = parsed.singleValue("--fleet-targets") { args["fleetTargets"] = .string(targets) }
+            if parsed.hasFlag("--clear") {
+                guard args.keys.allSatisfy({ $0 == "taskID" }) else {
+                    throw ToasttyCLIError.usage("task needs-reply --clear does not take a question, approval, or fleet checks\n\n\(usage)")
+                }
+                args["clear"] = .bool(true)
+            }
             return CLIInvocation(options: options, command: .appControlRun(kind: .action, id: "task.\(verb)", args: args))
 
         case "answer":
@@ -3335,6 +3366,8 @@ public enum ToasttyCLI {
             maximumPayloadByteCount = CursorHookEventParser.maximumPayloadByteCount
         case .grokHooks:
             maximumPayloadByteCount = GrokHookEventParser.maximumPayloadByteCount
+        case .antigravityHooks, .antigravityTitle:
+            maximumPayloadByteCount = AntigravityTaskEventParser.maximumPayloadByteCount
         default:
             return FileHandle.standardInput.readDataToEndOfFile()
         }
@@ -3462,6 +3495,9 @@ public enum ToasttyCLI {
             // provider failure messages never enter CLI diagnostics.
             let kind = (object["hookEventName"] as? String).flatMap(GrokHookEvent.Kind.init(rawValue:))
             return "hook_event_name=\(kind?.rawValue ?? "unknown") payload_bytes=\(payload.count)"
+
+        case .antigravityHooks, .antigravityTitle:
+            return "payload_bytes=\(payload.count)"
 
         case .mimocodePlugin, .opencodePlugin:
             let event = (object["event"] as? [String: Any]) ?? object

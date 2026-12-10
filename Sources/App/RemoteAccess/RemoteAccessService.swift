@@ -138,6 +138,13 @@ final class RemoteAccessCoordinatorQueueBridge: @unchecked Sendable {
             )
         }
     }
+
+    /// The folders of the uploads that the coordinator's waiting messages
+    /// name, for the attachment store's sweep.
+    @MainActor
+    func namedUploads() -> Set<String> {
+        service?.uploadsNamedByCoordinatorMessages() ?? []
+    }
 }
 
 /// Bridges the gateway's read of the finished tasks into the main-actor-owned
@@ -149,6 +156,16 @@ final class RemoteAccessFinishedTasksBridge: @unchecked Sendable {
         MainActor.assumeIsolated {
             service?.currentFinishedTasks() ?? RemoteFinishedTasks(tasks: [])
         }
+    }
+}
+
+/// Bridges the gateway's read of the coordinator's messages with cards into
+/// the main-actor-owned conversation projection.
+final class RemoteAccessCoordinatorCardMessagesBridge: @unchecked Sendable {
+    weak var service: RemoteAccessService?
+
+    func messages() -> RemoteCoordinatorCardMessages? {
+        MainActor.assumeIsolated { service?.currentCoordinatorCardMessages() }
     }
 }
 
@@ -670,6 +687,10 @@ final class RemoteAccessService: ObservableObject {
     /// When Toastty last typed a message into each panel without a
     /// confirmed Return, for any sender.
     private var lastUnconfirmedDeliveryAtByPanelID: [UUID: Date] = [:]
+    /// When Toastty last typed a message or a steer into each panel's
+    /// prompt, for any sender, with or without a confirmed Return. A stop, a
+    /// refused send or a message still in the queue does not move it.
+    private var lastPromptDeliveryAtByPanelID: [UUID: Date] = [:]
     private let queueUpdateBridge = RemoteAccessQueueUpdateBridge()
     private let interruptBridge = RemoteAccessInterruptBridge()
     private let localDraftReleaseBridge = RemoteAccessLocalDraftReleaseBridge()
@@ -696,10 +717,16 @@ final class RemoteAccessService: ObservableObject {
     /// The finished tasks that the board's revision last named, so a board
     /// built for each change hashes them only when they change.
     private var lastFinishedTasks: RemoteFinishedTasks?
+    private let coordinatorCardMessagesBridge = RemoteAccessCoordinatorCardMessagesBridge()
+    private let coordinatorCardMessageIndex = RemoteCoordinatorCardMessageIndex()
     /// The coordinator whose own queue paired devices read. `nil` on a Mac
     /// without the coordinator, which does not advertise the queue.
     private weak var coordinatorQueueController: CoordinatorController?
     private var coordinatorQueueObserver: AnyCancellable?
+    private var coordinatorTypedObserver: AnyCancellable?
+    /// The replies that the coordinator's controller typed lately
+    /// (`noteCoordinatorTyped`).
+    private var coordinatorTypedReplies: [(text: String, typedAt: Date)] = []
     private var coordinator = RemoteInputCoordinator()
     /// Messages held for the next open prompt, per conversation.
     private var sendQueue = RemoteSendQueue() {
@@ -819,6 +846,9 @@ final class RemoteAccessService: ObservableObject {
 
     private let coordinatorPageCacheURL: URL
     private var tailersByConversationID: [RemoteConversationID: RemoteTranscriptTailer] = [:]
+    /// Conversations whose replay from the start changed the projection
+    /// without broadcasting it; each gets one resnapshot when it catches up.
+    private var conversationIDsAwaitingReplayResnapshot: Set<RemoteConversationID> = []
     /// The agents that Toastty runs as its own processes, by the panel that
     /// holds each one's conversation. See `DirectConversationSession`.
     private var directSessionsByPanelID: [UUID: any DirectConversationSession] = [:]
@@ -923,7 +953,10 @@ final class RemoteAccessService: ObservableObject {
     ) {
         let attachmentStoreDirectoryURL = runtimePaths.remoteAccessDirectoryURL.appendingPathComponent("attachments", isDirectory: true)
         self.attachmentStoreDirectoryURL = attachmentStoreDirectoryURL
-        self.attachmentStore = RemoteMessageAttachmentStore(root: attachmentStoreDirectoryURL)
+        self.attachmentStore = RemoteMessageAttachmentStore(
+            root: attachmentStoreDirectoryURL,
+            otherWaitingUploads: { [coordinatorQueueBridge] in await coordinatorQueueBridge.namedUploads() }
+        )
         coordinatorPageCacheURL = runtimePaths.configDirectoryURL.appendingPathComponent("coordinator-transcript-page.json")
         self.previewScratchpadDirectory = runtimePaths.scratchpadDocumentsDirectoryURL
         self.store = store
@@ -999,6 +1032,7 @@ final class RemoteAccessService: ObservableObject {
         coordinatorQuietDigestsBridge.service = self
         coordinatorQueueBridge.service = self
         finishedTasksBridge.service = self
+        coordinatorCardMessagesBridge.service = self
         coordinatorConversationEventsBridge.service = self
         workspaceDoneBridge.service = self
         conversationFlagBridge.service = self
@@ -1047,6 +1081,11 @@ final class RemoteAccessService: ObservableObject {
         // here for the chips of links to them.
         handler.finishedTasksHandler = { [finishedTasksBridge] in
             finishedTasksBridge.finishedTasks()
+        }
+        // The coordinator's workspace names the revision of its messages with
+        // cards; a device reads them here for the rows of cards that wait.
+        handler.coordinatorCardMessagesHandler = { [coordinatorCardMessagesBridge] in
+            coordinatorCardMessagesBridge.messages()
         }
         handler.taskArchiveCheckHandler = { [weak self] request, _ in
             guard let self, self.isEnabled, let runner = self.taskActionRunner else {
@@ -1474,7 +1513,7 @@ final class RemoteAccessService: ObservableObject {
                 self.scheduleSessionListBroadcast()
             }
             switch action {
-            case .updateScratchpadPanelState:
+            case .updateScratchpadPanelState, .moveTaskScratchpads:
                 // A link can change independently of title or document revision.
                 self.scheduleSessionListBroadcast()
             case .updateTerminalPanelResumeRecord, .updateTerminalPanelRemoteConversationID:
@@ -1535,6 +1574,7 @@ final class RemoteAccessService: ObservableObject {
             removeConversationState(conversationID)
         }
         tailersByConversationID.removeAll()
+        conversationIDsAwaitingReplayResnapshot.removeAll()
         activeSessionIDByConversationID.removeAll()
         panelIDByConversationID.removeAll()
         conversationIDByPanelID.removeAll()
@@ -1915,6 +1955,7 @@ final class RemoteAccessService: ObservableObject {
             state: store.state, registry: sessionRuntimeStore.sessionRegistry,
             conversations: conversations)
         let refusals = doneMarkRefusals()
+        let taskItems = enabledTaskItems()
         return RemoteSessionListSnapshot(
             projectionRunID: projectionStore.runID,
             conversations: conversations,
@@ -1936,8 +1977,9 @@ final class RemoteAccessService: ObservableObject {
                 coordinatorQuietDigestsRevision: coordinatorQuietDigestKeys.map {
                     RemoteCoordinatorQuietDigests.revision(of: $0())
                 },
-                coordinatorQueueRevision: coordinatorQueueRevision()),
-            tasks: makeTaskBoard()
+                coordinatorQueueRevision: coordinatorQueueRevision(),
+                coordinatorCardMessagesRevision: taskItems.flatMap { coordinatorCardMessages(items: $0) }?.revision),
+            tasks: taskItems.map { makeTaskBoard(items: $0) }
         )
     }
 
@@ -1949,9 +1991,13 @@ final class RemoteAccessService: ObservableObject {
         })
     }
 
-    private func makeTaskBoard() -> RemoteTaskBoard? {
+    /// The tasks, or `nil` without the task system.
+    private func enabledTaskItems() -> [TaskBoardItem]? {
         guard let taskBoard, taskBoard.isEnabled else { return nil }
-        let items = taskBoard.items()
+        return taskBoard.items()
+    }
+
+    private func makeTaskBoard(items: [TaskBoardItem]) -> RemoteTaskBoard {
         var board = RemoteTaskBoardProjection.board(items: items, context: taskProjectionContext())
         board.finishedTasksRevision = finishedTasks(items: items).revision
         return board
@@ -1961,8 +2007,88 @@ final class RemoteAccessService: ObservableObject {
     /// of links to them, as the board's revision names them. Without the
     /// task system there are none.
     func currentFinishedTasks() -> RemoteFinishedTasks {
-        guard let taskBoard, taskBoard.isEnabled else { return RemoteFinishedTasks(tasks: []) }
-        return finishedTasks(items: taskBoard.items())
+        enabledTaskItems().map { finishedTasks(items: $0) } ?? RemoteFinishedTasks(tasks: [])
+    }
+
+    /// The coordinator's messages with cards that can still wait, for a
+    /// device's rows of cards, as the coordinator's workspace names their
+    /// revision.
+    func currentCoordinatorCardMessages() -> RemoteCoordinatorCardMessages? {
+        enabledTaskItems().flatMap { coordinatorCardMessages(items: $0) }
+    }
+
+    /// `nil` without a coordinator, and until Toastty has its whole
+    /// conversation: the list would be only a part of it, and a device keeps
+    /// the one that it has.
+    private func coordinatorCardMessages(items: [TaskBoardItem]) -> RemoteCoordinatorCardMessages? {
+        guard let conversationID = store.state.coordinator?.panelID.flatMap({ conversationIDByPanelID[$0] }),
+              hasWholeConversation(conversationID),
+              let projector = projectionStore.projectorState(for: conversationID) else { return nil }
+        let unfinished = items.compactMap { item in
+            CoordinatorMessageCardHost.isFinished(item) ? nil : item.record?.id
+        }
+        let messages = coordinatorCardMessageIndex.messages(
+            in: projectionStore.cardMessages(for: conversationID), unfinishedTaskIDs: Set(unfinished),
+            waitingMessages: coordinatorWaitingMessages(conversationID: conversationID)
+        )
+        return RemoteCoordinatorCardMessages(
+            conversationID: conversationID,
+            projectionRunID: projectionStore.runID,
+            projectionGeneration: projector.generation,
+            events: messages.events,
+            repliedCardIDs: messages.repliedCardIDs
+        )
+    }
+
+    /// The coordinator's messages that the conversation does not show yet,
+    /// as Toastty types them: those that wait in either queue, and the
+    /// replies that Toastty typed a moment ago. A reply among them ends its
+    /// card's wait on a device too.
+    private func coordinatorWaitingMessages(conversationID: RemoteConversationID) -> [String] {
+        var waiting = coordinatorQueueController.map { ($0.pausedEntries + $0.queuedEntries).map(\.text) } ?? []
+        waiting += sendQueue.entries(for: conversationID).map(\.queuedMessage.text)
+        return waiting + coordinatorTypedRepliesNow()
+    }
+
+    /// The replies that Toastty typed into the coordinator a moment ago,
+    /// from its controller's queue or a device: between the queue and the
+    /// conversation, their cards do not wait.
+    fileprivate func coordinatorTypedRepliesNow() -> [String] {
+        let now = Date()
+        return coordinatorTypedReplies.filter { now.timeIntervalSince($0.typedAt) <= Self.typedReplyTime }.map(\.text)
+    }
+
+    private func noteCoordinatorTyped(_ entry: CoordinatorController.TypedEntry) {
+        noteCoordinatorTypedReply(entry.text)
+    }
+
+    private func noteCoordinatorTypedReply(_ text: String) {
+        guard text.hasPrefix(CoordinatorMessageHeader.replyPrefix) else { return }
+        let now = Date()
+        coordinatorTypedReplies.removeAll { now.timeIntervalSince($0.typedAt) > Self.typedReplyTime }
+        coordinatorTypedReplies.append((text, now))
+        scheduleSessionListBroadcast()
+    }
+
+    /// How long a typed reply counts by itself: the conversation shows a
+    /// typed message within seconds, and then the reply counts from there.
+    private static let typedReplyTime: TimeInterval = 30
+
+    /// An agent with a transcript file has it read to the end. Another agent
+    /// reports its messages itself.
+    private func hasWholeConversation(_ conversationID: RemoteConversationID) -> Bool {
+        guard let provider = projectionStore.projectorState(for: conversationID)?.provider else { return false }
+        return ProviderTranscriptSupport.hasFileTranscript(provider) == false
+            || tailersByConversationID[conversationID]?.hasReadInitialContent == true
+    }
+
+    /// The coordinator's messages with cards changed, or its transcript is
+    /// read: the session list names their revision.
+    private func coordinatorCardMessagesChanged(in conversationID: RemoteConversationID) {
+        guard isEnabled, let panelID = panelIDByConversationID[conversationID],
+              panelID == store.state.coordinator?.panelID,
+              hasWholeConversation(conversationID) else { return }
+        scheduleSessionListBroadcast()
     }
 
     private func finishedTasks(items: [TaskBoardItem]) -> RemoteFinishedTasks {
@@ -2021,7 +2147,8 @@ final class RemoteAccessService: ObservableObject {
         acceptsDoneMark: (UUID) -> Bool = { _ in true },
         coordinatorChatRead: RemoteCoordinatorChatReadPoint? = nil,
         coordinatorQuietDigestsRevision: String? = nil,
-        coordinatorQueueRevision: String? = nil
+        coordinatorQueueRevision: String? = nil,
+        coordinatorCardMessagesRevision: String? = nil
     ) -> [RemoteWorkspaceSummary] {
         let parentIDs = state.subspaceParentIDsByWorkspaceID()
         // The coordinator's own session, by its panel, while its agent runs:
@@ -2097,7 +2224,9 @@ final class RemoteAccessService: ObservableObject {
                 coordinatorQuietDigestsRevision: workspace.isCoordinator && coordinator?.workspaceID == id
                     ? coordinatorQuietDigestsRevision : nil,
                 coordinatorQueueRevision: workspace.isCoordinator && coordinator?.workspaceID == id
-                    ? coordinatorQueueRevision : nil)
+                    ? coordinatorQueueRevision : nil,
+                coordinatorCardMessagesRevision: workspace.isCoordinator && coordinator?.workspaceID == id
+                    ? coordinatorCardMessagesRevision : nil)
         }
     }
 
@@ -2451,15 +2580,24 @@ final class RemoteAccessService: ObservableObject {
         // `@Published` sends before the change; the broadcast reads the
         // settled queue a turn later. It goes also while the Mac's chat is
         // closed.
-        coordinatorQueueObserver = Publishers.Merge4(
-            controller.$queuedEntries.dropFirst().map { _ in () },
-            controller.$pausedEntries.dropFirst().map { _ in () },
-            controller.$heldSetToken.dropFirst().map { _ in () },
+        coordinatorQueueObserver = Publishers.Merge(
+            Publishers.Merge3(
+                controller.$queuedEntries.dropFirst().map { _ in () },
+                controller.$pausedEntries.dropFirst().map { _ in () },
+                controller.$heldSetToken.dropFirst().map { _ in () }
+            ),
             controller.deviceNoticeChanges
         )
         .sink { [weak self] in
-            guard let self, self.isEnabled else { return }
+            guard let self else { return }
+            // Still the queue before the change: a message that it sends,
+            // or gives to the chat's field, leaves its files 7 days more.
+            self.attachmentStore.renew(self.uploadsNamedByCoordinatorMessages())
+            guard self.isEnabled else { return }
             self.scheduleSessionListBroadcast()
+        }
+        coordinatorTypedObserver = controller.typedEntries.sink { [weak self] entry in
+            self?.noteCoordinatorTyped(entry)
         }
     }
 
@@ -2527,15 +2665,19 @@ final class RemoteAccessService: ObservableObject {
         let held = controller.holdMessagesOfEndedConversation(messages)
         for entry in entries where held.ids.contains(entry.clientRequestID) {
             if held.keepsUploads.contains(entry.clientRequestID) {
-                // The held message, or its saved copy, names them. The
-                // attachment store's sweep removes them with its other old
-                // uploads.
+                // The held message, or its saved copy, names them.
                 releaseQueuedUploads(of: entry)
             } else {
                 discardQueuedEntries([entry])
             }
         }
         return held.ids
+    }
+
+    /// The folders of the uploads that messages in the coordinator's own
+    /// queue name, and its messages that a quit cut off.
+    fileprivate func uploadsNamedByCoordinatorMessages() -> Set<String> {
+        coordinatorQueueController?.foldersNamedByWaitingMessages(in: attachmentStoreDirectoryURL) ?? []
     }
 
     /// The coordinator's own queue now, for a device's read. The Stop's
@@ -2764,18 +2906,21 @@ final class RemoteAccessService: ObservableObject {
     ) -> RemoteWorkspaceDoneResult {
         var result = RemoteWorkspaceDoneResult.workspaceNotFound
         if isReady, let workspace = store.state.workspacesByID[request.workspaceID] {
+            let task = sessionRuntimeStore.taskSpaceDoneMarkItem(workspaceID: request.workspaceID)
+            let needsMerge = task?.record != nil && (task?.hasOpenPullRequest == true || task?.merge != nil)
+            let completionUnavailable = task?.acceptsDoneMark == false && !needsMerge
             result = Self.workspaceDoneResult(
                 requestedDone: request.done,
                 isSubspace: store.state.subspaceParentIDsByWorkspaceID()[request.workspaceID] != nil,
                 isDone: workspace.doneAt != nil,
-                hasWorkInProgress: scanConversationCandidates(mintingIDs: false).contains { candidate in
+                hasWorkInProgress: completionUnavailable || scanConversationCandidates(mintingIDs: false).contains { candidate in
                     guard candidate.workspaceID == request.workspaceID else { return false }
                     switch candidate.presentationStatus {
                     case .working?, .needsApproval?, .error?: return true
                     case .ready?, .idle?, nil: return false
                     }
                 },
-                acceptsDoneMark: sessionRuntimeStore.taskSpaceAcceptsDoneMark(workspaceID: request.workspaceID),
+                acceptsDoneMark: !needsMerge,
                 clientKnowsOpenPullRequestResult: request.knowsOpenPullRequestResult
             )
             if result == .updated {
@@ -3616,7 +3761,8 @@ final class RemoteAccessService: ObservableObject {
         if projectionStore.isConversationRegistered(conversationID) {
             publishResnapshotRequired(for: conversationID)
         }
-        tailersByConversationID.removeValue(forKey: conversationID)?.stop()
+        tailersByConversationID.removeValue(forKey: conversationID)?.stop(reason: "conversation_removed")
+        conversationIDsAwaitingReplayResnapshot.remove(conversationID)
         projectionStore.removeConversation(conversationID)
         coordinator.removeConversation(conversationID)
         controlCPromptEpochByConversationID.removeValue(forKey: conversationID)
@@ -3810,7 +3956,7 @@ final class RemoteAccessService: ObservableObject {
             if let tailer = tailersByConversationID.removeValue(forKey: candidate.conversationID) {
                 let path = tailer.fileURL.path
                 let provider = tailer.provider
-                tailer.stop()
+                tailer.stop(reason: "provider_feed_rewritten")
                 startTailer(for: candidate.conversationID, provider: provider, path: path)
             }
             changed = true
@@ -3859,7 +4005,7 @@ final class RemoteAccessService: ObservableObject {
             if existing.fileURL.path == path {
                 return
             }
-            existing.stop()
+            existing.stop(reason: "transcript_path_changed")
             tailersByConversationID[conversationID] = nil
         }
         startTailer(for: conversationID, provider: provider, path: path)
@@ -3873,7 +4019,7 @@ final class RemoteAccessService: ObservableObject {
         for conversationID: RemoteConversationID,
         runtimeBound: Bool
     ) -> Bool {
-        tailersByConversationID.removeValue(forKey: conversationID)?.stop()
+        tailersByConversationID.removeValue(forKey: conversationID)?.stop(reason: "transcript_path_cleared")
 
         guard let projector = projectionStore.projectorState(for: conversationID),
               projector.providerSessionFilePath != nil else {
@@ -3931,7 +4077,9 @@ final class RemoteAccessService: ObservableObject {
                       case .page(let page) = self.projectionStore.conversationEvents(
                           for: conversationID, before: nil, limit: CoordinatorChatModel.pageSize
                       ) else { return nil }
-                return page
+                return CoordinatorTranscriptPage(
+                    events: page, cardMessages: self.projectionStore.cardMessages(for: conversationID)
+                )
             }
         ) { [weak self] conversationID, event in
             self?.handleTailerEvent(conversationID, event, generation: generation)
@@ -3972,15 +4120,25 @@ final class RemoteAccessService: ObservableObject {
             // Profile reports have no transcript sequence or lifecycle event.
             // Publish them through the session list even when nothing else
             // changed, so an in-session model switch reaches subscribers.
-            broadcastEvents(
-                emitted,
-                for: conversationID,
-                sessionListChanged: previousProfile != projectionStore.projectorState(for: conversationID)?.executionProfile
-            )
+            let profileChanged = previousProfile != projectionStore.projectorState(for: conversationID)?.executionProfile
+            publishTailerEvents(emitted, for: conversationID, sessionListChanged: profileChanged)
             drainSendQueue(for: conversationID)
 
-        case .verifiedPageAvailable, .initialReadStarted, .initialReadComplete, .initialReadUnavailable:
+        case .verifiedPageAvailable, .initialReadStarted, .initialReadUnavailable:
             notifyLocalSubscribers(of: conversationID)
+            coordinatorCardMessagesChanged(in: conversationID)
+
+        case .initialReadComplete:
+            if conversationIDsAwaitingReplayResnapshot.remove(conversationID) != nil {
+                publishResnapshotRequired(for: conversationID)
+                broadcastSessionList()
+            } else {
+                notifyLocalSubscribers(of: conversationID)
+                // The whole conversation is known only now, so the card
+                // list the phone gets can change even when the read
+                // published no events.
+                coordinatorCardMessagesChanged(in: conversationID)
+            }
 
         case .fileReplaced:
             // Unreconcilable rewrite: discard this conversation's sequence
@@ -3991,7 +4149,7 @@ final class RemoteAccessService: ObservableObject {
             guard let tailer = tailersByConversationID[conversationID] else { return }
             let path = tailer.fileURL.path
             let provider = tailer.provider
-            tailer.stop()
+            tailer.stop(reason: "file_replaced")
             tailersByConversationID[conversationID] = nil
             projectionStore.forceResnapshot(for: conversationID, bindingID: UUID(), at: Date())
             publishResnapshotRequired(for: conversationID)
@@ -4170,7 +4328,24 @@ final class RemoteAccessService: ObservableObject {
                 : RemoteConversationProjectionStore.linkedFileReferences(in: history),
             for: conversationID
         )
-        broadcastEvents(emitted, for: conversationID)
+        publishTailerEvents(emitted, for: conversationID)
+    }
+
+    private func publishTailerEvents(
+        _ events: [ConversationEvent],
+        for conversationID: RemoteConversationID,
+        sessionListChanged: Bool = false
+    ) {
+        // A long replay can overflow the live buffer of a phone that opens
+        // the conversation mid-replay. Send one resnapshot when the file
+        // catches up, whether it is the whole transcript or direct-session history.
+        if tailersByConversationID[conversationID]?.isReadingInitialContent == true {
+            if events.isEmpty == false || sessionListChanged {
+                conversationIDsAwaitingReplayResnapshot.insert(conversationID)
+            }
+        } else {
+            broadcastEvents(events, for: conversationID, sessionListChanged: sessionListChanged)
+        }
     }
 
     /// Types `text` plus Return into the panel's terminal, or gives it to
@@ -4216,6 +4391,9 @@ final class RemoteAccessService: ObservableObject {
                 )))
             }
             notifyLocalSubscribers(of: conversationID)
+            if events.contains(where: RemoteConversationProjectionStore.isCardEvent) {
+                coordinatorCardMessagesChanged(in: conversationID)
+            }
         }
         // Status-bearing events change the list rows too.
         if sessionListChanged || events.contains(where: { $0.kind == .statusChanged || $0.kind == .sessionBindingChanged }) {
@@ -4618,6 +4796,9 @@ final class RemoteAccessService: ObservableObject {
                 deliveryMode: .steer,
                 panelID: panelID
             )
+            if delivery != .unavailable {
+                recordPromptDelivery(panelID: panelID, at: deliveryStartedAt)
+            }
             switch delivery {
             case .unavailable:
                 return .rejected(reason: .surfaceUnavailable)
@@ -5042,6 +5223,18 @@ final class RemoteAccessService: ObservableObject {
         staged: RemoteMessageAttachmentStore.Staged? = nil,
         recordedDeliveryMode: RemoteMessageDeliveryMode = .prompt
     ) -> RemoteMessageSendResult {
+        // A device chooses its request ID, and can choose the one of a
+        // message that waits in the coordinator's own queue. Toastty would
+        // then take one for a repeat of the other and lose it. The waiting
+        // message stays, and the device learns that its own was not sent.
+        if request.conversationID == coordinatorLiveConversationID(),
+           let controller = coordinatorQueueController,
+           (controller.queuedEntries + controller.pausedEntries).contains(where: { $0.id == request.clientRequestID }) {
+            ToasttyLog.info("Refused a device's message with the ID of a waiting one", category: .automation, metadata: [
+                "client_request_id": request.clientRequestID,
+            ])
+            return .rejected(reason: .epochMismatch)
+        }
         let result = performSend(
             request,
             origin: .device(device),
@@ -5119,6 +5312,9 @@ final class RemoteAccessService: ObservableObject {
                 deliveryMode: .prompt,
                 panelID: panelID
             )
+            if delivery != .unavailable {
+                recordPromptDelivery(panelID: panelID, at: deliveryStartedAt)
+            }
             switch delivery {
             case .unavailable:
                 return .rejected(reason: .surfaceUnavailable)
@@ -5294,7 +5490,7 @@ final class RemoteAccessService: ObservableObject {
             await Task.yield()
             guard let self, Task.isCancelled == false else { return }
             self.taskBoardBroadcastTask = nil
-            guard self.isEnabled, self.makeTaskBoard() != self.lastBroadcastTaskBoard else { return }
+            guard self.isEnabled, self.enabledTaskItems().map({ self.makeTaskBoard(items: $0) }) != self.lastBroadcastTaskBoard else { return }
             self.scheduleSessionListBroadcast()
         }
     }
@@ -5320,6 +5516,9 @@ final class RemoteAccessService: ObservableObject {
         consumedPromptEpoch: RemoteInputEpoch? = nil
     ) {
         precondition(request.conversationID == conversationID)
+        if conversationID == store.state.coordinator?.panelID.flatMap({ conversationIDByPanelID[$0] }) {
+            noteCoordinatorTypedReply(deliveredText ?? request.text)
+        }
         let confirmationTimeout = confirmationTimeout ?? sendConfirmationTimeout
         // Claude's file timestamps share the local clock at millisecond
         // precision. The resumed prompt can open while its file still replays
@@ -5933,7 +6132,11 @@ extension RemoteAccessService: LocalConversationAccess {
         return tailersByConversationID[conversationID]?.id
     }
 
-    fileprivate func verifiedPage(subscriptionID: UUID) -> ConversationEventPage? {
+    fileprivate func cardMessages(subscriptionID: UUID) -> [ConversationEvent] {
+        localConversationID(subscriptionID: subscriptionID).map { projectionStore.cardMessages(for: $0) } ?? []
+    }
+
+    fileprivate func verifiedPage(subscriptionID: UUID) -> CoordinatorTranscriptPage? {
         guard let id = localConversationID(subscriptionID: subscriptionID) else { return nil }
         return tailersByConversationID[id]?.verifiedPage
     }
@@ -6098,7 +6301,11 @@ private final class ServiceConversationSubscription: LocalConversationSubscripti
         service?.transcriptReadID(subscriptionID: id)
     }
 
-    var verifiedInitialPage: ConversationEventPage? { service?.verifiedPage(subscriptionID: id) }
+    var verifiedInitialPage: CoordinatorTranscriptPage? { service?.verifiedPage(subscriptionID: id) }
+
+    var cardMessages: [ConversationEvent] { service?.cardMessages(subscriptionID: id) ?? [] }
+
+    var typedReplies: [String] { service?.coordinatorTypedRepliesNow() ?? [] }
 
     var isReadingInitialTranscript: Bool {
         service?.isReadingInitialTranscript(subscriptionID: id) ?? false
@@ -6195,5 +6402,18 @@ extension RemoteAccessService: SessionRemoteInputProbe {
 
     func lastUnconfirmedRemoteDeliveryAt(panelID: UUID) -> Date? {
         lastUnconfirmedDeliveryAtByPanelID[panelID]
+    }
+
+    /// A message or steer that Toastty typed into the panel's prompt. Rare,
+    /// so each write also drops panels that are gone.
+    private func recordPromptDelivery(panelID: UUID, at date: Date) {
+        lastPromptDeliveryAtByPanelID = lastPromptDeliveryAtByPanelID.filter {
+            store.state.workspaceSelection(containingPanelID: $0.key) != nil
+        }
+        lastPromptDeliveryAtByPanelID[panelID] = date
+    }
+
+    func lastRemotePromptDeliveryAt(panelID: UUID) -> Date? {
+        lastPromptDeliveryAtByPanelID[panelID]
     }
 }

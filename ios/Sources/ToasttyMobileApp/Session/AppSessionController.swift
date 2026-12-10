@@ -29,6 +29,8 @@ protocol AppLiveSessionsControlling: AnyObject {
     var projectionGeneration: UInt64? { get }
     var activeConversationCursor: UInt64? { get }
     var activeConversationController: LiveConversationController? { get }
+    func recentTranscript(for conversationID: UUID) -> LiveSessionsController.RecentTranscript?
+    func discardRecentTranscripts()
     var supportsPushNotifications: Bool { get }
     var connectionGeneration: UInt64 { get }
     func composerPresentation(for conversation: MobileConversation) -> ToasttyComposerPresentation?
@@ -57,6 +59,8 @@ extension AppLiveSessionsControlling {
     func installCoordinatorPreview(_ cache: CoordinatorPreviewCache) {}
     func installDiagnosticEventHandler(_ handler: @escaping @MainActor (ToasttyConnectionDiagnosticEvent) -> Void) {}
     var activeConversationController: LiveConversationController? { nil }
+    func recentTranscript(for conversationID: UUID) -> LiveSessionsController.RecentTranscript? { nil }
+    func discardRecentTranscripts() {}
     var supportsPushNotifications: Bool { false }
     var connectionGeneration: UInt64 { 0 }
     func composerPresentation(for conversation: MobileConversation) -> ToasttyComposerPresentation? { nil }

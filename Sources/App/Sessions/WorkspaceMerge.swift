@@ -185,7 +185,11 @@ struct WorkspaceMergeController {
     var confirmClose: @MainActor (_ pullRequest: WorkspacePullRequestLink) -> Bool =
         WorkspaceMergeController.confirmCloseAlert
 
-    static func live(store: AppStore, sessionRuntimeStore: SessionRuntimeStore) -> Self {
+    /// `onTaskMergeStart` runs when a task's merge starts, as
+    /// `TaskCoordinator.requestMerge` says.
+    static func live(
+        store: AppStore, sessionRuntimeStore: SessionRuntimeStore, onTaskMergeStart: @escaping @MainActor () -> Void = {}
+    ) -> Self {
         Self(
             store: store,
             sessionRuntimeStore: sessionRuntimeStore,
@@ -194,7 +198,7 @@ struct WorkspaceMergeController {
                       let taskID = store?.state.workspacesByID[workspaceID]?.taskID,
                       coordinator.records.record(id: taskID) != nil else { return nil }
                 do {
-                    try coordinator.requestMerge(taskID: taskID, route: route)
+                    try coordinator.requestMerge(taskID: taskID, route: route, onStart: onTaskMergeStart)
                     return .success(())
                 } catch let error as TaskError {
                     return .failure(error)

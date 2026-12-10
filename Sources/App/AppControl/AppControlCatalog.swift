@@ -113,6 +113,15 @@ enum AppControlActionID: String, CaseIterable, Sendable {
     case windowTasksShow = "window.tasks.show"
     case windowTasksHide = "window.tasks.hide"
     case windowSidebarSetSegment = "window.sidebar.set-segment"
+    #if os(Linux)
+    // Linux-first workspace page.
+    case workspaceScratchpadKeep = "workspace.scratchpad.keep"
+    case workspaceScratchpadOpen = "workspace.scratchpad.open"
+    case workspaceScratchpadExport = "workspace.scratchpad.export"
+    case workspaceScratchpadDelete = "workspace.scratchpad.delete"
+    case workspaceSynopsisSet = "workspace.synopsis.set"
+    case workspaceTaskContextSet = "workspace.task-context.set"
+    #endif
 
     static func resolve(_ rawValue: String) -> Self? {
         if let action = Self(rawValue: rawValue) {
@@ -165,6 +174,10 @@ enum AppControlActionID: String, CaseIterable, Sendable {
             return ["app.browser_zoom.decrease"]
         case .appBrowserZoomReset:
             return ["app.browser_zoom.reset"]
+        #if os(Linux)
+        case .workspaceScratchpadKeep:
+            return ["workspace.scratchpad.promote"]
+        #endif
         default:
             return []
         }
@@ -172,6 +185,57 @@ enum AppControlActionID: String, CaseIterable, Sendable {
 
     var descriptor: AppControlCommandDescriptor {
         switch self {
+        #if os(Linux)
+        case .workspaceScratchpadKeep:
+            return .init(
+                id: rawValue,
+                kind: .action,
+                summary: "Keep a Scratchpad in its top-level workspace (Linux). The workspace gets its own copy, listed on its workspace page and by workspace.scratchpad.list. While the source's task space stays open, every change to the source copies over; after that the copy stays as it was last, until workspace.scratchpad.delete. Name the Scratchpad by panelID, or by sessionID with an optional documentID (the session's default when omitted). Keeping one already kept returns that copy with created=false.",
+                selectors: [.panelID],
+                parameters: [.sessionID(required: false), .scratchpadDocumentID(required: false)],
+                aliases: aliases
+            )
+        case .workspaceScratchpadOpen:
+            return .init(
+                id: rawValue,
+                kind: .action,
+                summary: "Open a workspace's kept Scratchpad in that workspace's right panel, or select the tab that shows it (Linux). Changes the user's view: use only when the user asked.",
+                selectors: [.windowID, .workspaceID],
+                parameters: [.scratchpadDocumentID(required: true)]
+            )
+        case .workspaceScratchpadExport:
+            return .init(
+                id: rawValue,
+                kind: .action,
+                summary: "Export a kept workspace Scratchpad's HTML to an app-chosen local file and return its filePath, documentID, revision and title (Linux).",
+                selectors: [],
+                parameters: [.scratchpadDocumentID(required: true)]
+            )
+        case .workspaceScratchpadDelete:
+            return .init(
+                id: rawValue,
+                kind: .action,
+                summary: "Delete a kept Scratchpad from its workspace and close the panels that show it (Linux). The task's own Scratchpad is not changed. Only when the user asked.",
+                selectors: [],
+                parameters: [.scratchpadDocumentID(required: true)]
+            )
+        case .workspaceSynopsisSet:
+            return .init(
+                id: rawValue,
+                kind: .action,
+                summary: "Set what a top-level workspace is about, shown at the top of its workspace page (Linux): a few plain sentences on its purpose and current state, then a short Recent work list of what its latest tasks did, at most 4,000 characters. Empty text clears it, and the page goes back to a summary Toastty makes from the tasks. A task space means its top-level workspace; a managed caller defaults to its own.",
+                selectors: [.windowID, .workspaceID],
+                parameters: [.text(required: true)]
+            )
+        case .workspaceTaskContextSet:
+            return .init(
+                id: rawValue,
+                kind: .action,
+                summary: "Save what a task's agent leaves for whoever continues its work (Linux): Markdown with the goal, what was done, where it stands, decisions, what remains, open questions and where to look, at most 8,000 characters. Continue as New Task attaches it to the new task, after the facts Toastty knows (request, branch, pull request, merge commit, kept Scratchpads). Writing again replaces it; empty text clears it. Without taskID, a task's agent writes its own task's.",
+                selectors: [],
+                parameters: [.taskID(required: false), .text(required: true)]
+            )
+        #endif
         case .windowCreate:
             return .init(id: rawValue, kind: .action, summary: "Create a new window.", selectors: [.windowID])
         case .windowSidebarToggle:
@@ -769,7 +833,7 @@ enum AppControlActionID: String, CaseIterable, Sendable {
             return .init(
                 id: rawValue,
                 kind: .action,
-                summary: "Mark that a task's agent is ending its turn with a question for the user. The task waits in Needs you, even after the user reads the turn, until an agent in its task space starts new work, usually because the user answered. Run it just before ending the turn. Without taskID, a task's agent marks its own task.",
+                summary: "Mark that a task's agent is ending its turn with a question for the user. The question stays open until the user answers or the task withdraws it. Run it just before ending the turn. Without taskID, a task's agent marks its own task.",
                 selectors: [],
                 parameters: [
                     .taskID(required: false),
@@ -777,6 +841,7 @@ enum AppControlActionID: String, CaseIterable, Sendable {
                     .init(name: "approval", summary: "Show Approve and Decline for this task's own question in Coordinator chat.", valueType: .boolean, required: false),
                     .init(name: "fleetVersion", summary: "Website release version for the read-only fleet check. Requires fleetTargets.", valueType: .string, required: false),
                     .init(name: "fleetTargets", summary: "Comma-separated fleet target IDs. Requires fleetVersion.", valueType: .string, required: false),
+                    .init(name: "clear", summary: "Withdraw the active agent's question. Takes no question, approval, or fleet checks.", valueType: .boolean, required: false),
                 ]
             )
         case .taskAnswer:
@@ -959,6 +1024,11 @@ enum AppControlQueryID: String, CaseIterable, Sendable {
     case coordinatorGet = "coordinator.get"
     case coordinatorReplies = "coordinator.replies"
     case webhookList = "webhook.list"
+    #if os(Linux)
+    case workspaceOverview = "workspace.overview"
+    case workspaceScratchpadList = "workspace.scratchpad.list"
+    case workspaceTaskContext = "workspace.task-context"
+    #endif
 
     static func resolve(_ rawValue: String) -> Self? {
         if let query = Self(rawValue: rawValue) {
@@ -982,6 +1052,30 @@ enum AppControlQueryID: String, CaseIterable, Sendable {
 
     var descriptor: AppControlCommandDescriptor {
         switch self {
+        #if os(Linux)
+        case .workspaceOverview:
+            return .init(
+                id: rawValue,
+                kind: .query,
+                summary: "Return a top-level workspace's page (Linux): title, projectRoot, synopsis (text; source: agent when an agent wrote it, building while the agent Toastty runs for a workspace without one writes it, or toastty when Toastty made it from the tasks; updatedAt), task counts, the latest tasks with what each did (the agent's last reply, kept after its session ends, else the request), every task's ID, title and stage, and the kept Scratchpads. A task space means its top-level workspace; a managed caller defaults to its own.",
+                selectors: [.windowID, .workspaceID]
+            )
+        case .workspaceScratchpadList:
+            return .init(
+                id: rawValue,
+                kind: .query,
+                summary: "List a top-level workspace's kept Scratchpads, newest first (Linux): documentID, title, purpose, revision, updatedAt, keptAt, keptBy, linked (whether changes to the source still copy over) and the source task. Read one with workspace.scratchpad.export. A task space means its top-level workspace; a managed caller defaults to its own.",
+                selectors: [.windowID, .workspaceID]
+            )
+        case .workspaceTaskContext:
+            return .init(
+                id: rawValue,
+                kind: .query,
+                summary: "Return a task's saved context (Linux): the text its agent wrote with workspace.task-context.set (null when none), when and by which session, and continuation, the file Continue as New Task attaches to a new task (fileName, text, hasWrittenContext). Without taskID, a task's agent reads its own task's.",
+                selectors: [],
+                parameters: [.taskID(required: false)]
+            )
+        #endif
         case .annotationKeys:
             return .init(
                 id: rawValue,
@@ -1041,7 +1135,7 @@ enum AppControlQueryID: String, CaseIterable, Sendable {
             return .init(
                 id: rawValue,
                 kind: .query,
-                summary: "Return one task: its text, title, chosen workspace, agent, model, effort and first prompt, setup state (needsWorkspace with a reason, settingUp, setupFailed with a reason, or started), task space, agentState (notRunning, busy, waiting, idle or error, with the session, when it entered that state, interruptedAtQuit when a quit or a crash cut off its turn, and lastOutputAt), stage with changedAt, lastUserInputAt, cleanup (kind, stepsDone, problem, finishedAt, and taskSpaceClosesAt while a merged task space waits for its cleanup), pullRequest (GitHub's last answer: state, isDraft, mergeStateStatus, checks and checksPendingSince), queuedMessages (the messages from task.send with queue that wait for the agent's next open prompt, and those that left the queue in the last 24 hours: messageID, from, queuedAt, state queued, sent, sentUnconfirmed or dropped, at, sessionID and reason), and lastReply: the agent's latest message from its transcript, cut at 16 KB. Without taskID, a task's agent gets its own task.",
+                summary: "Return one task: its text, title, chosen workspace, agent, model, effort and first prompt, setup state (needsWorkspace with a reason, settingUp, setupFailed with a reason, or started), task space, agentState (notRunning, busy, waiting, idle or error, with the session, when it entered that state, interruptedAtQuit when a quit or a crash cut off its turn, and lastOutputAt), stage with changedAt, lastUserInputAt, cleanup (kind, stepsDone, problem, finishedAt, and taskSpaceClosesAt while a merged task space waits for its cleanup), temporaryDirectory (the folder for the task's temporary files, which Toastty removes when the task ends: Done or Archived with its task space closed), temporaryFiles (removed, kept with path, reason and detail, and lastPassAt, once Toastty looked at an ended task's temporary folders), pullRequest (GitHub's last answer: state, isDraft, mergeStateStatus, checks and checksPendingSince), queuedMessages (the messages from task.send with queue that wait for the agent's next open prompt, and those that left the queue in the last 24 hours: messageID, from, queuedAt, state queued, sent, sentUnconfirmed or dropped, at, sessionID and reason), and lastReply: the agent's latest message from its transcript, cut at 16 KB. Without taskID, a task's agent gets its own task.",
                 selectors: [],
                 parameters: [.taskID(required: false)]
             )
@@ -1061,7 +1155,7 @@ enum AppControlQueryID: String, CaseIterable, Sendable {
             return .init(
                 id: rawValue,
                 kind: .query,
-                summary: "The workspaces a task can be placed in with task.set-workspace: the open top-level workspaces, then recently closed ones whose project is not open. With name, also the project directories whose folder name or workspace title matches it, ignoring case, -, _, . and spaces, under matches, each with its source: open, recent, config (a tasks.toml root) or history (a task's project), which the user has worked in, or sibling, a git repository in the same parent directory as one of those that Toastty never opened. A workspace-scoped session sees only open workspaces in its scope.",
+                summary: "The workspaces a task can be placed in with task.set-workspace: the open top-level workspaces, each with its synopsis when it has one (Linux: what the workspace is for and its recent work, to match a task against), then recently closed ones whose project is not open. With name, also the project directories whose folder name or workspace title matches it, ignoring case, -, _, . and spaces, under matches, each with its source: open, recent, config (a tasks.toml root) or history (a task's project), which the user has worked in, or sibling, a git repository in the same parent directory as one of those that Toastty never opened. A workspace-scoped session sees only open workspaces in its scope.",
                 selectors: [],
                 parameters: [
                     .taskID(required: false),

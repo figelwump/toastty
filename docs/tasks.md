@@ -56,10 +56,32 @@ to each agent it starts; **Toastty > Manage Toastty Skills…** lists them.
    `Option+Shift+M`. The agent checks review threads and CI, and Toastty
    merges the commit you accepted. The task is then Done. 24 hours later
    Toastty closes the task space, removes the worktree and deletes the
-   branch. See [Merge a task](#merge-a-task).
+   branch; on Linux it does this within 30 seconds of the agent's turn
+   ending. See
+   [Merge a task](#merge-a-task).
 
 In their default modes, Claude Code and Codex ask before most of these
 commands. See [Approval prompts](#approval-prompts).
+
+### Google Antigravity
+
+Install the official [Antigravity CLI](https://antigravity.google/docs/cli-getting-started/)
+(`agy` 1.5.26 or later) and run it in a terminal to sign in with a personal
+Google Account that has access to Gemini 4 Neon through Google AI Pro or
+Ultra. Choose **Google Antigravity** in the Mac task picker. Toastty uses
+Gemini 4 Neon with Medium effort by default. Choose Low, High, or Extra
+(`xhigh`) from the effort picker when you need a different setting.
+
+Toastty stages its shipped and user skills for the task launch. Antigravity's
+own workspace trust and permission settings apply. Approve tool requests
+in the task terminal. If your plan quota runs out, check `/usage` there.
+Toastty turns off AI-credit overages for the task launch.
+
+To start directly in a worktree, use
+`toastty task create "…" --agent antigravity --start-work`.
+Moving an existing Antigravity task into a worktree starts a fresh
+conversation. Restarting a stopped task can resume its saved conversation
+in the same directory.
 
 ### Then start the coordinator
 
@@ -87,6 +109,17 @@ merge, and at the time the coordinator set for its next check. Once a day, at
 turn of its agent and counts toward your agent's usage. Close the Coordinator
 workspace to stop it. See
 [When Toastty wakes the coordinator](#when-toastty-wakes-the-coordinator).
+
+### On Linux
+
+The Linux app has the same tasks, Tasks view, sidebar, quick entry and
+coordinator. The keys differ: Ctrl takes Command's place, Show Tasks is
+`Ctrl+Shift+D` (`Ctrl+Shift+T` opens a tab), the coordinator's dock is
+`Ctrl+Shift+K`, and quick entry is `Alt+Shift+T`. In every app the key
+goes through the desktop's global shortcuts portal, which asks you before
+it binds the key. Quick entry is a normal small window. Webhook keys are
+kept in `task-webhook-secrets.json` beside `task-webhooks.json`, readable
+by you only. See [Linux](linux.md#tasks-and-the-coordinator).
 
 ## Approval prompts
 
@@ -490,7 +523,7 @@ toastty task list               # every task, oldest first
 toastty task retry <task-id>    # run setup, or a move into a worktree, again after it failed
 toastty task restart-agent <task-id>  # reopen the saved conversation of a stopped agent
 toastty task delete <task-id>   # delete the task and its attached files
-toastty task workspace-choices [<task-id>]  # open and recently closed workspaces
+toastty task workspace-choices [<task-id>]  # open (with each synopsis on Linux) and recently closed workspaces
 toastty task workspace-choices --name <project>  # also the project directories with that name
 toastty task set-workspace <task-id> --workspace <id>   # place a waiting task
 toastty task set-workspace <task-id> --recent <id>      # reopen a closed one
@@ -808,7 +841,7 @@ worktree.
   has at its prompt what makes a send without `--queue` wait: a permission
   prompt, a question, a dialog of Claude Code's own, or text that may still
   be there. It also waits while the task's question waits for you
-  (`task needs-reply`), since a new turn clears that question, and while a
+  (`task needs-reply`), and while a
   quit cut off the agent's turn, until that turn goes on. Toastty types one
   message for each open prompt, oldest first, after its own watch, wake and
   merge messages and after any message of a send without `--queue` that
@@ -1122,7 +1155,7 @@ text:
 | `[Toastty] From a terminal command: Toastty cannot tell who ran it.` | `coordinator send` from a caller that names no running session, such as your own shell. |
 | `[Toastty] From …: … Message ID <uuid>.` | The same `From` line for a message from outside a task (an agent session outside a task, a named caller or a terminal command) ends with the message's ID, which the coordinator [replies](#coordinator-replies) to. A task's message and the coordinator's own have none. |
 | `[Toastty] Quick entry from the user \| …` | You, in the quick entry panel. |
-| `[Toastty] Reply from the user \| quotes your message of <time>, <n> lines` | You, with **Reply** in the coordinator's chat, on the Mac or a paired iPhone. The next `<n>` lines quote the coordinator's message. **Ask…** on an offer's card sends the same line, with one quoted line that names the offer. |
+| `[Toastty] Reply from the user \| quotes your message of <time>, <n> lines` | You, with **Reply** in the coordinator's chat, on the Mac or a paired iPhone. The next `<n>` lines quote the coordinator's message. **Ask…** on an offer's card sends the same line, with one quoted line that names the offer. **Reply** on a card in a message with more than one card that can wait quotes that card: `Review card for [<task>](toastty://task/<id>): <the card's text>`, or the task's question for a question card. |
 | `[Toastty] Answers from the user \| to your offers of <time>, <n> answers` | You, with **Send answers** on the [offer cards](#offer-cards) of the coordinator's chat. The next `<n>` lines are one answer each: `yes` or `skip`, the offer's ID and its title. |
 | no `[Toastty]` line | You, in the chat or in the terminal. |
 
@@ -1230,9 +1263,10 @@ deploying or publishing, using
 A task asks every other question, also a yes or no about the work's
 direction, with `--question` alone, and the coordinator can show it as a
 question card (see [Question cards](#question-cards)).
-Use **Approve** or **Decline** on the approval card above the message field
-in the Mac Coordinator chat. The card has a thin amber edge, a shield and
-the word PERMISSION, so that it looks apart from a question card. **Reply**
+In the Mac Coordinator chat, the question is a row above the message field,
+among the [cards that wait for you](#waiting-cards). The row opens its card:
+use **Approve** or **Decline** there. The card has a thin amber edge, a shield
+and the word PERMISSION, so that it looks apart from a question card. **Reply**
 starts a message to the coordinator that quotes the task and its question,
 for an answer that is neither yes nor no.
 The card names the task that asks and shows the question as Markdown, so a
@@ -1412,6 +1446,19 @@ relaunch resumes does not show it.
   Shift-Return or Option-Return starts a new line. At an open prompt the
   message is typed there. The field's hint names the quick entry shortcut,
   which sends to the coordinator from any app.
+- **Dictate on Mac or Linux.** Click the microphone next to Send, then click
+  the red stop button to transcribe. The first time, save an
+  [OpenAI API key](https://platform.openai.com/api-keys) and allow
+  microphone access. Toastty sends the clip to OpenAI after recording ends
+  and appends the transcript to your draft. Edit it or send it yourself.
+  On Linux, hold **Ctrl+Shift+S** in any focused Toastty window to record
+  for the Coordinator. A short tone confirms the microphone is listening.
+  Release the shortcut to transcribe into the draft. If you switch windows
+  mid-hold, Toastty stops recording and starts transcription right away.
+  The recording ends after two minutes at most. Use the × on the recording
+  or transcription status to cancel. To replace or remove the key, choose
+  **Dictation Settings…** from the mic's context menu on macOS or the
+  composer's ＋ menu on Linux.
 - **Steer or queue while the coordinator works.** While a turn runs, Return
   types your message into that turn, so the coordinator reads it before the
   turn ends: this is **Steer**, the default. The chip beside the send button
@@ -1536,12 +1583,10 @@ relaunch resumes does not show it.
   the task again when you click. When the task no longer stops, the card
   closes to one line, "Resolved". A finished release shows as a card with a
   violet band and the tags that the release reported. A note, which only
-  tells you something about a task, such as a merge or a new task, shows as
-  one line with an icon from the task's stage; a click opens the
-  coordinator's words. One-line cards next to each other share one box.
-  **N cards wait for you** over the bottom of the chat counts the review,
-  stopped and open question cards that still wait for you, once for each
-  task and kind; a click shows the oldest. It hides when none waits.
+  tells you something about a task, such as a merge, shows as one line with
+  an icon from the task's stage; a click opens the coordinator's words. A
+  new task is no note: the coordinator writes its project, agent, model and
+  effort in the text of its message, after the task's chip. One-line cards next to each other share one box.
 - <a id="question-cards"></a>**Question cards.** When a task asks you to
   choose, such as "A, B or C?" or a yes or no that approves nothing, the
   coordinator can pass the question on as a card with an amber band. The
@@ -1574,11 +1619,39 @@ relaunch resumes does not show it.
   stays after a relaunch. A second click, or the same answer from the
   iPhone, sends nothing more. When Toastty refuses a click, such as on a
   card whose task asked again in the meantime, the card says why under its
-  buttons. An approval question keeps its approval card;
+  buttons. A question that you answer in your own words, such as with a name,
+  has a card without choices: **Reply** answers the coordinator, which sends
+  your words to the task. An approval question keeps its approval card;
   a question card for it shows as a plain box. The block's fields are in
   `plugins/toastty/skills/toastty-coordinator/SKILL.md` (Question cards).
   A paired iPhone shows the same cards and sends the answers through the
   Mac, which checks the task's question again.
+- <a id="waiting-cards"></a>**Cards that wait for you.** Every review, stopped
+  and open question card that still waits for you, and every task's permission
+  request, is one row above the message field, also when its message is far up
+  in the chat or Toastty started again since. A row names the task and the
+  card's state, such as "PR #506", "A B C" or "Your words". The arrow at its
+  end opens the card above the row, and the same arrow in the same place closes
+  it. One card is open at a time. A row answers nothing itself: the card's own buttons do.
+  The card also stays at its own place in the chat, an answer to either one
+  closes both, and **Show in chat** scrolls there. A row leaves after any
+  action on its card: an answer, **Merge PR** (while the merge runs; the row
+  comes back if the merge stops without a merged pull request), or a sent
+  **Reply**, also one that waits for the coordinator's prompt. A reply that
+  you take back before the coordinator gets it brings the row back, and so
+  does a new card from the coordinator for the same task and kind. Opening a
+  row, **Show in chat**, Copy, a Scratchpad, the task's chip and **Show
+  Terminal** only show something: the row stays. The card in the chat stays
+  as it is. A new card joins at the top,
+  a task's permission request stands above its review, and a row that left
+  keeps its place, with what happened, such as "Replied" or "Merging PR
+  #506…", until the pointer leaves the rows. The rows take what they
+  need, up to 30% of the chat. Drag the bar above them for more or less, down
+  to one line that says how many cards wait; a double-click goes back to
+  automatic. Toastty keeps the height of the dock and of the full view apart.
+  With no card waiting there are no rows. A paired iPhone shows the same rows,
+  without the permission requests; see
+  [Remote access](remote-access.md#waiting-cards).
 - <a id="card-scratchpads"></a>**Scratchpads on a card.** A review card, an
   open question card and a released card show the task's Scratchpads by their
   titles, such as "Verification report": the newest first, three at most,
@@ -1591,7 +1664,9 @@ relaunch resumes does not show it.
   each new revision. Esc, Cmd+W or a click beside it closes it, with the
   workspace and the keyboard as you left them. **Open task** goes to the
   task's space with the Scratchpad selected, or to the Tasks view when the
-  space is closed. A paired iPhone shows the Scratchpad in a sheet. When
+  space is closed. **Merge PR** or **Complete Task** on a card closes what
+  that task's shortcuts opened, once the merge starts or the task is done. A
+  paired iPhone shows the Scratchpad in a sheet. When
   Toastty no longer has the Scratchpad, the click says so.
 - **Terminal.** The **Terminal** button in the full view's panel header
   shows the terminal in place of the chat, and **Chat** switches back. Use the
@@ -1655,11 +1730,14 @@ relaunch resumes does not show it.
   question card ends it. A wake that runs keeps its own line, which shows
   that the coordinator works, and joins the row above when it ends quiet.
 - **Messages from agents.** A message that `coordinator send` brought shows
-  in a neutral card with its sender, time and message text. A long message
-  shows its opening text and **Show full message**; **Show less** returns to
-  the opening. The coordinator's answer stays in the transcript outside
-  the card. It never shows as your message. Wake digests keep their folded
-  line.
+  as one muted line: who sent it, the first line of its text as plain
+  text, and the time, such as "From task Fix the unread dot · Checks
+  passed. · 12:46 PM". When the line is short of room, the text is cut
+  first, then the sender's name. A click opens the full message under the
+  line, as Markdown, and the line then shows only the sender and the time;
+  a second click closes it. Offers and cards in it stay text. The
+  coordinator's answer stays in the transcript under the line. The message
+  never shows as your message.
 - **Task chips.** A link `[title](toastty://task/<id>)` in the coordinator's
   text, or a task you mentioned in your message, shows as a chip with the
   task's stage color, its current title and its
@@ -2565,7 +2643,9 @@ change is then a commit of its own.
 The coordinator does not poll and keeps no watch command running. Toastty
 types a short message, a digest, into it only when something may need it:
 
-- **A task moves into Needs you**, for any reason.
+- **A task moves into Needs you**. A successful turn started only by a
+  child task's message does not wake the coordinator just because it ends.
+  A new question, a stop, an error, or a task ready for review still wakes it.
 - **A task got an alert.** See [alerts](#alerts).
 - **A task became critical**, or its critical level names another outage:
   see [Production outage](#production-outage-the-critical-level). It wakes
@@ -3006,7 +3086,7 @@ stores the stage, so it never goes stale. The first rule that matches wins:
 | Starting | setup or a move into a worktree is in progress. Lists show Starting with Running |
 | Running | an agent that works or waits on its sub-agents; and a merge under way: "Merging…" while its agent checks or Toastty merges, "Waiting for checks" while GitHub's checks run |
 | Needs you | an agent started with the task's first prompt has not reported that it began it, 60 seconds after its launch: "Claude may be waiting in its terminal". It most likely waits for an answer there, such as a login or a folder-trust question. It clears when the agent reports, usually after your answer |
-| Needs you | its agent ended a turn with a question and marked it with `task needs-reply`: "Asks: <question>". Reading the turn does not clear it. It clears when the task's agent starts its next turn, usually your answer, or when the agent runs `task ready-for-review` |
+| Needs you | its agent ended a turn with a question and marked it with `task needs-reply`: "Asks: <question>". The question stays open through other agents' messages. Your answer in the task or on the Coordinator card closes it. The task's agent can close it with `task needs-reply --clear` or by marking the work ready for review |
 | Needs you | its pull request is open and not a draft while no agent works on it, or its agent marked work without a pull request ready with `task ready-for-review` |
 | Running | its agent ended its turn to wait on another task through `task watch`, shown as "waiting for <task>" |
 | Needs you | its agent finished a turn you have not read yet: "Claude finished · waiting for you". Once you read the answer, or after a relaunch restores the agent to its prompt, the task is Idle |
@@ -3283,6 +3363,47 @@ and Archived, and the detail pane follows. When the selected task leaves the
 list, for example after **Archive…** or **Mark Done** into collapsed Done, the
 next row is selected, or the previous one when it was the last.
 
+### The workspace page (Linux)
+
+On Linux, clicking a project card's title in the sidebar opens the
+project's **workspace page** over the workspace, as the Tasks view does:
+
+- **About** says what the workspace is about, then a short *Recent work*
+  list. A task's agent rewrites it with `workspace.synopsis.set` each time
+  its task finishes (the `toastty-task-start` skill's *Record what the task
+  did*); until one does, Toastty summarizes the tasks.
+- **Recently** lists the latest tasks and what each did: the agent's last
+  reply, kept after its session ends, or else the request. A finished task's
+  row has **Continue**.
+- **Tasks** lists every task of the workspace in the Tasks view's groups.
+- **Workspace Scratchpads**, on the right, lists the Scratchpads the
+  workspace keeps, with a preview of the selected one.
+
+**Continue as New Task** is on a finished task (Done or To ship, not
+Archived): the Tasks view's detail pane, which also shows the saved context
+in a **Context** card, the task's right-click menu, and **Continue** on the
+workspace page. It opens New Task in the task's workspace with a file
+`continues-<slug>.md` attached: a link to the earlier task, its request,
+branch, pull request and merge commit, its kept Scratchpads, then the
+context its agent wrote with `workspace.task-context.set`, or without one
+its last reply. You type what the new task should do next; removing the
+file starts a plain task.
+
+**Terminal**, Esc, or a second click on the title returns to the workspace's
+own tabs. Selecting anything else also leaves the page. **Show Workspace
+Page** in the command palette opens it for the selected workspace.
+
+A task's Scratchpad closes with its task space. To keep one, click the pin
+in the right panel's header, or choose **Keep Scratchpad in Workspace** in
+the command palette. Agents can also keep one with
+`workspace.scratchpad.keep`. The workspace then has its own copy. While the
+task space stays open, the copy follows every change to the task's
+Scratchpad and shows **Live**. Afterwards it stays as it was last, until you
+delete it from the page. Agents list kept Scratchpads with
+`workspace.scratchpad.list`, read them with `workspace.scratchpad.export`,
+and read the whole page with `workspace.overview`. The Mac app does not have
+the workspace page yet.
+
 ### The command palette
 
 Type `task`, `done` or `merge` in the command palette to act on the current
@@ -3394,15 +3515,20 @@ merge from the button's arrow menu or with `Option+Shift+M`.
    is not in a turn and no window shows the task space, Toastty closes the
    task space, removes the worktree and deletes the branch, the same way as the
    Merge button does for any other workspace. **Close Task Space** in the
-   task's menu does it at once. When the cleanup fails for a cause that can
+   task's menu does it at once. On Linux there is no 24-hour wait: the
+   cleanup runs at the first check after the agent's turn ends, also while a window shows
+   the task space, which closes the task space's window and ends its agent and
+   terminals (see `docs/linux.md`). When the cleanup fails for a cause that can
    pass, such as no network, a GitHub error, or no answer from Toastty to the
    cleanup's workspace list, Toastty holds the task space
    again and tries again after 1, 5, 15 and 30 minutes, before it moves the
    task to Needs you with **Cleanup stopped**. A cleanup that stops for a
    cause that needs you, such as uncommitted files in the worktree, moves
-   there at once. A prompt to the agent after the merge clears
-   the task space's done mark, which cancels the wait: the task space stays
-   until you close it. When you close the task space of a merged task
+   there at once. A prompt to the agent after the merge, or a message that
+   Toastty sends it, clears the task space's done mark, which cancels the
+   wait: the task space stays until you close it. Turns that the agent starts
+   on its own, such as when a background command of the merge skill
+   finishes, keep the mark and the wait. When you close the task space of a merged task
    yourself, Toastty removes the worktree and the local branch, with Archive's
    checks: uncommitted files or commits on no remote branch stop it with
    **Merged · clean up?**. The branch on GitHub stays in that case. In a
@@ -3417,7 +3543,12 @@ itself runs only from an agent in the task's task space or in its parent
 task's, so a shell or an outside coordinator cannot skip the agent's checks
 by mistake. **Merge Without
 Checks**, or `merge = "direct"` for the project, skips the agent and merges at
-once. **Cancel Merge** stops a merge while the agent checks or Toastty waits for
+once. **Merge Without Checks** also overrides failing checks that GitHub does
+not require: when GitHub reports the pull request mergeable, for example
+UNSTABLE because only an optional check failed, Toastty merges it. It still
+waits for checks that run, and refuses conflicts, a branch that must be
+updated, and a failing check or a review that GitHub requires. With
+`merge = "direct"`, Merge still refuses failing checks. **Cancel Merge** stops a merge while the agent checks or Toastty waits for
 checks: a `task merge` from the agent's turn that was checking is then refused.
 
 A parent task needs your approval or a rule in the Merging section of your
@@ -3429,8 +3560,8 @@ dependencies before it asks Toastty to merge that commit.
 
 A pull request merged on GitHub counts as your acceptance too. Toastty cleans up
 its task space after the same 24-hour wait, also when the agent was working
-when GitHub merged it: the cleanup waits for its turn to end, and a new turn
-or a link to another pull request keeps the task space open. The worktree
+when GitHub merged it: the cleanup waits for its turn to end, and a prompt
+to the agent or a link to another pull request keeps the task space open. The worktree
 must be clean at the merged commit. Otherwise the task shows **Merged · clean up?** in Needs you;
 **Clean Up** tries again and **Keep As Is** leaves everything where it is.
 
@@ -3501,6 +3632,12 @@ its task space and ends any agent sessions there. It keeps the worktree if
 the task has one. To mark the task Done without closing its space, use
 `toastty task mark-done`.
 
+On Linux, Mark Done is only available once the agent is back at its prompt.
+It is unavailable during a turn, while the agent needs an approval, after an
+agent error, and when no agent is running. The Linux CLI checks the same
+prompt condition. Carry this rule over when implementing the Mac task UI
+changes, including the close-task-space dialog.
+
 A task that split its work into child tasks finishes when its children
 finish. See [Split work into new tasks](#split-work-into-new-tasks).
 
@@ -3529,6 +3666,39 @@ merge or an archive, when the session moves into a worktree, or when Toastty
 quits. Toastty also does not ask for a task
 with a worktree or a pull request, or for a task that is already done or
 archived.
+
+## Temporary files
+
+`toastty task get` gives each task a folder for its temporary files,
+`temporaryDirectory`: `toastty-task-<task ID>` in the system temporary
+directory, such as `/tmp` on Linux. The task's agent makes it when it needs
+it. When the task ends, Toastty removes the temporary folders it can tell
+belong to that task. A task ends when it is Done or Archived and its task
+space is closed: when the task space closes after a merge, Complete Task or
+Mark Done, when the task is archived, or when it is marked Done with its task
+space already closed. Toastty removes them only then, never at launch or on a
+schedule:
+
+- the task's `toastty-task-<task ID>` folder;
+- Claude Code's folder for each of the task's conversations,
+  `claude-<uid>/<project>/<conversation ID>`, in `/tmp` or the system
+  temporary directory. These are the conversations the task record names, and
+  other conversations whose transcript shows that they ran in the task's
+  worktree and whose folder changed during that task's lifetime. A folder
+  claimed by another task, or one from a later reuse of the path, stays.
+
+Toastty leaves everything else in the temporary directory alone, because it
+cannot tell which task made it. That includes a file an agent wrote to a
+fixed path such as `/tmp/report.png` and the temporary files of the tools an
+agent ran. It also keeps a folder while a running process has a file in it
+open or uses it as its working directory, or when removing it fails. Such a
+folder is checked again only when the same task ends again, such as when a
+Done task is archived. A folder that a kept Scratchpad document names stays,
+because the report links to it. On Linux, so does a folder that the workspace
+page's saved context or last reply for the task names, because **Continue as
+New Task** hands that text to the next task. A task whose task space stays open keeps its
+folders until the task space closes. `toastty task get` reports what was removed
+and kept as `temporaryFiles`.
 
 ## Release
 

@@ -23,8 +23,7 @@ enum CodexUserSkillsContract {
 /// its marker and plugin tables; Codex may persist other profile preferences
 /// in the same file. Combined with the
 /// populated plugin cache and the injected `--profile` flag it activates the
-/// skills for exactly the flagged managed process (see
-/// docs/plans/evidence/codex-session-scoped-skills-2026-08-04.md).
+/// skills for exactly the flagged managed process.
 enum CodexManagedProfileConfig {
     /// Marker attached to Toastty's managed plugin entries. Codex may prepend
     /// its own profile-scoped preferences, so ownership is not position-based.
@@ -239,6 +238,7 @@ struct CodexSkillsLaunchConfiguration: Equatable, Sendable {
 
 enum CodexSkillsInjectionResult: Equatable, Sendable {
     case notRequested
+    case notApplicable(reason: String)
     case injected
     case refused(reason: String)
 

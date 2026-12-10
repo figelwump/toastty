@@ -159,6 +159,7 @@ final class SessionRuntimeStore: ObservableObject {
     private var cursorHookCorrelationBySessionID: [String: CursorHookCorrelationState] = [:]
     private var pendingCursorPromptBySessionID: [String: CursorHookEvent] = [:]
     private var grokHookStatesBySessionID: [String: GrokHookState] = [:]
+    private var antigravityTaskStatesBySessionID: [String: AntigravityTaskState] = [:]
     private var grokSessionNameSourceBySessionID: [String: ProviderSessionNameSource] = [:]
     private var nativeBindingConfirmationBySessionID: [
         String: ManagedNativeSessionBindingConfirmation
@@ -596,8 +597,12 @@ final class SessionRuntimeStore: ObservableObject {
     /// baseline.
     func noteLocalInputForActiveSession(panelID: UUID) {
         acknowledgePresentedProgramStatusResults(panelID: panelID)
-        lastLocalInputAtByPanelID[panelID] = Date()
+        let now = Date()
+        lastLocalInputAtByPanelID[panelID] = now
         guard let activeSession = sessionRegistry.activeSession(for: panelID) else { return }
+        if activeSession.status?.kind != .needsApproval {
+            lastPromptInputAtByPanelID[panelID] = now
+        }
         nativeBindingSessionIDsWithLocalInput.insert(activeSession.sessionID)
     }
 
@@ -629,9 +634,8 @@ final class SessionRuntimeStore: ObservableObject {
         lastUserInputAtByPanelID[panelID]
     }
 
-    /// When a person last typed, pasted or dropped a file into the prompt of
-    /// `panelID`'s agent: their input while the agent waited for an approval
-    /// or an answer does not count.
+    /// When user or automation input last reached the agent's prompt.
+    /// Input in an approval or answer does not count.
     func lastPromptInputAt(panelID: UUID) -> Date? {
         lastPromptInputAtByPanelID[panelID]
     }
@@ -1242,7 +1246,23 @@ final class SessionRuntimeStore: ObservableObject {
            acceptedRecord.agent != .processWatch,
            let acceptedKind = acceptedRecord.status?.kind,
            Self.statusStartsNewWork(previousKind: previousRecord?.status?.kind, nextKind: acceptedKind) {
-            reopenDoneWorkspaceIfNeeded(workspaceID: acceptedRecord.workspaceID, sessionID: sessionID, trigger: "turn_start")
+            if Self.turnStartFollowsNewInput(
+                previousTurnEndedAt: previousRecord?.lastTurnEndedAt,
+                previousTurnDuration: previousRecord?.lastTurnDuration,
+                lastLocalInputAt: lastLocalInputAtByPanelID[acceptedRecord.panelID],
+                lastPromptInputAt: lastPromptInputAtByPanelID[acceptedRecord.panelID],
+                lastRemotePromptInputAt: sessionExitController?.remoteInputProbe?.lastRemotePromptDeliveryAt(
+                    panelID: acceptedRecord.panelID
+                )
+            ) {
+                reopenDoneWorkspaceIfNeeded(workspaceID: acceptedRecord.workspaceID, sessionID: sessionID, trigger: "turn_start")
+            } else if store?.state.workspacesByID[acceptedRecord.workspaceID]?.doneAt != nil {
+                ToasttyLog.info(
+                    "Kept workspace done mark for a turn the agent started itself",
+                    category: .terminal,
+                    metadata: ["workspace_id": acceptedRecord.workspaceID.uuidString, "session_id": sessionID]
+                )
+            }
             taskCoordinator?.clearMarksForNewWork(taskSpaceWorkspaceID: acceptedRecord.workspaceID, sessionID: sessionID)
         }
         // Turn boundaries also catch later title changes after the short
@@ -2893,6 +2913,28 @@ final class SessionRuntimeStore: ObservableObject {
         return true
     }
 
+    func trackAntigravityLaunch(sessionID: String, expectedConversationID: String?, hookWorkspaceDirectory: URL) {
+        antigravityTaskStatesBySessionID[sessionID] = AntigravityTaskState(
+            expectedConversationID: expectedConversationID, hookWorkspaceDirectory: hookWorkspaceDirectory
+        )
+    }
+
+    func handleAntigravityTaskEvent(sessionID: String, event: AntigravityTaskEvent, at now: Date) -> Bool {
+        guard let session = sessionRegistry.activeSession(sessionID: sessionID), session.agent == .antigravity,
+              let cwd = ManagedAgentExecutableResolver.canonicalPath(for: session.cwd),
+              let eventCWD = ManagedAgentExecutableResolver.canonicalPath(for: event.cwd),
+              var state = antigravityTaskStatesBySessionID[sessionID] else { return false }
+        // agy reports the added workspace directory when its plugin runs a
+        // hook. The title command still reports the terminal's directory.
+        guard eventCWD == cwd || (event.kind.isLifecycleHook && eventCWD == state.hookWorkspacePath),
+              let update = state.apply(event) else { return false }
+        antigravityTaskStatesBySessionID[sessionID] = state
+        if let status = update.status {
+            updateStatus(sessionID: sessionID, status: status, at: now)
+        }
+        return true
+    }
+
     @discardableResult
     func handleGrokHookEvent(sessionID: String, event: GrokHookEvent, at now: Date) -> GrokHookState.Update? {
         guard sessionRegistry.activeSession(sessionID: sessionID)?.agent == .grok else { return nil }
@@ -3512,6 +3554,7 @@ final class SessionRuntimeStore: ObservableObject {
         cursorHookCorrelationBySessionID.removeValue(forKey: sessionID)
         pendingCursorPromptBySessionID.removeValue(forKey: sessionID)
         grokHookStatesBySessionID.removeValue(forKey: sessionID)
+        antigravityTaskStatesBySessionID.removeValue(forKey: sessionID)
         grokSessionNameSourceBySessionID.removeValue(forKey: sessionID)
         nativeBindingConfirmationBySessionID.removeValue(forKey: sessionID)
         nativeBindingIDBySessionID.removeValue(forKey: sessionID)
@@ -5995,8 +6038,44 @@ final class SessionRuntimeStore: ObservableObject {
         return isBusy(nextKind) && isBusy(previousKind) == false
     }
 
+    /// Whether a turn that starts from rest follows new input, and so is new
+    /// work for a workspace marked done. An agent also starts turns of its
+    /// own after one ends, such as when a background command it started
+    /// finishes, or a monitor or scheduled wake-up fires. Those continue the
+    /// work that was accepted: after a merge, the merge skill's deploy step
+    /// runs in them. New input is input that reached the agent's panel after
+    /// its previous turn ended, typed, pasted, or sent by Toastty or a
+    /// remote client, or prompt input during that turn, which the
+    /// agent may have queued for its next one. A session with no previous
+    /// turn in this run counts as new work, as before.
+    ///
+    /// Remote Access types phone messages and in-app sends such as steers
+    /// without noting local input. `lastRemotePromptInputAt` is when it last
+    /// typed one into the prompt; it counts as prompt input. A stop, a
+    /// refused send and a message still in the queue do not set it.
+    static func turnStartFollowsNewInput(
+        previousTurnEndedAt: Date?,
+        previousTurnDuration: TimeInterval?,
+        lastLocalInputAt: Date?,
+        lastPromptInputAt: Date?,
+        lastRemotePromptInputAt: Date? = nil
+    ) -> Bool {
+        guard let previousTurnEndedAt else { return true }
+        if let lastLocalInputAt, lastLocalInputAt > previousTurnEndedAt {
+            return true
+        }
+        let previousTurnStartedAt = previousTurnEndedAt.addingTimeInterval(-(previousTurnDuration ?? 0))
+        for promptInputAt in [lastPromptInputAt, lastRemotePromptInputAt].compactMap({ $0 })
+        where promptInputAt > previousTurnStartedAt {
+            return true
+        }
+        return false
+    }
+
     /// A workspace marked done reopens when an agent in it starts new work,
     /// so a merged task that picks up more work stops reading as finished.
+    /// A turn counts as new work only after new input
+    /// (`turnStartFollowsNewInput`).
     /// While a merge waits for checks, the mark is the user's acceptance of
     /// one commit, and the merge script checks that commit and its target
     /// branch on each run. A turn alone changes neither, so the mark stays.

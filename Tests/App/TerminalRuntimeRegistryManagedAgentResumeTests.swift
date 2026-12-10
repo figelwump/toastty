@@ -7,6 +7,55 @@ import XCTest
 
 @MainActor
 final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
+    func testAntigravityRestoreUsesTheManagedCommandForTheSavedConversation() async throws {
+        let fixture = try makeRuntimeResumeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let panelID = UUID()
+        let workspaceID = UUID()
+        let record = ManagedAgentResumeRecord(
+            agent: .antigravity, nativeSessionID: UUID().uuidString.lowercased(),
+            sessionFilePath: fixture.sessionFileURL.path, cwd: fixture.cwdURL.path, capturedAt: Date()
+        )
+        var state = makeRuntimeResumeState(
+            windowID: UUID(), workspaceID: workspaceID, panelID: panelID, resumeRecord: record, profileBinding: nil
+        )
+        state.workspacesByID[workspaceID]?.taskID = UUID()
+        let store = AppStore(state: state, persistTerminalFontPreference: false)
+        let registry = TerminalRuntimeRegistry()
+        let profiles = makeRuntimeResumeProfileProvider()
+        let sessions = SessionRuntimeStore()
+        sessions.bind(store: store)
+        let planner = ManagedAgentLaunchPlanner(
+            store: store, sessionRuntimeStore: sessions, cliExecutablePathProvider: { "/bin/sh" },
+            socketPathProvider: { "/tmp/toastty-tests.sock" }, readVisibleText: { _ in nil },
+            promptState: { _ in .unavailable },
+            managedAgentLaunchArtifactStore: ManagedAgentLaunchArtifactStore(
+                rootDirectoryURL: fixture.rootURL.appendingPathComponent("launches")
+            )
+        )
+        registry.setTerminalProfileProvider(profiles, restoredTerminalPanelIDs: [panelID])
+        registry.setRestoredManagedLaunchPlanner(planner)
+        registry.bind(sessionLifecycleTracker: sessions)
+        registry.bind(store: store)
+        var submitted: String?
+        registry.setRestoredManagedLaunchSubmitterForTesting { command, _ in
+            submitted = command
+            return .delivered
+        }
+        let configuration = registry.surfaceLaunchConfiguration(for: panelID)
+        XCTAssertNil(configuration.initialInput)
+        XCTAssertEqual(configuration.workingDirectoryOverride, record.cwd)
+        registry.markInitialSurfaceLaunchCompleted(for: panelID)
+        await Task.yield()
+        await Task.yield()
+        let command = try restoredCommand(from: configuration, submittedInput: submitted)
+        XCTAssertTrue(command.contains("agy --settings "))
+        XCTAssertTrue(command.contains("--add-dir "))
+        XCTAssertTrue(command.contains("--conversation \(record.nativeSessionID)"))
+        XCTAssertEqual(sessions.sessionRegistry.activeSession(for: panelID)?.agent, .antigravity)
+        withExtendedLifetime((profiles, planner)) {}
+    }
+
     func testLargeRestorePrioritizesInteractivePanelsAndDrainsRemainingResumesOnce() async throws {
         let fixture = try makeRuntimeResumeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.rootURL) }

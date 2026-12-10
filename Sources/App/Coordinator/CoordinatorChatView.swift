@@ -30,6 +30,7 @@ struct CoordinatorChatView: View {
     var host: CoordinatorChatModel.Host = .panel
     var settledDockWidth: CGFloat?
     @StateObject private var linkOpener = CoordinatorChatLinkOpener()
+    @State private var waitingCardRows = ToasttyWaitingCardRowsState()
 
     /// The size of the notice's text before the text scale: the caption
     /// style's size on macOS.
@@ -70,34 +71,11 @@ struct CoordinatorChatView: View {
                     Self.openCriticalTask(taskID, board: board, store: store, controller: controller, windowID: windowID)
                 }
             }
-            CoordinatorChatTranscriptPane(
-                model: model,
-                presentation: model.presentation,
-                sessionStatus: model.sessionStatus,
-                workingIndicator: model.workingIndicator,
-                jumpToLiveEdgeRequest: model.jumpToLiveEdgeRequest,
-                newMessages: model.newMessages,
-                answerStates: model.interactionAnswerStates,
-                offerAnswers: model.offerAnswers,
-                endedAgentName: controller.endedAgentName,
-                liveMessage: model.showsLiveMessage ? model.liveMessage : nil
-            )
-            .equatable()
-            .modifier(TranscriptViewport(settledDockWidth: settledDockWidth))
-            .overlay {
-                if model.showsIntroduction {
-                    introduction
+            GeometryReader { geometry in
+                VStack(spacing: 0) {
+                    transcript
+                    waitingCards(chatHeight: geometry.size.height, items: items)
                 }
-            }
-            if let coordinator = sessionRuntimeStore.taskCoordinator, let webhooks = coordinator.webhooks {
-                CoordinatorTaskApprovalCards(
-                    items: items, coordinator: coordinator, webhooks: webhooks, sessionRuntimeStore: sessionRuntimeStore
-                ) { record, request in
-                    let question = request.fleetChecks.map { "\($0.question) \($0.detail)" } ?? request.question ?? ""
-                    model.reply(toApprovalOf: record.id, title: record.title, question: question)
-                }
-                .frame(maxWidth: Self.maximumContentWidth)
-                .padding(.horizontal, 16)
             }
             composerArea(mentionCandidates: CoordinatorMentionCandidate.candidates(from: items))
         }
@@ -111,7 +89,8 @@ struct CoordinatorChatView: View {
         .environment(\.conversationLinkPresenter, chips.presenter)
         // The cards read the records of the tasks they name when they draw.
         .toasttyMessageCards(CoordinatorMessageCardHost.cards(
-            taskIDs: model.cardTaskIDs,
+            taskIDs: model.cardTaskIDs.union(waitingCardRows.taskIDs),
+            askingTaskIDs: Set(model.cardMessages.flatMap(\.askingTaskIDs)),
             items: items,
             board: board,
             store: store,
@@ -129,8 +108,10 @@ struct CoordinatorChatView: View {
                     title: "Unable to Open \u{201C}\(scratchpad.title)\u{201D}",
                     message: "Toastty no longer has this Scratchpad."
                 )
-            }
+            },
+            closeScratchpads: { [controller] taskID in controller.closeTaskScratchpads(taskID: taskID) }
         ))
+        .environment(model.cardSelections)
         .environment(\.conversationTextScale, model.textScale)
         .environment(\.openURL, linkOpener.action)
         .environment(\.showQuestionTerminal, showQuestionTerminal)
@@ -151,6 +132,73 @@ struct CoordinatorChatView: View {
         .onDisappear { model.hide(panelID: panelID, host: host) }
         .onChange(of: isOnScreen && hasPanelFocus, initial: true) { _, takesKeyboard in
             if takesKeyboard { model.requestComposerFocus() }
+        }
+    }
+
+    private var transcript: some View {
+        CoordinatorChatTranscriptPane(
+            model: model,
+            presentation: model.presentation,
+            sessionStatus: model.sessionStatus,
+            workingIndicator: model.workingIndicator,
+            jumpToLiveEdgeRequest: model.jumpToLiveEdgeRequest,
+            newMessages: model.newMessages,
+            answerStates: model.interactionAnswerStates,
+            offerAnswers: model.offerAnswers,
+            endedAgentName: controller.endedAgentName,
+            liveMessage: model.showsLiveMessage ? model.liveMessage : nil,
+            cardReveal: model.cardReveal
+        )
+        .equatable()
+        .modifier(TranscriptViewport(settledDockWidth: settledDockWidth))
+        .overlay {
+            if model.showsIntroduction {
+                introduction
+            }
+        }
+    }
+
+    /// The coordinator's cards and the tasks' permission requests that wait
+    /// for the user, above the composer.
+    private func waitingCards(chatHeight: CGFloat, items: [TaskBoardItem]) -> some View {
+        // Without webhooks, no permission request can be answered here.
+        let coordinator = sessionRuntimeStore.taskCoordinator.flatMap { $0.webhooks == nil ? nil : $0 }
+        let record = { (taskID: UUID) in items.lazy.compactMap(\.record).first { $0.id == taskID } }
+        // A request whose question got the user's reply waits no more.
+        let replies = model.cardReplies
+        let isReplied = { (request: ToasttyWaitingRequest) in
+            CoordinatorTaskApprovals.isReplied(request, record: record(request.taskID), replies: replies)
+        }
+        return ToasttyWaitingCardRowsView(
+            state: waitingCardRows,
+            messages: model.cardMessages,
+            requests: (coordinator.map { CoordinatorTaskApprovals.requests(items: items, coordinator: $0) } ?? [])
+                .filter { isReplied($0) == false },
+            requestEnding: { request in
+                isReplied(request)
+                    ? ToasttyMessageCards.repliedEnding
+                    : CoordinatorTaskApprovals.ending(of: request, record: record(request.taskID))
+            },
+            chatHeight: chatHeight,
+            savedHeight: model.waitingCardsHeights[host].map { CGFloat($0) },
+            saveHeight: { [model, host] height in model.setWaitingCardsHeight(height.map(Double.init), host: host) },
+            maximumContentWidth: Self.maximumContentWidth,
+            // The dock is narrow.
+            showsQuestions: host == .panel,
+            reply: { [model] in model.reply(to: $0) },
+            showInChat: { [model] in model.showInChat($0, cardID: $1) }
+        ) { request in
+            if let coordinator, let webhooks = coordinator.webhooks, let record = record(request.taskID) {
+                CoordinatorTaskApprovalCard(
+                    requestID: request.id, record: record, coordinator: coordinator, webhooks: webhooks,
+                    sessionRuntimeStore: sessionRuntimeStore
+                ) { record, request in
+                    model.reply(
+                        toApprovalOf: record.id, title: record.title,
+                        question: CoordinatorTaskApprovals.replyQuestion(of: request), askedAt: request.askedAt
+                    )
+                }
+            }
         }
     }
 
@@ -181,8 +229,8 @@ struct CoordinatorChatView: View {
         }
     }
 
-    static let introductionTitle = "Hi, I'm Toasty."
-    static let introductionText = "I follow your tasks, keep them moving, and tell you what needs you. Say hi to get started."
+    static let introductionTitle = CoordinatorChatPresentation.introductionTitle
+    static let introductionText = CoordinatorChatPresentation.introductionText
 
     /// Toasty introduces itself while the conversation has no message. It
     /// covers the empty transcript, also while that loads.
@@ -215,6 +263,9 @@ struct CoordinatorChatView: View {
             CoordinatorComposerView(
                 text: $model.draft,
                 attachments: model.attachmentDraft,
+                dictation: model.dictation,
+                dictationAvailable: isOnScreen,
+                onDictation: { [weak model] in model?.appendDictation($0) },
                 reply: model.replyTarget,
                 onCancelReply: { model.cancelReply() },
                 // The dock is narrow: its hint leaves out the shortcut.
@@ -354,49 +405,11 @@ struct CoordinatorChatView: View {
     /// the coordinator from any app. It names none when the shortcut is off
     /// or another app holds its keys.
     static func composerPlaceholder(quickEntryShortcut: NewTaskShortcutHint?) -> String {
-        let placeholder = "Message Toasty…"
-        guard let quickEntryShortcut, quickEntryShortcut.isGlobal else { return placeholder }
-        return "\(placeholder)  \(quickEntryShortcut.label) from anywhere"
+        CoordinatorChatPresentation.composerPlaceholder(quickEntryShortcut: quickEntryShortcut)
     }
 
     static func text(for notice: CoordinatorChatModel.Notice) -> String {
-        switch notice {
-        case .agentNotRunning(let reason):
-            reason ?? "The coordinator's agent is not running. A message you send waits for it."
-        case .agentNeedsSignIn(let reason):
-            reason
-        case .awaitingSignIn:
-            "The sign-in runs in the coordinator's terminal. The coordinator starts when it ends."
-        case .agentEnded(let reason):
-            "\(reason) Resume goes on with this conversation. Restart Coordinator starts a new one."
-        case .agentStarting:
-            "The agent is starting. If this takes long, it may wait for you in the terminal."
-        case .startWaitsInTerminal:
-            "The coordinator's agent has not started yet. It may wait for your answer in the terminal, for example to a login or a folder-trust question."
-        case .awaitingAnswerInTerminal:
-            "The coordinator waits for your answer in the terminal."
-        case .directAgentStarting:
-            "The agent is starting."
-        case .awaitingAnswerOutsideChat:
-            "The coordinator asks for something that this chat cannot answer. Answer on a paired iPhone, or stop the turn."
-        case .terminalDraft:
-"You typed in the coordinator's terminal, and that text may still be in its prompt. Messages wait until you send it there. If you only answered a question there, choose Send Anyway."
-        case .deliveryNotConfirmed:
-            "Toastty typed your message, but the conversation did not show it. Check the terminal before you send it again."
-        case .typingInterrupted:
-            "Toastty quit while it typed a message, so the coordinator may have it already. Check the conversation. If the message is there, choose Remove on the paused message. If it is not, choose Send next to send it."
-        case .directMessageInterrupted:
-            "Toastty quit while it gave the coordinator a message, and cannot tell whether the coordinator took it. Check the conversation. If the message is there, choose Remove on the paused message. If it is not, choose Send next to send it."
-        case .directDeliveryNotConfirmed(let agent):
-            "\(agent.displayName) did not confirm that it took your message. Check the conversation before you send it again."
-        case .turnCutOff(let message, let agent):
-            CoordinatorCutOffText.turnCutOff(message: message, agentName: agent.displayName)
-        case .instructionsMayBeCut:
-            "Codex may read only the first 32 KiB of the coordinator's instructions: Toastty cannot add project_doc_max_bytes to the arguments of your codex profile. "
-                + "Use a codex profile in ~/.toastty/agents.toml that runs codex itself, or set project_doc_max_bytes = \(CoordinatorFolder.codexProjectDocMaxBytes) in Codex's config.toml, then restart the coordinator."
-        case .failure(let message):
-            message
-        }
+        CoordinatorChatPresentation.text(for: notice)
     }
 
     /// A click on Open task in the critical bar: the task's space opens
@@ -500,6 +513,7 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
     /// The answer that the agent writes. The pane compares the object and
     /// not its text: the row that draws the text observes it.
     let liveMessage: ToasttyLiveMessage?
+    let cardReveal: ToasttyCardReveal?
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.model === rhs.model
@@ -512,6 +526,7 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
             && lhs.offerAnswers == rhs.offerAnswers
             && lhs.endedAgentName == rhs.endedAgentName
             && lhs.liveMessage === rhs.liveMessage
+            && lhs.cardReveal == rhs.cardReveal
     }
 
     var body: some View {
@@ -538,7 +553,8 @@ private struct CoordinatorChatTranscriptPane: View, Equatable {
                 ask: { model.ask(about: $0, offeredAt: $1) }
             )),
             newMessages: newMessages,
-            liveMessage: liveMessage
+            liveMessage: liveMessage,
+            cardReveal: cardReveal
         )
     }
 }
@@ -556,52 +572,6 @@ final class CoordinatorChatLinkOpener: ObservableObject {
     }
 }
 
-/// What a click on a link in the coordinator's text does.
-enum CoordinatorChatLinks {
-    enum Action: Equatable {
-        case openTaskSpace(workspaceID: UUID)
-        /// A task whose space is closed, such as a done or archived one:
-        /// the Tasks view, with the task selected.
-        case showInTasksView(taskID: UUID)
-        /// An `http` or `https` page, in a Toastty browser.
-        case openWebPageInToastty
-        /// An `http` or `https` page, in the system browser: the click held
-        /// Shift, as for a link in a terminal, or the Tasks view or a
-        /// Scratchpad preview covers the window's workspace, so a Toastty
-        /// browser could not be seen.
-        case openWebPageInSystemBrowser
-        case ignore
-    }
-
-    /// Where a link to a task that exists leads.
-    enum TaskTarget: Equatable {
-        /// The task's space is open.
-        case taskSpace(workspaceID: UUID)
-        /// The task's space is closed or was never made.
-        case tasksView
-    }
-
-    /// `taskTarget` answers for a task that exists, or `nil` for any other
-    /// task ID. `webPagesOpenInSystemBrowser` changes only web links.
-    static func action(
-        for url: URL,
-        webPagesOpenInSystemBrowser: Bool = false,
-        taskTarget: (UUID) -> TaskTarget?
-    ) -> Action {
-        if CoordinatorTaskLink.isToasttyURL(url) {
-            guard let taskID = CoordinatorTaskLink.taskID(in: url),
-                  let target = taskTarget(taskID) else { return .ignore }
-            switch target {
-            case .taskSpace(let workspaceID): return .openTaskSpace(workspaceID: workspaceID)
-            case .tasksView: return .showInTasksView(taskID: taskID)
-            }
-        }
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              url.host?.isEmpty == false else { return .ignore }
-        return webPagesOpenInSystemBrowser ? .openWebPageInSystemBrowser : .openWebPageInToastty
-    }
-}
-
 /// The chips for the tasks that exist now: a `toastty://task/<id>` link to
 /// one of them is drawn with the task's stage color, live title and pull
 /// request number. A `toastty:` link to anything else is plain text.
@@ -609,17 +579,9 @@ struct CoordinatorTaskChips {
     let chips: [UUID: ConversationLinkChip]
 
     init(items: [TaskBoardItem]) {
-        var chips: [UUID: ConversationLinkChip] = [:]
-        for item in items {
-            guard case .task(let taskID) = item.id else { continue }
-            chips[taskID] = ConversationLinkChip(
-                markColor: Self.chipColor(Self.markColor(for: item)),
-                title: ConversationLinkChip.taskTitle(item.title),
-                detail: item.pullRequest.map { "#\($0.number)" },
-                showsActivity: TaskBoardPresentation.showsAgentActivity(item)
-            )
+        chips = CoordinatorChatPresentation.taskChips(items) { item in
+            Self.chipColor(Self.markColor(for: item))
         }
-        self.chips = chips
     }
 
     var presenter: ConversationLinkPresenter {

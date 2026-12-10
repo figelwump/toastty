@@ -66,6 +66,12 @@ Toastty is designed to run locally on your machine. The app itself does not send
   - Toastty's copies of files attached to a task. They are removed when the
     task is deleted, or a week after Toastty first sees the task Done or
     Archived with its task space closed. The task record keeps the file names.
+- `toastty-task-<task-id>/` in the system temporary directory, such as `/tmp`
+  - A folder `toastty task get` gives the task's agent for temporary files.
+    Toastty removes it, and Claude Code's temporary folders for the task's
+    conversations, once the task is Done or Archived with its task space
+    closed, unless a process still has a file in them open or a kept
+    Scratchpad links to them. See [Temporary files](tasks.md#temporary-files).
 - `~/.toastty/coordinator/`
   - The working directory of the coordinator's agent, created when you first
     open the coordinator, and a git repository of its own. Toastty writes the
@@ -166,7 +172,7 @@ Toastty is designed to run locally on your machine. The app itself does not send
 - `~/.toastty/hooks/agent-hook`
   - An executable but inert, fully commented starter template that Toastty creates once and never overwrites. Toastty invokes it only when the user points the `agent-hook` config key at this path or another trusted executable.
 - `~/.toastty/skills/` (created only through `Toastty > Manage Toastty Skills…` or by the user)
-  - User-authored skill packages (`<name>/SKILL.md` plus supporting files). Toastty scans this directory read-only. Anything you (or an agent acting on your request) put here becomes agent-visible instructions in managed Codex, Claude Code, Cursor, Grok Build, OpenCode, MiMo Code, and Pi sessions, and is copied into the snapshot and cache locations below.
+  - User-authored skill packages (`<name>/SKILL.md` plus supporting files). Toastty scans this directory read-only. Packages become agent-visible instructions in managed Codex, Claude Code, Cursor, Grok Build, OpenCode, MiMo Code, and Pi sessions, and in Google Antigravity tasks. Toastty copies them into the snapshot and cache locations below.
 - `~/.toastty/agent-plugins/codex/`
   - Per-Codex-home receipt sidecars under `homes/<key>/` recording the verified plugin cache identity, so later managed launches can byte-verify without running Codex. A custom `CODEX_HOME` receives its own hashed `homes/<key>/` entry.
   - These receipts validate cached plugin bytes; they do not establish ownership of the managed profile file.
@@ -178,7 +184,7 @@ Toastty is designed to run locally on your machine. The app itself does not send
 - `~/.toastty/codex-hooks/` (created by `Toastty > Set Up Agent Status Hooks…`)
   - A stable Codex hook forwarder script plus `telemetry-failures.log` when the forwarder cannot deliver hook events back to Toastty.
 - `~/.toastty/run/managed-agent-launches/`
-  - Owner-only per-launch directories for Claude, Codex, and Grok files that their
+  - Owner-only per-launch directories for Claude, Codex, Grok, and Antigravity files that their
     processes can revisit after startup. Claude directories contain the merged
     settings JSON, hook script, and any helper failure log. Codex directories
     contain the TUI session record, a fallback notification script when needed,
@@ -186,6 +192,9 @@ Toastty is designed to run locally on your machine. The app itself does not send
     forwarding and launch scripts, any helper failure log, and copies of the
     built-in and accepted user skill packages under `skills/x/toastty/.grok/skills/`.
     Grok skill copies have the same process lifetime as the other launch files.
+    Antigravity directories contain launch settings, a subscription check,
+    a hook, and copies of the shipped and accepted user skills. The CLI
+    discovers these plugins in an additional directory for that launch.
     These directories contain launch configuration, skill instructions and
     resources, and bounded telemetry context, but no separate provider transcript.
   - Toastty records the owning process ID in a private marker: the launch shim
@@ -388,7 +397,8 @@ running on your Mac.
 ## Permissions and platform integrations
 
 - Toastty requests macOS notification permission the first time it attempts to deliver a desktop notification.
-- Apps launched inside Toastty can trigger macOS camera and microphone permission prompts. Toastty declares those permissions so terminal-hosted child processes can ask for access, but Toastty itself does not capture audio or video on its own.
+- Apps launched inside Toastty can trigger macOS camera and microphone permission prompts. The Mac coordinator's dictation button also asks for microphone access when you start recording.
+- Coordinator dictation sends the audio clip to OpenAI after recording ends. The request contains the API key and transcription model, but not your draft. The transcript goes into the editable draft and isn't sent to the coordinator until you send it. On macOS, the recording's private temporary file is removed when recording stops or is canceled, and the key is saved in the Mac Keychain. On Linux, the recording is held in memory and the key is stored in a user-only file in the active Toastty config directory.
 - The `shortcut-trace.sh` automation script requires Accessibility and Automation permissions because it drives keyboard shortcuts through `osascript`.
 - Sparkle checks `https://updates.toastty.dev/appcast.xml` for available updates. No usage data or telemetry is sent with the request.
 - Agent-authored Scratchpad content can load HTTPS font files when the document declares them. Other Scratchpad-generated network access remains blocked by content security policy.

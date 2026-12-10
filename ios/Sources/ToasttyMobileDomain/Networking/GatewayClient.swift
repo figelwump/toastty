@@ -129,6 +129,7 @@ public protocol GatewayClientProtocol: Sendable {
     func coordinatorQuietDigests() async throws -> RemoteCoordinatorQuietDigests
     func coordinatorQueue() async throws -> RemoteCoordinatorQueue
     func finishedTasks() async throws -> RemoteFinishedTasks
+    func coordinatorCardMessages() async throws -> RemoteCoordinatorCardMessages
     func coordinatorAttachmentImage(
         _ request: RemoteCoordinatorAttachmentImageRequest
     ) async throws -> RemoteCoordinatorAttachmentImageResponse
@@ -251,6 +252,10 @@ public extension GatewayClientProtocol {
     }
 
     func finishedTasks() async throws -> RemoteFinishedTasks {
+        throw GatewayFailure.invalidResponse
+    }
+
+    func coordinatorCardMessages() async throws -> RemoteCoordinatorCardMessages {
         throw GatewayFailure.invalidResponse
     }
 
@@ -719,6 +724,16 @@ public struct GatewayClient: GatewayClientProtocol, Sendable {
     public func finishedTasks() async throws -> RemoteFinishedTasks {
         let response = try await perform(method: "GET", path: RemoteFinishedTasksPolicy.path)
         return try decodeVersioned(RemoteFinishedTasks.self, from: response.body) {
+            $0.protocolVersion
+        }
+    }
+
+    /// The coordinator's messages with cards that can still wait for the
+    /// user. The caller reads them only when the coordinator's workspace
+    /// names a revision.
+    public func coordinatorCardMessages() async throws -> RemoteCoordinatorCardMessages {
+        let response = try await perform(method: "GET", path: RemoteCoordinatorCardMessagesPolicy.path)
+        return try decodeVersioned(RemoteCoordinatorCardMessages.self, from: response.body) {
             $0.protocolVersion
         }
     }

@@ -64,6 +64,8 @@ struct ToasttyMobileRootView: View {
     /// The fixture coordinator chat finished loading since it last opened,
     /// with `TOASTTY_MOBILE_FIXTURE_COORDINATOR_REOPENS=1`.
     @State private var fixtureCoordinatorIsLoaded = false
+    /// The card that Show in chat last asked the fixture chat for.
+    @State private var fixtureCardReveal: ToasttyCardReveal?
 #endif
     @State private var fixtureInteractionAnswerState: ToasttyInteractionAnswerState?
     @State private var fixtureInteractionAcceptedAnswers: [RemoteInteractionAnswer]?
@@ -179,7 +181,7 @@ struct ToasttyMobileRootView: View {
 #endif
     }
 
-    var body: some View {
+    private var sessionContent: some View {
         Group {
             // The loading branch must stay a single view identity across the
             // restoring → connecting handoff so its animations run
@@ -230,6 +232,9 @@ struct ToasttyMobileRootView: View {
         .onChange(of: coordinatorRootIsVisible) { wasVisible, visible in
             if wasVisible && !visible { forgetCoordinatorVisit() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            sessionController.liveController?.discardRecentTranscripts()
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
             protectedDataAvailable = false
             sessionController.coordinatorPreview.hidePageForProtection()
@@ -246,6 +251,10 @@ struct ToasttyMobileRootView: View {
         .sensoryFeedback(trigger: sessionController.state) { old, new in
             ToasttyHapticFeedback.pairingCompleted(from: old, to: new)
         }
+    }
+
+    var body: some View {
+        sessionContent
         .task {
             sessionController.installDiagnosticRecordHandler { record in
                 ToasttyDiagnosticLogger.record(record.event, recordedAt: record.recordedAt,
@@ -972,7 +981,9 @@ struct ToasttyMobileRootView: View {
 
     private func conversationScreen(for conversationID: UUID, isCoordinatorRoot: Bool = false) -> some View {
         let generation = composerDrafts.generation
-        let liveConversation = sessionController.liveController?.activeConversationController
+        let live = sessionController.liveController
+        let liveConversation = live?.activeConversationController
+        let recent = live?.recentTranscript(for: conversationID)
         let supportsAttachments = liveConversation?.conversationID == conversationID
             ? liveConversation?.supportsAttachments == true
             : fixtureScenario == .gatedSend || fixtureScenario == .gatedSendReceipt
@@ -1030,12 +1041,26 @@ struct ToasttyMobileRootView: View {
                 reconcileAttachmentDrafts()
             },
             offerAnswers: conversationOfferAnswers(for: conversationID),
+            cardReplies: conversationCardReplies(for: conversationID),
             sendOfferAnswers: conversationOfferAnswersSendAction(for: conversationID),
             newMessages: conversationNewMessages(for: conversationID),
             retryConnection: sessionController.refreshLiveSessions,
             liveMessage: liveConversation?.conversationID == conversationID
                 && liveConversation?.showsLiveMessage == true ? liveConversation?.liveMessage : nil,
+            cardReveal: conversationCardReveal(for: conversationID),
+            showInChat: conversationShowInChatAction(for: conversationID),
             transcriptHandoff: isCoordinatorRoot ? liveViewport : nil,
+            returnViewport: screenConversationID != conversationID && liveConversation?.conversationID == conversationID
+                ? liveConversation?.transcriptViewport : recent?.viewport,
+            onTranscriptViewportChange: live == nil ? nil : { viewport in
+                guard screenConversationID == conversationID,
+                      let chat = live?.activeConversationController,
+                      chat.conversationID == conversationID else { return }
+                chat.transcriptViewport = viewport
+            },
+            isScreenConversation: screenConversationID == conversationID,
+            transcriptResnapshotCount: liveConversation?.conversationID == conversationID
+                ? liveConversation?.resnapshotCount ?? 0 : 0,
             onCoordinatorOverlayChanged: { coordinatorOverlayPresented = $0 }
         )
         .id(conversationID)
@@ -1267,10 +1292,11 @@ struct ToasttyMobileRootView: View {
             break
         }
 #endif
-        guard let controller = sessionController.liveController?.activeConversationController,
-              controller.conversationID == conversationID else {
-            return nil
-        }
+        let live = sessionController.liveController
+        let recent = live?.recentTranscript(for: conversationID)
+        guard let controller = live?.activeConversationController, controller.conversationID == conversationID
+        else { return recent?.presentation }
+        if controller.transcriptPresentation.rows.isEmpty, let recent { return recent.presentation }
         return controller.transcriptPresentation
     }
 
@@ -1338,6 +1364,25 @@ struct ToasttyMobileRootView: View {
         )
     }
 
+    /// The fixture coordinator chat's replies to its messages, for its rows
+    /// of cards: those in its events, then those of the messages that wait,
+    /// as the live chat reads them.
+    private var fixtureCoordinatorCardReplies: ToasttyCardReplies {
+        let events = ToasttyConversationFixture.coordinatorEvents(
+            for: ToasttyMobileFixture.coordinatorConversationID,
+            hasLongMessage: ProcessInfo.processInfo.environment["TOASTTY_MOBILE_FIXTURE_COORDINATOR_LONG_MESSAGE"] == "1",
+            quietTurns: fixtureCoordinatorQuietTurns,
+            attachedImages: fixtureCoordinatorAttachedImages != .none,
+            wakeTurns: Self.fixtureCoordinatorWakeTurns,
+            offers: Self.fixtureCoordinatorOffers,
+            cards: Self.fixtureCoordinatorCards,
+            stoppedCards: Self.fixtureCoordinatorStoppedCards,
+            responses: fixtureIncoming?.responses ?? 0
+        )
+        return ToasttyConversationPresentationAdapter.cardReplies(events: events.map(CompatibleConversationEvent.known))
+            .adding(waitingMessages: fixtureSendItems.map(\.text) + fixtureQueuedMessages.map(\.text))
+    }
+
     /// `TOASTTY_MOBILE_FIXTURE_COORDINATOR_REOPENS=1`: the fixture
     /// coordinator chat has no transcript while it is closed and loads for a
     /// moment each time it opens, as the live app's does.
@@ -1380,10 +1425,10 @@ struct ToasttyMobileRootView: View {
             return fixtureCoordinatorNewMessages
         }
 #endif
-        guard let controller = sessionController.liveController?.activeConversationController,
-              controller.conversationID == conversationID else {
-            return nil
-        }
+        let live = sessionController.liveController
+        let recent = live?.recentTranscript(for: conversationID)
+        guard let controller = live?.activeConversationController, controller.conversationID == conversationID,
+              !controller.transcriptPresentation.rows.isEmpty else { return recent?.newMessages }
         return controller.coordinatorNewMessages
     }
 
@@ -1400,6 +1445,21 @@ struct ToasttyMobileRootView: View {
             return ToasttyOfferAnswers()
         }
         return controller.offerAnswers
+    }
+
+    /// The user's replies to the coordinator's messages, for the rows of
+    /// cards that wait in the coordinator's chat.
+    private func conversationCardReplies(for conversationID: UUID) -> ToasttyCardReplies {
+#if DEBUG
+        if conversationID == ToasttyMobileFixture.coordinatorConversationID, fixtureScenario != nil {
+            return fixtureCoordinatorCardReplies
+        }
+#endif
+        guard let controller = sessionController.liveController?.activeConversationController,
+              controller.conversationID == conversationID else {
+            return ToasttyCardReplies()
+        }
+        return controller.cardReplies
     }
 
     /// Send answers on the coordinator's offer cards: the answers go as one
@@ -1440,6 +1500,37 @@ struct ToasttyMobileRootView: View {
             return nil
         }
         return controller.sendFeedback
+    }
+
+    private func conversationCardReveal(for conversationID: UUID) -> ToasttyCardReveal? {
+#if DEBUG
+        if fixtureScenario != nil { return fixtureCardReveal }
+#endif
+        guard let controller = sessionController.liveController?.activeConversationController,
+              controller.conversationID == conversationID else { return nil }
+        return controller.cardReveal
+    }
+
+    private func conversationShowInChatAction(
+        for conversationID: UUID
+    ) -> @MainActor (ToasttyCardMessage, String) -> (@MainActor () -> Void)? {
+#if DEBUG
+        if fixtureScenario != nil {
+            return { message, cardID in
+                // The fixture chat loads no older messages.
+                guard conversationPresentation(for: conversationID)?.rows.contains(where: { $0.id == message.rowID }) == true
+                else { return nil }
+                return {
+                    fixtureCardReveal = ToasttyCardReveal(
+                        id: (fixtureCardReveal?.id ?? 0) + 1, rowID: message.rowID, cardID: cardID
+                    )
+                }
+            }
+        }
+#endif
+        guard let controller = sessionController.liveController?.activeConversationController,
+              controller.conversationID == conversationID else { return { _, _ in nil } }
+        return { [weak controller] message, cardID in controller?.showInChat(message, cardID: cardID) }
     }
 
     private func conversationLoadOlderAction(

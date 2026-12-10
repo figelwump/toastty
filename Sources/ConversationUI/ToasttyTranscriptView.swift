@@ -37,7 +37,12 @@ public struct ToasttyTranscriptView: View {
     /// row. `nil` draws none. The transcript reads only whether it has one:
     /// the row that draws the text observes the text.
     let liveMessage: ToasttyLiveMessage?
+    /// A card that the transcript scrolls to when the request changes.
+    let cardReveal: ToasttyCardReveal?
+    private let onViewportChange: ((ToasttyTranscriptViewport) -> Void)?
     @Binding private var jumpToLiveEdgeRequest: UInt64
+    /// Set by a host that also draws the cards outside the transcript.
+    @Environment(ToasttyOfferSelections.self) private var sharedSelections: ToasttyOfferSelections?
 
     @State private var toolBatchDisclosure = ToasttyToolBatchDisclosureState()
     @State private var turnFold = ToasttyTurnFoldState()
@@ -57,6 +62,8 @@ public struct ToasttyTranscriptView: View {
     @State private var handoffTarget: TranscriptHandoffTarget?
     @State private var handoffFrames: [ToasttyTranscriptBlockID: CGRect] = [:]
     @State private var handoffBoundaryID: ToasttyTranscriptRowID?
+    @State private var waitingForReturnCatchUp: Bool
+    @State private var viewportObservation = TranscriptViewportObservation()
     @State private var scrollCoordinator = TranscriptScrollCoordinator()
     @State private var messageHover = ToasttyMessageHoverState()
     @State private var offerSelections = ToasttyOfferSelections()
@@ -96,7 +103,10 @@ public struct ToasttyTranscriptView: View {
         offers: ToasttyOfferCards? = nil,
         newMessages: ToasttyNewMessagesMarker? = nil,
         liveMessage: ToasttyLiveMessage? = nil,
-        transcriptHandoff: ToasttyTranscriptHandoff? = nil
+        cardReveal: ToasttyCardReveal? = nil,
+        transcriptHandoff: ToasttyTranscriptHandoff? = nil,
+        returnViewport: ToasttyTranscriptViewport? = nil,
+        onViewportChange: ((ToasttyTranscriptViewport) -> Void)? = nil
     ) {
         self.state = state
         self.isSubmitting = isSubmitting
@@ -116,9 +126,13 @@ public struct ToasttyTranscriptView: View {
         self.offers = offers
         self.newMessages = newMessages
         self.liveMessage = liveMessage
-        let opensAtSavedLiveEdge = transcriptHandoff == .liveEdge && state.phase == .live && !state.rows.isEmpty
+        self.cardReveal = cardReveal
+        self.onViewportChange = onViewportChange
+        let handoff = returnViewport?.position ?? transcriptHandoff
+        let canRestorePosition = returnViewport != nil || state.phase == .live
+        let opensAtSavedLiveEdge = handoff == .liveEdge && canRestorePosition && !state.rows.isEmpty
         let target: TranscriptHandoffTarget?
-        if case .reading(let anchors) = transcriptHandoff, state.phase == .live {
+        if case .reading(let anchors) = handoff, canRestorePosition {
             // The Coordinator starts with its work folded. An anchor in
             // folded work cannot position the visible transcript.
             let foldedBlocks = options.foldsRunningWork ? Set(state.turns.flatMap(\.workBlockIDs)) : []
@@ -129,19 +143,23 @@ public struct ToasttyTranscriptView: View {
             target = nil
         }
         var entryPosition = TranscriptEntryScrollPosition(status: readAcknowledgementEpoch)
-        if target != nil { entryPosition.cancelForInteraction() }
+        let returnOffset = opensAtSavedLiveEdge ? nil : returnViewport?.contentOffset
+        let restoresReading = target != nil || returnOffset != nil
+        if restoresReading { entryPosition.cancelForInteraction() }
         _entryScrollPosition = State(initialValue: entryPosition)
         _isOpeningAtSavedLiveEdge = State(initialValue: opensAtSavedLiveEdge)
         _handoffTarget = State(initialValue: target)
-        _usesHandoffScrollPosition = State(initialValue: target != nil)
-        _handoffScrollPosition = State(initialValue: target.map {
+        _usesHandoffScrollPosition = State(initialValue: restoresReading)
+        let initialOffset = state.blocks.count <= Self.eagerLayoutBlockLimit ? returnOffset : nil
+        _handoffScrollPosition = State(initialValue: initialOffset.map { ScrollPosition(y: $0) } ?? target.map {
             ScrollPosition(id: ToasttyConversationScrollTarget.transcript($0.firstBlockID), anchor: .top)
-        } ?? ScrollPosition())
-        _handoffBoundaryID = State(initialValue: target != nil || opensAtSavedLiveEdge ? state.rows.last?.id : nil)
-        _scrollInteractionCount = State(initialValue: target == nil ? 0 : 1)
+        } ?? returnOffset.map { ScrollPosition(y: $0) } ?? ScrollPosition())
+        _handoffBoundaryID = State(initialValue: restoresReading || opensAtSavedLiveEdge ? state.rows.last?.id : nil)
+        _waitingForReturnCatchUp = State(initialValue: returnViewport != nil && state.phase != .live)
+        _scrollInteractionCount = State(initialValue: restoresReading ? 1 : 0)
         let normallyFollows = readAcknowledgementEpoch?.activity != .ready
             || state.phase == .loading || state.phase == .resyncing
-        _followsLiveEdge = State(initialValue: target == nil && (opensAtSavedLiveEdge || normallyFollows))
+        _followsLiveEdge = State(initialValue: !restoresReading && (opensAtSavedLiveEdge || normallyFollows))
         _jumpToLiveEdgeRequest = jumpToLiveEdgeRequest
     }
 
@@ -230,6 +248,10 @@ public struct ToasttyTranscriptView: View {
                     #if DEBUG && os(iOS)
                     fixtureScrollTrace.record(new, hasSendItems: !state.sendItems.isEmpty)
                     #endif
+                    if onViewportChange != nil {
+                        viewportObservation.metrics = new
+                        reportViewport()
+                    }
                     let hadMeasuredScrollGeometry = hasMeasuredScrollGeometry
                     let atLiveEdge = new.isNearLiveEdge
                     let reachedPhysicalLiveEdge = new.hasReachedPhysicalLiveEdge
@@ -331,13 +353,6 @@ public struct ToasttyTranscriptView: View {
                         guard case .transcript(let blockID) = id else { return nil }
                         return blockID
                     }
-                }
-                // The coordinator's cards that wait for the user, over the
-                // transcript's bottom, so the chat's size does not change.
-                // It moves up while Jump to latest shows under it.
-                .overlay(alignment: .bottom) {
-                    ToasttyWaitingCardsPill(transcript: state.preparedTranscript)
-                        .padding(.bottom, showsJumpToLatest ? 56 : 14)
                 }
                 .overlay(alignment: .bottomTrailing) {
                     if showsJumpToLatest {
@@ -520,6 +535,18 @@ public struct ToasttyTranscriptView: View {
                     guard let handoffTarget else { return }
                     await restoreHandoff(handoffTarget, using: proxy)
                 }
+                .onChange(of: cardReveal) { _, reveal in
+                    guard let reveal else { return }
+                    // After this pass: the rows that the host loaded for the
+                    // card, and the scroll that they ask for, come first.
+                    DispatchQueue.main.async { revealCard(reveal, using: proxy) }
+                }
+                .onChange(of: state.phase) { _, phase in
+                    if waitingForReturnCatchUp, phase == .live {
+                        handoffBoundaryID = state.rows.last?.id
+                        waitingForReturnCatchUp = false
+                    }
+                }
                 .onChange(of: liveEdgeVisibilityKey, initial: true) { _, key in
                     guard key.isEligible else { return }
                     onVisibleLiveEdge()
@@ -531,11 +558,14 @@ public struct ToasttyTranscriptView: View {
             .environment(\.toasttyMessageReply, replyToMessage.map(ToasttyMessageReplyAction.init))
             .environment(\.toasttyOfferCards, offers)
             .environment(\.toasttyDrawsOfferCards, offers != nil)
-            .environment(offerSelections)
-            .environment(\.toasttyRevealRow, ToasttyRevealRowAction { blockID, card in
-                revealBlock(blockID, card: card, using: proxy)
+            .environment(sharedSelections ?? offerSelections)
+            .environment(\.toasttyRevealRow, ToasttyRevealRowAction { rowID in
+                revealBlock(ToasttyTranscriptBlockID(rowID: rowID), using: proxy)
             })
-            .onAppear { isVisible = true }
+            .onAppear {
+                isVisible = true
+                reportViewport()
+            }
             .onDisappear { isVisible = false }
             .onChange(of: toolBatchActivity, initial: true) { _, activity in
                 toolBatchDisclosure.reconcile(activity: activity, revision: state.revision)
@@ -591,6 +621,10 @@ public struct ToasttyTranscriptView: View {
                 displayItemView(item, workingLine: workingLine)
                     .modifier(TranscriptHandoffMeasurement(
                         blockID: handoffMeasurementID(for: item.id), frames: $handoffFrames
+                    ))
+                    .modifier(TranscriptViewportMeasurement(
+                        rowID: onViewportChange == nil ? nil : item.firstRowID,
+                        itemID: item.id, observation: viewportObservation, onChange: reportViewport
                     ))
             }
             .background(alignment: .bottom) {
@@ -666,10 +700,6 @@ public struct ToasttyTranscriptView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 44)
         }
-
-        // Room for the count of the coordinator's cards that wait, which
-        // floats over the transcript's bottom.
-        ToasttyWaitingCardsRoom(transcript: state.preparedTranscript)
 
         // The preceding 12-point stack spacing plus this target's height
         // preserve the original 14-point bottom inset while making that inset
@@ -788,65 +818,14 @@ public struct ToasttyTranscriptView: View {
     }
 
     private func displayItems(workingLine: ToasttyTranscriptWorkingLine) -> [ToasttyTranscriptDisplayItem] {
-        guard state.turns.isEmpty == false else {
-            return state.blocks.map { .block($0, isWork: false) }
-        }
-        var turnAtFirstWorkBlock: [ToasttyTranscriptBlockID: ToasttyTranscriptTurn] = [:]
-        var turnForWorkBlock: [ToasttyTranscriptBlockID: ToasttyTranscriptRowID] = [:]
-        for turn in state.turns {
-            if let first = turn.workBlockIDs.first {
-                turnAtFirstWorkBlock[first] = turn
-            }
-            for blockID in turn.workBlockIDs {
-                turnForWorkBlock[blockID] = turn.id
-            }
-        }
-        // A row of quiet checks shows its line before its first turn's
-        // line. Closed, it hides its turns' lines and work.
-        var quietRunAtFirstLine: [ToasttyTranscriptBlockID: ToasttyQuietCheckRun] = [:]
-        var closedQuietTurnIDs: Set<ToasttyTranscriptRowID> = []
-        for run in quietCheckRuns {
-            quietRunAtFirstLine[ToasttyTranscriptBlockID(rowID: run.id)] = run
-            if quietCheckFold.isOpen(run) == false {
-                closedQuietTurnIDs.formUnion(run.turnIDs)
-            }
-        }
-        // The running turn's strip shows that the agent works from the
-        // turn's start, under its message, before any work comes.
-        var stripAfterAnchor: ToasttyTranscriptTurn?
-        if case .turn(let turnID) = workingLine,
-           let turn = state.turns.last, turn.id == turnID, turn.workBlockIDs.isEmpty,
-           turn.opensFromAnchorLine(foldsRunningWork: options.foldsRunningWork) == false {
-            stripAfterAnchor = turn
-        }
-
-        var items: [ToasttyTranscriptDisplayItem] = []
-        items.reserveCapacity(state.blocks.count + state.turns.count)
-        for block in state.blocks {
-            if let run = quietRunAtFirstLine[block.id] {
-                items.append(.quietChecks(run))
-            }
-            if closedQuietTurnIDs.isEmpty == false,
-               closedQuietTurnIDs.contains(turnForWorkBlock[block.id] ?? block.id.rowID) {
-                continue
-            }
-            // A turn whose host message's line opens it has no strip.
-            if let turn = turnAtFirstWorkBlock[block.id],
-               turn.opensFromAnchorLine(foldsRunningWork: options.foldsRunningWork) == false {
-                items.append(.workStrip(turn))
-            }
-            if let turnID = turnForWorkBlock[block.id] {
-                if turnFold.isExpanded(turnID) {
-                    items.append(.block(block, isWork: true))
-                }
-            } else {
-                items.append(.block(block, isWork: false))
-            }
-            if let turn = stripAfterAnchor, block.id.rowID == turn.id {
-                items.append(.workStrip(turn))
-            }
-        }
-        return items
+        ToasttyTranscriptLayout.displayItems(
+            state,
+            workingLine: workingLine,
+            turnFold: turnFold,
+            quietCheckFold: quietCheckFold,
+            quietCheckRuns: quietCheckRuns,
+            foldsRunningWork: options.foldsRunningWork
+        )
     }
 
     @ViewBuilder
@@ -1026,7 +1005,7 @@ public struct ToasttyTranscriptView: View {
     /// message and the work, and the answer of a turn that folds whole.
     private func opensTurn(_ row: ToasttyTranscriptRow) -> Bool {
         guard case .hostMessage(let message) = row.content else { return false }
-        return message.foldsTurn || (options.foldsRunningWork && message.isLine)
+        return message.foldsTurn || (options.foldsRunningWork && message.isToasttyLine)
     }
 
     @ViewBuilder
@@ -1052,7 +1031,9 @@ public struct ToasttyTranscriptView: View {
                         toggle(row.id, in: &expandedSubagentIDs)
                     }
                 },
-                lineWorkingIndicator: workingLine == .turn(row.id) ? workingIndicator : nil,
+                // Only a line that opens its turn stands in for the turn's
+                // work strip; a sender's line leaves the indicator to it.
+                lineWorkingIndicator: opensTurn(row) && workingLine == .turn(row.id) ? workingIndicator : nil,
                 interactionAnswerStates: interactionAnswerStates,
                 editInteractionAnswer: editInteractionAnswer,
                 submitInteractionAnswer: submitInteractionAnswer,
@@ -1231,7 +1212,7 @@ public struct ToasttyTranscriptView: View {
     /// follows the live edge or has not scrolled this transcript yet. A
     /// reader who scrolled into the history stays there.
     private func revealNewMessages(using proxy: ScrollViewProxy) async {
-        guard let firstRowID = newMessages?.firstRowID,
+        guard !waitingForReturnCatchUp, let firstRowID = newMessages?.firstRowID,
               isInHandoffPage(firstRowID) == false,
               handoffTarget == nil,
               followsLiveEdge || scrollInteractionCount == 0
@@ -1324,6 +1305,17 @@ public struct ToasttyTranscriptView: View {
         }
     }
 
+    /// Scrolls to one of the coordinator's cards and marks it for a moment.
+    private func revealCard(_ reveal: ToasttyCardReveal, using proxy: ScrollViewProxy) {
+        guard let block = state.preparedTranscript.cardBlocks.first(where: { block in
+            block.blockID.rowID == reveal.rowID && block.group.cards.contains { $0.id == reveal.cardID }
+        }) else { return }
+        revealBlock(
+            block.blockID, card: ToasttyMessageCardScrollID(rowID: reveal.rowID, cardID: reveal.cardID), using: proxy
+        )
+        (sharedSelections ?? offerSelections).mark(.init(rowID: reveal.rowID, cardID: reveal.cardID))
+    }
+
     /// How long the transcript's own move to a row's top may take to land,
     /// with the lazy stack's corrections and an animation.
     private static let rowTopMoveLandingTime: Duration = .milliseconds(500)
@@ -1358,6 +1350,14 @@ public struct ToasttyTranscriptView: View {
         withTransaction(transaction) {
             proxy.scrollTo(target, anchor: anchor)
         }
+    }
+
+    private func reportViewport() {
+        guard let onViewportChange, isVisible, handoffTarget == nil,
+              !state.rows.isEmpty, let viewport = viewportObservation.position(),
+              viewport != viewportObservation.lastReported else { return }
+        viewportObservation.lastReported = viewport
+        onViewportChange(viewport)
     }
 
     private func handoffMeasurementID(for itemID: ToasttyConversationScrollTarget) -> ToasttyTranscriptBlockID? {
@@ -1400,6 +1400,7 @@ public struct ToasttyTranscriptView: View {
             }
         }
         handoffTarget = nil
+        reportViewport()
     }
 
     private var toolBatchActivity: [ToasttyToolBatchActivity] {
@@ -1455,6 +1456,47 @@ private struct TranscriptHandoffPositionBinding: ViewModifier {
     func body(content: Content) -> some View {
         if enabled {
             content.scrollPosition($position)
+        } else {
+            content
+        }
+    }
+}
+
+@MainActor
+private final class TranscriptViewportObservation {
+    var metrics: TranscriptScrollMetrics?
+    var frames: [ToasttyConversationScrollTarget: (ToasttyTranscriptRowID, CGRect)] = [:]
+    var lastReported: ToasttyTranscriptViewport?
+
+    func position() -> ToasttyTranscriptViewport? {
+        guard let metrics else { return nil }
+        let top = metrics.visibleMaxY - metrics.visibleHeight
+        if metrics.hasReachedPhysicalLiveEdge {
+            return ToasttyTranscriptViewport(position: .liveEdge, contentOffset: top)
+        }
+        let anchors = frames.values
+            .filter { $0.1.maxY > top && $0.1.minY < metrics.visibleMaxY }
+            .sorted { $0.1.minY < $1.1.minY }
+            .map { ToasttyTranscriptHandoff.Anchor(rowID: $0.0, offsetFromViewportTop: $0.1.minY - top) }
+        return ToasttyTranscriptViewport(position: .reading(anchors), contentOffset: top)
+    }
+}
+
+private struct TranscriptViewportMeasurement: ViewModifier {
+    let rowID: ToasttyTranscriptRowID?
+    let itemID: ToasttyConversationScrollTarget
+    let observation: TranscriptViewportObservation
+    let onChange: () -> Void
+
+    func body(content: Content) -> some View {
+        if let rowID {
+            content.onGeometryChange(for: CGRect.self) {
+                $0.frame(in: .named(TranscriptHandoffSpace.content))
+            } action: { frame in
+                observation.frames[itemID] = (rowID, frame)
+                onChange()
+            }
+            .onDisappear { observation.frames[itemID] = nil }
         } else {
             content
         }
@@ -2127,41 +2169,6 @@ struct TranscriptLiveEdgeVisibilityKey: Equatable {
     }
 }
 
-enum ToasttyConversationScrollTarget: Hashable, Sendable {
-    case transcript(ToasttyTranscriptBlockID)
-    case responseContext(ToasttyTranscriptBlockID)
-    case turnWork(ToasttyTranscriptRowID)
-    /// A row of quiet checks' line, by the row's ID.
-    case quietChecks(ToasttyTranscriptRowID)
-    case send(String)
-    /// The answer that the agent writes (`ToasttyLiveMessage`).
-    case liveMessage
-    case liveEdge
-}
-
-enum ToasttyTranscriptDisplayItem: Identifiable {
-    case block(ToasttyTranscriptBlock, isWork: Bool)
-    case workStrip(ToasttyTranscriptTurn)
-    case quietChecks(ToasttyQuietCheckRun)
-
-    var id: ToasttyConversationScrollTarget {
-        switch self {
-        case .block(let block, _): .transcript(block.id)
-        case .workStrip(let turn): .turnWork(turn.id)
-        case .quietChecks(let run): .quietChecks(run.id)
-        }
-    }
-
-    /// The first row that the item shows.
-    var firstRowID: ToasttyTranscriptRowID? {
-        switch self {
-        case .block(let block, _): block.id.rowID
-        case .workStrip(let turn): turn.workBlockIDs.first?.rowID
-        case .quietChecks(let run): run.id
-        }
-    }
-}
-
 /// Entry anchors use the rendered timeline, so folded work never supplies a
 /// hidden tool target and an earlier turn's work cannot replace the response.
 struct TranscriptResponseEntryContext: Equatable {
@@ -2440,38 +2447,21 @@ private struct ToasttySendTailItemView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(hostMessageAccessibilityText(message)), \(queuedAccessibilityState(queued))")
+        .accessibilityLabel("\(message.lineText(isOpen: hostMessageIsExpanded)), \(queuedAccessibilityState(queued))")
         .accessibilityIdentifier("toastty-mobile-send-queued-\(item.clientRequestID)")
     }
 
-    @ViewBuilder
     private func hostMessageView(
         _ message: ToasttyHostMessagePresentation,
         workingIndicator: ToasttyTranscriptWorkingIndicator?
     ) -> some View {
-        switch message.style {
-        case .disclosure:
-            ToasttyHostMessageLine(
-                message: message,
-                isExpanded: hostMessageIsExpanded,
-                workingIndicator: workingIndicator,
-                toggle: { hostMessageIsExpanded.toggle() },
-                accessibilitySuffix: "send-\(item.clientRequestID)"
-            )
-        case .sender(let sender, let timeText):
-            ToasttySenderMessageCard(
-                sender: sender, timeText: timeText, text: message.text,
-                isExpanded: hostMessageIsExpanded, toggleExpansion: { hostMessageIsExpanded.toggle() },
-                accessibilitySuffix: "send-\(item.clientRequestID)"
-            )
-        }
-    }
-
-    private func hostMessageAccessibilityText(_ message: ToasttyHostMessagePresentation) -> String {
-        switch message.style {
-        case .disclosure: message.summary
-        case .sender(let sender, _): "From \(sender): \(message.text)"
-        }
+        ToasttyHostMessageLine(
+            message: message,
+            isExpanded: hostMessageIsExpanded,
+            workingIndicator: workingIndicator,
+            toggle: { hostMessageIsExpanded.toggle() },
+            accessibilitySuffix: "send-\(item.clientRequestID)"
+        )
     }
 
     private func queuedAccessibilityState(_ queued: ToasttyQueuedSendPresentation) -> String {
@@ -2479,9 +2469,7 @@ private struct ToasttySendTailItemView: View {
     }
 
     private func queuedCaption(_ queued: ToasttyQueuedSendPresentation) -> some View {
-        Text(queued.isPaused
-            ? "Paused · queued \(queued.position)"
-            : queued.waitingCaption ?? "Queued \(queued.position) · sends after this turn")
+        Text(ToasttyTranscriptLabels.queuedCaption(queued))
             .conversationFont(.caption2, weight: .semibold, monospaced: true)
             .foregroundStyle(ConversationDesignTokens.amberText)
             .textCase(.uppercase)
@@ -2675,6 +2663,11 @@ private struct ToasttyMessageQuoteStrip: View {
 /// opens to the text the host typed. While the turn that the message
 /// started runs with its work folded, the line shows that the agent works,
 /// with the turn's running time: "Toastty · 1 update · working 16s".
+///
+/// A sender's message (`Style.sender`) shows who sent it, the first line of
+/// its text and the time, and opens to its text as Markdown; open, the line
+/// leaves the first line out. Its offers and cards stay text: only the
+/// agent's own message draws them.
 private struct ToasttyHostMessageLine: View {
     let message: ToasttyHostMessagePresentation
     let isExpanded: Bool
@@ -2689,28 +2682,52 @@ private struct ToasttyHostMessageLine: View {
                     ToasttyWorkingTime(indicator: workingIndicator) { elapsed in
                         line(text: workingText(elapsed: elapsed))
                     }
+                } else if case .sender(let name, let excerpt, let timeText) = message.style {
+                    ToasttySenderLineLabel(
+                        sender: name, excerpt: isExpanded ? "" : excerpt, timeText: timeText,
+                        isExpanded: isExpanded, opens: opens
+                    )
                 } else {
                     line(text: message.summary)
                 }
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(workingIndicator == nil ? message.summary : workingText(elapsed: nil))
-            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+            .disabled(opens == false)
+            .accessibilityLabel(workingIndicator == nil ? message.lineText(isOpen: isExpanded) : workingText(elapsed: nil))
+            .accessibilityValue(opens ? (isExpanded ? "Expanded" : "Collapsed") : "")
             .accessibilityIdentifier("toastty-mobile-transcript-host-message-\(accessibilitySuffix)")
 
-            if isExpanded {
-                ToasttySelectableText(AttributedString(message.text), monospaced: true,
-                                      textColor: ConversationDesignTokens.secondaryText, lineSpacing: 3)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(ConversationDesignTokens.raisedSurface)
-                    .clipShape(RoundedRectangle(
-                        cornerRadius: ConversationDesignTokens.controlCornerRadius,
-                        style: .continuous
-                    ))
+            if isExpanded && opens {
+                if message.isToasttyLine {
+                    ToasttySelectableText(AttributedString(message.text), monospaced: true,
+                                          textColor: ConversationDesignTokens.secondaryText, lineSpacing: 3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(ConversationDesignTokens.raisedSurface)
+                        .clipShape(RoundedRectangle(
+                            cornerRadius: ConversationDesignTokens.controlCornerRadius,
+                            style: .continuous
+                        ))
+                } else {
+                    ToasttyMarkdownText(text: message.text)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(ConversationDesignTokens.raisedSurface)
+                        .clipShape(RoundedRectangle(cornerRadius: ConversationDesignTokens.controlCornerRadius))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: ConversationDesignTokens.controlCornerRadius)
+                                .stroke(ConversationDesignTokens.border, lineWidth: 1)
+                        }
+                        .accessibilityIdentifier("toastty-mobile-transcript-host-message-text-\(accessibilitySuffix)")
+                }
             }
         }
+    }
+
+    /// A sender's message with no text has nothing to open.
+    private var opens: Bool {
+        message.isToasttyLine || message.text.contains(where: { $0.isWhitespace == false })
     }
 
     private func line(text: String) -> some View {
@@ -2719,6 +2736,115 @@ private struct ToasttyHostMessageLine: View {
 
     private func workingText(elapsed: String?) -> String {
         ["\(message.title ?? message.summary) · working", elapsed].compactMap { $0 }.joined(separator: " ")
+    }
+}
+
+/// The line of a sender's message: "From task Fix the dot · Checks passed.
+/// · 12:46 PM ›". When the line is short of room, the sender's text is cut
+/// first, then the sender's name. The time and the chevron always show.
+private struct ToasttySenderLineLabel: View {
+    let sender: String
+    let excerpt: String
+    let timeText: String
+    let isExpanded: Bool
+    let opens: Bool
+
+    var body: some View {
+        ToasttySenderLineLayout {
+            Image(systemName: "arrow.turn.down.right")
+                .conversationFont(.caption2)
+                .accessibilityHidden(true)
+            Text("From \(sender)")
+                .fontWeight(.medium)
+                .foregroundStyle(ConversationDesignTokens.secondaryText)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutValue(key: ToasttySenderLineLayout.Part.self, value: .sender)
+            if excerpt.isEmpty == false {
+                Text("· \(excerpt)")
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutValue(key: ToasttySenderLineLayout.Part.self, value: .excerpt)
+            }
+            Text("· \(timeText)")
+                .monospacedDigit()
+                .lineLimit(1)
+            if opens {
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .conversationFont(.caption2, weight: .semibold)
+            }
+        }
+        // The layout puts a text that leaves the line outside its bounds.
+        .clipped()
+        .conversationFont(.caption)
+        .foregroundStyle(ConversationDesignTokens.mutedText)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+    }
+}
+
+/// Lays out a sender's line in one row. The sender's name and text share
+/// the room that the icon, the time and the chevron leave: the text is cut
+/// first, and leaves the line when less than `minimumExcerptWidth` would
+/// show of it, so that no stray mark stays; then the name is cut.
+private struct ToasttySenderLineLayout: Layout {
+    enum Part: LayoutValueKey {
+        static let defaultValue = Kind.fixed
+        enum Kind { case fixed, sender, excerpt }
+    }
+
+    var spacing: CGFloat = 5
+    var minimumExcerptWidth: CGFloat = 48
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let widths = widths(available: proposal.width, subviews: subviews)
+        let shown = widths.filter { $0 > 0 }
+        let height = zip(subviews, widths).filter { $0.1 > 0 }.map { subview, width in
+            subview.sizeThatFits(ProposedViewSize(width: width, height: nil)).height
+        }.max() ?? 0
+        return CGSize(width: shown.reduce(0, +) + spacing * CGFloat(max(shown.count - 1, 0)), height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        for (subview, width) in zip(subviews, widths(available: bounds.width, subviews: subviews)) {
+            guard width > 0 else {
+                // Out of the line: its clip hides it.
+                subview.place(at: CGPoint(x: bounds.maxX + 10_000, y: bounds.minY), proposal: .zero)
+                continue
+            }
+            let size = subview.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            subview.place(
+                at: CGPoint(x: x, y: bounds.midY - size.height / 2),
+                proposal: ProposedViewSize(width: width, height: size.height)
+            )
+            x += width + spacing
+        }
+    }
+
+    /// Each part's width; zero for a text that leaves the line.
+    private func widths(available: CGFloat?, subviews: Subviews) -> [CGFloat] {
+        var widths = subviews.map { $0.sizeThatFits(.unspecified).width }
+        guard let available else { return widths }
+        let parts = subviews.map { $0[Part.self] }
+        let fixed = zip(parts, widths).filter { $0.0 == .fixed }.map(\.1)
+        var room = available - fixed.reduce(0, +) - spacing * CGFloat(fixed.count)
+        guard let sender = parts.firstIndex(of: .sender) else { return widths }
+        if let excerpt = parts.firstIndex(of: .excerpt) {
+            if widths[sender] + spacing + widths[excerpt] <= room { return widths }
+            let excerptRoom = room - widths[sender] - spacing
+            if excerptRoom >= minimumExcerptWidth {
+                // A cut text is as wide as what it shows, with its ellipsis.
+                widths[excerpt] = min(subviews[excerpt].sizeThatFits(ProposedViewSize(width: excerptRoom, height: nil)).width,
+                                      excerptRoom)
+                return widths
+            }
+            widths[excerpt] = 0
+        }
+        room = max(room, 0)
+        widths[sender] = min(widths[sender], room)
+        return widths
     }
 }
 
@@ -2894,26 +3020,17 @@ private struct ToasttyTranscriptRowView: View {
                 metadata: phase == .commentary && (chunk?.isLast ?? true) ? "commentary" : nil
             )
         case .hostMessage(let message):
-            switch message.style {
-            case .disclosure:
-                ToasttyHostMessageLine(
-                    message: message,
-                    isExpanded: subagentIsExpanded,
-                    workingIndicator: lineWorkingIndicator,
-                    toggle: toggleSubagentExpansion,
-                    accessibilitySuffix: row.id.accessibilitySuffix
-                )
-            case .sender(let sender, let timeText):
-                ToasttySenderMessageCard(
-                    sender: sender, timeText: timeText, text: message.text,
-                    isExpanded: subagentIsExpanded, toggleExpansion: toggleSubagentExpansion,
-                    accessibilitySuffix: row.id.accessibilitySuffix
-                )
-            }
+            ToasttyHostMessageLine(
+                message: message,
+                isExpanded: subagentIsExpanded,
+                workingIndicator: lineWorkingIndicator,
+                toggle: toggleSubagentExpansion,
+                accessibilitySuffix: row.id.accessibilitySuffix
+            )
         case .interaction:
             EmptyView()
         case .interactionResolved(_, let resolution):
-            marker(icon: resolutionIcon(resolution), text: "interaction \(resolution.rawValue)")
+            marker(icon: resolutionIcon(resolution), text: ToasttyTranscriptLabels.resolution(resolution))
         case .subagentSummary(let name, let phase, let detail):
             disclosureRow(
                 icon: "person.2",
@@ -3099,21 +3216,11 @@ private struct ToasttyTranscriptRowView: View {
     }
 
     private func subagentPhaseLabel(_ phase: ConversationSubagentPhase) -> String {
-        switch phase {
-        case .started: "started"
-        case .updated: "updated"
-        case .finished: "finished"
-        case .unknown: "activity"
-        }
+        ToasttyTranscriptLabels.subagentPhase(phase)
     }
 
     private func bindingLabel(_ reason: ConversationBindingChangeReason) -> String {
-        switch reason {
-        case .runtimeBound: "session connected"
-        case .runtimeResumed: "session resumed"
-        case .runtimeEnded: "session disconnected"
-        case .projectionRebuilt: "transcript rebuilt"
-        }
+        ToasttyTranscriptLabels.binding(reason)
     }
 
     private func resolutionIcon(_ resolution: RemotePendingInteraction.State) -> String {

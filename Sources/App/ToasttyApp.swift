@@ -742,6 +742,9 @@ struct ToasttyApp: App {
     init() {
         let processInfo = ProcessInfo.processInfo
         let runtimePaths = ToasttyRuntimePaths.resolve(environment: processInfo.environment)
+        // First, before this launch reads, prunes or writes anything in the
+        // state folder, starts a service or resumes an agent.
+        Self.claimStateDirectoryOrQuit(runtimePaths: runtimePaths, processInfo: processInfo)
         let isInteractiveSession = AppLifecycleDelegate.isInteractiveSession(processInfo)
         let automationConfig = AutomationConfig.parse(
             arguments: processInfo.arguments,
@@ -790,12 +793,10 @@ struct ToasttyApp: App {
                 liveTerminalPanelIDs: bootstrap.state.allTerminalPanelIDs
             )
         }
-        let preferredSocketPath = bootstrap.automationConfig?.socketPath
+        // The state folder lock admitted this launch, so a live listener on
+        // this path belongs to another folder's app; the server reports it.
+        let socketPath = bootstrap.automationConfig?.socketPath
             ?? AutomationConfig.resolveServerSocketPath(environment: processInfo.environment)
-        let socketPath = AutomationSocketServer.recommendedSocketPath(
-            preferredSocketPath: preferredSocketPath,
-            environment: processInfo.environment
-        )
         bootstrap.automationLifecycle?.updateSocketPath(socketPath)
         Self.recordRuntimeInstance(
             processInfo: processInfo,
@@ -1091,6 +1092,7 @@ struct ToasttyApp: App {
         let taskCoordinator = TaskCoordinator(
             records: TaskRecordStore(runtimePaths: runtimePaths),
             store: store,
+            scratchpadDocumentStore: webPanelRuntimeRegistry.scratchpadDocumentStore,
             launcher: agentLaunchService,
             configLoader: { try TasksConfigFile.load() },
             attachmentsDirectoryURL: runtimePaths.taskAttachmentsDirectoryURL,
@@ -1107,6 +1109,7 @@ struct ToasttyApp: App {
             recentWorkspaces: recentWorkspaces
         )
         taskCoordinator.merges = sessionRuntimeStore.workspaceMergeCoordinator
+        taskCoordinator.temporaryFileLocations = .live(runtimePaths: runtimePaths)
         taskCoordinator.reconcileAfterLaunch()
         self.taskCoordinator = taskCoordinator
         // A quit must leave the marks of turns it cuts off; see
@@ -1129,8 +1132,10 @@ struct ToasttyApp: App {
         self.taskBoard = taskBoard
         webPanelRuntimeRegistry.bind(taskBoard: taskBoard, coordinator: taskCoordinator)
         let taskWebhooks = TaskWebhookService(runtimePaths: runtimePaths)
-        taskWebhooks.taskStates = { [weak taskBoard] in
-            TaskWebhookService.taskStates(taskBoard?.items() ?? [])
+        taskWebhooks.taskStates = { [weak taskBoard, weak taskCoordinator] in
+            TaskWebhookService.taskStates(taskBoard?.items() ?? []) { record in
+                taskCoordinator?.childMessageTurnFinished(record) == true
+            }
         }
         taskWebhooks.taskAlertFacts = { [weak taskCoordinator] taskIDs in
             taskCoordinator?.alertFacts(for: taskIDs) ?? [:]
@@ -1409,7 +1414,7 @@ struct ToasttyApp: App {
             }
         )
         sessionRuntimeStore.sessionExitController = sessionExitController
-        taskCoordinator.closeFinishedTaskSpace = { [weak store, weak sessionRuntimeStore] workspaceID in
+        taskCoordinator.closeFinishedTaskSpace = { [weak store, weak sessionRuntimeStore] workspaceID, _ in
             store?.closeTaskSpaceFocusingNextActive(
                 workspaceID: workspaceID,
                 sessionRuntimeStore: sessionRuntimeStore
@@ -1652,17 +1657,6 @@ struct ToasttyApp: App {
             appTerminationObserver = nil
         }
 
-        if socketPath != preferredSocketPath {
-            ToasttyLog.warning(
-                "Preferred automation socket path is already live; using a per-process fallback path",
-                category: .automation,
-                metadata: [
-                    "preferred_socket_path": preferredSocketPath,
-                    "socket_path": socketPath,
-                    "pid": String(getpid()),
-                ]
-            )
-        }
         do {
             automationSocketServer = try AutomationSocketServer(
                 socketPath: socketPath,
@@ -2672,6 +2666,79 @@ struct ToasttyApp: App {
         // Toastty persists window/workspace state explicitly, so AppKit's
         // saved-state restoration only adds stale SwiftUI scene identifiers.
         AppKitDefaultPreferences.apply(to: ToasttyAppDefaults.current)
+    }
+
+    /// Quits this launch when another Toastty process uses the same state
+    /// folder. See `ToasttyStateDirectoryLock`.
+    @MainActor
+    private static func claimStateDirectoryOrQuit(
+        runtimePaths: ToasttyRuntimePaths,
+        processInfo: ProcessInfo
+    ) {
+        // A test host resolves the same folder as the Toastty that the
+        // developer runs. It must not take that app's lock, or quit.
+        guard isRunningUnderXCTest(processInfo.environment) == false else { return }
+
+        let stateDirectoryURL = runtimePaths.configDirectoryURL
+        let claim = ToasttyStateDirectoryLock.claim(
+            stateDirectoryURL: stateDirectoryURL,
+            owner: ToasttyStateDirectoryLock.Owner(
+                processID: getpid(),
+                bundlePath: Bundle.main.bundleURL.path
+            ),
+            findOlderOwner: {
+                ToasttyStateDirectoryLock.olderOwner(
+                    runtimePaths: runtimePaths,
+                    environment: processInfo.environment
+                )
+            }
+        )
+        var metadata = [
+            "state_directory": stateDirectoryURL.path,
+            "pid": String(getpid()),
+            "bundle_path": Bundle.main.bundleURL.path,
+        ]
+        switch claim {
+        case .acquired:
+            // The descriptor stays open on purpose: the lock lasts until
+            // the process exits.
+            return
+        case .unavailable(let reason):
+            metadata["reason"] = reason
+            ToasttyLog.warning(
+                "Starting without the state folder lock",
+                category: .bootstrap,
+                metadata: metadata
+            )
+            return
+        case .heldByAnotherToastty(let owner):
+            metadata["owner_pid"] = owner.map { String($0.processID) } ?? "unknown"
+            metadata["owner_bundle_path"] = owner?.bundlePath ?? "unknown"
+        case .servedByOlderToastty(let olderOwner):
+            metadata["owner_pid"] = olderOwner.processID.map(String.init) ?? "unknown"
+            metadata["owner_evidence_path"] = olderOwner.evidencePath
+            metadata["owner_takes_lock"] = "false"
+        }
+
+        ToasttyLog.warning(
+            "Another Toastty uses this state folder; this launch quits",
+            category: .bootstrap,
+            metadata: metadata
+        )
+        let content = ToasttyStateDirectoryInUseNotice.content(
+            claim: claim,
+            stateDirectoryPath: stateDirectoryURL.path,
+            runningBundlePath: ToasttyStateDirectoryInUseNotice.runningBundlePath(processID:)
+        )
+        if let content {
+            let text = ([content.message, content.details].filter { $0.isEmpty == false })
+                .joined(separator: " ")
+            FileHandle.standardError.write(Data("toastty: \(text)\n".utf8))
+            if AppLifecycleDelegate.isInteractiveSession(processInfo) {
+                ToasttyStateDirectoryInUseNotice.present(content)
+            }
+        }
+        exit(EXIT_FAILURE)
     }
 
     private static func prepareRuntimeEnvironment(processInfo: ProcessInfo) {

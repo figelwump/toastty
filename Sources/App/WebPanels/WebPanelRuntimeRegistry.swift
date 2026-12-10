@@ -29,12 +29,14 @@ struct ScratchpadMagnificationChange: Equatable, Sendable {
 final class WebPanelRuntimeRegistry: ObservableObject {
     private weak var store: AppStore?
     private var stateObservation: AnyCancellable?
+    #if os(macOS)
     private var taskBoardObservation: AnyCancellable?
     private var pageReconciliationScheduled = false
     private var taskHasFinished: (UUID) -> Bool = { _ in false }
     /// Automation can keep a page it opened offscreen until it is shown
     /// or its task finishes. Ordinary UI reads must never create such pages.
     private var offscreenAutomationPanelIDs: Set<UUID> = []
+    #endif
     private let registryID = UUID().uuidString
     private var browserRuntimeByPanelID: [UUID: BrowserPanelRuntime] = [:]
     private var browserRuntimeObservationByPanelID: [UUID: AnyCancellable] = [:]
@@ -57,11 +59,16 @@ final class WebPanelRuntimeRegistry: ObservableObject {
             precondition(existingStore === store, "WebPanelRuntimeRegistry cannot be rebound to a different AppStore.")
         }
         self.store = store
+        #if os(macOS)
         stateObservation = store.$state.sink { [weak self] _ in
             self?.schedulePageReconciliation()
         }
+        #else
+        bindStateObservation(to: store)
+        #endif
     }
 
+    #if os(macOS)
     func bind(taskBoard: TaskBoardStore, coordinator: TaskCoordinator) {
         taskHasFinished = { [weak coordinator] taskID in
             guard let coordinator,
@@ -73,6 +80,7 @@ final class WebPanelRuntimeRegistry: ObservableObject {
         }
         schedulePageReconciliation()
     }
+    #endif
 
     func browserRuntime(for panelID: UUID, forAutomation: Bool = false) -> BrowserPanelRuntime {
         if let runtime = browserRuntimeByPanelID[panelID] {
@@ -108,6 +116,7 @@ final class WebPanelRuntimeRegistry: ObservableObject {
         browserRuntimeByPanelID[panelID]
     }
 
+    #if os(macOS)
     /// SwiftUI can reevaluate a mounted card before it receives new
     /// selection props. Confirm visibility against the committed model
     /// so that a card cannot recreate a page the registry just released.
@@ -116,6 +125,7 @@ final class WebPanelRuntimeRegistry: ObservableObject {
               let selection = state.workspaceSelection(containingWorkspaceID: workspaceID) else { return false }
         return Self.isPanelOnScreen(panelID, selection: selection, state: state)
     }
+    #endif
 
     func localDocumentRuntime(for panelID: UUID, forAutomation: Bool = false) -> LocalDocumentPanelRuntime {
         if let runtime = localDocumentRuntimeByPanelID[panelID] {
@@ -150,8 +160,10 @@ final class WebPanelRuntimeRegistry: ObservableObject {
         localDocumentRuntimeByPanelID[panelID] = runtime
         localDocumentRuntimeObservationByPanelID[panelID] = runtime.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
+            #if os(macOS)
             // A hidden editor can finish saving or leave edit mode.
             self?.schedulePageReconciliation()
+            #endif
         }
         if let pendingRevealLine = pendingLocalDocumentRevealLineByPanelID.removeValue(forKey: panelID) {
             runtime.requestReveal(lineNumber: pendingRevealLine)
@@ -426,14 +438,17 @@ final class WebPanelRuntimeRegistry: ObservableObject {
 
 private extension WebPanelRuntimeRegistry {
     func pageWasCreated(panelID: UUID, forAutomation: Bool) {
+        #if os(macOS)
         if forAutomation, let state = store?.state,
            let selection = state.workspaceSelection(containingPanelID: panelID),
            !Self.isPanelOnScreen(panelID, selection: selection, state: state) {
             offscreenAutomationPanelIDs.insert(panelID)
         }
         schedulePageReconciliation()
+        #endif
     }
 
+    #if os(macOS)
     static func isPanelOnScreen(_ panelID: UUID, selection: WindowWorkspaceSelection, state: AppState) -> Bool {
         state.selectedWorkspaceID(in: selection.windowID) == selection.workspaceID &&
             visiblePanelIDs(in: selection.workspace, window: selection.window).contains(panelID)
@@ -530,6 +545,75 @@ private extension WebPanelRuntimeRegistry {
         }
         return visible
     }
+
+    #else
+    func bindStateObservation(to store: AppStore) {
+        stateObservation?.cancel()
+        synchronize(with: store.state)
+        stateObservation = store.$state.sink { [weak self] state in
+            self?.synchronize(with: state)
+        }
+    }
+
+    func synchronize(with state: AppState) {
+        let liveBrowserPanelIDs = liveBrowserPanelIDs(in: state)
+        browserRuntimeByPanelID = browserRuntimeByPanelID.filter { panelID, _ in
+            liveBrowserPanelIDs.contains(panelID)
+        }
+        browserRuntimeObservationByPanelID = browserRuntimeObservationByPanelID.filter { panelID, _ in
+            liveBrowserPanelIDs.contains(panelID)
+        }
+
+        let liveLocalDocumentPanelIDs = liveLocalDocumentPanelIDs(in: state)
+        localDocumentRuntimeByPanelID = localDocumentRuntimeByPanelID.filter { panelID, _ in
+            liveLocalDocumentPanelIDs.contains(panelID)
+        }
+        localDocumentRuntimeObservationByPanelID = localDocumentRuntimeObservationByPanelID.filter { panelID, _ in
+            liveLocalDocumentPanelIDs.contains(panelID)
+        }
+        pendingLocalDocumentRevealLineByPanelID = pendingLocalDocumentRevealLineByPanelID.filter { panelID, _ in
+            liveLocalDocumentPanelIDs.contains(panelID)
+        }
+
+        let previousScratchpadPanelIDs = Set(scratchpadRuntimeByPanelID.keys)
+        let liveScratchpadPanelIDs = liveScratchpadPanelIDs(in: state)
+        let removedScratchpadPanelIDs = previousScratchpadPanelIDs.subtracting(liveScratchpadPanelIDs)
+        if removedScratchpadPanelIDs.isEmpty == false {
+            ToasttyLog.info(
+                "Pruning stale Scratchpad panel runtimes",
+                category: .state,
+                metadata: [
+                    "registry_id": registryID,
+                    "process_id": "\(ProcessInfo.processInfo.processIdentifier)",
+                    "previous_scratchpad_runtime_count": "\(previousScratchpadPanelIDs.count)",
+                    "live_scratchpad_panel_count": "\(liveScratchpadPanelIDs.count)",
+                    "removed_panel_ids": removedScratchpadPanelIDs
+                        .map(\.uuidString)
+                        .sorted()
+                        .joined(separator: ","),
+                ]
+            )
+        }
+        scratchpadRuntimeByPanelID = scratchpadRuntimeByPanelID.filter { panelID, _ in
+            liveScratchpadPanelIDs.contains(panelID)
+        }
+        scratchpadRuntimeObservationByPanelID = scratchpadRuntimeObservationByPanelID.filter { panelID, _ in
+            liveScratchpadPanelIDs.contains(panelID)
+        }
+    }
+
+    func liveBrowserPanelIDs(in state: AppState) -> Set<UUID> {
+        state.workspacesByID.values.reduce(into: Set<UUID>()) { result, workspace in
+            for (panelID, panelState) in workspace.allPanelsByID {
+                guard case .web(let webState) = panelState,
+                      webState.definition == .browser else {
+                    continue
+                }
+                result.insert(panelID)
+            }
+        }
+    }
+    #endif
 
     func liveLocalDocumentPanelIDs(in state: AppState) -> Set<UUID> {
         state.workspacesByID.values.reduce(into: Set<UUID>()) { result, workspace in

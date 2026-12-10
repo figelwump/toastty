@@ -17,7 +17,7 @@ final class RemoteProtocolBaselineFixtureTests: XCTestCase {
 
         XCTAssertEqual(
             fixtureURLs.count,
-            69,
+            71,
             "Adding or removing canonical v1 fixtures requires an intentional iOS harness update."
         )
 
@@ -60,6 +60,8 @@ final class RemoteProtocolBaselineFixtureTests: XCTestCase {
             "input-availability-unavailable-session_writes_disabled": decode(RemoteInputAvailability.self),
             "coordinator-quiet-digests-response": decode(RemoteCoordinatorQuietDigests.self),
             "finished-tasks-response": decode(RemoteFinishedTasks.self),
+            "coordinator-card-messages-response": decode(RemoteCoordinatorCardMessages.self),
+            "coordinator-card-messages-replied-response": decode(RemoteCoordinatorCardMessages.self),
             "coordinator-attachment-image-request": decode(RemoteCoordinatorAttachmentImageRequest.self),
             "coordinator-attachment-image-response": decode(RemoteCoordinatorAttachmentImageResponse.self),
             "coordinator-attachment-image-refusal": decode(RemoteCoordinatorAttachmentImageResponse.self),
@@ -103,7 +105,7 @@ final class RemoteProtocolBaselineFixtureTests: XCTestCase {
 
         // APNs session and verification fixtures have an outer aps envelope;
         // PushPayloadFixtureTests decodes their nested strict push model.
-        XCTAssertEqual(decoders.count, 53)
+        XCTAssertEqual(decoders.count, 55)
         for (name, decoder) in decoders {
             try decoder(fixtureData(named: name))
         }

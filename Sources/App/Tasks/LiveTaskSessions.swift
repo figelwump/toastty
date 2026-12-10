@@ -90,7 +90,9 @@ final class LiveTaskSessions: TaskSessionProviding {
             transcriptPath: binding.flatMap { $0.sessionFilePath.isEmpty ? nil : $0.sessionFilePath },
             latestTurnStartedAt: record.turnStartedAt
                 ?? record.lastTurnEndedAt?.addingTimeInterval(-(record.lastTurnDuration ?? 0))
-                ?? record.startedAt
+                ?? record.startedAt,
+            repoRoot: record.repoRoot,
+            startedAt: record.startedAt
         )
     }
 
@@ -121,10 +123,11 @@ final class LiveTaskSessions: TaskSessionProviding {
     }
 
     func deliverSteering(
-        _ text: String, panelID: UUID, mayType: @escaping @MainActor (TaskSteerTarget) -> Bool
+        _ text: String, panelID: UUID, didSubmit: @MainActor (TaskSteerDelivery) -> Void = { _ in },
+        mayType: @escaping @MainActor (TaskSteerTarget) -> Bool
     ) async -> Result<TaskSteerDelivery, TaskSteerFailure> {
         steerSender.releasePanels { activeSession(panelID: $0) == nil }
-        return await steerSender.send(text, panelID: panelID, mayType: mayType)
+        return await steerSender.send(text, panelID: panelID, didSubmit: didSubmit, mayType: mayType)
     }
 
     func lastSteerTypedAt(panelID: UUID) -> Date? {

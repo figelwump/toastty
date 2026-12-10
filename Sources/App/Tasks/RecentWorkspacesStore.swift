@@ -28,6 +28,8 @@ struct TaskWorkspaceChoices: Equatable {
         var id: UUID
         var title: String
         var rootDirectory: String?
+        /// What the workspace is for, from its workspace page (Linux).
+        var synopsis: String? = nil
     }
 
     var open: [Open]

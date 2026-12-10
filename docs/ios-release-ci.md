@@ -209,20 +209,24 @@ Before archiving, the workflow checks GitHub Actions for a successful full manua
 `Toastty CI` run on the exact checked-out release SHA, unless the run uses the
 [emergency override](#emergency-override). It accepts only
 `workflow_dispatch` runs from `main` in `figelwump/toastty`, with workflow ID
-`340799440` and path `.github/workflows/mobile-ios.yml`. PR gates and legacy
-push runs do not qualify.
+`340799440` and path `.github/workflows/mobile-ios.yml`. PR gates and
+legacy push runs do not qualify.
 
 The newest trusted manual run must have a successful current attempt. The helper
 also requires one successful result for each of `CI gate`, `Script tests`,
-`Web panel tests`, `macOS contract tests`, `iOS tests (Debug)`, and
-`iOS tests (Release)`, all from that exact source and attempt. These names are maintained in
+`Web panel tests`, `macOS build, tests and smoke`, `iOS tests (Debug)`, `iOS tests (Debug Fixture UI)`, and
+`iOS tests (Release)`, all from that exact source and attempt. The Linux jobs of
+the same run are not release evidence. These names are maintained in
 `.github/ios-release-ci-jobs.json` and checked against the workflow. A failed or pending
 newer manual run blocks an older green result. Missing, skipped, cancelled,
 abandoned, failed, pending, incomplete, or unavailable evidence blocks archiving
-and upload.
+and upload. A release run using this gate requires the Debug Fixture UI result
+even if it builds an earlier source SHA.
 
 Full manual CI retains app/domain correctness tests in both iOS configurations,
-the complete Debug UI suite, and the provisional performance budget. Release
+the complete Debug UI suite, and the provisional performance budget. The Debug
+job covers all UI classes except `ToasttyMobileFixtureUITests`. The Debug Fixture
+UI job covers that entire class on a separate simulator runner. Release
 excludes the Debug-only UI bundle. PRs run no hosted iOS tests. The release task checks for existing green full
 evidence on the exact main SHA before dispatching another run. TestFlight
 does not repeat simulator tests or download CI build artifacts.

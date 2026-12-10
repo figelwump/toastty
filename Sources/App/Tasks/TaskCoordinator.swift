@@ -61,7 +61,7 @@ extension AgentLaunchService: TaskAgentLaunching {
             profileID: conversation.agent.rawValue, workspaceID: workspaceID, panelID: panelID,
             cwd: conversation.cwd, model: model, reasoningEffort: reasoningEffort,
             focusPolicy: .preserveFirstResponder, resume: conversation,
-            settleFirstPromptAfterResume: true, beforeDispatch: beforeDispatch
+            settleFirstPromptAfterResume: conversation.agent != .antigravity, beforeDispatch: beforeDispatch
         )
     }
 
@@ -129,6 +129,15 @@ struct TaskSessionInfo: Equatable {
     /// Toastty started. A turn starts when the prompt is submitted, so text
     /// typed before this time is not in the prompt any more.
     var latestTurnStartedAt: Date? = nil
+    var repoRoot: String? = nil
+    var startedAt: Date? = nil
+
+    var scratchpadLink: ScratchpadSessionLink {
+        ScratchpadSessionLink(
+            sessionID: sessionID, agent: agent, sourcePanelID: panelID, sourceWorkspaceID: workspaceID,
+            repoRoot: repoRoot, cwd: cwd, displayTitle: title, startedAt: startedAt
+        )
+    }
 }
 
 /// What Toastty sees at a task agent's prompt, apart from the status that
@@ -232,7 +241,8 @@ protocol TaskSessionProviding: AnyObject {
     /// prompt. Nothing is typed into a permission prompt or a question.
     /// `mayType`: see `TaskSteerSender.send`.
     func deliverSteering(
-        _ text: String, panelID: UUID, mayType: @escaping @MainActor (TaskSteerTarget) -> Bool
+        _ text: String, panelID: UUID, didSubmit: @MainActor (TaskSteerDelivery) -> Void,
+        mayType: @escaping @MainActor (TaskSteerTarget) -> Bool
     ) async -> Result<TaskSteerDelivery, TaskSteerFailure>
     /// When `deliverSteering` last typed into the panel. A prompt that it
     /// typed at after the turn ended is taken, also while the agent's hooks
@@ -269,7 +279,8 @@ extension TaskSessionProviding {
     func activeSessions(workspaceID: UUID) -> [TaskSessionInfo] { [] }
     func deliver(_ text: String, panelID: UUID) -> TerminalInputDeliveryResult { .unavailable }
     func deliverSteering(
-        _ text: String, panelID: UUID, mayType: @escaping @MainActor (TaskSteerTarget) -> Bool
+        _ text: String, panelID: UUID, didSubmit: @MainActor (TaskSteerDelivery) -> Void,
+        mayType: @escaping @MainActor (TaskSteerTarget) -> Bool
     ) async -> Result<TaskSteerDelivery, TaskSteerFailure> {
         .success(.mustWait)
     }
@@ -378,6 +389,7 @@ final class TaskCoordinator: ObservableObject {
 
     let records: TaskRecordStore
     let store: AppStore
+    let scratchpadDocumentStore: ScratchpadDocumentStore?
     weak var launcher: (any TaskAgentLaunching)?
     let configLoader: () throws -> TasksConfig
     private let attachmentsDirectoryURL: URL
@@ -441,9 +453,9 @@ final class TaskCoordinator: ObservableObject {
     /// Unsaved local documents in a workspace, which closing it would lose.
     var unsavedDocumentCount: (UUID) -> Int = { _ in 0 }
     /// Closes a task space that Complete or Archive finished, and moves
-    /// focus to the next active panel. Without it, the close selects the
-    /// neighboring workspace.
-    var closeFinishedTaskSpace: ((UUID) -> Bool)?
+    /// focus to the next active panel. The stage is from before the finish.
+    /// Without a handler, the close selects the neighboring workspace.
+    var closeFinishedTaskSpace: ((_ workspaceID: UUID, _ previousStage: TaskStage?) -> Bool)?
     /// Merge prompts waiting for an agent's input to be ready.
     var mergeDeliveryTasks: [UUID: Task<Void, Never>] = [:]
     enum FableRecoveryResult {
@@ -457,6 +469,25 @@ final class TaskCoordinator: ObservableObject {
     var restartingTaskConversations: Set<String> = []
     /// Archives and release cleanups running in the background.
     var cleanupTasks: [UUID: Task<Void, Never>] = [:]
+    /// Where finished tasks' temporary folders are; see
+    /// `removeTemporaryFiles(ofTasks:)`. `nil` turns their removal off, as
+    /// in tests that leave it unset.
+    var temporaryFileLocations: TaskTemporaryFileLocations?
+    /// A top-level workspace's synopsis (the workspace page, Linux), which
+    /// `task.workspace-choices` shows so that a new task can be
+    /// placed by what each workspace is for. `nil` where there is none.
+    var workspaceSynopsis: ((UUID) -> String?)?
+    /// The pass that removes ended tasks' temporary folders, while it
+    /// runs, and the tasks that ended meanwhile.
+    var temporaryFilesPass: Task<Void, Never>?
+    var temporaryFilesPassRequested: Set<UUID> = []
+    /// A pass that waits for the sessions of a closed task space to exit,
+    /// and the tasks it is for.
+    var delayedTemporaryFilesPass: Task<Void, Never>?
+    var temporaryFilesEndedTasks: Set<UUID> = []
+    /// How long a closed task space's sessions get to exit before its
+    /// temporary folders are checked.
+    var temporaryFilesCloseDelay: Duration = .seconds(10)
     var isCheckingReleases = false
     /// `toastty task watch --wait` watches, which only last while the app runs.
     var waitWatches: [UUID: TaskWaitWatch] = [:]
@@ -465,6 +496,13 @@ final class TaskCoordinator: ObservableObject {
     /// By session ID, the completed turn whose prompt an automatic message
     /// or uncertain send used. Automatic messages wait for a new prompt.
     var automaticPromptDeliveryTurnEnds: [String: Date] = [:]
+    /// Provenance for the current or last turn of a task agent. The next
+    /// start consumes a submitted prompt or removes the old turn.
+    enum ChildMessageTurn {
+        case submitted(at: Date, previousTurnEnd: Date?)
+        case started(at: Date)
+    }
+    var childMessageTurns: [String: ChildMessageTurn] = [:]
     /// By session ID, when Toastty last typed a message without a confirmed
     /// Return. Its text can be in the prompt until a turn starts after it.
     var unconfirmedDeliveryTimes: [String: Date] = [:]
@@ -486,6 +524,7 @@ final class TaskCoordinator: ObservableObject {
     init(
         records: TaskRecordStore,
         store: AppStore,
+        scratchpadDocumentStore: ScratchpadDocumentStore? = nil,
         launcher: (any TaskAgentLaunching)?,
         configLoader: @escaping () throws -> TasksConfig,
         attachmentsDirectoryURL: URL,
@@ -502,6 +541,7 @@ final class TaskCoordinator: ObservableObject {
     ) {
         self.records = records
         self.store = store
+        self.scratchpadDocumentStore = scratchpadDocumentStore
         self.launcher = launcher
         self.configLoader = configLoader
         self.attachmentsDirectoryURL = attachmentsDirectoryURL
@@ -956,7 +996,12 @@ final class TaskCoordinator: ObservableObject {
     func workspaceChoices() -> TaskWorkspaceChoices {
         TaskWorkspaceChoices(
             open: topLevelWorkspaces().map {
-                TaskWorkspaceChoices.Open(id: $0.id, title: $0.title, rootDirectory: Self.rootDirectory(of: $0, fileManager: fileManager))
+                TaskWorkspaceChoices.Open(
+                    id: $0.id,
+                    title: $0.title,
+                    rootDirectory: Self.rootDirectory(of: $0, fileManager: fileManager),
+                    synopsis: workspaceSynopsis?($0.id)
+                )
             },
             recent: (recentWorkspaces?.items ?? []).filter { openWorkspace(onRoot: $0.rootDirectory) == nil }
         )
@@ -1821,6 +1866,9 @@ final class TaskCoordinator: ObservableObject {
 
     /// With no profile, only the value's form is checked.
     func checkModel(_ model: String, profile: AgentLaunchProfileSummary?) throws {
+        if profile?.agent == .antigravity, AntigravityTaskModel.variant(model: model, effort: nil) == nil {
+            throw TaskError("Google Antigravity tasks use Gemini 4 Neon.")
+        }
         if let profile, profile.supportsModel == false {
             throw TaskError("Agent \(profile.profileID) does not accept a model.")
         }
@@ -1830,6 +1878,9 @@ final class TaskCoordinator: ObservableObject {
     }
 
     func checkEffort(_ effort: String, profile: AgentLaunchProfileSummary?) throws {
+        if profile?.agent == .antigravity, !AntigravityTaskModel.efforts.contains(effort) {
+            throw TaskError("Gemini 4 Neon supports low, medium, high, and xhigh effort.")
+        }
         if let profile, profile.supportsReasoningEffort == false {
             throw TaskError("Agent \(profile.profileID) does not accept an effort.")
         }

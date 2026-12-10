@@ -311,6 +311,9 @@ struct ToasttyCLITaskTests {
         #expect(try command(["cancel-merge"]) == .appControlRun(kind: .action, id: "task.cancel-merge", args: [:]))
         #expect(try command(["ready-for-review"]) == .appControlRun(kind: .action, id: "task.ready-for-review", args: [:]))
         #expect(try command(["needs-reply"]) == .appControlRun(kind: .action, id: "task.needs-reply", args: [:]))
+        #expect(try command(["needs-reply", "--clear"])
+            == .appControlRun(kind: .action, id: "task.needs-reply", args: ["clear": .bool(true)]))
+        #expect(throws: ToasttyCLIError.self) { try command(["needs-reply", "--clear", "--question", "Why?"]) }
         #expect(try command(["needs-reply", taskID, "--question", "Pick a hostname option"])
             == .appControlRun(kind: .action, id: "task.needs-reply", args: [
                 "taskID": .string(taskID),

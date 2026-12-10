@@ -112,6 +112,25 @@ enum ToasttyMarkdownChunking {
 
 /// Foundation owns Markdown grammar; layout consumes its semantic blocks.
 enum ToasttyMarkdownParser {
+    @MainActor private static let cache: NSCache<NSString, ParsedBlocks> = {
+        let cache = NSCache<NSString, ParsedBlocks>()
+        cache.countLimit = 600
+        return cache
+    }()
+
+    private final class ParsedBlocks {
+        let value: [ToasttyMarkdownBlock]
+        init(_ value: [ToasttyMarkdownBlock]) { self.value = value }
+    }
+
+    @MainActor static func cachedBlocks(_ text: String) -> [ToasttyMarkdownBlock] {
+        let key = text as NSString
+        if let cached = cache.object(forKey: key) { return cached.value }
+        let blocks = parse(text)
+        cache.setObject(ParsedBlocks(blocks), forKey: key)
+        return blocks
+    }
+
     static func parse(_ text: String) -> [ToasttyMarkdownBlock] {
         guard let attributed = try? AttributedString(markdown: text) else {
             return [ToasttyMarkdownBlock(
@@ -243,6 +262,21 @@ enum ToasttyMarkdownParser {
 }
 
 public struct ToasttyMarkdownBlock: Identifiable, Equatable, Sendable {
+    /// The task IDs that the parsed cards in assistant messages name.
+    @MainActor public static func cardTaskIDs(in events: [ConversationEvent]) -> Set<UUID> {
+        var ids: Set<UUID> = []
+        for event in events {
+            guard case .assistantMessage(let payload) = event.payload,
+                  payload.text.contains(CoordinatorMessageCardGroup.fenceMarker) else { continue }
+            for block in ToasttyMarkdownParser.cachedBlocks(payload.text) {
+                if case .cards(let group) = block.style {
+                    ids.formUnion(group.cards.map(\.taskID))
+                }
+            }
+        }
+        return ids
+    }
+
     enum ListMarker: Equatable, Sendable {
         case bullet
         case ordered(Int)

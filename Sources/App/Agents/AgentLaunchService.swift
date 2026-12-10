@@ -1092,11 +1092,16 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
             excludedDirectoryPaths: context.excludedDirectoryPaths,
             allowsLoginShellProbe: false
         )
+        let officialInstallPath = fileManager.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/agy").path
+        let executablePath = resolution?.executablePath ?? (
+            profile.id == AgentKind.antigravity.rawValue && command == "agy" && fileManager.isExecutableFile(atPath: officialInstallPath)
+                ? officialInstallPath : nil
+        )
         return state(
             command: command,
             commandIsExplicitPath: false,
-            executablePath: resolution?.executablePath,
-            failure: resolution == nil ? .commandNotFound : nil,
+            executablePath: executablePath,
+            failure: executablePath == nil ? .commandNotFound : nil,
             fallbackProbeUsed: resolution?.fallbackProbeUsed ?? false,
             directExecutableProbeUsed: resolution?.directExecutableProbeUsed ?? false
         )
@@ -1108,7 +1113,15 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
     /// built-in agents that are installed, which a launch accepts by name.
     func launchProfileSummaries() -> [AgentLaunchProfileSummary] {
         let configured = agentCatalogProvider.catalog.profiles
-        let profiles = configured.isEmpty ? Self.implicitProfileAgents.map(Self.implicitProfile(for:)) : configured
+        let profiles = if configured.isEmpty {
+            (Self.implicitProfileAgents + [.antigravity]).map(Self.implicitProfile(for:))
+        } else if configured.contains(where: { $0.id == AgentKind.antigravity.rawValue }) {
+            configured
+        } else if (try? profileExecutableState(profileID: AgentKind.antigravity.rawValue))?.executablePath != nil {
+            configured + [Self.implicitProfile(for: .antigravity)]
+        } else {
+            configured
+        }
         return profiles.compactMap { profile in
             guard let agent = AgentKind(rawValue: profile.id) else { return nil }
             let executable = try? profileExecutableState(profileID: profile.id)
@@ -1135,7 +1148,7 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
     private static let implicitProfileAgents: [AgentKind] = [.claude, .codex, .cursor, .grok, .mimocode, .opencode, .pi]
 
     private static func supportsImplicitProfile(_ agent: AgentKind) -> Bool {
-        implicitProfileAgents.contains(agent)
+        agent == .antigravity || implicitProfileAgents.contains(agent)
     }
 
     private static func implicitProfile(for agent: AgentKind) -> AgentProfile {
@@ -1143,7 +1156,7 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
             id: agent.rawValue,
             displayName: agent.displayName,
             argv: [implicitExecutableName(for: agent)],
-            initialPromptPlacement: (agent == .codex || agent == .claude || agent == .cursor || agent == .grok || agent == .pi)
+            initialPromptPlacement: (agent == .codex || agent == .claude || agent == .cursor || agent == .grok || agent == .pi || agent == .antigravity)
                 ? .trailing
                 : nil
         )
@@ -1153,6 +1166,8 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         switch agent {
         case .cursor:
             return "cursor-agent"
+        case .antigravity:
+            return "agy"
         case .mimocode:
             return "mimo"
         default:
@@ -1306,6 +1321,32 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         cwd: String? = nil,
         additionalDirectories: [String] = []
     ) throws -> [String] {
+        if agent == .antigravity {
+            guard forkRecord == nil, additionalDirectories.isEmpty else {
+                throw AgentLaunchError.launchOverrideUnsupported(
+                    parameter: "conversation options", profileID: profile.id
+                )
+            }
+            guard profile.argv.count == 1, let executable = profile.argv.first,
+                  AntigravityLaunchInstrumentation.isExecutableArgument(executable) else {
+                throw AgentLaunchError.invalidLaunchOverride(
+                    parameter: "profile", message: "Antigravity requires the official agy command or its absolute path"
+                )
+            }
+            guard let variant = AntigravityTaskModel.variant(model: model, effort: reasoningEffort) else {
+                throw AgentLaunchError.invalidLaunchOverride(
+                    parameter: "model", message: "Choose Gemini 4 Neon with Low, Medium, High, or Extra effort"
+                )
+            }
+            var arguments = [executable]
+            if model != nil || reasoningEffort != nil || initialPrompt != nil {
+                arguments += ["--model", variant]
+            }
+            if let prompt = try normalizedInitialPrompt(initialPrompt) {
+                arguments += ["--prompt-interactive", prompt]
+            }
+            return arguments
+        }
         let selectedArgv = AgentLaunchArgumentOverrideAdapter.applying(
             codexDeveloperInstructions: codexDeveloperInstructions,
             to: AgentLaunchArgumentOverrideAdapter.applying(
@@ -1338,10 +1379,14 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         if forkRecord != nil || !additionalDirectories.isEmpty {
             return overrideArgv + ["--", prompt]
         }
-        // A prompt that starts with a dash would be read as an option, so it
-        // goes after the standard end-of-options marker. Only the first-party
-        // commands are known to accept the marker.
-        if prompt.hasPrefix("-"),
+        // A prompt that starts with a dash would be read as an option, and for
+        // Codex a single lowercase word would be read as a subcommand (by both
+        // Codex CLI and Toastty's `--profile` allowlist), so put it after the
+        // standard end-of-options marker. Only the first-party commands are
+        // known to accept the marker.
+        let needsEndOfOptionsMarker = prompt.hasPrefix("-")
+            || (agent == .codex && CodexCommandProfilePolicy.isSubcommandShapedToken(prompt))
+        if needsEndOfOptionsMarker,
            Self.argvRunsFirstPartyPromptCommand(profile.argv, for: agent),
            // A configured marker already ends the options; a second one
            // would itself be read as the prompt.
@@ -1373,6 +1418,11 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         for profile: AgentProfile,
         agent: AgentKind
     ) -> AgentInitialPromptPlacement? {
+        if agent == .antigravity {
+            guard profile.argv.count == 1, let executable = profile.argv.first,
+                  AntigravityLaunchInstrumentation.isExecutableArgument(executable) else { return nil }
+            return .trailing
+        }
         if let placement = profile.initialPromptPlacement {
             return placement
         }
@@ -1402,6 +1452,8 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
             commandNames = ["cursor-agent"]
         case .grok:
             commandNames = ["grok"]
+        case .antigravity:
+            commandNames = ["agy"]
         case .pi:
             commandNames = ["pi"]
         default:

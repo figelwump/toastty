@@ -132,10 +132,10 @@ struct AutomationSocketServerAppControlTests: AutomationSocketServerTestSupport 
         #expect(directoriesParameter?.stringArray("supportedProfileIDs") == ["codex", "claude"])
         #expect(directoriesParameter?["repeatable"] == .bool(true))
         #expect(modelParameter?.stringArray("supportedProfileIDs") == [
-            "codex", "claude", "cursor", "grok", "opencode", "mimocode", "pi",
+            "codex", "claude", "cursor", "grok", "antigravity", "opencode", "mimocode", "pi",
         ])
         #expect(reasoningParameter?.stringArray("supportedProfileIDs") == [
-            "codex", "claude", "grok", "pi",
+            "codex", "claude", "grok", "antigravity", "pi",
         ])
 
         let panelCloseDescriptor = commands.compactMap { entry -> [String: AutomationJSONValue]? in

@@ -818,7 +818,9 @@ struct AgentLaunchServiceTests {
         #expect(plan.environment["CODEX_TUI_DISABLE_KEYBOARD_ENHANCEMENT"] == "0")
     }
 
-    @Test
+    // The fixture cwd is a literal /tmp path; a host with /tmp/.git makes it
+    // resolve a repository root.
+    @Test(.disabled(if: FileManager.default.fileExists(atPath: "/tmp/.git")))
     func launchQuotesDirectLaunchEnvironmentAndArgv() throws {
         let store = AppStore(persistTerminalFontPreference: false)
         let sessionRuntimeStore = SessionRuntimeStore()
@@ -928,6 +930,29 @@ struct AgentLaunchServiceTests {
         #expect(result.agent == .codex)
         #expect(result.displayName == "Codex")
         #expect(command.contains("codex '/work-on POP-1234'"))
+    }
+
+    @Test(arguments: ["continue", "login", "review"])
+    func launchDelimitsSingleWordCodexInitialPromptsWithEndOfOptionsMarker(prompt: String) throws {
+        let store = AppStore(persistTerminalFontPreference: false)
+        let sessionRuntimeStore = SessionRuntimeStore()
+        sessionRuntimeStore.bind(store: store)
+        let terminalRouter = TestTerminalCommandRouter()
+        terminalRouter.defaultPromptState = .idleAtPrompt
+        let service = AgentLaunchService(
+            store: store,
+            terminalCommandRouter: terminalRouter,
+            sessionRuntimeStore: sessionRuntimeStore,
+            agentCatalogProvider: TestAgentCatalogProvider(profiles: []),
+            cliExecutablePathProvider: { "/bin/sh" },
+            socketPathProvider: { "/tmp/toastty-tests.sock" },
+            codexStatusTrackingSourceProvider: { .hooks }
+        )
+
+        let result = try service.launch(profileID: "codex", initialPrompt: prompt)
+        let command = try #require(terminalRouter.sentTextByPanelID[result.panelID])
+
+        #expect(command.contains("codex -- \(prompt)"))
     }
 
     @Test

@@ -86,8 +86,7 @@ extension TaskCoordinator {
                 continue
             }
             guard let session = liveAgentSession(of: record, ownAgentOnly: true) else { continue }
-            // It goes before a waiting `task send` message, whose turn would
-            // clear the question, and takes the prompts that such a message
+            // It goes before a waiting `task send` message and takes the prompts that such a message
             // takes: also that of an agent whose turn an error ended.
             guard wasInterruptedAtQuit(record) == false,
                   let turnEnd = automaticPromptTurnEnd(for: session, yieldsToSteer: false, rest: .reportedOrStopped) else {
@@ -122,22 +121,16 @@ extension TaskCoordinator {
         tellCoordinator(at: at)
     }
 
-    /// The question of `record` ends with new work in its task: the turn
-    /// either types a card's answer, or comes from something else. A card
-    /// answer that still waits is dropped. A question without a card's
-    /// answer, which the user typed into the task since it was asked, ends
-    /// as answered in the task. Call it before the question clears.
-    func noteQuestionEnds(_ record: TaskRecord, at: Date) -> ((inout TaskRecord) -> Void)? {
+    /// Cancel a queued card answer or record the user's answer in the task.
+    /// Call it only when the question is ending.
+    func noteQuestionEnds(_ record: TaskRecord, at: Date, answeredInTask: Bool = false) -> ((inout TaskRecord) -> Void)? {
         guard let request = record.replyRequest, let requestID = request.id, request.approvalID == nil else { return nil }
         if var answer = record.questionAnswer(requestID: requestID) {
             guard answer.delivery == .queued else { return nil }
             answer.delivery = .cancelled
             return { $0.recordQuestionAnswer(answer) }
         }
-        // Only the asking agent's own terminal, or a phone's message to it:
-        // typing in another shell of the task space answers nothing.
-        guard let session = liveAgentSession(of: record, ownAgentOnly: true),
-              let typedAt = sessions?.lastUserInputAt(panelID: session.panelID), typedAt > request.askedAt else { return nil }
+        guard answeredInTask else { return nil }
         let answer = TaskQuestionAnswer(requestID: requestID, outcome: .inTask, at: at)
         return { $0.recordQuestionAnswer(answer) }
     }

@@ -19,6 +19,8 @@ public struct TaskQueuedMessage: Codable, Equatable, Identifiable, Sendable {
     /// The sender, as `task get` names it.
     public var from: String
     public var queuedAt: Date
+    /// Set by Toastty when the sender is a child of the receiving task.
+    public var fromChild: Bool?
     /// `true` for a message from a `task send` without `--queue`, which
     /// would have steered. It goes before Toastty's other messages, as a
     /// message for the agent's current turn would have, and waits only for
@@ -57,7 +59,8 @@ public struct TaskQueuedMessage: Codable, Equatable, Identifiable, Sendable {
     }
 
     public init(
-        id: UUID = UUID(), text: String, from: String, queuedAt: Date, steer: Bool = false, outcome: Outcome? = nil
+        id: UUID = UUID(), text: String, from: String, queuedAt: Date, steer: Bool = false, outcome: Outcome? = nil,
+        fromChild: Bool = false
     ) {
         self.id = id
         self.text = text
@@ -65,6 +68,7 @@ public struct TaskQueuedMessage: Codable, Equatable, Identifiable, Sendable {
         self.queuedAt = queuedAt
         self.steer = steer ? true : nil
         self.outcome = outcome
+        self.fromChild = fromChild ? true : nil
     }
 
     public var isWaiting: Bool { outcome == nil }

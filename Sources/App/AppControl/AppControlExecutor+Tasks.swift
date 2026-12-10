@@ -97,6 +97,16 @@ extension AppControlExecutor {
             return .init(didMutateState: true, result: Self.taskSnapshot(updated))
         case .taskNeedsReply:
             let record = try ownOrVisibleTask(args: args, coordinator: coordinator)
+            if try args.taskBool("clear") == true {
+                guard args["question"] == nil, args["approval"] == nil,
+                      args["fleetVersion"] == nil, args["fleetTargets"] == nil else {
+                    throw AutomationSocketError.invalidPayload("An explicit withdrawal takes no question, approval, or fleet checks.")
+                }
+                let updated = try perform {
+                    try coordinator.withdrawReply(taskID: record.id, sessionID: callerManagedSession()?.sessionID)
+                }
+                return .init(didMutateState: true, result: Self.taskSnapshot(updated))
+            }
             let version = args.taskString("fleetVersion")
             let targets = args.taskString("fleetTargets")
             let approval = try args.taskBool("approval") == true || version != nil || targets != nil
@@ -183,7 +193,12 @@ extension AppControlExecutor {
             return .init(didMutateState: true, result: Self.taskSnapshot(updated))
         case .taskMarkDone:
             let record = try visibleTask(args: args, coordinator: coordinator)
-            let updated = try perform { try coordinator.markDone(taskID: record.id) }
+            let updated = try perform {
+                #if os(Linux)
+                try coordinator.requireAgentPromptForCompletion(taskID: record.id)
+                #endif
+                return try coordinator.markDone(taskID: record.id)
+            }
             return .init(didMutateState: true, result: Self.taskSnapshot(updated))
         case .taskArchive:
             throw AutomationSocketError.invalidPayload("task.archive checks git before it returns; send it through app_control.run_action")
@@ -198,9 +213,12 @@ extension AppControlExecutor {
                 )
             }
             let record = try visibleTask(args: args, coordinator: coordinator)
-            let message = try taskSendMessage(args: args)
-            let from = Self.senderName(messageSender(statedName: try statedSenderName(args: args)))
-            let (queued, position) = try perform { try coordinator.queueMessage(taskID: record.id, text: message, from: from) }
+            let sender = messageSender(statedName: try statedSenderName(args: args))
+            let message = try taskSendMessage(args: args, sender: sender)
+            let fromChild = isChild(sender, of: record.id, coordinator: coordinator)
+            let (queued, position) = try perform {
+                try coordinator.queueMessage(taskID: record.id, text: message, from: Self.senderName(sender), fromChild: fromChild)
+            }
             return .init(didMutateState: true, result: Self.queuedSendResult(queued, taskID: record.id, position: position))
         case .taskWatch:
             let target = try visibleTask(args: args, coordinator: coordinator)
@@ -342,34 +360,38 @@ extension AppControlExecutor {
     /// The checks of a `task.send`, in this request's context, and the
     /// sender as `task.get` lists it. `nil` for a send with `queue`, which
     /// does not wait for the agent's state.
-    func prepareTaskSend(args: [String: AutomationJSONValue]) throws -> (TaskCoordinator, UUID, String, from: String)? {
+    func prepareTaskSend(args: [String: AutomationJSONValue]) throws -> (TaskCoordinator, UUID, String, from: String, fromChild: Bool)? {
         guard try taskSendQueues(args: args) == false else { return nil }
         let coordinator = try requiredTaskCoordinator()
         let record = try visibleTask(args: args, coordinator: coordinator)
-        let from = Self.senderName(messageSender(statedName: try statedSenderName(args: args)))
-        return (coordinator, record.id, try taskSendMessage(args: args), from)
+        let sender = messageSender(statedName: try statedSenderName(args: args))
+        return (coordinator, record.id, try taskSendMessage(args: args, sender: sender), Self.senderName(sender),
+                isChild(sender, of: record.id, coordinator: coordinator))
+    }
+
+    private func isChild(_ sender: CoordinatorMessageHeader.Sender, of taskID: UUID, coordinator: TaskCoordinator) -> Bool {
+        guard case .task(let senderID, _) = sender else { return false }
+        return coordinator.records.record(id: senderID)?.parentTaskID == taskID
     }
 
     /// The text `task.send` types: a first line that names the sender, from
     /// the caller and never from the text, then the caller's text. An empty
     /// text is refused here, before the first line makes it look full.
-    private func taskSendMessage(args: [String: AutomationJSONValue]) throws -> String {
+    private func taskSendMessage(args: [String: AutomationJSONValue], sender: CoordinatorMessageHeader.Sender) throws -> String {
         guard let text = args.taskString("text") else {
             throw AutomationSocketError.invalidPayload("text is required")
         }
         guard text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
             throw AutomationSocketError.invalidPayload("The message is empty.")
         }
-        return CoordinatorMessageHeader.message(
-            from: messageSender(statedName: try statedSenderName(args: args)), text: text, toTask: true
-        )
+        return CoordinatorMessageHeader.message(from: sender, text: text, toTask: true)
     }
 
     func finishTaskSend(
-        _ coordinator: TaskCoordinator, taskID: UUID, text: String, from: String
+        _ coordinator: TaskCoordinator, taskID: UUID, text: String, from: String, fromChild: Bool
     ) async throws -> AppControlActionOutcome {
         do {
-            switch try await coordinator.send(taskID: taskID, text: text, from: from) {
+            switch try await coordinator.send(taskID: taskID, text: text, from: from, fromChild: fromChild) {
             case .typed(let delivery, let session):
                 return .init(didMutateState: false, result: [
                     "taskID": .string(taskID.uuidString),
@@ -493,7 +515,7 @@ extension AppControlExecutor {
     }
 
     /// The named task, or without a taskID the calling agent's own task.
-    private func ownOrVisibleTask(args: [String: AutomationJSONValue], coordinator: TaskCoordinator) throws -> TaskRecord {
+    func ownOrVisibleTask(args: [String: AutomationJSONValue], coordinator: TaskCoordinator) throws -> TaskRecord {
         if args.taskString("taskID") == nil {
             guard let own = coordinator.task(inWorkspace: callerManagedSession()?.workspaceID) else {
                 throw AutomationSocketError.invalidPayload("taskID is required outside a task's agent session")
@@ -654,6 +676,9 @@ extension AppControlExecutor {
             cleanup["taskSpaceClosesAt"] = .string(ISO8601DateFormatter().string(from: until))
             snapshot["cleanup"] = .object(cleanup)
         }
+        // The folder for the task's temporary files, which Toastty removes
+        // once the task is finished and its task space closed.
+        snapshot["temporaryDirectory"] = coordinator.temporaryDirectoryPath(taskID: record.id).map(AutomationJSONValue.string) ?? .null
         let status = coordinator.agentStatus(of: record)
         func optional(_ value: String?) -> AutomationJSONValue { value.map(AutomationJSONValue.string) ?? .null }
         let modelRecovery: AutomationJSONValue
@@ -955,6 +980,7 @@ extension AppControlExecutor {
         let open = choices.open.filter { callerMayAutomateWorkspace($0.id) }.map { workspace -> AutomationJSONValue in
             var object: [String: AutomationJSONValue] = ["workspaceID": .string(workspace.id.uuidString), "title": .string(workspace.title)]
             if let root = workspace.rootDirectory { object["rootDirectory"] = .string(root) }
+            if let synopsis = workspace.synopsis { object["synopsis"] = .string(synopsis) }
             return .object(object)
         }
         let recent = isScoped ? [] : choices.recent.map { item -> AutomationJSONValue in
@@ -1227,6 +1253,19 @@ extension AppControlExecutor {
                 "stepsDone": .array(cleanup.stepsDone.map(AutomationJSONValue.string)),
                 "problem": optional(cleanup.problem),
                 "finishedAt": date(cleanup.finishedAt),
+            ])
+        }
+        if let temporaryFiles = record.temporaryFiles {
+            snapshot["temporaryFiles"] = .object([
+                "removed": .array(temporaryFiles.removed.map(AutomationJSONValue.string)),
+                "kept": .array(temporaryFiles.kept.map { kept in
+                    .object([
+                        "path": .string(kept.path),
+                        "reason": .string(kept.reason.rawValue),
+                        "detail": optional(kept.detail),
+                    ])
+                }),
+                "lastPassAt": date(temporaryFiles.lastPassAt),
             ])
         }
         if let release = record.release {

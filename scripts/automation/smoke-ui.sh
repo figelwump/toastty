@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$ROOT_DIR/scripts/automation/runtime-ownership.sh"
+source "$ROOT_DIR/scripts/automation/smoke-platform.sh"
 BOOTSTRAP_WORKTREE_SCRIPT="$ROOT_DIR/scripts/dev/bootstrap-worktree.sh"
 RUN_ID="${RUN_ID:-smoke-$(date +%Y%m%d-%H%M%S)}"
 RUNTIME_LABEL="$(toastty_sanitize_runtime_label "$RUN_ID")"
@@ -21,10 +22,8 @@ fi
 
 READY_FILE="$ARTIFACTS_DIR/automation-ready-${RUN_ID}.json"
 INSTANCE_JSON="$TOASTTY_RUNTIME_HOME/instance.json"
-APP_BINARY="$DERIVED_PATH/Build/Products/Debug/Toastty.app/Contents/MacOS/Toastty"
+APP_BINARY="$(toastty_smoke_app_binary "$DERIVED_PATH")"
 LOG_FILE="$ARTIFACTS_DIR/app-${RUN_ID}.log"
-GHOSTTY_DEBUG_XCFRAMEWORK_PATH="$ROOT_DIR/Dependencies/GhosttyKit.Debug.xcframework"
-GHOSTTY_RELEASE_XCFRAMEWORK_PATH="$ROOT_DIR/Dependencies/GhosttyKit.Release.xcframework"
 GHOSTTY_XCFRAMEWORK_PATH=""
 GHOSTTY_INTEGRATION_DISABLED="${TUIST_DISABLE_GHOSTTY:-${TOASTTY_DISABLE_GHOSTTY:-0}}"
 GHOSTTY_INPUT_READINESS_REQUIRED=0
@@ -42,10 +41,7 @@ FRONT_APP_RESTORE_DONE=0
 mkdir -p "$ARTIFACTS_DIR" "$TOASTTY_RUNTIME_HOME" "$(dirname "$SOCKET_PATH")"
 rm -f "$SOCKET_PATH" "$READY_FILE" "$INSTANCE_JSON" "$LOG_FILE"
 
-if ! command -v nc >/dev/null 2>&1; then
-  echo "error: nc is required for socket requests" >&2
-  exit 1
-fi
+toastty_smoke_require_request_tools || exit 1
 
 frontmost_bundle_id() {
   local front_asn
@@ -96,6 +92,7 @@ cleanup() {
     kill "$APP_PID" >/dev/null 2>&1 || true
     wait "$APP_PID" >/dev/null 2>&1 || true
   fi
+  toastty_smoke_stop_display
 
   # Fallback smoke runs regenerate the project without Ghostty; restore the
   # default Xcode workspace afterward when local artifacts are available.
@@ -121,15 +118,11 @@ badge = "SMOKE"
 startupCommand = "printf 'PROFILE:%s:%s\\\\n' \"\$TOASTTY_TERMINAL_PROFILE_ID\" \"\$TOASTTY_LAUNCH_REASON\"; printf '\\\\033]2;${PROFILE_SMOKE_TITLE}\\\\007'; sleep 2"
 EOF
 
-if ! "$BOOTSTRAP_WORKTREE_SCRIPT" >/dev/null; then
+if ! toastty_smoke_bootstrap; then
   exit 1
 fi
 
-if [[ -f "$GHOSTTY_DEBUG_XCFRAMEWORK_PATH/Info.plist" ]]; then
-  GHOSTTY_XCFRAMEWORK_PATH="$GHOSTTY_DEBUG_XCFRAMEWORK_PATH"
-elif [[ -f "$GHOSTTY_RELEASE_XCFRAMEWORK_PATH/Info.plist" ]]; then
-  GHOSTTY_XCFRAMEWORK_PATH="$GHOSTTY_RELEASE_XCFRAMEWORK_PATH"
-fi
+GHOSTTY_XCFRAMEWORK_PATH="$(toastty_smoke_ghostty_artifact)"
 if [[ "$GHOSTTY_INTEGRATION_DISABLED" != "1" && -n "$GHOSTTY_XCFRAMEWORK_PATH" ]]; then
   GHOSTTY_INPUT_READINESS_REQUIRED=1
 fi
@@ -137,13 +130,8 @@ if [[ "$GHOSTTY_INTEGRATION_DISABLED" == "1" && -n "$GHOSTTY_XCFRAMEWORK_PATH" ]
   RESTORE_GHOSTTY_ENABLED_WORKSPACE=1
 fi
 
-xcodebuild \
-  -workspace toastty.xcworkspace \
-  -scheme ToasttyApp \
-  -configuration Debug \
-  -destination "platform=macOS,arch=${ARCH}" \
-  -derivedDataPath "$DERIVED_PATH" \
-  build >/dev/null
+toastty_smoke_build "$DERIVED_PATH" "$ARCH" >/dev/null
+toastty_smoke_start_display "$ARTIFACTS_DIR/broadwayd-${RUN_ID}.log"
 
 toastty_export_local_ghostty_resources_dir "$ROOT_DIR"
 
@@ -183,25 +171,7 @@ toastty_assert_run_owned_instance "$INSTANCE_JSON" "$RUN_ID" "$TOASTTY_RUNTIME_H
 restore_previous_front_app
 
 send_request() {
-  local command="$1"
-  local payload="$2"
-  local request_id
-  request_id="$(uuidgen)"
-
-  local request
-  request="{\"protocolVersion\":\"1.0\",\"kind\":\"request\",\"requestID\":\"${request_id}\",\"command\":\"${command}\",\"payload\":${payload}}"
-
-  local response
-  response="$(printf '%s\n' "$request" | nc -U -w 2 "$SOCKET_PATH")"
-  if [[ -z "$response" ]]; then
-    echo "error: no response for command ${command}" >&2
-    exit 1
-  fi
-  if ! echo "$response" | grep -qE '"ok"[[:space:]]*:[[:space:]]*true'; then
-    echo "error: command failed (${command}): $response" >&2
-    exit 1
-  fi
-  printf '%s' "$response"
+  toastty_smoke_request "$SOCKET_PATH" "$1" "$2" "$(toastty_smoke_default_socket_timeout)"
 }
 
 extract_string_field() {
@@ -661,7 +631,7 @@ MARKDOWN_SCREENSHOT_PATH=""
 YAML_SCREENSHOT_PATH=""
 TOML_SCREENSHOT_PATH=""
 if [[ "$GHOSTTY_INTEGRATION_DISABLED" != "1" && -d "$GHOSTTY_XCFRAMEWORK_PATH" ]]; then
-  if [[ ! -f "$GHOSTTY_XCFRAMEWORK_PATH/Info.plist" ]]; then
+  if [[ "$TOASTTY_SMOKE_PLATFORM" == "macos" && ! -f "$GHOSTTY_XCFRAMEWORK_PATH/Info.plist" ]]; then
     echo "error: Ghostty xcframework appears invalid (missing Info.plist): $GHOSTTY_XCFRAMEWORK_PATH" >&2
     exit 1
   fi
@@ -747,6 +717,8 @@ if [[ "$GHOSTTY_INTEGRATION_DISABLED" != "1" && -d "$GHOSTTY_XCFRAMEWORK_PATH" ]
     echo "target panel id: ${TERMINAL_TARGET_PANEL_ID}" >&2
     echo "expected cwd: ${EXPECTED_CWD_CANONICAL}" >&2
     echo "last terminal_state response: ${TERMINAL_STATE_RESPONSE}" >&2
+    send_request "automation.terminal_visible_text" \
+      "{\"contains\":\"${CWD_ASSERTION_DIR}\",\"panelID\":\"${TERMINAL_TARGET_PANEL_ID}\"}" >&2 || true
     exit 1
   fi
 
@@ -822,6 +794,12 @@ if [[ "$GHOSTTY_INTEGRATION_DISABLED" != "1" && -d "$GHOSTTY_XCFRAMEWORK_PATH" ]
 
   DROP_FILE_PATH="$(mktemp "/tmp/toastty drop ${RUN_ID} XXXXXX.txt")"
   DROP_FILE_PATH_TO_CLEANUP="$DROP_FILE_PATH"
+  # Verify the path becomes one argument for the expected file. A terminal
+  # viewport can wrap the echoed path or scroll part of the edit line away.
+  DROP_CHECK_SCRIPT='test "$#" -eq 1 && test "$1" -ef "$0" && printf "%s%s\n" TOASTTY_DROP_ VERIFIED'
+  DROP_CHECK_PREFIX="$(printf "/bin/sh -c '%s' %q " "$DROP_CHECK_SCRIPT" "$DROP_FILE_PATH")"
+  DROP_CHECK_PREFIX_JSON="$(json_escape_string "$DROP_CHECK_PREFIX")"
+  send_request "automation.terminal_send_text" "{\"text\":\"${DROP_CHECK_PREFIX_JSON}\",\"submit\":false,\"allowUnavailable\":false,\"panelID\":\"${TERMINAL_TARGET_PANEL_ID}\"}" >/dev/null
   DROP_FILE_PATH_JSON="$(json_escape_string "$DROP_FILE_PATH")"
   DROP_FILE_RESPONSE="$(send_request "automation.terminal_drop_image_files" "{\"files\":[\"${DROP_FILE_PATH_JSON}\"],\"panelID\":\"${TERMINAL_TARGET_PANEL_ID}\",\"allowUnavailable\":false}")"
   if [[ "$(extract_bool_field "$DROP_FILE_RESPONSE" "available")" != "true" ]]; then
@@ -842,12 +820,12 @@ if [[ "$GHOSTTY_INTEGRATION_DISABLED" != "1" && -d "$GHOSTTY_XCFRAMEWORK_PATH" ]
     exit 1
   fi
 
-  DROP_EXPECTED_INPUT="'${DROP_FILE_PATH}'"
-  DROP_EXPECTED_INPUT_JSON="$(json_escape_string "$DROP_EXPECTED_INPUT")"
+  send_request "automation.terminal_send_text" "{\"text\":\"\",\"submit\":true,\"allowUnavailable\":false,\"panelID\":\"${TERMINAL_TARGET_PANEL_ID}\"}" >/dev/null
+  DROP_EXPECTED_OUTPUT="TOASTTY_DROP_VERIFIED"
   DROP_FOUND=0
   DROP_VISIBLE_RESPONSE=""
   for _ in $(seq 1 30); do
-    DROP_VISIBLE_RESPONSE="$(send_request "automation.terminal_visible_text" "{\"contains\":\"${DROP_EXPECTED_INPUT_JSON}\",\"panelID\":\"${TERMINAL_TARGET_PANEL_ID}\"}")"
+    DROP_VISIBLE_RESPONSE="$(send_request "automation.terminal_visible_text" "{\"contains\":\"${DROP_EXPECTED_OUTPUT}\",\"panelID\":\"${TERMINAL_TARGET_PANEL_ID}\"}")"
     if echo "$DROP_VISIBLE_RESPONSE" | grep -qE '"contains"[[:space:]]*:[[:space:]]*true'; then
       DROP_FOUND=1
       break
@@ -856,9 +834,9 @@ if [[ "$GHOSTTY_INTEGRATION_DISABLED" != "1" && -d "$GHOSTTY_XCFRAMEWORK_PATH" ]
   done
 
   if [[ "$DROP_FOUND" -ne 1 ]]; then
-    echo "error: dropped file path not observed in terminal viewport during smoke run" >&2
+    echo "error: dropped file did not reach the shell as one argument" >&2
     echo "target panel id: ${TERMINAL_TARGET_PANEL_ID}" >&2
-    echo "expected input: ${DROP_EXPECTED_INPUT}" >&2
+    echo "expected output: ${DROP_EXPECTED_OUTPUT}" >&2
     echo "last terminal response: ${DROP_VISIBLE_RESPONSE}" >&2
     exit 1
   fi
@@ -1046,7 +1024,9 @@ if [[ "$GHOSTTY_INTEGRATION_DISABLED" != "1" && -d "$GHOSTTY_XCFRAMEWORK_PATH" ]
     exit 1
   fi
 
-  FOCUSED_TERMINAL_MARKER="TOASTTY_FOCUSED_RENDER_${RUN_ID//[^A-Za-z0-9_]/_}"
+  # Keep the marker short enough to survive reflow in the third slot,
+  # regardless of how long the caller makes its run label.
+  FOCUSED_TERMINAL_MARKER="TOASTTY_FOCUSED_RENDER_${SOCKET_TOKEN}"
   FOCUSED_TERMINAL_EXPECTED_OUTPUT="$(printf '%s' "$FOCUSED_TERMINAL_MARKER" | LC_ALL=C tr 'A-Z' 'a-z')"
   FOCUSED_TERMINAL_COMMAND="printf '%s\\n' \"\$(printf '%s' '${FOCUSED_TERMINAL_MARKER}' | LC_ALL=C tr 'A-Z' 'a-z')\""
   FOCUSED_TERMINAL_COMMAND_JSON="$(json_escape_string "$FOCUSED_TERMINAL_COMMAND")"

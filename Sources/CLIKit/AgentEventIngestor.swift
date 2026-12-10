@@ -38,6 +38,10 @@ enum AgentEventIngestor {
                 panelID: panelID,
                 payload: payload
             )
+        case .antigravityHooks, .antigravityTitle:
+            try AntigravityTaskEventParser.parse(
+                sessionID: sessionID, panelID: panelID, payload: payload, isTitleCommand: source == .antigravityTitle
+            )
         case .mimocodePlugin, .opencodePlugin:
             try OpenCodeFamilyEventParser.parse(
                 source: source,
