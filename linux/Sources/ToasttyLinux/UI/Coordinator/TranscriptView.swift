@@ -73,9 +73,11 @@ final class TranscriptView {
     /// offers' answers: the blocks with cards draw again for these. A change
     /// to a task that a card names draws only the blocks that name it.
     private var cardsRevision = 0
-    /// The tasks each block names, by link or by card, kept while the block
-    /// stays the same: see `blockFacts(_:)`.
+    /// What each block draws from outside itself, kept while the block
+    /// stays the same, for the blocks of `factsBlocks`: see `refreshFacts`.
     private var blockFactsCache: [ToasttyTranscriptBlockID: BlockFacts] = [:]
+    private var factsBlocks: [ToasttyTranscriptBlock] = []
+    private var nextContentStamp = 0
     private var scrollTick: guint = 0
     private var scrollIdle: guint = 0
 
@@ -289,7 +291,7 @@ final class TranscriptView {
         /// a block with cards or offers, `cardsRevision` and the records of
         /// those tasks, else `nil`. A change to any other task leaves the
         /// block's widget as it is.
-        case block(ToasttyTranscriptBlock, isWork: Bool, open: Set<String>, isWorkingLine: Bool, answer: AnswerKey?, chips: [ConversationLinkChip?], cards: CardsKey?)
+        case block(StampedBlock, isWork: Bool, open: Set<String>, isWorkingLine: Bool, answer: AnswerKey?, chips: [ConversationLinkChip?], cards: CardsKey?)
         case send(ToasttySendPresentationItem, isWorkingLine: Bool)
         case workingRow
 
@@ -299,15 +301,28 @@ final class TranscriptView {
             case .newDivider: "new"
             case .quietChecks(let run, _): "quiet-\(run.id.sequence)"
             case .strip(let turn, _, _, _): "strip-\(turn.id.sequence)"
-            case .block(let block, _, _, _, _, _, _): "block-\(block.id.rowID.sequence)-\(block.id.chunkIndex)"
+            case .block(let stamped, _, _, _, _, _, _): "block-\(stamped.block.id.rowID.sequence)-\(stamped.block.id.chunkIndex)"
             case .send(let item, _): "send-\(item.clientRequestID)"
             case .workingRow: "working"
             }
         }
     }
 
+    /// A block that compares by its ID and content stamp: comparing the
+    /// messages' attributed text itself, for every block at each update,
+    /// held the main thread for 100 ms and more in a long chat.
+    struct StampedBlock: Equatable {
+        var block: ToasttyTranscriptBlock
+        var stamp: Int
+
+        static func == (lhs: StampedBlock, rhs: StampedBlock) -> Bool {
+            lhs.stamp == rhs.stamp && lhs.block.id == rhs.block.id
+        }
+    }
+
     private func renderItems() -> [RenderItem] {
         guard let state = lastState, let inputs = lastInputs else { return [] }
+        refreshFacts(state.blocks)
         let isWorking = inputs.sessionStatus?.activity == .working
         let liveTurnID = ToasttyTranscriptLayout.liveTurnID(state, isSessionWorking: isWorking)
         let runs = ToasttyTranscriptLayout.quietCheckRuns(state, liveTurnID: liveTurnID)
@@ -352,7 +367,8 @@ final class TranscriptView {
                     answer = inputs.answerStates[presentation.interaction.id].map(AnswerKey.init)
                 }
                 result.append(.block(
-                    block, isWork: isWork, open: open, isWorkingLine: workingLine == .turn(rowID),
+                    StampedBlock(block: block, stamp: blockFacts(block).stamp),
+                    isWork: isWork, open: open, isWorkingLine: workingLine == .turn(rowID),
                     answer: answer, chips: chipsKey(block, chips: inputs.chips),
                     cards: cardsKey(block, cards: inputs.cards)
                 ))
@@ -368,42 +384,64 @@ final class TranscriptView {
     }
 
     /// What a block draws from outside itself: the tasks it names, by a
-    /// link or in a card, and whether it has cards or offers.
+    /// link or in a card, and whether it has cards or offers. `stamp`
+    /// changes when the block's content does.
     struct BlockFacts {
         var content: ToasttyTranscriptBlock.Content
+        var stamp: Int
         var taskIDs: [UUID]
         var hasCards: Bool
     }
 
-    /// The facts of `block`, read once while its content stays the same.
-    /// Content that did not change compares by its strings' storage, so the
-    /// check costs little.
-    private func blockFacts(_ block: ToasttyTranscriptBlock) -> BlockFacts {
-        if let cached = blockFactsCache[block.id], cached.content == block.content {
-            return cached
+    /// Brings the facts up to date with `blocks` and forgets the blocks
+    /// that left. The same array as last time, as when only a task's chip
+    /// changed, costs nothing: an array kept here keeps its storage, so the
+    /// same storage means the same blocks. Otherwise each block's content is
+    /// compared once with the content its facts were read from.
+    private func refreshFacts(_ blocks: [ToasttyTranscriptBlock]) {
+        if Self.sharesStorage(blocks, factsBlocks) { return }
+        var kept: [ToasttyTranscriptBlockID: BlockFacts] = [:]
+        kept.reserveCapacity(blocks.count)
+        for block in blocks {
+            if let cached = blockFactsCache[block.id], cached.content == block.content {
+                kept[block.id] = cached
+                continue
+            }
+            nextContentStamp += 1
+            kept[block.id] = BlockFacts(
+                content: block.content,
+                stamp: nextContentStamp,
+                taskIDs: TranscriptTaskIDs.scan(String(reflecting: block.content)),
+                hasCards: Self.hasCards(block)
+            )
         }
-        let facts = BlockFacts(
-            content: block.content,
-            taskIDs: TranscriptTaskIDs.scan(String(reflecting: block.content)),
-            hasCards: Self.hasCards(block)
+        blockFactsCache = kept
+        factsBlocks = blocks
+    }
+
+    private static func sharesStorage<Element>(_ lhs: [Element], _ rhs: [Element]) -> Bool {
+        lhs.count == rhs.count && lhs.withUnsafeBufferPointer { lhs in
+            rhs.withUnsafeBufferPointer { rhs in lhs.baseAddress == rhs.baseAddress }
+        }
+    }
+
+    /// The facts of a block of the last `refreshFacts`.
+    private func blockFacts(_ block: ToasttyTranscriptBlock) -> BlockFacts {
+        if let facts = blockFactsCache[block.id] { return facts }
+        // Not reached: every shown block is one of the refreshed blocks.
+        nextContentStamp += 1
+        return BlockFacts(
+            content: block.content, stamp: nextContentStamp,
+            taskIDs: TranscriptTaskIDs.scan(String(reflecting: block.content)), hasCards: Self.hasCards(block)
         )
-        blockFactsCache[block.id] = facts
-        return facts
     }
 
     /// The tasks that the transcript's blocks and waiting messages name:
-    /// the host builds the chips of these tasks only. Forgets the facts of
-    /// blocks that left the transcript.
+    /// the host builds the chips of these tasks only.
     func linkedTaskIDs(in state: ToasttyConversationPresentationState) -> Set<UUID> {
+        refreshFacts(state.blocks)
         var ids: Set<UUID> = []
-        var kept: [ToasttyTranscriptBlockID: BlockFacts] = [:]
-        kept.reserveCapacity(state.blocks.count)
-        for block in state.blocks {
-            let facts = blockFacts(block)
-            kept[block.id] = facts
-            ids.formUnion(facts.taskIDs)
-        }
-        blockFactsCache = kept
+        for facts in blockFactsCache.values { ids.formUnion(facts.taskIDs) }
         for item in state.sendItems {
             ids.formUnion(TranscriptTaskIDs.scan(String(reflecting: item)))
         }
@@ -527,7 +565,8 @@ final class TranscriptView {
             return button
         case .strip(let turn, let isExpanded, let isLive, let isWorking):
             return workStrip(turn, isExpanded: isExpanded, isLive: isLive, isWorking: isWorking)
-        case .block(let block, let isWork, let open, let isWorkingLine, _, _, _):
+        case .block(let stamped, let isWork, let open, let isWorkingLine, _, _, _):
+            let block = stamped.block
             var answer: ToasttyInteractionAnswerState?
             if case .row(let row) = block.content, case .interaction(let presentation) = row.content {
                 answer = lastInputs?.answerStates[presentation.interaction.id]
@@ -1121,7 +1160,7 @@ final class TranscriptView {
 
     private func reveal(rowID: ToasttyTranscriptRowID) {
         guard let entry = entries.first(where: { entry in
-            if case .block(let block, _, _, _, _, _, _) = entry.item { return block.id.rowID == rowID }
+            if case .block(let stamped, _, _, _, _, _, _) = entry.item { return stamped.block.id.rowID == rowID }
             return false
         }) else { return }
         followsLiveEdge = false
