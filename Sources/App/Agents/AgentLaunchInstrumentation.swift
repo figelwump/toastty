@@ -121,6 +121,7 @@ enum AgentLaunchInstrumentation {
         if agent == .antigravity {
             return try AntigravityLaunchInstrumentation.prepare(
                 argv: argv, cliExecutablePath: cliExecutablePath, sessionID: sessionID,
+                workingDirectory: workingDirectory,
                 fileManager: fileManager, artifactStore: artifactStore, skillsIntegration: stagedSkillsIntegration,
                 userSkillsRootPath: deliveredUserSkillsRootPath
             )

@@ -72,10 +72,14 @@ Ultra. Choose **Google Antigravity** in the Mac task picker. Toastty uses
 Gemini 4 Neon with Medium effort by default. Choose Low, High, or Extra
 (`xhigh`) from the effort picker when you need a different setting.
 
-Toastty stages its shipped and user skills for the task launch. Antigravity's
-own workspace trust and permission settings apply. Approve tool requests
-in the task terminal. If your plan quota runs out, check `/usage` there.
-Toastty turns off AI-credit overages for the task launch.
+Toastty stages its shipped and user skills for the task launch. It also
+trusts the task's folder for that launch only, so Antigravity does not ask
+whether you trust the folder. Toastty does not change your Antigravity
+settings. Antigravity's own permission settings apply: approve tool requests
+in the task terminal, or allow commands with `permissions.allow` rules such
+as `command(git)` in `~/.gemini/antigravity-cli/settings.json`. If your plan
+quota runs out, check `/usage` in the task terminal. Toastty turns off
+AI-credit overages for the task launch.
 
 To start directly in a worktree, use
 `toastty task create "…" --agent antigravity --start-work`.

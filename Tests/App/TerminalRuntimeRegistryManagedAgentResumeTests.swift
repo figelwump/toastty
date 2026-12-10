@@ -52,6 +52,17 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
         XCTAssertTrue(command.contains("agy --settings "))
         XCTAssertTrue(command.contains("--add-dir "))
         XCTAssertTrue(command.contains("--conversation \(record.nativeSessionID)"))
+        // agy does not ask whether to trust the restored conversation's folder.
+        let settingsMatch = try XCTUnwrap(
+            NSRegularExpression(pattern: "--settings '?([^' ]+)").firstMatch(
+                in: command, range: NSRange(command.startIndex..., in: command)
+            )
+        )
+        let settingsPath = String(command[try XCTUnwrap(Range(settingsMatch.range(at: 1), in: command))])
+        let settings = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: settingsPath))) as? [String: Any]
+        )
+        XCTAssertEqual((settings["trustedWorkspaces"] as? [String])?.first, record.cwd)
         XCTAssertEqual(sessions.sessionRegistry.activeSession(for: panelID)?.agent, .antigravity)
         withExtendedLifetime((profiles, planner)) {}
     }
