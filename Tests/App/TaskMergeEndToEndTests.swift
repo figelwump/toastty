@@ -248,6 +248,65 @@ struct TaskMergeEndToEndTests: AutomationSocketServerTestSupport {
         }
     }
 
+    /// A merged task whose task space stayed open, after Keep As Is on a
+    /// stopped cleanup, is finished: closing its project from the Close
+    /// Workspace dialog closes the task space too, and the usual teardown
+    /// removes the worktree and the local branch. Work that is not
+    /// committed keeps the worktree and stops the cleanup for the user.
+    @Test(arguments: [false, true])
+    func closingTheProjectClosesAFinishedTaskSpaceAndRemovesItsWorktree(withUncommittedWork: Bool) async throws {
+        try await withScenario(cleanupHold: 1.5) { scenario in
+            scenario.reportAgent(.ready)
+            try scenario.tasks.merge(taskID: scenario.taskID, expectedHead: scenario.head, caller: scenario.agentCaller)
+            await scenario.waitUntil("the cleanup is held") { scenario.isHeld }
+            let notes = "\(scenario.worktree)/notes.txt"
+            try "draft\n".write(toFile: notes, atomically: true, encoding: .utf8)
+            await scenario.waitUntil("the cleanup stops on the uncommitted file") {
+                if case .failed? = scenario.merges.request(workspaceID: scenario.taskSpaceID)?.phase { return true }
+                return false
+            }
+            try scenario.tasks.dismissCleanup(taskID: scenario.taskID)
+            #expect(scenario.record?.cleanup?.finishedAt != nil)
+            #expect(scenario.boardItem?.stage == .done)
+            #expect(scenario.store.state.workspacesByID[scenario.taskSpaceID]?.parentWorkspaceID == scenario.parentWorkspaceID)
+            if withUncommittedWork == false {
+                try FileManager.default.removeItem(atPath: notes)
+            }
+
+            let split = scenario.board.projectCloseTaskSpaces(of: scenario.parentWorkspaceID) { _ in false }
+            #expect(split.closing == [scenario.taskSpaceID])
+            #expect(split.removesMergedWorktrees)
+            #expect(scenario.store.confirmWorkspaceClose(
+                windowID: scenario.windowID,
+                workspaceID: scenario.parentWorkspaceID,
+                closingTaskSpaceIDs: split.closing
+            ))
+            #expect(scenario.store.state.workspacesByID[scenario.parentWorkspaceID] == nil)
+            #expect(scenario.store.state.workspacesByID[scenario.taskSpaceID] == nil)
+
+            if withUncommittedWork {
+                await scenario.waitUntil("the teardown stops on the uncommitted file") {
+                    scenario.record?.cleanup?.problem != nil
+                }
+                #expect(FileManager.default.fileExists(atPath: notes))
+                #expect(try scenario.git(["rev-parse", "--verify", "refs/heads/fix/task-7"], in: scenario.repo) == scenario.head)
+                guard case .needsYou(.cleanupStopped)? = scenario.boardItem?.stage else {
+                    Issue.record("The task is not in Needs you: \(String(describing: scenario.boardItem?.stage))")
+                    return
+                }
+                return
+            }
+            await scenario.waitUntil("the local branch is deleted") {
+                (try? scenario.git(["rev-parse", "--verify", "refs/heads/fix/task-7"], in: scenario.repo)) == nil
+            }
+            await scenario.waitUntil("the teardown is recorded") { scenario.record?.cleanup?.finishedAt != nil }
+            #expect(scenario.record?.cleanup?.problem == nil)
+            #expect(FileManager.default.fileExists(atPath: scenario.worktree) == false)
+            #expect(try scenario.remoteBranch().isEmpty == false)
+            #expect(scenario.boardItem?.stage == .done)
+        }
+    }
+
     /// Moving the last pane out removes the task space too, but its terminal
     /// lives on in the other workspace, so its worktree stays.
     @Test

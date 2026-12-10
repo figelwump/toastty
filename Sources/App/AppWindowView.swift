@@ -428,7 +428,8 @@ struct AppWindowView: View {
                 unsavedLocalDocumentDraftCount: closeConfirmationSummary.dirtyDraftCount,
                 firstUnsavedLocalDocumentDisplayName: closeConfirmationSummary.firstDirtyDraftDisplayName,
                 localDocumentSaveInProgressCount: closeConfirmationSummary.saveInProgressCount,
-                firstLocalDocumentSaveInProgressDisplayName: closeConfirmationSummary.firstSaveInProgressDisplayName
+                firstLocalDocumentSaveInProgressDisplayName: closeConfirmationSummary.firstSaveInProgressDisplayName,
+                taskSpaces: projectCloseTaskSpaces(of: request.workspaceID)
             )
             // A task space whose task asks the close question asks it in
             // place of this confirmation. A save in progress still refuses.
@@ -727,7 +728,8 @@ struct AppWindowView: View {
               store.confirmWorkspaceClose(
                   windowID: closeTarget.windowID,
                   workspaceID: closeTarget.workspaceID,
-                  source: closeTarget.source
+                  source: closeTarget.source,
+                  closingTaskSpaceIDs: confirmedClosingTaskSpaceIDs(closeTarget)
               ) else { return }
         asker.taskSpaceClosed(answer)
     }
@@ -737,8 +739,27 @@ struct AppWindowView: View {
         _ = store.confirmWorkspaceClose(
             windowID: closeTarget.windowID,
             workspaceID: closeTarget.workspaceID,
-            source: closeTarget.source
+            source: closeTarget.source,
+            closingTaskSpaceIDs: confirmedClosingTaskSpaceIDs(closeTarget)
         )
+    }
+
+    /// The task spaces the dialog said would close that still would now:
+    /// an agent may have started work while the dialog was up, and a space
+    /// that finished meanwhile was not in the person's confirmation.
+    private func confirmedClosingTaskSpaceIDs(_ closeTarget: PendingWorkspaceClose) -> [UUID] {
+        let confirmed = Set(closeTarget.taskSpaces.closing)
+        return projectCloseTaskSpaces(of: closeTarget.workspaceID).closing.filter(confirmed.contains)
+    }
+
+    private func projectCloseTaskSpaces(of workspaceID: UUID) -> ProjectCloseTaskSpaces {
+        taskBoard.projectCloseTaskSpaces(of: workspaceID) { taskSpaceID in
+            guard let workspace = store.state.workspacesByID[taskSpaceID] else { return false }
+            let documents = webPanelRuntimeRegistry.localDocumentCloseConfirmationSummary(
+                panelIDs: workspace.allPanelsByID.keys
+            )
+            return documents.dirtyDraftCount + documents.saveInProgressCount > 0
+        }
     }
 }
 
@@ -860,6 +881,9 @@ private struct PendingWorkspaceClose: Identifiable {
     let firstUnsavedLocalDocumentDisplayName: String?
     let localDocumentSaveInProgressCount: Int
     let firstLocalDocumentSaveInProgressDisplayName: String?
+    /// What the close does to the workspace's task spaces, read when the
+    /// dialog opens.
+    let taskSpaces: ProjectCloseTaskSpaces
 
     var id: UUID { workspaceID }
 
@@ -891,6 +915,9 @@ private struct PendingWorkspaceClose: Identifiable {
         }
 
         paragraphs.append("Closing this workspace will close all terminals and panels within it.")
+        if let taskSpacesText = taskSpaces.confirmationText {
+            paragraphs.append(taskSpacesText)
+        }
         return paragraphs.joined(separator: "\n\n")
     }
 }

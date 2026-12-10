@@ -3286,7 +3286,12 @@ review. The choice is saved for each window.
   children finish, so the whole family leaves Idle.
   A task space whose task is To ship or Done leaves its card unless an agent
   in it is working or waiting for you, or Toastty still keeps it open after
-  its merge. Under its parent task, a kept task space with nothing working or
+  its merge. When you close the project's workspace with **Close Workspace**,
+  such hidden task spaces close too, unless they hold unsaved documents, and
+  the other task spaces become top-level workspaces. The dialog gives both
+  counts. Closing a merged task's task space removes its worktree, with its
+  ignored files, and its local branch, but keeps a worktree with uncommitted
+  changes and a branch with unpushed commits. Under its parent task, a kept task space with nothing working or
   waiting folds into one line after the parent's open children, such as
   **13/15 merged**, which takes the place of the parent's merged count. It
   starts collapsed; click it to show the merged tasks as rows, then **Show N
