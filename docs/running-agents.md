@@ -428,8 +428,6 @@ When the profile ID is `opencode` or `mimocode`, Toastty:
 6. **Captures native resume metadata** when plugin hooks expose a provider session ID. An explicit `--session` / `-s` launch argument seeds an initial root-identity hint, which the first root message or root-creation event confirms or replaces; fresh launches claim the same identity from those hooks. The plugin writes a Toastty-owned per-session marker under `~/.toastty/managed-agent-resume/` (or `<runtime-home>/managed-agent-resume/` for isolated runs) and reports only the native session ID, marker path, and working directory back to Toastty.
 7. **Logs helper delivery failures** to `telemetry-failures.log` inside the temporary launch artifacts directory. The plugin logs event type, session context, exit status, and CLI stderr; it does not write full provider event payloads to the failure log.
 
-Capability evidence: `docs/plans/evidence/opencode-session-scoped-skills-2026-08-05.md` and `docs/plans/evidence/mimo-session-scoped-skills-2026-08-05.md`.
-
 Typed `opencode`, `mimo`, and `mimocode` launches use the same instrumentation path when Toastty's managed command shims are enabled. The built-in `mimocode` shim falls back to the real `mimo` executable when no `mimocode` executable exists on `PATH`.
 
 ### What `pi` enables
@@ -444,8 +442,6 @@ When the profile ID is `pi`, Toastty:
 6. **Captures native resume metadata** from Pi's extension context, including the native session ID, session file path, and working directory.
 7. **Tracks the standard Pi `subagent` extension when it is observable**. Single and parallel invocations create one child row per unambiguous task and add the model reported by Pi's streamed result metadata. Sequential chains reuse one row for the currently reported step so future steps are not shown as concurrently running. Pi's standard result contract does not expose a child thinking level, so Toastty does not infer one. Other custom subagent tools remain untracked unless they emit the same exact lifecycle metadata.
 8. **Avoids prompt and tool-output forwarding**. The extension records bounded metadata only and is a no-op outside Toastty when required `TOASTTY_*` environment variables are absent.
-
-Capability evidence: `docs/plans/evidence/pi-session-scoped-skills-2026-08-05.md`.
 
 ### What `grok` enables
 

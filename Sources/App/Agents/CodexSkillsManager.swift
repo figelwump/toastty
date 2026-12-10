@@ -249,9 +249,6 @@ enum CodexIntegrationRuntimeLocator {
 /// 3. A receipt sidecar under `~/.toastty/agent-plugins/codex/` records the
 ///    verified cache identity so later launches byte-verify without
 ///    subprocess work.
-///
-/// See docs/plans/evidence/codex-session-scoped-skills-2026-08-04.md for the
-/// capability evidence this mechanism rests on.
 final class CodexSkillsManager: @unchecked Sendable {
     static let operationTimeout: TimeInterval = 4
     private static let operationLock = NSLock()
@@ -1610,8 +1607,7 @@ private extension CodexSkillsManager {
     /// The retired branch mechanism disable-unioned `[[skills.config]]`
     /// entries (`name = "toastty:<skill>"`, `enabled = false`) into the
     /// user's main `config.toml` through the Codex app-server. Main-config
-    /// skill settings apply under profile overlays (see
-    /// docs/plans/evidence/codex-session-scoped-skills-2026-08-04.md), so the
+    /// skill settings apply under profile overlays, so the
     /// surviving entries silently suppress the profile-delivered shipped
     /// skills forever — confirmed live on a legacy machine. This surgical
     /// direct edit is deliberate: the app-server client was removed and the

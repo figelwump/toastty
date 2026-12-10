@@ -163,8 +163,7 @@ flight can appear if the phone moves to the background.
 
 Validate automatic enrollment, an actual session event, locked-phone delivery,
 alert tap routing, Off, and unpairing before release. Local Worker tests use
-mocked APNs; a green test suite does not prove physical delivery. The protocol and
-failure cases are recorded in [the implementation plan](../../docs/plans/ios-push-notifications.md).
+mocked APNs; a green test suite does not prove physical delivery.
 
 Production activation is separate. It needs its own Worker, Durable Object,
 production APNs key/topic, explicit Mac configuration, and explicitly configured
