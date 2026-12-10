@@ -25,15 +25,22 @@ enum RemotePanelMetadataProbe {
         guard !Task.isCancelled, source.path.hasPrefix("/"), source.path.utf8.count <= 4096,
             !source.path.utf8.contains(0)
         else { return .unknown }
-        var components = source.path.split(separator: "/").map(String.init)
-        guard !components.isEmpty else { return .unknown }
-        if let first = components.first, ["tmp", "var", "etc"].contains(first) {
+        let recordedComponents = source.path.split(separator: "/").map(String.init)
+        guard !recordedComponents.isEmpty else { return .unknown }
+        let components: [String]
+        #if os(Linux)
+        components = recordedComponents
+        #else
+        if let first = recordedComponents.first, ["tmp", "var", "etc"].contains(first) {
             guard (try? RemotePreviewFileReader.authorityPath("/" + first)) == "/private/" + first
             else {
                 return .unknown
             }
-            components.insert("private", at: 0)
+            components = ["private"] + recordedComponents
+        } else {
+            components = recordedComponents
         }
+        #endif
         var descriptor = Darwin.open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard descriptor >= 0 else { return .unknown }
         defer { Darwin.close(descriptor) }

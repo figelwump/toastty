@@ -83,6 +83,9 @@ public struct WorkspaceMergeRequest: Codable, Equatable, Sendable {
     public var acceptedBase: String?
     /// A preparation merge does not use a workspace Done mark or run cleanup.
     public var releasePreparation: Bool?
+    /// Merge Without Checks: failing checks that GitHub does not require do
+    /// not refuse the merge, also while it waits for checks still running.
+    public var allowsFailingChecks: Bool?
     /// An adopted task with no saved checkout may close only its empty
     /// task space. A checkout found by branch name must stay untouched.
     public var requiresAbsentWorktree: Bool?

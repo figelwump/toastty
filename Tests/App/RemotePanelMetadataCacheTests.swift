@@ -51,7 +51,7 @@ struct RemotePanelMetadataCacheTests {
         #expect(RemotePanelMetadataProbe.inspect(source) == .missing)
         try Data("text".utf8).write(to: file)
         guard case .present = RemotePanelMetadataProbe.inspect(source) else {
-            Issue.record("Expected regular source metadata through macOS temp alias")
+            Issue.record("Expected regular source metadata in the platform's temporary directory")
             return
         }
         try FileManager.default.removeItem(at: file)

@@ -521,8 +521,9 @@ toastty_stage_nomac_inputs() {
       shift 2
     done
   } >"$staging/inputs/environment.sh" || return 1
-  # Use gzip directly to set the compression level with BSD and GNU tar.
-  COPYFILE_DISABLE=1 tar -cf - -C "$staging/inputs" . | gzip -1 >"$staging/inputs.tar.gz" || return 1
+  # The controller can be Linux or macOS. GNU tar does not accept BSD tar's
+  # compression options, so choose the compression level in gzip itself.
+  (set -o pipefail; COPYFILE_DISABLE=1 tar -cf - -C "$staging/inputs" . | gzip -1 >"$staging/inputs.tar.gz") || return 1
   rm -rf "$staging/inputs"
 }
 

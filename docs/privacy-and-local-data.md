@@ -66,6 +66,12 @@ Toastty is designed to run locally on your machine. The app itself does not send
   - Toastty's copies of files attached to a task. They are removed when the
     task is deleted, or a week after Toastty first sees the task Done or
     Archived with its task space closed. The task record keeps the file names.
+- `toastty-task-<task-id>/` in the system temporary directory, such as `/tmp`
+  - A folder `toastty task get` gives the task's agent for temporary files.
+    Toastty removes it, and Claude Code's temporary folders for the task's
+    conversations, once the task is Done or Archived with its task space
+    closed, unless a process still has a file in them open or a kept
+    Scratchpad links to them. See [Temporary files](tasks.md#temporary-files).
 - `~/.toastty/coordinator/`
   - The working directory of the coordinator's agent, created when you first
     open the coordinator, and a git repository of its own. Toastty writes the
@@ -391,7 +397,8 @@ running on your Mac.
 ## Permissions and platform integrations
 
 - Toastty requests macOS notification permission the first time it attempts to deliver a desktop notification.
-- Apps launched inside Toastty can trigger macOS camera and microphone permission prompts. Toastty declares those permissions so terminal-hosted child processes can ask for access, but Toastty itself does not capture audio or video on its own.
+- Apps launched inside Toastty can trigger macOS camera and microphone permission prompts. The Mac coordinator's dictation button also asks for microphone access when you start recording.
+- Coordinator dictation sends the audio clip to OpenAI after recording ends. The request contains the API key and transcription model, but not your draft. The transcript goes into the editable draft and isn't sent to the coordinator until you send it. On macOS, the recording's private temporary file is removed when recording stops or is canceled, and the key is saved in the Mac Keychain. On Linux, the recording is held in memory and the key is stored in a user-only file in the active Toastty config directory.
 - The `shortcut-trace.sh` automation script requires Accessibility and Automation permissions because it drives keyboard shortcuts through `osascript`.
 - Sparkle checks `https://updates.toastty.dev/appcast.xml` for available updates. No usage data or telemetry is sent with the request.
 - Agent-authored Scratchpad content can load HTTPS font files when the document declares them. Other Scratchpad-generated network access remains blocked by content security policy.

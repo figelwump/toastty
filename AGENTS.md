@@ -26,11 +26,11 @@
 - In an already-bootstrapped worktree, regenerate the macOS graph from the worktree root after project/build-setting changes, source file additions/renames/deletions, or branch switches. Use `sv exec -- tuist generate --no-open` when `sv` is available so configured manifest-scoped values are forwarded; without `sv`, export the desired generation values and run `tuist generate --no-open`. Optional values may still be unset: without `TUIST_DEVELOPMENT_TEAM`, generation intentionally falls back to ad-hoc signing, and unset diagnostics values omit diagnostics injection. Generated `.xcodeproj` and `.xcworkspace` files are disposable and can otherwise keep stale references; fix generation inputs rather than changing signing or other settings in Xcode.
 - Mac generation requires a configured push relay. For intentional builds without iPhone push, set `TUIST_TOASTTY_DISABLE_PUSH=1` on that generation or bootstrap command. Distribution builds reject this opt-out. See `docs/environment-and-build-flags.md` for the configuration contract.
 - On the execution host, generate, build, or test the iOS graph through `node ios/scripts/toastty-ios.mjs generate|build|test`. Use the verify skill to select the host and wrapper. The dispatcher installs and generates the `ios/` graph. Build and test select a compatible iPhone Simulator. All commands support `--dry-run`.
-- Run native builds, macOS suites, focused iOS Simulator tests, and GUI smoke through `scripts/remote/test.sh` and `scripts/remote/validate.sh`. They use NoMac first and fall back to the Mac mini. Follow `.agents/skills/toastty-verify/SKILL.md` for checks that need the prepared Mac mini, and for explicit authorization for a local fallback.
+- Run native builds, macOS suites, focused iOS Simulator tests, and GUI smoke through `scripts/remote/test.sh` and `scripts/remote/validate.sh`. When hosted verification is allowed, they use NoMac first and fall back to the Mac mini. With a local-runners-only policy, pass `--host mini`. Follow `.agents/skills/toastty-verify/SKILL.md` for checks that need the prepared Mac mini, and for explicit authorization for a local fallback.
 - `./scripts/automation/check.sh` is the full gate for an explicitly requested local run (generate, artifact self-tests, web-panel tests, build, smoke, and app tests; Ghostty-backed unless fallback is explicitly requested).
 - After any code, project, dependency, or merge-related change, ensure the generated Xcode project is current and the app builds cleanly on the selected verification Mac before handoff. This includes branch merges and branch switches that may leave generated project state stale.
 - Avoid deriving `ARCH` from `uname -m` in translated shells or inside `sv exec`; it may report `x86_64` on arm64 hosts. Set `ARCH=arm64` explicitly for agent/remote runs unless intentionally validating Rosetta. Prefer invocation-scoped overrides such as `ARCHS` and `ONLY_ACTIVE_ARCH=YES` over mutating project settings.
-- Use the verify skill for focused iOS Simulator runs. PRs run no hosted tests. The full hosted suite runs before a TestFlight release or when the user asks.
+- Use the verify skill for focused iOS Simulator runs. PRs run no hosted tests, and a push to main starts no run. The full hosted suite runs before a TestFlight release or when the user asks. Do not boot or drive a local simulator unless the user explicitly requests local validation.
 
 ## Validation
 
@@ -38,7 +38,7 @@ Read `.agents/skills/toastty-verify/SKILL.md` before the first validation comman
 
 - Keep detailed smoke, remote, test, and local-helper command semantics in `docs/agents/automation.md`.
 - Do not probe `TOASTTY_REMOTE_GUI_HOST` outside `sv exec`; remote GUI/test env is injected there.
-- Cheap source checks and read-only inspection may run locally. Keep the required checks when switching verification Macs and retain evidence from failed attempts. Neither remote wrapper runs anything locally.
+- Cheap source checks and read-only inspection may run locally. Preserve failed-run evidence when switching authorized verification Macs. For Linux checks, see Linux Port. Use `--require-remote` for `validate.sh`.
 - In handoffs, name the execution target and any explicitly requested local run.
 - Artifacts are stored in `artifacts/` (gitignored). Manual captures go in `artifacts/manual/`. Committed planning docs belong in `docs/plans/`, not `artifacts/`.
 
@@ -49,13 +49,14 @@ Use `.agents/skills/toastty-dev-run/SKILL.md` for live Toastty dev/debug app ins
 - Use runtime isolation and per-run filesystem paths for local dev/debug/test runs.
 - Preserve `TOASTTY_DEV_WORKTREE_ROOT=$(SRCROOT)` in the Tuist-generated `ToasttyApp` and `ToasttyApp-Release` Run schemes.
 - Treat `instance.json` as authoritative for PID, paths, logs, and socket targeting.
-- Use the verify skill to choose a remote live app or smoke path. Launch or drive a local app only with explicit user authorization for that run. Read-only socket inspection of an existing local instance is fine.
+- On macOS, do not launch a local Toastty app or drive its GUI for validation unless the user explicitly asks for that local run. Use the verify skill to select the remote host, then use `sv exec -- scripts/remote/validate.sh --require-remote ...` or `.agents/skills/toastty-computer-use/SKILL.md` instead. On Linux, follow the isolated offscreen and real-window rules under Linux Port. Read-only socket inspection of an existing local instance is fine.
 
 ## Release Workflow
 
 - Ghostty release provenance: install release artifacts with `GHOSTTY_BUILD_FLAGS=... ./scripts/ghostty/install-local-xcframework.sh`; the installer writes ignored sidecar metadata under `Dependencies/GhosttyKit.Release.metadata.env`.
 - Build release DMG and draft notes: follow `.agents/skills/toastty-release/SKILL.md`. `scripts/release/release.sh` requires a clean Toastty git tree and a clean Ghostty metadata snapshot, then writes `release-metadata.env`, `ghostty-metadata.env`, `sparkle-metadata.env`, and drafted `release-notes.md` into `artifacts/release/<version>-<build>/`.
 - Publish later: follow `.agents/skills/toastty-publish/SKILL.md`. It verifies existing drafted notes and release metadata, then runs `scripts/release/publish-github-release.sh --create-tag`.
+- Linux `.deb` and AppImage: built on a Linux host from the release commit, tested with `scripts/linux/test-package.sh`, and attached to the same release with `scripts/release/publish-linux-release.sh` (`.agents/skills/toastty-release/references/linux.md`).
 
 ## Debugging
 
@@ -67,6 +68,12 @@ Use `.agents/skills/toastty-debug/SKILL.md` for debugging, log discovery, runtim
 - For agent-specific terminal input bugs, validate the managed launch environment as well as AppKit/Ghostty routing. A fixture that enables terminal protocols itself can hide launch overrides that disable them in the real agent.
 - For remote Claude login failures over SSH, check authentication in the macOS GUI login session before concluding that Claude is logged out. The SSH security session can lack access to an existing subscription login; run the live CLI check in the GUI session when this occurs.
 - Before retrying remote GUI input or investigating `cgWindowNotFound`, check `CGSSessionScreenIsLocked` from `CGSessionCopyCurrentDictionary()` on the remote Mac. `IOConsoleLocked` can report false while the WindowServer session is locked. A running GUI session and a valid provider login do not prove that its windows are available to Computer Use.
+
+## Linux Port
+
+- The Ubuntu GTK app lives in `linux/` (SwiftPM, built from Linux hosts only); `docs/linux.md` covers build, test, runtime paths and the shared-file rules. Shared `Sources/` and `Tests/` are mirrored into the Linux build through `linux/shared-sources.json`: edit the originals, never `linux/.generated/`.
+- Linux-only code in a shared file goes in `#if os(Linux)` and is listed in `docs/linux.md` under "Shared files with Linux guards". Each platform can only build itself; say which platform a shared change was not validated on.
+- The verify, debug, dev-run and release skills cover Linux through their `references/linux.md`. `scripts/automation/check.sh` and the smoke scripts run on Linux too. Linux validation is local: offscreen on a private Broadway display, plus a runtime-isolated real window only for OpenGL-sensitive checks. There is no remote GUI path. Never run `gnome-shell --headless`, and never drive the user's installed Toastty.
 
 ## Specialized References
 

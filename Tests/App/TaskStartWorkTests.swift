@@ -113,6 +113,7 @@ struct TaskStartWorkTests {
         var sessions: [String: TaskSessionInfo] = [:]
         var inputAt: [UUID: Date] = [:]
         var closeOutcome: TaskOperation.SourceOutcome = .closed
+        var onClose: ((UUID) -> Void)?
         private(set) var closedPanels: [UUID] = []
 
         func session(_ sessionID: String) -> TaskSessionInfo? { sessions[sessionID] }
@@ -127,6 +128,7 @@ struct TaskStartWorkTests {
 
         func closeMovedSessionPane(panelID: UUID, agent: AgentKind) -> TaskOperation.SourceOutcome {
             closedPanels.append(panelID)
+            onClose?(panelID)
             return closeOutcome
         }
 
@@ -236,6 +238,7 @@ struct TaskStartWorkTests {
     final class Fixture {
         let repository: TaskGitTestRepository
         let store = AppStore(persistTerminalFontPreference: false)
+        let scratchpadDocuments: ScratchpadDocumentStore
         let launcher = FakeLauncher()
         let sessions = FakeSessions()
         let recordsFile: URL
@@ -247,6 +250,9 @@ struct TaskStartWorkTests {
         init(mergePromptTurnTimeout: Duration = TaskCoordinator.defaultMergePromptTurnTimeout) throws {
             repository = try TaskGitTestRepository()
             recordsFile = repository.root.appendingPathComponent("task-records.json")
+            scratchpadDocuments = ScratchpadDocumentStore(
+                directoryURL: repository.root.appendingPathComponent("scratchpads", isDirectory: true)
+            )
             let workspace = try #require(store.selectedWorkspace)
             workspaceID = workspace.id
             _ = store.send(.updateTerminalPanelMetadata(
@@ -268,6 +274,7 @@ struct TaskStartWorkTests {
             let coordinator = TaskCoordinator(
                 records: records,
                 store: store,
+                scratchpadDocumentStore: scratchpadDocuments,
                 launcher: launcher,
                 configLoader: { [unowned self] in config },
                 attachmentsDirectoryURL: repository.root.appendingPathComponent("task-attachments"),
@@ -388,6 +395,86 @@ struct TaskStartWorkTests {
         #expect(try TaskGitTestRepository.git(["rev-parse", "HEAD"], in: worktree.path) == remoteTip)
         // The project directory and config key stay.
         #expect(moved.projectRoot == task.projectRoot)
+    }
+
+    @Test func worktreeHandoffKeepsScratchpadPanelsDocumentsAndDefault() async throws {
+        let fixture = try Fixture()
+        let task = try await fixture.startedTask()
+        let sourceID = try #require(task.operation.agentLaunch?.sessionID)
+        let sourcePanelID = try #require(task.operation.taskSpace?.panelID)
+        let workspaceID = try #require(task.taskSpaceWorkspaceID)
+        let selection = try #require(fixture.store.state.workspaceSelection(containingWorkspaceID: workspaceID))
+        let sourceTabID = try #require(selection.workspace.tabID(containingPanelID: sourcePanelID))
+        let runtime = SessionRuntimeStore()
+        runtime.startSession(
+            sessionID: sourceID, agent: .claude, panelID: sourcePanelID,
+            windowID: selection.windowID, workspaceID: workspaceID,
+            codexStatusTrackingSource: .externallyReported, cwd: fixture.repository.project,
+            repoRoot: fixture.repository.project, at: Date()
+        )
+        let documents = fixture.scratchpadDocuments
+        let first = try fixture.store.setScratchpadContentForSession(
+            request: .init(sessionID: sourceID, title: "Approved design", content: "<p>Approved</p>"),
+            sessionRuntimeStore: runtime, documentStore: documents
+        )
+        let second = try fixture.store.setScratchpadContentForSession(
+            request: .init(sessionID: sourceID, title: "Alternatives", content: "<p>Alternatives</p>", createPolicy: .additional),
+            sessionRuntimeStore: runtime, documentStore: documents
+        )
+        _ = try fixture.store.makeScratchpadDefault(panelID: second.panelID, sessionRuntimeStore: runtime)
+        let before = try #require(fixture.store.state.workspacesByID[workspaceID]?.tab(id: sourceTabID)?.rightAuxPanel)
+        #expect(before.isVisible)
+        // The real close drops the entire source tab, including its right panel.
+        let store = fixture.store
+        fixture.sessions.onClose = { _ in
+            #expect(store.send(.closeWorkspaceTab(workspaceID: workspaceID, tabID: sourceTabID)))
+        }
+
+        fixture.sessions.endTurn(sourceID)
+        _ = try fixture.coordinator.startWork(TaskStartWorkRequest(), caller: fixture.caller(of: task))
+        await fixture.waitUntil("the fork launches") { fixture.launcher.calls.count == 2 }
+        let targetID = "launched-2"
+        let targetPanelID = try #require(fixture.launcher.calls.last?.panelID)
+        #expect(fixture.store.linkedScratchpadPanels(sessionID: sourceID).count == 2)
+        #expect(fixture.store.linkedScratchpadPanels(sessionID: targetID).isEmpty)
+        fixture.sessions.confirm(targetID)
+        await fixture.waitForMove(task.id)
+
+        #expect(fixture.record(task.id)?.startWork?.state == .finished)
+        #expect(fixture.record(task.id)?.operation.sourceOutcome == .closed)
+        let workspace = try #require(fixture.store.state.workspacesByID[workspaceID])
+        #expect(workspace.tab(id: sourceTabID) == nil)
+        let targetTabID = try #require(workspace.tabID(containingPanelID: targetPanelID))
+        let after = try #require(workspace.tab(id: targetTabID)?.rightAuxPanel)
+        #expect(after.tabIDs == before.tabIDs)
+        #expect(after.activePanelID == before.activePanelID)
+        #expect(after.isVisible)
+        #expect(fixture.store.linkedScratchpadPanels(sessionID: sourceID).isEmpty)
+        #expect(Set(fixture.store.linkedScratchpadPanels(sessionID: targetID).map(\.documentID)) == [first.documentID, second.documentID])
+        #expect(fixture.store.defaultScratchpadPanel(sessionID: targetID)?.documentID == second.documentID)
+
+        for (original, content) in [(first, "<p>Approved</p>"), (second, "<p>Alternatives</p>")] {
+            #expect(workspace.panelState(for: original.panelID) != nil)
+            let document = try #require(try documents.load(documentID: original.documentID))
+            #expect(document.content == content)
+            #expect(document.revision == original.revision)
+            #expect(document.sessionLink?.sessionID == targetID)
+            #expect(document.sessionLink?.sourcePanelID == targetPanelID)
+        }
+
+        runtime.startSession(
+            sessionID: targetID, agent: .claude, panelID: targetPanelID,
+            windowID: selection.windowID, workspaceID: workspaceID,
+            codexStatusTrackingSource: .externallyReported, cwd: fixture.record(task.id)?.worktree?.path,
+            repoRoot: fixture.repository.project, at: Date()
+        )
+        let edited = try fixture.store.setScratchpadContentForSession(
+            request: .init(sessionID: targetID, content: "<p>Updated in the worktree</p>", expectedRevision: second.revision),
+            sessionRuntimeStore: runtime, documentStore: documents
+        )
+        #expect(!edited.created)
+        #expect(edited.panelID == second.panelID)
+        #expect(edited.documentID == second.documentID)
     }
 
     @Test func unconfirmedForkKeepsTheSourceAndRetryWaitsForTheSameFork() async throws {

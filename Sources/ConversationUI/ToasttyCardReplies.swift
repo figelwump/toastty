@@ -249,7 +249,7 @@ extension ToasttyMessageCards {
     /// How many cards of the message can ask the user for something.
     @MainActor
     private static func askingCardCount(in text: String) -> Int {
-        ToasttyMarkdownText.blocks(text).reduce(0) { count, block in
+        ToasttyMarkdownParser.cachedBlocks(text).reduce(0) { count, block in
             guard case .cards(let group) = block.style else { return count }
             return count + group.cards.count { $0.kind.map(ToasttyCardMessage.asks) ?? false }
         }

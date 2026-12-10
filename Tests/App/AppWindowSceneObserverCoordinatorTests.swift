@@ -88,6 +88,34 @@ final class AppWindowSceneObserverCoordinatorTests: XCTestCase {
         XCTAssertEqual(window.identifier?.rawValue, windowID.uuidString)
     }
 
+    func testExactFrameRequiresAnExplicitAutomationFixtureAndOptIn() {
+        let flag = ["TOASTTY_AUTOMATION_EXACT_WINDOW_FRAME": "1"]
+        let fixture = ["--fixture", "workspace-tabs-wide"]
+        XCTAssertFalse(AppWindowSceneObserver.usesExactFixtureFrame(arguments: fixture, environment: flag))
+        XCTAssertFalse(AppWindowSceneObserver.usesExactFixtureFrame(arguments: ["--automation"], environment: flag))
+        XCTAssertFalse(AppWindowSceneObserver.usesExactFixtureFrame(arguments: ["--automation"] + fixture, environment: [:]))
+        XCTAssertTrue(AppWindowSceneObserver.usesExactFixtureFrame(arguments: ["--automation"] + fixture, environment: flag))
+    }
+
+    func testAttachPreservesWideFixtureFrameWhenNoScreenBoundsAreSupplied() {
+        let desiredFrame = CGRect(x: 80, y: 80, width: 2_300, height: 760)
+        let coordinator = AppWindowSceneObserverCoordinator(
+            windowID: UUID(),
+            onWindowDidBecomeKey: {},
+            onWindowFrameChange: { _ in },
+            onWindowWillClose: {},
+            screenVisibleFramesProvider: { [] },
+            scheduleOnMainActor: { _ in }
+        )
+        let window = TestWindow()
+        window.resetSetFrameTracking()
+        coordinator.desiredFrame = desiredFrame
+
+        coordinator.attach(to: window)
+
+        XCTAssertEqual(window.lastSetFrame, desiredFrame)
+    }
+
     func testAttachAndDetachDoNotMutateEnabledWindowBackgroundDragging() {
         let coordinator = AppWindowSceneObserverCoordinator(
             windowID: UUID(),

@@ -555,7 +555,12 @@ model and effort. For each, use the first of these that gives an answer:
 1. **The user's explicit choice:** a choice in a quick entry line (below),
    or in the message, such as a project name or `@project`, or "with codex".
 2. **`policy.md`:** the Projects and Agents sections.
-3. **History:** the projects, agents, models and efforts of recent tasks with
+3. **Workspace titles and synopses** (the project only):
+   `toastty task workspace-choices --json` gives each open workspace's
+   `title` and, when it has one, its `synopsis`: what the workspace is for
+   and its recent work. Choose the workspace whose title and synopsis the
+   request clearly belongs to.
+4. **History:** the projects, agents, models and efforts of recent tasks with
    similar titles. Read them with this command:
 
    ```bash

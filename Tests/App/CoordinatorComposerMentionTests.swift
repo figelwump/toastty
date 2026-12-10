@@ -24,6 +24,7 @@ final class CoordinatorComposerMentionTests: XCTestCase {
 
     private struct Host: View {
         @ObservedObject var draft: Draft
+        @StateObject private var dictation = CoordinatorDictation()
         let attachments: DraftAttachments
         let candidates: [CoordinatorMentionCandidate]
 
@@ -33,6 +34,7 @@ final class CoordinatorComposerMentionTests: XCTestCase {
                 CoordinatorComposerView(
                     text: $draft.text,
                     attachments: attachments,
+                    dictation: dictation,
                     canStop: false,
                     focusRequestID: 0,
                     onSend: { draft.sends += 1 },

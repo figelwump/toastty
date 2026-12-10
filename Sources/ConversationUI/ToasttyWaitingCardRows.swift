@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 import RemoteProtocol
-import SwiftUI
 
 // MARK: - The messages with cards
 
@@ -45,7 +44,7 @@ public struct ToasttyCardMessage: Equatable, Sendable, Identifiable {
     @MainActor
     public init?(rowID: ToasttyTranscriptRowID, timestamp: Date, text: String, repliedCardIDs: Set<String> = []) {
         guard text.contains(CoordinatorMessageCardGroup.fenceMarker) else { return nil }
-        self.init(rowID: rowID, timestamp: timestamp, text: text, blocks: ToasttyMarkdownText.blocks(text))
+        self.init(rowID: rowID, timestamp: timestamp, text: text, blocks: ToasttyMarkdownParser.cachedBlocks(text))
         self.repliedCardIDs = repliedCardIDs
     }
 
