@@ -3,7 +3,7 @@
 #   scripts/linux/package.sh --version X.Y.Z --format flatpak
 #
 # Builds from source inside the GNOME SDK: a host build links against a newer
-# glibc than the runtime has. See docs/plans/linux-release.md.
+# glibc than the runtime has.
 #
 # Network during the build: SwiftPM and Zig fetch their package dependencies.
 # That is fine for our own bundles. Flathub forbids it, so a Flathub

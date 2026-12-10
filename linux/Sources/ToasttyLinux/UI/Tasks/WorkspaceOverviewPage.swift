@@ -5,7 +5,7 @@ import CoreState
 import Foundation
 @testable import ToasttyAppLogic
 
-/// The workspace page (Linux-first, docs/plans/workspace-overview.md): what
+/// The workspace page (Linux-first): what
 /// a top-level workspace card's title opens. It covers the workspace content
 /// like the Tasks view, with:
 ///

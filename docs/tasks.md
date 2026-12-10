@@ -3402,7 +3402,7 @@ Scratchpad and shows **Live**. Afterwards it stays as it was last, until you
 delete it from the page. Agents list kept Scratchpads with
 `workspace.scratchpad.list`, read them with `workspace.scratchpad.export`,
 and read the whole page with `workspace.overview`. The Mac app does not have
-the workspace page yet; `docs/plans/workspace-overview.md` describes it.
+the workspace page yet.
 
 ### The command palette
 

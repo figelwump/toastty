@@ -2,8 +2,7 @@ import CoreState
 import Foundation
 
 // Linux-first: the workspace page's saved state. The Mac app does not have
-// it yet; docs/plans/workspace-overview.md describes the model and the UI
-// flow for a later macOS implementation.
+// it yet.
 
 /// A Scratchpad kept by a top-level workspace. The workspace owns a copy of
 /// the task's Scratchpad (`documentID`, a normal Scratchpad document). While

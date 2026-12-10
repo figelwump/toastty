@@ -90,7 +90,7 @@ struct LinuxCommandTableTests {
     }
 
     @Test func planTableIsImplemented() {
-        // docs/plans/linux-port.md "Keyboard shortcuts (Ubuntu mapping)".
+        // The Ubuntu keyboard shortcut mapping.
         let expected: [String: String] = [
             "window.create": "<Control><Shift>n",
             "workspace.tab.create": "<Control><Shift>t",

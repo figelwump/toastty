@@ -75,7 +75,7 @@ public struct LinuxCommandBinding: Equatable, Sendable {
 ///
 /// Ubuntu mapping follows GNOME Terminal / Ptyxis conventions: terminals own
 /// plain `Ctrl+<letter>`, so app shortcuts use `Ctrl+Shift`, `Ctrl+Alt`,
-/// `Ctrl+PageUp/Down` and F-keys (docs/plans/linux-port.md).
+/// `Ctrl+PageUp/Down` and F-keys.
 public enum LinuxCommandTable {
     public static let digitKeys = ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
 

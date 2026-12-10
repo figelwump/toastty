@@ -114,7 +114,7 @@ enum AppControlActionID: String, CaseIterable, Sendable {
     case windowTasksHide = "window.tasks.hide"
     case windowSidebarSetSegment = "window.sidebar.set-segment"
     #if os(Linux)
-    // Linux-first workspace page (docs/plans/workspace-overview.md).
+    // Linux-first workspace page.
     case workspaceScratchpadKeep = "workspace.scratchpad.keep"
     case workspaceScratchpadOpen = "workspace.scratchpad.open"
     case workspaceScratchpadExport = "workspace.scratchpad.export"

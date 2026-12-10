@@ -417,7 +417,7 @@ enum TaskBoardPresentation {
         case delete(taskID: UUID)
         #if os(Linux)
         /// A finished task: opens New Task with the task's saved context
-        /// attached (Linux-first, docs/plans/workspace-overview.md).
+        /// attached (Linux-first).
         case continueAsNewTask(taskID: UUID)
         #endif
 

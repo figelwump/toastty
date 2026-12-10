@@ -3,8 +3,7 @@
 Linux ships a `.deb` and an AppImage on the same GitHub Release as the macOS
 DMG: same version, same `v<version>` tag, built from the same commit. Snap and
 Flatpak recipes exist (`linux/packaging/`) but are not published yet; build
-them only when the user asks. Design and decisions:
-`docs/plans/linux-release.md`.
+them only when the user asks.
 
 All Linux validation is local. Never run `gnome-shell --headless`, never drive
 or replace the user's installed Toastty, and never install a package with
