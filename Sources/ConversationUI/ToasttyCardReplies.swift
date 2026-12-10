@@ -201,8 +201,9 @@ public struct ToasttyCardReplies: Equatable, Sendable {
             if let byQuote { return byQuote }
             var index: [String: [Int]] = [:]
             for (position, message) in messages.enumerated() where message.askingCards.count == 1 {
-                let (quoted, typed) = QuoteTexts.shared.texts(of: message.text)
+                let quoted = CoordinatorMessageHeader.quoteText(message.text)
                 index[quoted, default: []].append(position)
+                let typed = CoordinatorMessageHeader.typedQuoteText(message.text)
                 if typed != quoted { index[typed, default: []].append(position) }
             }
             byQuote = index
@@ -223,38 +224,6 @@ public struct ToasttyCardReplies: Equatable, Sendable {
             byCard = index
             return index
         }
-    }
-}
-
-// MARK: - Quote texts
-
-/// Each message's text as a reply quotes it, kept by the message's text.
-/// The chat finds the replied cards again at each change of the
-/// conversation and of the waiting messages, for every message with a card:
-/// working the quotes out each time held the main thread for up to seconds
-/// in a long coordinator chat, on each Enter.
-private final class QuoteTexts: @unchecked Sendable {
-    static let shared = QuoteTexts()
-
-    /// A bound on the texts kept: more than a chat's messages with cards.
-    private static let limit = 4_096
-    private let lock = NSLock()
-    private var texts: [String: (quoted: String, typed: String)] = [:]
-
-    func texts(of message: String) -> (quoted: String, typed: String) {
-        lock.lock()
-        let kept = texts[message]
-        lock.unlock()
-        if let kept { return kept }
-        let made = (
-            quoted: CoordinatorMessageHeader.quoteText(message),
-            typed: CoordinatorMessageHeader.typedQuoteText(message)
-        )
-        lock.lock()
-        if texts.count >= Self.limit { texts.removeAll(keepingCapacity: true) }
-        texts[message] = made
-        lock.unlock()
-        return made
     }
 }
 
