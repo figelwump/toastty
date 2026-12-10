@@ -108,6 +108,7 @@ enum AgentLaunchInstrumentation {
         cliExecutablePath: String,
         sessionID: String,
         workingDirectory: String?,
+        trustedFolder: String? = nil,
         fileManager: FileManager,
         artifactStore: ManagedAgentLaunchArtifactStore? = nil,
         launchEnvironment: [String: String] = [:],
@@ -121,7 +122,7 @@ enum AgentLaunchInstrumentation {
         if agent == .antigravity {
             return try AntigravityLaunchInstrumentation.prepare(
                 argv: argv, cliExecutablePath: cliExecutablePath, sessionID: sessionID,
-                workingDirectory: workingDirectory,
+                trustedFolder: trustedFolder,
                 fileManager: fileManager, artifactStore: artifactStore, skillsIntegration: stagedSkillsIntegration,
                 userSkillsRootPath: deliveredUserSkillsRootPath
             )

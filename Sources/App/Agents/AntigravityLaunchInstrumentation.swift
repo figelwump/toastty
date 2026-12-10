@@ -42,7 +42,7 @@ enum AntigravityLaunchInstrumentation {
         argv: [String],
         cliExecutablePath: String,
         sessionID: String,
-        workingDirectory: String?,
+        trustedFolder: String?,
         fileManager: FileManager,
         artifactStore: ManagedAgentLaunchArtifactStore?,
         skillsIntegration: ClaudeSkillsLaunchConfiguration?,
@@ -103,7 +103,7 @@ enum AntigravityLaunchInstrumentation {
             // agy asks whether to trust each folder it has not seen, and
             // every new task worktree is one. Trust the task's own folder
             // for this launch only; agy never saves --settings values.
-            let trustedFolders = trustedWorkspaces(for: workingDirectory)
+            let trustedFolders = trustedWorkspaces(for: trustedFolder)
             if !trustedFolders.isEmpty {
                 sessionSettings["trustedWorkspaces"] = trustedFolders
             }
@@ -150,14 +150,14 @@ enum AntigravityLaunchInstrumentation {
         directory.appendingPathComponent("customizations", isDirectory: true)
     }
 
-    /// The paths that agy can report for `workingDirectory`. agy names its
-    /// folder by `PWD` when that names the folder, else by the path without
-    /// links, and it matches trusted folders by that exact path. A trusted
-    /// parent folder does not cover a folder inside it.
-    static func trustedWorkspaces(for workingDirectory: String?) -> [String] {
-        guard let workingDirectory, workingDirectory.hasPrefix("/") else { return [] }
+    /// The paths that agy can report for `folder`. agy names its folder by
+    /// `PWD` when that names the folder, else by the path without links,
+    /// and it matches trusted folders by that exact path. A trusted parent
+    /// folder does not cover a folder inside it.
+    static func trustedWorkspaces(for folder: String?) -> [String] {
+        guard let folder, folder.hasPrefix("/") else { return [] }
         // `path` drops a trailing slash and keeps every name as written.
-        let named = URL(fileURLWithPath: workingDirectory, isDirectory: true).path
+        let named = URL(fileURLWithPath: folder, isDirectory: true).path
         guard let resolved = realpath(named, nil) else { return [named] }
         defer { free(resolved) }
         let withoutLinks = String(cString: resolved)

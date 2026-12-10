@@ -29,7 +29,7 @@ struct AntigravityLaunchInstrumentationTests {
         let plan = try AntigravityLaunchInstrumentation.prepare(
             argv: ["agy", "--conversation", nativeID, "--model", "gemini-4-neon-xhigh", "--prompt-interactive", prompt],
             cliExecutablePath: "/usr/bin/true", sessionID: UUID().uuidString,
-            workingDirectory: linkedTaskFolder.path + "/", fileManager: files,
+            trustedFolder: linkedTaskFolder.path + "/", fileManager: files,
             artifactStore: store,
             skillsIntegration: ClaudeSkillsLaunchConfiguration(
                 pluginRootPath: root.path, skillsRootPath: shipped.path, version: "1", contentDigest: "test"
@@ -85,7 +85,7 @@ struct AntigravityLaunchInstrumentationTests {
         let sessionID = UUID().uuidString
         let plan = try AntigravityLaunchInstrumentation.prepare(
             argv: resuming ? ["agy", "--conversation", nativeID] : ["agy"], cliExecutablePath: "/usr/bin/true",
-            sessionID: sessionID, workingDirectory: nil, fileManager: files,
+            sessionID: sessionID, trustedFolder: nil, fileManager: files,
             artifactStore: ManagedAgentLaunchArtifactStore(rootDirectoryURL: root),
             skillsIntegration: nil, userSkillsRootPath: nil
         )

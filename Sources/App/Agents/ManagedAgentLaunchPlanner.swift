@@ -25,6 +25,12 @@ protocol ManagedAgentLaunchPlanning: AnyObject {
     func lacksShippedSkills(sessionID: String) -> Bool
 }
 
+/// Names the folder a task works in: its worktree, else its project folder.
+@MainActor
+protocol TaskFolderProviding: AnyObject {
+    func taskFolder(taskID: UUID) -> String?
+}
+
 extension ManagedAgentLaunchPlanning {
     func prepareManagedLaunch(_ request: ManagedAgentLaunchRequest) throws -> ManagedAgentLaunchPlan {
         try prepareManagedLaunch(request, inheritedScopedWorkspaceIDs: nil)
@@ -80,6 +86,8 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
     private let claudeSkillsBundleManager: any ClaudeSkillsBundleManaging
     private let userSkillSnapshotProvider: any ToasttyUserSkillSnapshotProviding
     private let managedAgentLaunchArtifactStore: ManagedAgentLaunchArtifactStore?
+    /// Names each task's folder. An Antigravity launch in that folder trusts it.
+    weak var taskFolders: (any TaskFolderProviding)?
     /// App-process environment source for launch-scoped runtime-path
     /// resolution (the `TOASTTY_USER_SKILLS_ROOT` harness override lives
     /// here). Injectable for tests.
@@ -492,6 +500,8 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
             cliExecutablePath: cliExecutablePath,
             sessionID: sessionID,
             workingDirectory: resolvedCWD,
+            trustedFolder: request.agent == .antigravity
+                ? taskFolder(matching: resolvedCWD, workspaceID: target.workspaceID) : nil,
             launchEnvironment: request.environment,
             codexStatusTrackingSource: codexStatusTrackingSource,
             codexSkillsIntegration: effectiveCodexSkillsConfiguration,
@@ -759,12 +769,23 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
         return candidatePath
     }
 
+    /// `cwd` when it names the folder of the task that owns the workspace.
+    /// agy asks before it works in a folder that it has not seen. Toastty
+    /// answers for the task's own folder only, not for a launch elsewhere.
+    private func taskFolder(matching cwd: String?, workspaceID: UUID) -> String? {
+        guard let cwd, let taskID = store?.state.workspacesByID[workspaceID]?.taskID,
+              let folder = taskFolders?.taskFolder(taskID: taskID),
+              TaskCoordinator.samePath(cwd, folder) else { return nil }
+        return cwd
+    }
+
     private func prepareLaunch(
         agent: AgentKind,
         argv: [String],
         cliExecutablePath: String,
         sessionID: String,
         workingDirectory: String?,
+        trustedFolder: String?,
         launchEnvironment: [String: String],
         codexStatusTrackingSource: CodexStatusTrackingSource,
         codexSkillsIntegration: CodexSkillsLaunchConfiguration?,
@@ -780,6 +801,7 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
                 cliExecutablePath: cliExecutablePath,
                 sessionID: sessionID,
                 workingDirectory: workingDirectory,
+                trustedFolder: trustedFolder,
                 fileManager: fileManager,
                 artifactStore: managedAgentLaunchArtifactStore,
                 launchEnvironment: launchEnvironment,

@@ -2077,3 +2077,9 @@ func taskNonEmpty(_ value: String) -> String? {
     let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
     return trimmed.isEmpty ? nil : trimmed
 }
+
+extension TaskCoordinator: TaskFolderProviding {
+    func taskFolder(taskID: UUID) -> String? {
+        records.record(id: taskID).flatMap { $0.worktree?.path ?? $0.projectRoot }
+    }
+}

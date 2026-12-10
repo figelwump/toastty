@@ -8,8 +8,27 @@ import XCTest
 @MainActor
 final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
     func testAntigravityRestoreUsesTheManagedCommandForTheSavedConversation() async throws {
+        let restore = try await restoreAntigravity(taskFolder: { $0.path })
+        defer { try? FileManager.default.removeItem(at: restore.rootURL) }
+        // agy does not ask whether to trust the task's own folder.
+        XCTAssertEqual((restore.settings["trustedWorkspaces"] as? [String])?.first, restore.cwd)
+    }
+
+    func testAntigravityRestoreOutsideTheTaskFolderLeavesTheTrustQuestionToAgy() async throws {
+        let restore = try await restoreAntigravity(taskFolder: {
+            $0.deletingLastPathComponent().appendingPathComponent("task worktree").path
+        })
+        defer { try? FileManager.default.removeItem(at: restore.rootURL) }
+        XCTAssertNil(restore.settings["trustedWorkspaces"])
+    }
+
+    /// Restores an Antigravity conversation in a task space whose task
+    /// works in `taskFolder(conversation folder)`, and returns the launch's
+    /// session settings.
+    private func restoreAntigravity(
+        taskFolder: (URL) -> String
+    ) async throws -> (rootURL: URL, cwd: String, settings: [String: Any]) {
         let fixture = try makeRuntimeResumeFixture()
-        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
         let panelID = UUID()
         let workspaceID = UUID()
         let record = ManagedAgentResumeRecord(
@@ -25,14 +44,15 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
         let profiles = makeRuntimeResumeProfileProvider()
         let sessions = SessionRuntimeStore()
         sessions.bind(store: store)
+        let launchesURL = fixture.rootURL.appendingPathComponent("launches")
         let planner = ManagedAgentLaunchPlanner(
             store: store, sessionRuntimeStore: sessions, cliExecutablePathProvider: { "/bin/sh" },
             socketPathProvider: { "/tmp/toastty-tests.sock" }, readVisibleText: { _ in nil },
             promptState: { _ in .unavailable },
-            managedAgentLaunchArtifactStore: ManagedAgentLaunchArtifactStore(
-                rootDirectoryURL: fixture.rootURL.appendingPathComponent("launches")
-            )
+            managedAgentLaunchArtifactStore: ManagedAgentLaunchArtifactStore(rootDirectoryURL: launchesURL)
         )
+        let taskFolders = FixedTaskFolders(taskFolder(fixture.cwdURL))
+        planner.taskFolders = taskFolders
         registry.setTerminalProfileProvider(profiles, restoredTerminalPanelIDs: [panelID])
         registry.setRestoredManagedLaunchPlanner(planner)
         registry.bind(sessionLifecycleTracker: sessions)
@@ -52,19 +72,17 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
         XCTAssertTrue(command.contains("agy --settings "))
         XCTAssertTrue(command.contains("--add-dir "))
         XCTAssertTrue(command.contains("--conversation \(record.nativeSessionID)"))
-        // agy does not ask whether to trust the restored conversation's folder.
-        let settingsMatch = try XCTUnwrap(
-            NSRegularExpression(pattern: "--settings '?([^' ]+)").firstMatch(
-                in: command, range: NSRange(command.startIndex..., in: command)
-            )
-        )
-        let settingsPath = String(command[try XCTUnwrap(Range(settingsMatch.range(at: 1), in: command))])
-        let settings = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: settingsPath))) as? [String: Any]
-        )
-        XCTAssertEqual((settings["trustedWorkspaces"] as? [String])?.first, record.cwd)
         XCTAssertEqual(sessions.sessionRegistry.activeSession(for: panelID)?.agent, .antigravity)
-        withExtendedLifetime((profiles, planner)) {}
+        let launches = try FileManager.default.contentsOfDirectory(atPath: launchesURL.path)
+            .filter { $0.hasPrefix("toastty-antigravity-launch-") }
+        XCTAssertEqual(launches.count, 1)
+        let settingsURL = launchesURL.appendingPathComponent(try XCTUnwrap(launches.first))
+            .appendingPathComponent("settings.json")
+        let settings = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: settingsURL)) as? [String: Any]
+        )
+        withExtendedLifetime((profiles, planner, taskFolders)) {}
+        return (fixture.rootURL, record.cwd, settings)
     }
 
     func testLargeRestorePrioritizesInteractivePanelsAndDrainsRemainingResumesOnce() async throws {
@@ -1168,5 +1186,18 @@ private func makeRestoredManagedLaunchPlanner(
 private final class StubManagedAgentNativeSessionObserver: ManagedAgentNativeSessionObserving {
     func startObservation(_: ManagedAgentNativeSessionObservationContext) {}
     func cancelObservation(sessionID _: String) {}
+}
+
+@MainActor
+private final class FixedTaskFolders: TaskFolderProviding {
+    private let folder: String
+
+    init(_ folder: String) {
+        self.folder = folder
+    }
+
+    func taskFolder(taskID: UUID) -> String? {
+        folder
+    }
 }
 #endif
