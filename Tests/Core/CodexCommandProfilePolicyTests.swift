@@ -13,6 +13,7 @@ struct CodexCommandProfilePolicyTests {
             ["codex", "-m", "gpt-5.4"],
             ["codex", "-C", "login"],
             ["codex", "-m", "gpt-5.4", "-c", "model_reasoning_effort=\"high\"", "Use the toastty-task-start skill."],
+            ["codex", "-i", "a.png", "b.png", "Describe"],
             ["codex", "Fix the failing tests"],
             ["codex", "--", "login"],
             ["codex", "--", "--version"],

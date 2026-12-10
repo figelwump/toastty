@@ -975,6 +975,19 @@ final class AgentLaunchInstrumentationTests: XCTestCase {
         }
     }
 
+    func testPrepareCodexLaunchSkipsNotifyFallbackWhenPathEndsInCodexBeforeNonProfileSubcommand() throws {
+        let argv = ["codex", "-C", "/tmp/codex", "login"]
+        let prepared = try prepareCodex(
+            argv: argv,
+            source: .sessionLogFallback(reason: "hooks_untrusted"),
+            configuration: codexSkillsConfiguration()
+        )
+        defer { cleanup([prepared]) }
+
+        XCTAssertEqual(prepared.argv, argv)
+        XCTAssertNil(prepared.environment["TOASTTY_SKILLS_ROOT"])
+    }
+
     func testPrepareOpenCodeLaunchInjectsFilePluginThroughConfigContent() throws {
         let fileManager = FileManager.default
         let sessionID = "test-\(UUID().uuidString)"

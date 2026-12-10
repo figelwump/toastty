@@ -422,7 +422,7 @@ enum AgentLaunchInstrumentation {
             let safeExecutableIndex = safeCodexSkillsExecutableIndex(in: argv)
             let codexAcceptsProfile = safeExecutableIndex.map {
                 CodexCommandProfilePolicy.supportsProfile(argv: argv, executableIndex: $0)
-            } ?? true
+            } ?? CodexCommandProfilePolicy.supportsProfile(argv: argv)
             let skillsPreparation = prepareCodexSkills(
                 argv: argv,
                 configuration: skillsIntegration,

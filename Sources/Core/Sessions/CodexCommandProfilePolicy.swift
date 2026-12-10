@@ -157,7 +157,7 @@ public enum CodexCommandProfilePolicy {
             // Anything else (for example, a multi-word interactive prompt like
             // "Fix the tests") cannot be a subcommand and goes to interactive
             // `codex [OPTIONS] [PROMPT]`.
-            if looksLikeSubcommandToken(argument) {
+            if isSubcommandShapedToken(argument) {
                 return false
             }
 
@@ -277,7 +277,11 @@ public enum CodexCommandProfilePolicy {
         return false
     }
 
-    private static func looksLikeSubcommandToken(_ token: String) -> Bool {
+    /// Returns whether `token` has the shape of a CLI subcommand name
+    /// (lowercase ASCII identifier with optional digits, hyphens, or
+    /// underscores) and could therefore be interpreted as a Codex subcommand
+    /// unless preceded by `--`.
+    public static func isSubcommandShapedToken(_ token: String) -> Bool {
         guard let first = token.unicodeScalars.first,
               first >= "a" && first <= "z" else {
             return false
