@@ -192,7 +192,8 @@ Toastty is designed to run locally on your machine. The app itself does not send
     forwarding and launch scripts, any helper failure log, and copies of the
     built-in and accepted user skill packages under `skills/x/toastty/.grok/skills/`.
     Grok skill copies have the same process lifetime as the other launch files.
-    Antigravity directories contain launch settings, a subscription check,
+    Antigravity directories contain launch settings, which name the task's
+    folder as trusted for that launch, a subscription check,
     a hook, and copies of the shipped and accepted user skills. The CLI
     discovers these plugins in an additional directory for that launch.
     These directories contain launch configuration, skill instructions and

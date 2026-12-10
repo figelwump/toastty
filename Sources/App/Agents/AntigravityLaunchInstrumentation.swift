@@ -42,6 +42,7 @@ enum AntigravityLaunchInstrumentation {
         argv: [String],
         cliExecutablePath: String,
         sessionID: String,
+        trustedFolder: String?,
         fileManager: FileManager,
         artifactStore: ManagedAgentLaunchArtifactStore?,
         skillsIntegration: ClaudeSkillsLaunchConfiguration?,
@@ -94,11 +95,19 @@ enum AntigravityLaunchInstrumentation {
                 fileManager: fileManager
             )
             let settings = directory.appendingPathComponent("settings.json")
-            try writeJSON([
+            var sessionSettings: [String: Any] = [
                 "modelProvider": "",
                 "useG1Credits": false,
                 "title": ["type": "command", "command": quote(titleScript.path), "enabled": true],
-            ], to: settings)
+            ]
+            // agy asks whether to trust each folder it has not seen, and
+            // every new task worktree is one. Trust the task's own folder
+            // for this launch only; agy never saves --settings values.
+            let trustedFolders = trustedWorkspaces(for: trustedFolder)
+            if !trustedFolders.isEmpty {
+                sessionSettings["trustedWorkspaces"] = trustedFolders
+            }
+            try writeJSON(sessionSettings, to: settings)
 
             let launcher = directory.appendingPathComponent("launch")
             try AgentLaunchInstrumentation.writeExecutableScript(
@@ -139,6 +148,20 @@ enum AntigravityLaunchInstrumentation {
 
     static func customizationDirectory(in directory: URL) -> URL {
         directory.appendingPathComponent("customizations", isDirectory: true)
+    }
+
+    /// The paths that agy can report for `folder`. agy names its folder by
+    /// `PWD` when that names the folder, else by the path without links,
+    /// and it matches trusted folders by that exact path. A trusted parent
+    /// folder does not cover a folder inside it.
+    static func trustedWorkspaces(for folder: String?) -> [String] {
+        guard let folder, folder.hasPrefix("/") else { return [] }
+        // `path` drops a trailing slash and keeps every name as written.
+        let named = URL(fileURLWithPath: folder, isDirectory: true).path
+        guard let resolved = realpath(named, nil) else { return [named] }
+        defer { free(resolved) }
+        let withoutLinks = String(cString: resolved)
+        return withoutLinks == named ? [named] : [named, withoutLinks]
     }
 
     private static func createPlugin(

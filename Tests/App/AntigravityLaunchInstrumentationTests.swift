@@ -21,9 +21,15 @@ struct AntigravityLaunchInstrumentationTests {
         let store = ManagedAgentLaunchArtifactStore(rootDirectoryURL: root.appendingPathComponent("launches"))
         let nativeID = UUID().uuidString.lowercased()
         let prompt = "- task 'quoted'\nsecond line"
+        // The task folder, named through a link as a shell's PWD can name it.
+        let taskFolder = root.appendingPathComponent("task worktree")
+        let linkedTaskFolder = root.appendingPathComponent("linked task")
+        try files.createDirectory(at: taskFolder, withIntermediateDirectories: true)
+        try files.createSymbolicLink(at: linkedTaskFolder, withDestinationURL: taskFolder)
         let plan = try AntigravityLaunchInstrumentation.prepare(
             argv: ["agy", "--conversation", nativeID, "--model", "gemini-4-neon-xhigh", "--prompt-interactive", prompt],
-            cliExecutablePath: "/usr/bin/true", sessionID: UUID().uuidString, fileManager: files,
+            cliExecutablePath: "/usr/bin/true", sessionID: UUID().uuidString,
+            trustedFolder: linkedTaskFolder.path + "/", fileManager: files,
             artifactStore: store,
             skillsIntegration: ClaudeSkillsLaunchConfiguration(
                 pluginRootPath: root.path, skillsRootPath: shipped.path, version: "1", contentDigest: "test"
@@ -40,6 +46,13 @@ struct AntigravityLaunchInstrumentationTests {
         let settings = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: settingsURL)) as? [String: Any])
         #expect(settings["useG1Credits"] as? Bool == false)
         #expect(settings["modelProvider"] as? String == "")
+        // agy matches trusted folders by exact path, so both names of the
+        // task folder are trusted for this launch.
+        let taskFolderWithoutLinks = try #require(realpath(taskFolder.path, nil))
+        defer { free(taskFolderWithoutLinks) }
+        #expect(settings["trustedWorkspaces"] as? [String] == [
+            linkedTaskFolder.path, String(cString: taskFolderWithoutLinks),
+        ])
         let plugins = overlay.appendingPathComponent(".agents/plugins")
         let shippedPlugin = plugins.appendingPathComponent("toastty-managed")
         let copiedSkills = shippedPlugin.appendingPathComponent("skills")
@@ -72,7 +85,7 @@ struct AntigravityLaunchInstrumentationTests {
         let sessionID = UUID().uuidString
         let plan = try AntigravityLaunchInstrumentation.prepare(
             argv: resuming ? ["agy", "--conversation", nativeID] : ["agy"], cliExecutablePath: "/usr/bin/true",
-            sessionID: sessionID, fileManager: files,
+            sessionID: sessionID, trustedFolder: nil, fileManager: files,
             artifactStore: ManagedAgentLaunchArtifactStore(rootDirectoryURL: root),
             skillsIntegration: nil, userSkillsRootPath: nil
         )

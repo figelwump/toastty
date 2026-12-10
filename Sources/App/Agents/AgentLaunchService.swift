@@ -161,6 +161,11 @@ struct AgentLaunchProfileSummary: Equatable, Sendable {
 @MainActor
 final class AgentLaunchService: ManagedAgentLaunchPlanning {
     weak var quotaRecoveryConversationAccess: (any LocalConversationAccess)?
+    /// Names each task's folder. An Antigravity launch in that folder trusts it.
+    var taskFolders: (any TaskFolderProviding)? {
+        get { managedLaunchPlanner.taskFolders }
+        set { managedLaunchPlanner.taskFolders = newValue }
+    }
 
     private static let asyncPromptReadinessTimeout: Duration = .seconds(1)
     private static let asyncPromptReadinessPollInterval: Duration = .milliseconds(25)
@@ -171,7 +176,7 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
     private let agentCatalogProvider: any AgentCatalogProviding
     private let fileManager: FileManager
     private let nowProvider: @Sendable () -> Date
-    private let managedLaunchPlanner: any ManagedAgentLaunchPlanning
+    private let managedLaunchPlanner: ManagedAgentLaunchPlanner
     private let codexProcessPathProvider: @Sendable () -> String?
     private let codexProcessPathRefreshProvider: @Sendable () -> String?
     /// The environment managed agents launch into, plus the shim directory to skip
