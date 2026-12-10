@@ -10,8 +10,8 @@
 # CLIs from the host, which strict confinement prevents. Classic needs a Snap
 # Store review, and the gnome extension does not support it, so GTK 4,
 # libadwaita and WebKitGTK come from stage-packages and the launcher points
-# GTK at them. See docs/plans/linux-release.md for the open WebKit question
-# (its helper processes are found by an absolute path).
+# GTK at them. Open question: WebKitGTK finds its helper processes by an
+# absolute path.
 name: toastty
 base: core26
 version: '0.0.0' # replaced by package.sh

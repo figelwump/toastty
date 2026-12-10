@@ -16,7 +16,7 @@
 #   package-metadata.env
 #
 # Every format wraps the stage that `install.sh --prefix /usr --destdir`
-# produces (see docs/plans/linux-release.md). The Flatpak builds from source
+# produces. The Flatpak builds from source
 # inside the GNOME SDK instead. Formats whose tools are missing fail with the
 # command to install them; the others still build.
 set -euo pipefail

@@ -84,7 +84,7 @@ public final class LinuxAppLogic {
     /// (`LinuxTaskStack`).
     let tasks: LinuxTaskStack
     /// Kept Scratchpads, synopses and task outcomes for the workspace page
-    /// (Linux-first; docs/plans/workspace-overview.md).
+    /// (Linux-first).
     let workspaceOverview: WorkspaceOverviewService
     /// The Ghostty metadata path (title/cwd normalization, command-finished
     /// session lifecycle, terminal desktop notifications). On macOS the

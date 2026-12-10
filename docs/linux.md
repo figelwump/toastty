@@ -1,8 +1,7 @@
 # Toastty on Linux
 
-Working notes for the Ubuntu port. The plan and
-architecture live in `docs/plans/linux-port.md`; this file covers how to build
-and test, and which shared files carry Linux-specific code.
+Working notes for the Ubuntu port: how to build and test, and which shared
+files carry Linux-specific code.
 
 ## Toolchain
 
@@ -744,7 +743,11 @@ Differences from macOS:
   synopsis, Recent and Past Tasks, and its kept Scratchpads. A workspace
   without a synopsis gets one from an agent when its page opens. The card
   shows it building. The command defaults to `claude -p` and can be set with
-  `TOASTTY_WORKSPACE_SYNOPSIS_COMMAND` (`off` disables it).
+  `TOASTTY_WORKSPACE_SYNOPSIS_COMMAND` (`off` disables it). The command
+  receives the workspace's title and folder, the opening of its README, its
+  git remote, and its latest eight tasks with their requests and last
+  replies. A failed build is not tried again until Toastty restarts or the
+  synopsis is set or cleared.
   `task workspace-choices` includes the synopsis with each workspace's
   title to help agents place new tasks.
   On macOS the title selects the workspace's own tab. Kept Scratchpads,
@@ -754,9 +757,7 @@ Differences from macOS:
   with the task's context attached. The socket commands
   `workspace.overview`, `workspace.scratchpad.*`, `workspace.synopsis.set`
   and `workspace.task-context.set`/`workspace.task-context` exist only on
-  Linux. See
-  `docs/plans/workspace-overview.md`, which is also the macOS
-  implementation plan.
+  Linux.
 - Keys: Show Tasks is Ctrl+Shift+D (Ctrl+Shift+T is New Tab), the dock
   Ctrl+Shift+K, New Task Alt+Shift+T inside Toastty. The quick entry key in
   every app goes through the XDG GlobalShortcuts portal; the desktop asks the
@@ -1221,8 +1222,9 @@ code hops back to the main thread with `MainLoop.dispatch` (g_idle_add), not
   pointing at `PREFIX`.
 - `scripts/linux/package.sh --version X.Y.Z [--build-number N] [--format
   deb|appimage|snap|flatpak]`: release packages in
-  `artifacts/release/linux/<version>-<build>/`, all wrapping the
-  `--destdir` stage (`docs/plans/linux-release.md`). It writes
+  `artifacts/release/linux/<version>-<build>/`. The `.deb`, AppImage and
+  snap wrap the `--destdir` stage; the Flatpak builds from source inside the
+  GNOME SDK. It writes
   `lib/toastty/share/toastty/version`, which the About dialog shows. The
   default formats are `deb` and `appimage`; `scripts/linux/fetch-appimagetool.sh`
   installs the pinned, checksum-verified appimagetool.
@@ -1328,7 +1330,7 @@ code (macOS branches unchanged); run a macOS build
 | `Sources/App/Tasks/PullRequestStateCache.swift` | stores its `objectWillChange` on Linux: OpenCombine's default for an `ObservableObject` without `@Published` properties returns a new publisher on each read, so the cache's own `objectWillChange.send()` reached no subscriber |
 | `Sources/RemoteProtocol/AgentPasteText.swift` | (unguarded, same result on macOS) splits a paste into lines on the newline scalar: corelibs `components(separatedBy: "\n")` keeps `\r\n` text in one line, since Swift reads CRLF as one character |
 | `Sources/App/Tasks/TaskWebhookSecretStore.swift`, `TaskWebhookService.swift` | no Keychain (`Security`) on Linux: `KeychainTaskWebhookSecretStore` and `TaskWebhookService.init(runtimePaths:)` are macOS-only; Linux uses `FileTaskWebhookSecretStore` |
-| `Sources/App/AppControl/AppControlCatalog.swift`, `Sources/App/AppControl/AppControlExecutor.swift` | the workspace page's commands (`workspace.overview`, `workspace.scratchpad.keep/list/open/export/delete`, `workspace.synopsis.set`, `workspace.task-context.set`, `workspace.task-context`) are listed and dispatched only on Linux, to the handlers in `linux/Sources/ToasttyAppLogic/WorkspaceOverview/`; internal doors at the end of the executor reach its file-private argument helpers. See `docs/plans/workspace-overview.md` |
+| `Sources/App/AppControl/AppControlCatalog.swift`, `Sources/App/AppControl/AppControlExecutor.swift` | the workspace page's commands (`workspace.overview`, `workspace.scratchpad.keep/list/open/export/delete`, `workspace.synopsis.set`, `workspace.task-context.set`, `workspace.task-context`) are listed and dispatched only on Linux, to the handlers in `linux/Sources/ToasttyAppLogic/WorkspaceOverview/`; internal doors at the end of the executor reach its file-private argument helpers |
 | `Sources/App/Tasks/TaskBoardPresentation.swift`, `TaskActions.swift`, `TaskBoard.swift`, `RemoteAccess/RemoteTaskBoardProjection.swift`, `Tests/App/TaskLifecyclePresentationTests.swift` | Continue as New Task (Linux-first): the `MenuItem.continueAsNewTask` case, `canContinueAsNewTask`, and `TaskBoardStore.continueAsNewTask` (set by `LinuxAppLogic`) are Linux-only; the iPhone projection leaves the item out; the menu test expects it on Linux. Also unguarded, unused on macOS: `QuickEntryPrefill.continuation`, `QuickEntryContinuation`, `QuickEntryModel.continuesTaskTitle` and `QuickEntryController.presentContinuation`. `ownOrVisibleTask` in `AppControlExecutor+Tasks.swift` is no longer `private`, for `workspace.task-context*` |
 | The coordinator's cards (`Sources/ConversationUI/ToasttyMessageCardModels.swift`, `ToasttyQuestionCardModels.swift`, `Sources/App/Coordinator/CoordinatorMessageCardHost+Records.swift`) | logic split from SwiftUI view files so the Linux chat draws `toastty-cards` blocks: what each card shows (`ToasttyMessageCardPresentation` and its review, stopped, released, note, closed and question cards), `ToasttyMessageCardTone` (its colors as components; the SwiftUI `Color`s stay in `ToasttyMessageCards.swift`), `ToasttyMessageCardShortcutList`, `ToasttyMessageCardTextFold` (the fold rule that `ToasttyMessageCardText` used to hold), `ToasttyOfferCards`/`ToasttyOfferActions` (into `ToasttyOfferModels.swift`), and the card host's records and checks (`summaries`, `showTerminal`, `answer`, `actionCheck`, `refusalTitle`; the Mac's `cards` and `run` stay in `CoordinatorMessageCardHost.swift`). `ToasttyMessageCards.lastCardGroup` reads the parser's cached blocks, whose kinds the SwiftUI styling never changes. Guards: GTK keeps the waiting-card count and a jump to the oldest loaded card, while macOS shows the conversation-wide waiting rows. A stopped card's Show Terminal is `#if os(macOS) \|\| os(Linux)` (the phone keeps its hint); `Tests/ConversationUI/ToasttyMessageCardsTests.swift` skips its spoken-label test on Linux (`ToasttyOfferGroupView` is a SwiftUI view) and expects Show Terminal on Linux as on the Mac. New files: `tuist generate` on macOS; ConversationUI is in both Tuist graphs: build iOS too |
 | `Sources/Core/RemoteAccess/RemoteMessageAttachmentStore.swift` | `discard` compares paths: corelibs URL equality is trailing-slash sensitive |

@@ -26,9 +26,8 @@ enum WorkspaceOverviewError: LocalizedError, Equatable {
 
 /// Keeps Scratchpads and browser pins in their top-level workspace, follows a kept
 /// Scratchpad's source while its task lives, and holds each workspace's
-/// synopsis and its tasks' last replies. Linux-first (see
-/// docs/plans/workspace-overview.md); the GTK workspace page and the
-/// `workspace.*` socket commands both read it.
+/// synopsis and its tasks' last replies. Linux-first: the GTK workspace page
+/// and the `workspace.*` socket commands both read it.
 @MainActor
 final class WorkspaceOverviewService {
     /// The running app's service, for the socket commands (the shared

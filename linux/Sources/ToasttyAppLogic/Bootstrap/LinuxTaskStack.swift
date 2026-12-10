@@ -7,8 +7,7 @@ import Foundation
 /// "CoordinatorController"). `LinuxAppLogic.init` makes one before Remote
 /// Access and the automation socket, which both take it.
 ///
-/// What macOS does and this does not, yet: the What's new start offer. Each arrives with its GTK view; see
-/// docs/plans/linux-tasks-ui.md.
+/// The GTK layer adds the What's new start offer (`TasksUI.installStartOffer`).
 @MainActor
 struct LinuxTaskStack {
     let coordinator: TaskCoordinator
