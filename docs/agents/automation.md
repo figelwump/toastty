@@ -6,21 +6,19 @@ The smoke scripts (`smoke-ui`, `workspace-tabs`, `workspace-scope`, `smoke-cli-l
 
 ## GitHub CI
 
-`.github/workflows/mobile-ios.yml` displays as **Toastty CI**. This section describes the configured workflow when hosted runs are authorized. For local-runner-only work, run the applicable checks on the designated machines without starting hosted jobs.
+`.github/workflows/mobile-ios.yml` displays as **Toastty CI**.
 
-- **Pull requests** always run workflow tests and the required **CI gate**. The tested merge commit's diff selects the affected checks, including both sides of renames. Documentation-only PRs skip the app builds. Unknown build inputs select all PR checks. A newer PR commit cancels the older run.
-- **Pushes to `main`** run the full desktop gates, including the unsigned macOS Release app and Linux Release, installed-layout, and package checks.
-- **Manual dispatch** retains the full desktop gates and adds **Script tests**, **Web panel tests**, and **iOS tests** in Debug and Release. Dispatches retain evidence for their exact source. There is no nightly schedule.
+- **On every PR**, Toastty CI runs only **CI workflow tests** (`npm test --prefix Tests/CI` on Linux, about a minute) and the **CI gate**. Branch protection on `main` requires the **CI gate** check, so this part must stay. A newer PR commit cancels that PR's older run.
+- **A push to `main`** starts no run.
+- **On manual dispatch** (`gh workflow run mobile-ios.yml --ref <branch>`), it runs every job: **macOS build, tests and smoke**, **Linux build, tests and smoke** on Ubuntu 24.04 and 26.04, **Script tests**, **Web panel tests**, and **iOS tests** in Debug, Debug Fixture UI, and Release. Full dispatches have separate groups so they can retain evidence for their own source. There is no nightly schedule.
 
-On PRs, the Mac job builds Ghostty-backed Debug and its XCTest bundles, runs the four GUI smokes, and runs CoreState, CLI and reconciliation XCTest. Changes to macOS test sources or fixtures run the full Mac suite. Affected Linux PRs run one `ubuntu-latest` job. It builds Ghostty-backed Debug and runs the widget test, private Broadway UI and workspace-tab smokes, and Tasks end-to-end. Changes to Linux test sources or fixtures also run its Swift suites. Native iOS builds and tests stay manual.
+The Mac job builds Ghostty-backed Debug and its XCTest bundles, runs the four GUI smokes, the full macOS Debug XCTest suite, and an unsigned arm64 Release build. The Linux jobs build Ghostty-backed Debug and Release and run the widget test, private Broadway UI and workspace-tab smokes, Tasks end-to-end, release install and launch checks for the `.deb` and AppImage (extraction mode, no FUSE), and the Swift suites. Hosted builds do not sign, archive, or publish releases. Broadway does not exercise hardware OpenGL.
 
-Changes to scripts, web panels, or either worker select the corresponding portable suites. Bundled panel assets select both desktop PR builds and are also consumed by iOS. The separate push-worker manual workflow still runs Wrangler deploy dry runs (`gh workflow run push-worker.yml --ref <branch>`). The `iOS TestFlight` archive/upload workflow is unchanged and manual-only.
+The **CI gate** requires the workflow tests on every run. On a PR it also requires every test job to be skipped; on a manual run it requires every job except Linux to pass. The gate does not wait for the Linux jobs, and TestFlight's release evidence does not include them, so a Linux failure shows in the run without holding a release. `npm ci --prefix Tests/CI && npm test --prefix Tests/CI` runs the gate's shell logic and the Linux quick/full command routing locally without launching an app.
 
-The gate rejects failed, cancelled, or unexpectedly skipped jobs. It also rejects an absent or invalid PR plan. Run `npm ci --prefix Tests/CI && npm test --prefix Tests/CI` to exercise path selection, the gate and the Linux quick/full command routing without launching an app.
+The separate `.github/workflows/push-worker.yml` runs the push-worker checks and bundle dry runs only by manual dispatch (`gh workflow run push-worker.yml --ref <branch>`). For push-worker changes, run `npm run check` in `workers/push` locally or start the workflow. The `iOS TestFlight` archive/upload workflow is also manual-only.
 
-Use **Run workflow** to check Release-only configuration, Ubuntu-version compatibility, or package behavior before merge when a change touches it. Full desktop CI runs the full macOS Debug XCTest suite and an unsigned arm64 Release build. The full Linux gate runs on Ubuntu 24.04 and 26.04 and also runs release install and launch checks for the `.deb` and AppImage (extraction mode, no FUSE), followed by the Swift suites. Hosted builds do not sign, archive, or publish releases. Broadway does not exercise hardware OpenGL.
-
-Before TestFlight, run full `Toastty CI` manually on `main`, wait for success, and confirm its source SHA matches the release. Neither a green PR nor a green push run qualifies as release evidence. See [iOS Release CI](../ios-release-ci.md#validation-performed-by-the-workflow).
+Before TestFlight, run full `Toastty CI` manually on `main`, wait for success, and confirm its source SHA matches the release. A green PR gate does not qualify as release evidence. See [iOS Release CI](../ios-release-ci.md#validation-performed-by-the-workflow).
 
 Use the allowed verification Mac for agent-driven native checks outside hosted coverage (see `.agents/skills/toastty-verify/SKILL.md`). For local web-panel tests, run `npm ci --prefix <panel> && npm test --prefix <panel>` for `WebPanels/LocalDocumentApp` or `WebPanels/ScratchpadApp`.
 

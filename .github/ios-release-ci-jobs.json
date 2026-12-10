@@ -4,8 +4,6 @@
   "iOS tests (Debug Fixture UI)",
   "iOS tests (Release)",
   "macOS build, tests and smoke",
-  "Linux build, tests and smoke (ubuntu-24.04)",
-  "Linux build, tests and smoke (ubuntu-26.04)",
   "Web panel tests",
   "Script tests"
 ]

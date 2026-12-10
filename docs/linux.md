@@ -10,10 +10,10 @@ No root is required. `source linux/env.sh` puts Swift 6.4.1
 (`~/.local/toolchains/swift-6.4.1-RELEASE-ubuntu26.04`) on `PATH` and points
 `PKG_CONFIG_PATH` at `linux/.sysroot`. The scripts below source it themselves.
 
-For a PR that affects Linux, GitHub CI builds Debug and runs private Broadway
-smoke checks on one `ubuntu-latest` runner. Main pushes and manual dispatches
-run the full gate, including Release and package checks, on stock x64 Ubuntu
-24.04 and 26.04. Each job uses Swift 6.4.1 and the distribution's native GTK,
+GitHub CI runs no Linux job on its own. A manual dispatch of Toastty CI
+(`gh workflow run mobile-ios.yml --ref <branch>`) runs the full Linux check,
+including Release and package checks, on stock x64 Ubuntu 24.04 and 26.04. The
+CI gate does not wait for these jobs, and TestFlight does not require them. Each job uses Swift 6.4.1 and the distribution's native GTK,
 libadwaita, and WebKitGTK packages. Ubuntu 24.04 uses compatibility widgets
 and CSS for its GTK 4.14/libadwaita 1.5 stack.
 

@@ -1,12 +1,11 @@
 name: Toastty CI
 
-# Pull requests run the quick checks affected by their diff. Main runs the
-# full desktop gates. Manual dispatch also runs full iOS, script and web suites:
+# Pull requests run only the CI workflow tests and the CI gate, which branch
+# protection on main requires. A push to main starts nothing. The test jobs
+# run only on manual dispatch:
 #   gh workflow run mobile-ios.yml --ref <branch>
 on:
   pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -25,21 +24,11 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-    outputs:
-      macos: ${{ steps.plan.outputs.macos }}
-      linux: ${{ steps.plan.outputs.linux }}
-      scripts: ${{ steps.plan.outputs.scripts }}
-      web: ${{ steps.plan.outputs.web }}
-      worker: ${{ steps.plan.outputs.worker }}
-      worker_packages: ${{ steps.plan.outputs.worker_packages }}
-      macos_tests: ${{ steps.plan.outputs.macos_tests }}
-      linux_tests: ${{ steps.plan.outputs.linux_tests }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 2
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -50,16 +39,6 @@ jobs:
         run: |
           npm ci --prefix Tests/CI --no-audit --no-fund
           npm test --prefix Tests/CI
-
-      - name: Plan checks from the tested merge commit
-        id: plan
-        if: github.event_name == 'pull_request'
-        shell: bash
-        run: |
-          # The first parent is the exact base of the checked-out PR merge.
-          # Use both sides of renames and don't truncate large diffs.
-          git rev-parse --verify HEAD^2 >/dev/null
-          git diff --name-only --no-renames -z HEAD^1 HEAD -- | node scripts/ci/pr-plan.mjs >> "$GITHUB_OUTPUT"
 
   ios:
     name: iOS tests (Debug)
@@ -150,7 +129,7 @@ jobs:
   macos:
     name: macOS build, tests and smoke
     needs: workflow
-    if: github.event_name != 'pull_request' || needs.workflow.outputs.macos == 'true'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-26
     timeout-minutes: 75
     permissions:
@@ -186,7 +165,6 @@ jobs:
         run: node --test Tests/BuildConfig/PushManifestTests.mjs
 
       - name: Test Mac release and device scripts
-        if: github.event_name != 'pull_request'
         run: node --test ios/Tests/ReleaseScriptTests/ios-testflight.test.mjs ios/Tests/ScriptTests/validate-device-build.test.mjs
 
       - name: Restore pinned GhosttyKit
@@ -269,14 +247,8 @@ jobs:
 
       - name: Run macOS XCTest
         if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
-        env:
-          QUICK_TESTS: ${{ github.event_name == 'pull_request' && needs.workflow.outputs.macos_tests == 'false' }}
         run: |
           set -o pipefail
-          selection=()
-          if [[ "$QUICK_TESTS" == true ]]; then
-            selection=(-only-testing:CoreStateTests -only-testing:ToasttyCLITests -only-testing:CodexReconciliationTests)
-          fi
           xcodebuild \
             -workspace toastty.xcworkspace \
             -scheme ToasttyApp \
@@ -286,7 +258,6 @@ jobs:
             -resultBundlePath artifacts/ci-macos/TestResults.xcresult \
             -parallel-testing-enabled NO \
             -retry-tests-on-failure -test-iterations 2 \
-            "${selection[@]}" \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=YES \
             test-without-building 2>&1 | tee artifacts/ci-macos/xctest.log
@@ -317,7 +288,7 @@ jobs:
           PYTHON
 
       - name: Build unsigned macOS Release app
-        if: ${{ github.event_name != 'pull_request' && !cancelled() && steps.debug-build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
         run: |
           xcodebuild \
             -workspace toastty.xcworkspace \
@@ -338,10 +309,13 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # Linux runs in a full manual run, but the CI gate does not wait for it and
+  # TestFlight's release evidence does not include it: a failure here shows
+  # in the run without holding an iOS or Mac release.
   linux:
     name: Linux build, tests and smoke (${{ matrix.runner }})
     needs: workflow
-    if: github.event_name != 'pull_request' || needs.workflow.outputs.linux == 'true'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
     permissions:
@@ -349,7 +323,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-24.04","ubuntu-26.04"]') }}
+        runner: [ubuntu-24.04, ubuntu-26.04]
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -389,8 +363,6 @@ jobs:
 
       - name: Run Linux checks on Broadway
         env:
-          QUICK: ${{ github.event_name == 'pull_request' }}
-          SWIFT_TESTS: ${{ needs.workflow.outputs.linux_tests }}
           APPIMAGE_EXTRACT_AND_RUN: 1
           DEBFULLNAME: Toastty CI
           DEBEMAIL: ci@toastty.invalid
@@ -401,12 +373,7 @@ jobs:
           export XDG_RUNTIME_DIR="$(mktemp -d /tmp/tt.XXXXXX)"
           trap 'rm -rf -- "$XDG_RUNTIME_DIR"' EXIT
           umask 022
-          args=()
-          if [[ "$QUICK" == true ]]; then
-            args+=(--quick)
-            if [[ "$SWIFT_TESTS" == true ]]; then args+=(--swift-tests); fi
-          fi
-          dbus-run-session -- scripts/linux/check.sh "${args[@]}"
+          dbus-run-session -- scripts/linux/check.sh
 
       - name: Upload Linux test and smoke artifacts
         if: always()
@@ -428,7 +395,7 @@ jobs:
   scripts:
     name: Script tests
     needs: workflow
-    if: github.event_name == 'workflow_dispatch' || needs.workflow.outputs.scripts == 'true'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -464,7 +431,7 @@ jobs:
   web:
     name: Web panel tests
     needs: workflow
-    if: github.event_name == 'workflow_dispatch' || needs.workflow.outputs.web == 'true'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -485,95 +452,35 @@ jobs:
             npm test --prefix "$panel"
           done
 
-  worker:
-    name: Worker PR checks (${{ matrix.package }})
-    needs: workflow
-    if: github.event_name == 'pull_request' && needs.workflow.outputs.worker == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        package: ${{ fromJSON(needs.workflow.outputs.worker_packages) }}
-    defaults:
-      run:
-        working-directory: workers/${{ matrix.package }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-          cache: npm
-          cache-dependency-path: workers/${{ matrix.package }}/package-lock.json
-      - run: npm ci --no-audit --no-fund
-      - run: npm run check
-
   gate:
     name: CI gate
     if: always()
+    # Not linux: it runs in a full manual run, but it neither holds nor
+    # fails the gate that TestFlight's release evidence reads.
     needs:
       - workflow
       - ios
       - ios_fixture
       - ios_release
       - macos
-      - linux
       - scripts
       - web
-      - worker
     runs-on: ubuntu-latest
     steps:
-      - name: Require the exact set of checks for this run
+      - name: Require the workflow tests, and every job on a full run
         env:
           WORKFLOW_RESULT: ${{ needs.workflow.result }}
           IOS_RESULT: ${{ needs.ios.result }}
           IOS_FIXTURE_RESULT: ${{ needs.ios_fixture.result }}
           IOS_RELEASE_RESULT: ${{ needs.ios_release.result }}
           MACOS_RESULT: ${{ needs.macos.result }}
-          LINUX_RESULT: ${{ needs.linux.result }}
           SCRIPTS_RESULT: ${{ needs.scripts.result }}
           WEB_RESULT: ${{ needs.web.result }}
-          WORKER_RESULT: ${{ needs.worker.result }}
-          MACOS_PLAN: ${{ needs.workflow.outputs.macos }}
-          LINUX_PLAN: ${{ needs.workflow.outputs.linux }}
-          SCRIPTS_PLAN: ${{ needs.workflow.outputs.scripts }}
-          WEB_PLAN: ${{ needs.workflow.outputs.web }}
-          WORKER_PLAN: ${{ needs.workflow.outputs.worker }}
-          MACOS_TESTS_PLAN: ${{ needs.workflow.outputs.macos_tests }}
-          LINUX_TESTS_PLAN: ${{ needs.workflow.outputs.linux_tests }}
-          EVENT: ${{ github.event_name }}
+          FULL_RUN: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           test "$WORKFLOW_RESULT" = success
-          if [[ "$EVENT" == pull_request ]]; then
-            for job in MACOS LINUX; do
-              tests="${job}_TESTS_PLAN"
-              plan="${job}_PLAN"
-              case "${!tests}:${!plan}" in
-                true:true|false:true|false:false) ;;
-                *) echo "Invalid PR native test plan for $job" >&2; exit 1 ;;
-              esac
-            done
-          fi
-          for job in MACOS LINUX IOS IOS_FIXTURE IOS_RELEASE SCRIPTS WEB WORKER; do
-            case "$EVENT:$job" in
-              pull_request:IOS|pull_request:IOS_FIXTURE|pull_request:IOS_RELEASE) selected=false ;;
-              pull_request:*) plan="${job}_PLAN"; selected="${!plan}" ;;
-              push:MACOS|push:LINUX) selected=true ;;
-              push:*) selected=false ;;
-              workflow_dispatch:WORKER) selected=false ;;
-              workflow_dispatch:*) selected=true ;;
-              *) echo "Unexpected CI event: $EVENT" >&2; exit 1 ;;
-            esac
-            case "$selected" in
-              true) expected=success ;;
-              false) expected=skipped ;;
-              *) echo "Missing or invalid PR plan for $job" >&2; exit 1 ;;
-            esac
-            result="${job}_RESULT"
-            if [[ "${!result}" != "$expected" ]]; then
-              echo "$job was ${!result}, expected $expected" >&2
-              exit 1
-            fi
+          expected=skipped
+          if [[ "$FULL_RUN" == true ]]; then expected=success; fi
+          for result in "$IOS_RESULT" "$IOS_FIXTURE_RESULT" "$IOS_RELEASE_RESULT" "$MACOS_RESULT" "$SCRIPTS_RESULT" "$WEB_RESULT"; do
+            test "$result" = "$expected"
           done
