@@ -69,9 +69,13 @@ final class TranscriptView {
     private var offerCards: ToasttyOfferCards?
     /// The choices and folds of the cards, kept while a card draws again.
     private let cardSelections = ToasttyOfferSelections()
-    /// Counts the changes to what the cards show, so that only the blocks
-    /// with cards draw again.
+    /// Counts the card choices and folds made here, and the changes to the
+    /// offers' answers: the blocks with cards draw again for these. A change
+    /// to a task that a card names draws only the blocks that name it.
     private var cardsRevision = 0
+    /// The tasks each block names, by link or by card, kept while the block
+    /// stays the same: see `blockFacts(_:)`.
+    private var blockFactsCache: [ToasttyTranscriptBlockID: BlockFacts] = [:]
     private var scrollTick: guint = 0
     private var scrollIdle: guint = 0
 
@@ -89,7 +93,7 @@ final class TranscriptView {
         var sessionStatus: ToasttyTranscriptSessionStatus?
         var isWorking: Bool
         var newMessages: ToasttyNewMessagesMarker?
-        var chipsRevision: Int
+        var chips: [UUID: ConversationLinkChip]
         var cards: ToasttyMessageCards?
         var offers: ToasttyOfferCards?
     }
@@ -172,19 +176,22 @@ final class TranscriptView {
         workingIndicator: ToasttyTranscriptWorkingIndicator?,
         newMessages: ToasttyNewMessagesMarker?,
         jumpRequest: UInt64,
-        chipsRevision: Int,
+        chips: [UUID: ConversationLinkChip],
         cards: ToasttyMessageCards? = nil,
         offers: ToasttyOfferCards? = nil
     ) {
         self.workingIndicator = workingIndicator
         let inputs = Inputs(
             state: state, answerStates: answerStates, sessionStatus: sessionStatus,
-            isWorking: workingIndicator != nil, newMessages: newMessages, chipsRevision: chipsRevision,
+            isWorking: workingIndicator != nil, newMessages: newMessages, chips: chips,
             cards: cards, offers: offers
         )
-        // The cards follow their tasks' records and the offers' answers.
-        // The actions are the same for the life of the chat.
-        if cards != messageCards || offers != offerCards || (cards == nil) != (messageCards == nil) {
+        // The offers' answers draw every block with cards again. A card
+        // follows its task's record through the block's own key (see
+        // `renderItems`), so a change to one task draws only the blocks
+        // that name it. The actions are the same for the life of the chat.
+        if offers != offerCards || (cards == nil) != (messageCards == nil)
+            || cards?.canActOnTasks != messageCards?.canActOnTasks {
             cardsRevision += 1
         }
         messageCards = cards
@@ -278,9 +285,11 @@ final class TranscriptView {
         case newDivider(count: Int)
         case quietChecks(ToasttyQuietCheckRun, isOpen: Bool)
         case strip(ToasttyTranscriptTurn, isExpanded: Bool, isLive: Bool, isWorking: Bool)
-        /// `cards` counts the changes to the cards of a block that has
-        /// any (`cardsRevision`), else 0.
-        case block(ToasttyTranscriptBlock, isWork: Bool, open: Set<String>, isWorkingLine: Bool, answer: AnswerKey?, chips: Int, cards: Int)
+        /// `chips` are the chips of the tasks the block names; `cards`, for
+        /// a block with cards or offers, `cardsRevision` and the records of
+        /// those tasks, else `nil`. A change to any other task leaves the
+        /// block's widget as it is.
+        case block(ToasttyTranscriptBlock, isWork: Bool, open: Set<String>, isWorkingLine: Bool, answer: AnswerKey?, chips: [ConversationLinkChip?], cards: CardsKey?)
         case send(ToasttySendPresentationItem, isWorkingLine: Bool)
         case workingRow
 
@@ -344,8 +353,8 @@ final class TranscriptView {
                 }
                 result.append(.block(
                     block, isWork: isWork, open: open, isWorkingLine: workingLine == .turn(rowID),
-                    answer: answer, chips: inputs.chipsRevision,
-                    cards: Self.hasCards(block) ? cardsRevision : 0
+                    answer: answer, chips: chipsKey(block, chips: inputs.chips),
+                    cards: cardsKey(block, cards: inputs.cards)
                 ))
             }
         }
@@ -356,6 +365,64 @@ final class TranscriptView {
             result.append(.workingRow)
         }
         return result
+    }
+
+    /// What a block draws from outside itself: the tasks it names, by a
+    /// link or in a card, and whether it has cards or offers.
+    struct BlockFacts {
+        var content: ToasttyTranscriptBlock.Content
+        var taskIDs: [UUID]
+        var hasCards: Bool
+    }
+
+    /// The facts of `block`, read once while its content stays the same.
+    /// Content that did not change compares by its strings' storage, so the
+    /// check costs little.
+    private func blockFacts(_ block: ToasttyTranscriptBlock) -> BlockFacts {
+        if let cached = blockFactsCache[block.id], cached.content == block.content {
+            return cached
+        }
+        let facts = BlockFacts(
+            content: block.content,
+            taskIDs: TranscriptTaskIDs.scan(String(reflecting: block.content)),
+            hasCards: Self.hasCards(block)
+        )
+        blockFactsCache[block.id] = facts
+        return facts
+    }
+
+    /// The tasks that the transcript's blocks and waiting messages name:
+    /// the host builds the chips of these tasks only. Forgets the facts of
+    /// blocks that left the transcript.
+    func linkedTaskIDs(in state: ToasttyConversationPresentationState) -> Set<UUID> {
+        var ids: Set<UUID> = []
+        var kept: [ToasttyTranscriptBlockID: BlockFacts] = [:]
+        kept.reserveCapacity(state.blocks.count)
+        for block in state.blocks {
+            let facts = blockFacts(block)
+            kept[block.id] = facts
+            ids.formUnion(facts.taskIDs)
+        }
+        blockFactsCache = kept
+        for item in state.sendItems {
+            ids.formUnion(TranscriptTaskIDs.scan(String(reflecting: item)))
+        }
+        return ids
+    }
+
+    struct CardsKey: Equatable {
+        var revision: Int
+        var tasks: [RemoteTaskSummary?]
+    }
+
+    private func chipsKey(_ block: ToasttyTranscriptBlock, chips: [UUID: ConversationLinkChip]) -> [ConversationLinkChip?] {
+        blockFacts(block).taskIDs.map { chips[$0] }
+    }
+
+    private func cardsKey(_ block: ToasttyTranscriptBlock, cards: ToasttyMessageCards?) -> CardsKey? {
+        let facts = blockFacts(block)
+        guard facts.hasCards else { return nil }
+        return CardsKey(revision: cardsRevision, tasks: facts.taskIDs.map { cards?.tasks[$0] })
     }
 
     /// The block is an agent's message, or a part of one, with a block of

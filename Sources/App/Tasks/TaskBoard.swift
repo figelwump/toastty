@@ -155,9 +155,17 @@ enum TaskBoard {
                 workspace: workspace, parentID: parentID, isNested: true, inputs: inputs, releaseTags: builder.releaseTags
             ))
         }
-        return items.sorted { lhs, rhs in
-            lhs.activityAt != rhs.activityAt ? lhs.activityAt > rhs.activityAt : lhs.title < rhs.title
+        // Sorts the positions by the two keys, then takes the items once:
+        // sorting the items themselves copies every large item many times
+        // over, on the main thread at each change of a task. Both sorts are
+        // stable, so the order is the same.
+        let keys = items.map { (activityAt: $0.activityAt, title: $0.title) }
+        let order = keys.indices.sorted { lhs, rhs in
+            keys[lhs].activityAt != keys[rhs].activityAt
+                ? keys[lhs].activityAt > keys[rhs].activityAt
+                : keys[lhs].title < keys[rhs].title
         }
+        return order.map { items[$0] }
     }
 
     /// The items a window's sidebar shows: those whose task space, or else

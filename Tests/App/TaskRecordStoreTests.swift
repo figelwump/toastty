@@ -66,6 +66,48 @@ struct TaskRecordStoreTests {
         #expect(TaskRecordStore(fileURL: fileURL).record(id: first.id)?.title == "renamed later")
     }
 
+    /// A delayed save takes the records once its delay ends: changes that
+    /// keep coming do not postpone it, and it holds the latest of them.
+    @Test func aStreamOfChangesIsSavedWithoutWaitingForItToStop() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("task-records.json")
+        let store = TaskRecordStore(fileURL: fileURL, persistDebounceInterval: 0.1)
+        let first = record("first")
+        try store.insert(first)
+        var savedDuringStream = false
+        for step in 1...40 {
+            store.update(id: first.id) { $0.title = "step \(step)" }
+            try await Task.sleep(for: .milliseconds(25))
+            if let title = TaskRecordStore(fileURL: fileURL).record(id: first.id)?.title, title != "first" {
+                savedDuringStream = true
+            }
+        }
+        #expect(savedDuringStream)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while TaskRecordStore(fileURL: fileURL).record(id: first.id)?.title != "step 40", ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(TaskRecordStore(fileURL: fileURL).record(id: first.id)?.title == "step 40")
+    }
+
+    /// A durable save takes the place of a delayed one that waits, and no
+    /// older snapshot lands after it.
+    @Test func aDurableSaveIsNotOverwrittenByAnEarlierDelayedOne() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("task-records.json")
+        let store = TaskRecordStore(fileURL: fileURL, persistDebounceInterval: 0.05)
+        let first = record("first")
+        try store.insert(first)
+        store.update(id: first.id) { $0.title = "renamed" }
+        try store.save(id: first.id) { $0.setup = .started }
+        try await Task.sleep(for: .milliseconds(300))
+        let reloaded = TaskRecordStore(fileURL: fileURL).record(id: first.id)
+        #expect(reloaded?.title == "renamed")
+        #expect(reloaded?.setup == .started)
+    }
+
     @Test func aRefusedSaveLeavesMemoryAsTheDiskHasIt() throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
