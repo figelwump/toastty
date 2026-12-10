@@ -1484,6 +1484,41 @@ A build that can capture its windows outside automation mode also writes PNG
 frames of every visible window, the quick entry panel and its Agent list
 among them.
 
+### Tailscale Serve authorization forwarding
+
+`scripts/automation/tailscale-serve-auth-probe.mjs` checks, through the node's
+real `https://*.ts.net` Serve URL, that a generated Bearer value reaches a
+loopback REST handler unchanged, that the same is true on a WebSocket upgrade,
+and that both requests carry exactly one non-empty `Tailscale-User-Login`.
+`scripts/automation/tailscale-serve-auth-probe-self-test.sh` covers the script
+with a fake Tailscale CLI only; it does not prove live forwarding.
+
+Run the live probe only on the dedicated remote validation host. It changes
+that host's Tailscale Serve configuration for the length of the run:
+
+```bash
+sv exec -- scripts/remote/validate.sh \
+  --scope working-tree \
+  --host mini \
+  --run-label tailscale-serve-auth-forwarding \
+  --validation-command './scripts/automation/tailscale-serve-auth-probe.mjs'
+```
+
+The probe keeps the Bearer value, the identity, the MagicDNS hostname and the
+raw Tailscale status documents in memory. Its result file and stdout hold only
+booleans and counts. It chooses an HTTPS port that neither Serve nor Funnel
+uses, removes only the mapping it added, closes its loopback listener, and
+checks that the Serve and Funnel status documents match their state before
+the probe. The copied result is
+`artifacts/remote-gui/tailscale-serve-auth-forwarding/remote/artifacts/tailscale-serve-auth-probe-result.json`.
+
+The remote node must belong to a signed-in user; a tagged node gives no user
+login. Run the probe only when no other person or automation edits the Serve
+or Funnel configuration. If the result reports that cleanup failed, inspect
+`tailscale serve status` on the remote host and remove only the probe's
+high-port loopback proxy. Never use `tailscale serve reset`: it also removes
+unrelated mappings.
+
 ## Remote Computer Use
 
 Use `.agents/skills/toastty-computer-use/SKILL.md` when a GUI bug or fix needs human-like remote interaction beyond the supported smoke tests. That skill owns prompt templates, scope selection, `scripts/remote/computer-use-run.sh` invocation, and artifact interpretation.
