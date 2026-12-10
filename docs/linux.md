@@ -743,7 +743,11 @@ Differences from macOS:
   synopsis, Recent and Past Tasks, and its kept Scratchpads. A workspace
   without a synopsis gets one from an agent when its page opens. The card
   shows it building. The command defaults to `claude -p` and can be set with
-  `TOASTTY_WORKSPACE_SYNOPSIS_COMMAND` (`off` disables it).
+  `TOASTTY_WORKSPACE_SYNOPSIS_COMMAND` (`off` disables it). The command
+  receives the workspace's title and folder, the opening of its README, its
+  git remote, and its latest eight tasks with their requests and last
+  replies. A failed build is not tried again until Toastty restarts or the
+  synopsis is set or cleared.
   `task workspace-choices` includes the synopsis with each workspace's
   title to help agents place new tasks.
   On macOS the title selects the workspace's own tab. Kept Scratchpads,
@@ -1218,8 +1222,9 @@ code hops back to the main thread with `MainLoop.dispatch` (g_idle_add), not
   pointing at `PREFIX`.
 - `scripts/linux/package.sh --version X.Y.Z [--build-number N] [--format
   deb|appimage|snap|flatpak]`: release packages in
-  `artifacts/release/linux/<version>-<build>/`, all wrapping the
-  `--destdir` stage. It writes
+  `artifacts/release/linux/<version>-<build>/`. The `.deb`, AppImage and
+  snap wrap the `--destdir` stage; the Flatpak builds from source inside the
+  GNOME SDK. It writes
   `lib/toastty/share/toastty/version`, which the About dialog shows. The
   default formats are `deb` and `appimage`; `scripts/linux/fetch-appimagetool.sh`
   installs the pinned, checksum-verified appimagetool.

@@ -10,6 +10,10 @@
 # submission must vendor them as sources (flatpak-builder-tools has
 # generators for SwiftPM; Ghostty's upstream Flathub manifest vendors its Zig
 # packages).
+#
+# Flathub also rejects the app ID: `appstreamcli validate` reports
+# cid-domain-not-lowercase for com.GiantThings.toastty. Choose the Linux app
+# ID before a submission; the macOS bundle ID does not depend on it.
 id: com.GiantThings.toastty
 runtime: org.gnome.Platform
 # GNOME 51 is built on freedesktop SDK 26.08, the branch the swift6
