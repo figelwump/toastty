@@ -43,6 +43,10 @@ scripts/linux/test.sh CoreStateTests         # swift test --filter
 scripts/linux/test.sh --shared-only          # shared-core tests only
 ```
 
+The Linux-only `WorkspaceMergeLiveCommandRunnerPipeTests` suite checks
+`/proc/self/fd` for pipe descriptors left open by real subprocesses after
+exit, failed launch, and timeout.
+
 `test.sh` builds with your normal environment, then runs `swift test
 --skip-build` with an isolated environment under a fresh
 `$XDG_RUNTIME_DIR/toastty-tests.XXXXXX` (falling back to `~/.cache`):

@@ -57,6 +57,11 @@ public final class AgentLineProcess: @unchecked Sendable {
         self.onEvent = onEvent
     }
 
+    deinit {
+        closeOutputPipes()
+        inputPipe.closeSubprocessHandles()
+    }
+
     public var processIdentifier: Int32? {
         lock.withLock { isRunning && process.isRunning ? process.processIdentifier : nil }
     }
@@ -74,13 +79,15 @@ public final class AgentLineProcess: @unchecked Sendable {
         _ = fcntl(inputPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
 
         outputPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
             guard let self else { return }
+            let data = handle.availableData
+            if data.isEmpty { handle.readabilityHandler = nil }
             self.eventQueue.async { self.receiveOutput(data) }
         }
         errorPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
             guard let self else { return }
+            let data = handle.availableData
+            if data.isEmpty { handle.readabilityHandler = nil }
             self.eventQueue.async { self.receiveErrorOutput(data) }
         }
         process.terminationHandler = { [weak self] process in
@@ -95,8 +102,8 @@ public final class AgentLineProcess: @unchecked Sendable {
             try process.run()
         } catch {
             lock.withLock { isRunning = false }
-            outputPipe.fileHandleForReading.readabilityHandler = nil
-            errorPipe.fileHandleForReading.readabilityHandler = nil
+            closeOutputPipes()
+            inputPipe.closeSubprocessHandles()
             throw error
         }
         // A session with no guard still works. `/bin/sh` is always there,
@@ -154,7 +161,6 @@ public final class AgentLineProcess: @unchecked Sendable {
 
     private func receiveOutput(_ data: Data) {
         guard data.isEmpty == false else {
-            outputPipe.fileHandleForReading.readabilityHandler = nil
             outputEnded = true
             if pendingOutput.isEmpty == false {
                 emitLine(pendingOutput)
@@ -180,7 +186,6 @@ public final class AgentLineProcess: @unchecked Sendable {
 
     private func receiveErrorOutput(_ data: Data) {
         guard data.isEmpty == false else {
-            errorPipe.fileHandleForReading.readabilityHandler = nil
             errorEnded = true
             reportExitIfComplete()
             return
@@ -198,6 +203,9 @@ public final class AgentLineProcess: @unchecked Sendable {
             return self.orphanGuard
         }
         orphanGuard?.release()
+        writeQueue.async { [self] in
+            inputPipe.closeSubprocessHandles()
+        }
         exitStatus = status
         reportExitIfComplete()
         // A descendant that keeps the pipes open must not hold the exit
@@ -212,10 +220,16 @@ public final class AgentLineProcess: @unchecked Sendable {
     private func reportExitIfComplete() {
         guard let exitStatus, outputEnded, errorEnded, didReportExit == false else { return }
         didReportExit = true
-        outputPipe.fileHandleForReading.readabilityHandler = nil
-        errorPipe.fileHandleForReading.readabilityHandler = nil
+        closeOutputPipes()
         let tail = String(decoding: errorOutput.suffix(Self.errorOutputLimit), as: UTF8.self)
         onEvent(.exited(status: exitStatus, errorOutput: tail))
+    }
+
+    private func closeOutputPipes() {
+        outputPipe.fileHandleForReading.readabilityHandler = nil
+        errorPipe.fileHandleForReading.readabilityHandler = nil
+        outputPipe.closeSubprocessHandles()
+        errorPipe.closeSubprocessHandles()
     }
 }
 
@@ -262,8 +276,17 @@ final class ChildProcessOrphanGuard: @unchecked Sendable {
         process.standardInput = pipe
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        try process.run()
+        do {
+            try process.run()
+        } catch {
+            pipe.closeSubprocessHandles()
+            throw error
+        }
         try? pipe.fileHandleForReading.close()
+    }
+
+    deinit {
+        closeAsAtTheAppsEnd()
     }
 
     /// The child ended. The guard ends too and signals nothing: the
