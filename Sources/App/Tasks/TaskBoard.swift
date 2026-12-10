@@ -703,8 +703,8 @@ final class TaskBoardStore: ObservableObject {
             .assign(to: &$newTaskShortcut)
     }
 
-    private weak var store: AppStore?
-    private weak var sessionRuntimeStore: SessionRuntimeStore?
+    private(set) weak var store: AppStore?
+    private(set) weak var sessionRuntimeStore: SessionRuntimeStore?
     private let now: () -> Date
     private var cancellables: Set<AnyCancellable> = []
     private var storeObserverToken: UUID?

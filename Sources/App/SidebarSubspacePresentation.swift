@@ -245,23 +245,29 @@ enum SidebarSubspacePresentation {
     /// The Tasks view still lists it. A merged task's task space that
     /// Toastty holds open stays listed until it closes.
     static func isHiddenAsFinished(_ row: Row) -> Bool {
-        row.isCleanupHeld == false && isFinishedAndQuiet(row)
+        isHiddenAsFinished(status: row.status, sessionKinds: row.sessions.map(\.statusKind), isCleanupHeld: row.isCleanupHeld)
+    }
+
+    /// The same rule for a task space the sidebar does not draw, such as
+    /// one that closes with its project.
+    static func isHiddenAsFinished(status: RowStatus, sessionKinds: [SessionStatusKind], isCleanupHeld: Bool) -> Bool {
+        isCleanupHeld == false && isFinishedAndQuiet(status: status, sessionKinds: sessionKinds)
     }
 
     /// A merged task whose task space Toastty holds open, with nothing in
     /// it running or waiting for the user. Under its parent task, the
     /// sidebar folds it into one "N/M merged" line.
     static func isHeldFinished(_ row: Row) -> Bool {
-        row.isCleanupHeld && isFinishedAndQuiet(row)
+        row.isCleanupHeld && isFinishedAndQuiet(status: row.status, sessionKinds: row.sessions.map(\.statusKind))
     }
 
-    private static func isFinishedAndQuiet(_ row: Row) -> Bool {
-        switch row.status {
+    private static func isFinishedAndQuiet(status: RowStatus, sessionKinds: [SessionStatusKind]) -> Bool {
+        switch status {
         case .done, .toShip:
             // The row's status shows one session; any other agent that is
             // working or waiting keeps the row too.
-            return row.sessions.contains { session in
-                session.statusKind == .working || session.statusKind == .needsApproval || session.statusKind == .error
+            return sessionKinds.contains { kind in
+                kind == .working || kind == .needsApproval || kind == .error
             } == false
         case .ready, .needsApproval, .error, .question, .review, .working, .idle, .waiting:
             return false

@@ -1967,10 +1967,15 @@ final class AppStore: ObservableObject {
     }
 
     @discardableResult
+    /// Closes the workspace the person confirmed. `closingTaskSpaceIDs`
+    /// are its finished task spaces, which close first, so they do not
+    /// become top-level workspaces; see `ProjectCloseTaskSpaces`. Only
+    /// spaces still nested under this workspace close.
     func confirmWorkspaceClose(
         windowID: UUID,
         workspaceID: UUID,
-        source: AppActionSource = .workspaceCloseConfirmation
+        source: AppActionSource = .workspaceCloseConfirmation,
+        closingTaskSpaceIDs: [UUID] = []
     ) -> Bool {
         let request = PendingWorkspaceCloseRequest(
             windowID: windowID,
@@ -1985,6 +1990,10 @@ final class AppStore: ObservableObject {
         }
         guard let selection = state.workspaceSelection(containingWorkspaceID: workspaceID),
               selection.windowID == windowID else { return false }
+        for taskSpaceID in closingTaskSpaceIDs
+        where state.workspacesByID[taskSpaceID]?.parentWorkspaceID == workspaceID {
+            _ = send(.closeWorkspace(workspaceID: taskSpaceID), source: actionSource)
+        }
         let didCloseWorkspace = send(
             .closeWorkspace(workspaceID: workspaceID),
             source: actionSource
