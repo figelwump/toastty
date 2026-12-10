@@ -996,7 +996,9 @@ struct CodexAppServerLaunchTests {
     @Test func aPlannedTerminalLaunchBecomesAnAppServerLaunch() throws {
         let made = try CodexAppServerLaunch.make(
             plannedArguments: [
-                "codex", "-c", #"notify=["/bin/sh","/tmp/notify.sh"]"#, "--profile", "toastty-managed",
+                // A Codex that lists --no-daemon gets it right after the
+                // executable in every managed launch plan.
+                "codex", "--no-daemon", "-c", #"notify=["/bin/sh","/tmp/notify.sh"]"#, "--profile", "toastty-managed",
                 "--model", "gpt-6.2-sol", "--config", #"model_reasoning_effort="high""#,
                 "--config", "project_doc_max_bytes=131072", "--ask-for-approval", "never", "--sandbox=danger-full-access",
                 "--no-alt-screen",

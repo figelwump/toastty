@@ -1249,7 +1249,10 @@ final class SessionRuntimeStore: ObservableObject {
                 previousTurnEndedAt: previousRecord?.lastTurnEndedAt,
                 previousTurnDuration: previousRecord?.lastTurnDuration,
                 lastLocalInputAt: lastLocalInputAtByPanelID[acceptedRecord.panelID],
-                lastPromptInputAt: lastPromptInputAtByPanelID[acceptedRecord.panelID]
+                lastPromptInputAt: lastPromptInputAtByPanelID[acceptedRecord.panelID],
+                lastRemotePromptInputAt: sessionExitController?.remoteInputProbe?.lastRemotePromptDeliveryAt(
+                    panelID: acceptedRecord.panelID
+                )
             ) {
                 reopenDoneWorkspaceIfNeeded(workspaceID: acceptedRecord.workspaceID, sessionID: sessionID, trigger: "turn_start")
             } else if store?.state.workspacesByID[acceptedRecord.workspaceID]?.doneAt != nil {
@@ -6021,18 +6024,25 @@ final class SessionRuntimeStore: ObservableObject {
     /// remote client, or prompt input during that turn, which the
     /// agent may have queued for its next one. A session with no previous
     /// turn in this run counts as new work, as before.
+    ///
+    /// Remote Access types phone messages and in-app sends such as steers
+    /// without noting local input. `lastRemotePromptInputAt` is when it last
+    /// typed one into the prompt; it counts as prompt input. A stop, a
+    /// refused send and a message still in the queue do not set it.
     static func turnStartFollowsNewInput(
         previousTurnEndedAt: Date?,
         previousTurnDuration: TimeInterval?,
         lastLocalInputAt: Date?,
-        lastPromptInputAt: Date?
+        lastPromptInputAt: Date?,
+        lastRemotePromptInputAt: Date? = nil
     ) -> Bool {
         guard let previousTurnEndedAt else { return true }
         if let lastLocalInputAt, lastLocalInputAt > previousTurnEndedAt {
             return true
         }
         let previousTurnStartedAt = previousTurnEndedAt.addingTimeInterval(-(previousTurnDuration ?? 0))
-        if let lastPromptInputAt, lastPromptInputAt > previousTurnStartedAt {
+        for promptInputAt in [lastPromptInputAt, lastRemotePromptInputAt].compactMap({ $0 })
+        where promptInputAt > previousTurnStartedAt {
             return true
         }
         return false

@@ -687,6 +687,10 @@ final class RemoteAccessService: ObservableObject {
     /// When Toastty last typed a message into each panel without a
     /// confirmed Return, for any sender.
     private var lastUnconfirmedDeliveryAtByPanelID: [UUID: Date] = [:]
+    /// When Toastty last typed a message or a steer into each panel's
+    /// prompt, for any sender, with or without a confirmed Return. A stop, a
+    /// refused send or a message still in the queue does not move it.
+    private var lastPromptDeliveryAtByPanelID: [UUID: Date] = [:]
     private let queueUpdateBridge = RemoteAccessQueueUpdateBridge()
     private let interruptBridge = RemoteAccessInterruptBridge()
     private let localDraftReleaseBridge = RemoteAccessLocalDraftReleaseBridge()
@@ -4130,6 +4134,10 @@ final class RemoteAccessService: ObservableObject {
                 broadcastSessionList()
             } else {
                 notifyLocalSubscribers(of: conversationID)
+                // The whole conversation is known only now, so the card
+                // list the phone gets can change even when the read
+                // published no events.
+                coordinatorCardMessagesChanged(in: conversationID)
             }
 
         case .fileReplaced:
@@ -4788,6 +4796,9 @@ final class RemoteAccessService: ObservableObject {
                 deliveryMode: .steer,
                 panelID: panelID
             )
+            if delivery != .unavailable {
+                recordPromptDelivery(panelID: panelID, at: deliveryStartedAt)
+            }
             switch delivery {
             case .unavailable:
                 return .rejected(reason: .surfaceUnavailable)
@@ -5301,6 +5312,9 @@ final class RemoteAccessService: ObservableObject {
                 deliveryMode: .prompt,
                 panelID: panelID
             )
+            if delivery != .unavailable {
+                recordPromptDelivery(panelID: panelID, at: deliveryStartedAt)
+            }
             switch delivery {
             case .unavailable:
                 return .rejected(reason: .surfaceUnavailable)
@@ -6388,5 +6402,18 @@ extension RemoteAccessService: SessionRemoteInputProbe {
 
     func lastUnconfirmedRemoteDeliveryAt(panelID: UUID) -> Date? {
         lastUnconfirmedDeliveryAtByPanelID[panelID]
+    }
+
+    /// A message or steer that Toastty typed into the panel's prompt. Rare,
+    /// so each write also drops panels that are gone.
+    private func recordPromptDelivery(panelID: UUID, at date: Date) {
+        lastPromptDeliveryAtByPanelID = lastPromptDeliveryAtByPanelID.filter {
+            store.state.workspaceSelection(containingPanelID: $0.key) != nil
+        }
+        lastPromptDeliveryAtByPanelID[panelID] = date
+    }
+
+    func lastRemotePromptDeliveryAt(panelID: UUID) -> Date? {
+        lastPromptDeliveryAtByPanelID[panelID]
     }
 }
