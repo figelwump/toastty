@@ -1,0 +1,130 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Toastty Linux Port <toastty@localhost>
+Date: Thu, 10 Dec 2026 10:37:28 -0800
+Subject: [PATCH 11/11] build: restrict Linux libghostty exports to the
+ embedder ABI
+
+
+diff --git a/src/build/GhosttyLib.zig b/src/build/GhosttyLib.zig
+index 529bb2821..440bf2d0d 100644
+--- a/src/build/GhosttyLib.zig
++++ b/src/build/GhosttyLib.zig
+@@ -109,6 +109,12 @@ pub fn initShared(
+     });
+     _ = try deps.add(lib);
+ 
++    // Keep bundled libraries private so other libraries in the host process
++    // (such as Pango) resolve their symbols against their own dependencies.
++    if (deps.config.target.result.os.tag == .linux) {
++        lib.setVersionScript(b.path("src/build/libghostty-linux.map"));
++    }
++
+     // On Windows with MSVC, building a DLL requires the full CRT library
+     // chain. linkLibC() (called via deps.add) provides msvcrt.lib, but
+     // that references symbols in vcruntime.lib and ucrt.lib. Zig's library
+diff --git a/src/build/libghostty-linux.map b/src/build/libghostty-linux.map
+new file mode 100644
+index 000000000..ef799181e
+--- /dev/null
++++ b/src/build/libghostty-linux.map
+@@ -0,0 +1,100 @@
++/* Linux embedder ABI from include/ghostty.h. Keep new Linux APIs in sync. */
++{
++    global:
++        ghostty_app_begin_shutdown;
++        ghostty_app_free;
++        ghostty_app_has_global_keybinds;
++        ghostty_app_key;
++        ghostty_app_keyboard_changed;
++        ghostty_app_needs_confirm_quit;
++        ghostty_app_new;
++        ghostty_app_open_config;
++        ghostty_app_set_color_scheme;
++        ghostty_app_set_focus;
++        ghostty_app_tick;
++        ghostty_app_update_config;
++        ghostty_app_userdata;
++        ghostty_benchmark_cli;
++        ghostty_cli_try_action;
++        ghostty_config_clone;
++        ghostty_config_diagnostics_count;
++        ghostty_config_finalize;
++        ghostty_config_free;
++        ghostty_config_get;
++        ghostty_config_get_diagnostic;
++        ghostty_config_key_is_binding;
++        ghostty_config_load_cli_args;
++        ghostty_config_load_default_files;
++        ghostty_config_load_file;
++        ghostty_config_load_recursive_files;
++        ghostty_config_new;
++        ghostty_config_open_path;
++        ghostty_config_trigger;
++        ghostty_frame_release;
++        ghostty_info;
++        ghostty_init;
++        ghostty_inspector_free;
++        ghostty_inspector_key;
++        ghostty_inspector_mouse_button;
++        ghostty_inspector_mouse_pos;
++        ghostty_inspector_mouse_scroll;
++        ghostty_inspector_set_content_scale;
++        ghostty_inspector_set_focus;
++        ghostty_inspector_set_size;
++        ghostty_inspector_text;
++        ghostty_set_window_background_blur;
++        ghostty_string_free;
++        ghostty_surface_app;
++        ghostty_surface_binding_action;
++        ghostty_surface_complete_clipboard_request;
++        ghostty_surface_config_new;
++        ghostty_surface_deny_clipboard_request;
++        ghostty_surface_draw;
++        ghostty_surface_foreground_pid;
++        ghostty_surface_free;
++        ghostty_surface_free_text;
++        ghostty_surface_has_selection;
++        ghostty_surface_ime_point;
++        ghostty_surface_inherited_config;
++        ghostty_surface_inspector;
++        ghostty_surface_is_at_prompt;
++        ghostty_surface_key;
++        ghostty_surface_key_ex;
++        ghostty_surface_key_is_binding;
++        ghostty_surface_key_is_binding_ex;
++        ghostty_surface_key_translation_mods;
++        ghostty_surface_mouse_button;
++        ghostty_surface_mouse_captured;
++        ghostty_surface_mouse_pos;
++        ghostty_surface_mouse_pressure;
++        ghostty_surface_mouse_scroll;
++        ghostty_surface_needs_confirm_quit;
++        ghostty_surface_new;
++        ghostty_surface_preedit;
++        ghostty_surface_process_exited;
++        ghostty_surface_read_selection;
++        ghostty_surface_read_text;
++        ghostty_surface_refresh;
++        ghostty_surface_request_close;
++        ghostty_surface_set_color_scheme;
++        ghostty_surface_set_content_scale;
++        ghostty_surface_set_display_id;
++        ghostty_surface_set_display_realized;
++        ghostty_surface_set_focus;
++        ghostty_surface_set_occlusion;
++        ghostty_surface_set_presentation_health;
++        ghostty_surface_set_size;
++        ghostty_surface_size;
++        ghostty_surface_split;
++        ghostty_surface_split_equalize;
++        ghostty_surface_split_focus;
++        ghostty_surface_split_resize;
++        ghostty_surface_take_frame;
++        ghostty_surface_text;
++        ghostty_surface_tty_name;
++        ghostty_surface_update_config;
++        ghostty_surface_userdata;
++        ghostty_translate;
++    local:
++        *;
++};
