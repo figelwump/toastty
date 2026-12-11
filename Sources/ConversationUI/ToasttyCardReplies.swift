@@ -201,9 +201,8 @@ public struct ToasttyCardReplies: Equatable, Sendable {
             if let byQuote { return byQuote }
             var index: [String: [Int]] = [:]
             for (position, message) in messages.enumerated() where message.askingCards.count == 1 {
-                let quoted = CoordinatorMessageHeader.quoteText(message.text)
+                let (quoted, typed) = QuoteTexts.shared.texts(of: message.text)
                 index[quoted, default: []].append(position)
-                let typed = CoordinatorMessageHeader.typedQuoteText(message.text)
                 if typed != quoted { index[typed, default: []].append(position) }
             }
             byQuote = index
@@ -224,6 +223,61 @@ public struct ToasttyCardReplies: Equatable, Sendable {
             byCard = index
             return index
         }
+    }
+}
+
+// MARK: - Quote texts
+
+/// Each message's text as a reply quotes it, kept by the message's text.
+/// The chat finds the replied cards again at each change of the
+/// conversation and of the waiting messages, for every message with a card:
+/// working the quotes out each time held the main thread for up to seconds
+/// in a long coordinator chat, on each Enter.
+private final class QuoteTexts: @unchecked Sendable {
+    static let shared = QuoteTexts()
+
+    // The typed quote's image-path rules can distinguish Unicode spellings
+    // that compare equal as Swift Strings. Cache the exact input bytes.
+    private struct Key: Hashable {
+        let text: String
+
+        func hash(into hasher: inout Hasher) {
+            var text = text
+            text.withUTF8 { hasher.combine(bytes: UnsafeRawBufferPointer($0)) }
+        }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            var left = lhs.text, right = rhs.text
+            return left.withUTF8 { left in
+                right.withUTF8 { right in
+                    guard left.count == right.count else { return false }
+                    guard let l = left.baseAddress, let r = right.baseAddress else { return left.isEmpty }
+                    return l == r || memcmp(l, r, left.count) == 0
+                }
+            }
+        }
+    }
+
+    /// A bound on the texts kept: more than a chat's messages with cards.
+    private static let limit = 4_096
+    private let lock = NSLock()
+    private var texts: [Key: (quoted: String, typed: String)] = [:]
+
+    func texts(of message: String) -> (quoted: String, typed: String) {
+        let key = Key(text: message)
+        lock.lock()
+        let kept = texts[key]
+        lock.unlock()
+        if let kept { return kept }
+        let made = (
+            quoted: CoordinatorMessageHeader.quoteText(message),
+            typed: CoordinatorMessageHeader.typedQuoteText(message)
+        )
+        lock.lock()
+        if texts.count >= Self.limit { texts.removeAll(keepingCapacity: true) }
+        texts[key] = made
+        lock.unlock()
+        return made
     }
 }
 
