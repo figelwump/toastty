@@ -968,6 +968,15 @@ the slot only while it is shown:
   own web view, or the web view, and its web process, outlive the release.
   The Broadway test `WebPageReleaseBroadwayTests` counts the app's
   `WebKitWebProcess` children to catch this.
+- A page whose web process ends while it is shown (a crash, the memory
+  limit, or an NVIDIA driver updated without a reboot, which fails every new
+  web process with "NVRM: API mismatch") would stay blank. `toastty.log`
+  records each end ("A web panel's page process ended", with the reason and
+  what the panel did). A Scratchpad or a local document reloads by itself
+  once a minute at most; when its new process ends again, or for a browser
+  page (a reload could submit a form again), the panel shows a "stopped"
+  banner with Reload. `WebProcessRecoveryBroadwayTests` kills the process to
+  check both paths.
 - The workspace page's Scratchpad preview is released when the page is
   hidden.
 - The empty right panel offers, as macOS does, Open local file, New

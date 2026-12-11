@@ -148,6 +148,15 @@ public final class ScratchpadPanelController: WebPanelController {
         ]
     }
 
+    /// A new web process starts with a fresh page: wait for its
+    /// `bridgeReady`, then deliver the current document again.
+    override func reloadAfterTermination() {
+        isBridgeReady = false
+        renderedRevision = nil
+        reloadBootstrap()
+        webkit_web_view_load_uri(webView, Self.entryURI)
+    }
+
     /// Public entry for the app-logic seam (`LinuxScratchpadPanelHost.reloadDocument`).
     public func reloadDocument() { reloadBootstrap() }
 }
