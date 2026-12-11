@@ -20,12 +20,13 @@ evidence comes back to the same place as from the Mac mini.
   minutes for setup and evidence, and 30 minutes for the queue. Its spend cap
   covers only the check's time limit and the 30 minutes for setup and evidence,
   because NoMac does not charge for the queue.
-- When all Macs of the account are in use, a run waits up to 30 minutes, free,
-  and then uses the Mac mini.
-- A run can therefore take its check's time limit plus about an hour, and
-  longer when it then uses the Mac mini. If your agent stops a foreground
-  command before then, run the wrapper in the background and wait for it to
-  end.
+- When all Macs of the account are in use, a run waits up to 30 minutes, free.
+  It then uses the Mac mini, unless `--host nomac` keeps it on NoMac.
+- On NoMac, a run can therefore take its check's time limit plus about an hour.
+  A fallback adds the Mac mini's admission wait
+  (`TOASTTY_REMOTE_QUEUE_TIMEOUT_SECONDS`, one hour by default) and the check's
+  own run there. If your agent stops a foreground command before then, run the
+  wrapper in the background and wait for it to end.
 - A run stops with its command: it does not detach, and it cannot be reattached.
   If the command is killed before it can stop the Mac, the Mac stops after 15
   idle minutes or at its limits.
