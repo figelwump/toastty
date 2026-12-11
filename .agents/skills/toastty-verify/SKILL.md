@@ -29,6 +29,12 @@ verification is permitted. When the project requires local runners, use
    the local commands only when the user explicitly authorizes the specific local
    run. Otherwise keep the checks pending and report the blocker.
 
+A NoMac run can wait up to 30 minutes in NoMac's queue before its check starts,
+and the Mac mini fallback comes after that wait. A run can therefore take its
+check's time limit plus about an hour. If your agent stops a foreground command
+sooner, run the wrapper in the background and wait for it to end: a stopped
+wrapper stops its NoMac Mac, and that run cannot be reattached.
+
 A failed build, test or check is a result. Trace it on the Mac where it ran, and
 do not change Macs to get a pass. `--host nomac` or `--host mini` keeps a run on
 one Mac, for example to reproduce a failure.
