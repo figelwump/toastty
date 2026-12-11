@@ -564,6 +564,12 @@ extension LinuxAppLogic {
         webPanelRuntimeRegistry.scratchpadRuntime(for: panelID).detachHost()
     }
 
+    /// A message the panel's page posted over the Scratchpad bridge; its
+    /// diagnostics show in `panel.scratchpad.state` `recentDiagnostics`.
+    public func scratchpadDidReceiveBridgeMessage(panelID: UUID, body: [String: Any]) {
+        webPanelRuntimeRegistry.scratchpadRuntime(for: panelID).receiveBridgeMessage(body)
+    }
+
     /// Scratchpad document HTML for a panel's document (the store is shared
     /// with the automation socket's `panel.scratchpad.*` commands).
     public func scratchpadDocumentContent(documentID: UUID) -> String? {

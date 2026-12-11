@@ -372,7 +372,9 @@ End-to-end check on a private Broadway display:
 agent whose `session ingest-agent-event` makes its session working, layout
 persistence across a SIGTERM restart, a scripted UI run whose
 `scratchpad.create` window action reaches `performAppCommand` and opens a
-Scratchpad panel, the Claude launch staging the shipped Toastty skills and
+Scratchpad panel, an agent Scratchpad's console messages and errors in
+`panel.scratchpad.state` `recentDiagnostics`, the Claude launch staging the
+shipped Toastty skills and
 `toastty setup guide --topic workflows` naming an existing examples
 directory, and background browser loading: after a restart, browser panels
 in an unselected workspace load through `panel.browser.state` /
@@ -978,6 +980,22 @@ the slot only while it is shown:
 
 macOS still keeps every panel's `WKWebView` until the panel closes (see
 `WebPanelRuntimeRegistry.synchronize`); that remains a Mac follow-up.
+
+Renderer and video on NVIDIA (`WebKitRendererSelection.swift`): Ubuntu's
+WebKitGTK turns its DMA-BUF (GPU) renderer off when the NVIDIA driver is
+loaded, and web views then repaint through Cairo at ~80 ms a frame at 4K.
+`WEBKIT_FORCE_DMABUF_RENDERER=1` is set only around the web context's
+creation, so frames stay at 16 ms. With that renderer, WebKit's GStreamer GL
+video sink draws H.264 and AV1 as a flat green box on NVIDIA, so
+while `/sys/module/nvidia` exists `WEBKIT_GST_DISABLE_GL_SINK=1` stays set
+for the app's life: the web processes read it, and WebKit launches them at
+any time, including for a cross-site navigation. Children inherit it
+harmlessly: another WebKit app on NVIDIA runs Ubuntu's unaccelerated
+renderer, which never uses the GL sink. An explicit value of either variable,
+or `WEBKIT_DISABLE_DMABUF_RENDERER`, wins. `scripts/linux/web-video-check.sh`
+checks both in a real window: it plays H.264, VP9 and AV1 clips in a browser
+panel and a Scratchpad, reads screenshots for green or frozen tiles, and
+measures edit-to-frame and frame interval in a large local document.
 
 - Browser (`BrowserPanelController`): location entry (Ctrl+L), back /
   forward / reload-stop (Ctrl+R, F5), progress bar, find (Ctrl+Shift+F, F3),

@@ -612,8 +612,19 @@ final class ScratchpadPanelRuntime: ObservableObject {
         let previousRevision = self.webState?.scratchpad?.revision
         self.webState = webState
         if previousRevision != nil, previousRevision != webState.scratchpad?.revision {
+            // A new document: its diagnostics start over, as on macOS.
+            diagnostics.reset()
             host?.reloadDocument()
         }
+    }
+
+    /// The page's console messages, errors, unhandled rejections and CSP
+    /// violations, posted over the bridge (`panel.scratchpad.state`
+    /// `recentDiagnostics`).
+    private(set) var diagnostics = LinuxScratchpadDiagnostics()
+
+    func receiveBridgeMessage(_ body: [String: Any]) {
+        diagnostics.record(bridgeMessage: body)
     }
 
     func automationState() -> ScratchpadPanelRuntimeAutomationState {
@@ -623,7 +634,7 @@ final class ScratchpadPanelRuntime: ObservableObject {
             hasPendingBootstrapScript: false,
             currentAssetPath: nil,
             currentBootstrap: nil,
-            recentDiagnostics: [],
+            recentDiagnostics: diagnostics.recent,
             // WebKitGTK Scratchpads have no zoom yet.
             magnification: 1
         )
@@ -640,6 +651,88 @@ final class ScratchpadPanelRuntime: ObservableObject {
 
     func setEffectivelyVisible(_ visible: Bool) {
         _ = visible
+    }
+}
+
+/// The Linux Scratchpad's recent page diagnostics, kept as macOS's
+/// `ScratchpadPanelRuntime` keeps them: the same kinds, fields and limits,
+/// from the same bridge messages (`consoleMessage`, `javascriptError`,
+/// `unhandledRejection`, `cspViolation`). Bodies are untrusted page input.
+struct LinuxScratchpadDiagnostics {
+    static let maxRecent = 20
+    static let valueLimit = 2_000
+
+    private(set) var recent: [ScratchpadPanelDiagnostic] = []
+    private var nextSequence = 0
+
+    mutating func reset() {
+        recent.removeAll()
+        nextSequence = 0
+    }
+
+    mutating func record(bridgeMessage body: [String: Any]) {
+        func string(_ key: String) -> String? { body[key] as? String }
+        func int(_ key: String) -> Int? {
+            if let value = body[key] as? Int { return value }
+            return (body[key] as? Double).flatMap { Int(exactly: $0.rounded(.towardZero)) }
+        }
+        let source = Self.clamped(string("diagnosticSource")) ?? "panel"
+        switch string("type") {
+        case "consoleMessage":
+            guard let level = string("level"), ["info", "warn", "error"].contains(level),
+                  let message = string("message") else { return }
+            append(kind: "console-message", source: source, level: level, message: message)
+        case "javascriptError":
+            guard let message = string("message") else { return }
+            var metadata: [String: String] = [:]
+            if let value = Self.clamped(string("source")) { metadata["source"] = value }
+            if let line = int("line") { metadata["line"] = String(line) }
+            if let column = int("column") { metadata["column"] = String(column) }
+            if let stack = Self.clamped(string("stack")) { metadata["stack"] = stack }
+            append(kind: "javascript-error", source: source, level: "error", message: message, metadata: metadata)
+        case "unhandledRejection":
+            guard let reason = string("reason") else { return }
+            var metadata: [String: String] = [:]
+            if let stack = Self.clamped(string("stack")) { metadata["stack"] = stack }
+            append(kind: "unhandled-rejection", source: source, level: "error", message: reason, metadata: metadata)
+        case "cspViolation":
+            guard let violated = string("violatedDirective"), let effective = string("effectiveDirective") else { return }
+            let blocked = Self.clamped(string("blockedURI")) ?? "<inline>"
+            var metadata = [
+                "violatedDirective": Self.clamped(violated) ?? "<empty>",
+                "effectiveDirective": Self.clamped(effective) ?? "<empty>",
+                "blockedURI": blocked,
+            ]
+            if let file = Self.clamped(string("sourceFile")) { metadata["sourceFile"] = file }
+            if let line = int("line") { metadata["line"] = String(line) }
+            if let column = int("column") { metadata["column"] = String(column) }
+            if let disposition = Self.clamped(string("disposition")) { metadata["disposition"] = disposition }
+            append(kind: "csp-violation", source: source, level: "warn",
+                   message: "Blocked \(blocked) by \(violated)", metadata: metadata)
+        default:
+            return
+        }
+    }
+
+    private mutating func append(kind: String, source: String, level: String, message: String, metadata: [String: String] = [:]) {
+        nextSequence += 1
+        recent.append(ScratchpadPanelDiagnostic(
+            sequence: nextSequence,
+            source: source,
+            kind: kind,
+            level: level,
+            message: Self.clamped(message) ?? "<empty>",
+            metadata: metadata.mapValues { Self.clamped($0) ?? "<empty>" }
+        ))
+        if recent.count > Self.maxRecent { recent.removeFirst(recent.count - Self.maxRecent) }
+    }
+
+    /// macOS's `clampedDiagnosticValue`: nil for an empty value, and a long
+    /// one cut to `valueLimit` characters ending in "...".
+    static func clamped(_ value: String?) -> String? {
+        guard let value, value.isEmpty == false else { return nil }
+        guard value.count > valueLimit else { return value }
+        return "\(value.prefix(valueLimit - 1))..."
     }
 }
 
