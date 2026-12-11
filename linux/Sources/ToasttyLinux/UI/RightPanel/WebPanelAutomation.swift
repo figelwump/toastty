@@ -15,11 +15,14 @@ import Foundation
 ///     web-snapshot artifacts/x.png           # WebKit snapshot of the active tab
 ///     doc-search Markdown                    # local-document find query
 ///     file-write /tmp/x.md # Title\nBody     # write a file (`\n` escapes)
+///     web-crash                              # SIGKILL this app's WebKit web processes
+///     web-notice-reload                      # the active tab's stopped notice: Reload
 ///
 /// Annotation mode commands (`annotate-*`) are in `BrowserAnnotationAutomation`.
 ///
 /// Summary keys (`expect`): `webPanels`, `webKind`, `webURI`, `webTitle`,
-/// `webBridgeReady`, `webLoading`, `webEditing`, `webDirty`, `webSearchMatches`.
+/// `webBridgeReady`, `webLoading`, `webEditing`, `webDirty`, `webSearchMatches`,
+/// `webTerminations`, `webStoppedNotice`.
 @MainActor
 enum WebPanelAutomation {
     static func install(host: WebPanelHost) {
@@ -128,6 +131,22 @@ enum WebPanelAutomation {
                 if gtk_widget_activate_action_variant(root, "recent.open-\(index)", nil).bool == false {
                     script.reportFailure("right-panel-reopen: recent.open-\(index) not available")
                 }
+                script.settleWindows(app)
+            },
+            // Kills the page processes as a crash would (WebKit reports
+            // `WEBKIT_WEB_PROCESS_CRASHED`). Use with one page loaded.
+            "web-crash": { app, _, script in
+                let pids = webProcessIDs()
+                guard pids.isEmpty == false else { script.reportFailure("web-crash: no web process"); return }
+                for pid in pids { kill(pid, SIGKILL) }
+                script.logLine("web-crash: killed \(pids.count) web process(es)")
+                MainLoop.spin(untilMilliseconds: 500)
+                script.settleWindows(app)
+            },
+            "web-notice-reload": { app, _, script in
+                guard let controller = activeController(host: host, app: app) else { script.reportFailure("web-notice-reload: no web panel"); return }
+                guard controller.isStoppedNoticeShown else { script.reportFailure("web-notice-reload: no stopped notice"); return }
+                controller.reloadFromStoppedNotice()
                 script.settleWindows(app)
             },
             "web-eval": { app, argument, script in
@@ -263,9 +282,12 @@ enum WebPanelAutomation {
 
     /// WebKit web content processes under this app (each built page has
     /// one), read from /proc: their parent chain reaches this process.
-    static func webProcessCount() -> Int {
+    static func webProcessCount() -> Int { webProcessIDs().count }
+
+    /// This app's `WebKitWebProcess` descendants.
+    static func webProcessIDs() -> [Int32] {
         let me = getpid()
-        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: "/proc") else { return 0 }
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: "/proc") else { return [] }
         func parent(_ pid: Int32) -> Int32? {
             guard let stat = try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8),
                   let close = stat.range(of: ")", options: .backwards) else { return nil }
@@ -283,7 +305,7 @@ enum WebPanelAutomation {
                 current = next
             }
             return false
-        }.count
+        }
     }
 
     static func summary(host: WebPanelHost, app: LinuxAppController) -> [String: String] {
@@ -301,6 +323,8 @@ enum WebPanelAutomation {
         result["webDirty"] = facts["isDirty"] ?? ""
         result["webSearchMatches"] = facts["searchMatches"] ?? ""
         result["webZoom"] = facts["zoom"] ?? ""
+        result["webTerminations"] = "\(controller.webProcessTerminationCount)"
+        result["webStoppedNotice"] = "\(controller.isStoppedNoticeShown)"
         return result
     }
 }

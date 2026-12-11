@@ -598,8 +598,13 @@ public final class BrowserPanelController: WebPanelController {
         if loadIsInternal == false {
             onLoadEvent?(.failed(domain: "WebKitWebProcessTerminated", code: 0, message: "The web content process terminated"))
         }
-        DesktopLauncher.toast("The page stopped responding", from: root, buttonLabel: nil, action: nil)
     }
+
+    /// A web page is not reloaded by itself (it could submit a form again):
+    /// the stopped notice offers Reload.
+    override var reloadsAutomaticallyAfterTermination: Bool { false }
+
+    override func reloadAfterTermination() { reload() }
 
     override func automationFacts() -> [String: String] {
         var facts: [String: String] = [
