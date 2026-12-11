@@ -16,10 +16,17 @@ evidence comes back to the same place as from the Mac mini.
 - `NOMAC_API_KEY` comes from `sv exec`. Only `nomac.py` gets it, and it sends it
   only to NoMac's API.
 - The session is limited to the check's own time limit
-  (`TOASTTY_REMOTE_TEST_TIMEOUT_SECONDS`, or one hour for `validate.sh`) and 30
-  minutes for setup and evidence. It has a spend cap to match.
-- When all Macs of the account are in use, a run waits up to 10 minutes, free,
-  and then uses the Mac mini.
+  (`TOASTTY_REMOTE_TEST_TIMEOUT_SECONDS`, or one hour for `validate.sh`), 30
+  minutes for setup and evidence, and 30 minutes for the queue. Its spend cap
+  covers only the check's time limit and the 30 minutes for setup and evidence,
+  because NoMac does not charge for the queue.
+- When all Macs of the account are in use, a run waits up to 30 minutes, free.
+  It then uses the Mac mini, unless `--host nomac` keeps it on NoMac.
+- On NoMac, a run can therefore take its check's time limit plus about an hour.
+  A fallback adds the Mac mini's admission wait
+  (`TOASTTY_REMOTE_QUEUE_TIMEOUT_SECONDS`, one hour by default) and the check's
+  own run there. If your agent stops a foreground command before then, run the
+  wrapper in the background and wait for it to end.
 - A run stops with its command: it does not detach, and it cannot be reattached.
   If the command is killed before it can stop the Mac, the Mac stops after 15
   idle minutes or at its limits.
