@@ -1131,6 +1131,7 @@ struct ToasttyApp: App {
         )
         taskCoordinator.board = taskBoard
         self.taskBoard = taskBoard
+        webPanelRuntimeRegistry.bind(taskBoard: taskBoard, coordinator: taskCoordinator)
         let taskWebhooks = TaskWebhookService(runtimePaths: runtimePaths)
         taskWebhooks.taskStates = { [weak taskBoard, weak taskCoordinator] in
             TaskWebhookService.taskStates(taskBoard?.items() ?? []) { record in
