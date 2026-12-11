@@ -400,12 +400,18 @@ enum TaskOpenPaths {
         // no time limit: the whole read stays within `timeout`.
         let exited = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in exited.signal() }
-        do { try process.run() } catch { return nil }
+        do {
+            try process.run()
+        } catch {
+            output.closeSubprocessHandles()
+            return nil
+        }
         let reader = OutputReader()
         let finished = DispatchSemaphore(value: 0)
         let handle = output.fileHandleForReading
         DispatchQueue.global(qos: .utility).async {
             reader.set(handle.readDataToEndOfFile())
+            output.closeSubprocessHandles()
             finished.signal()
         }
         let deadline = DispatchTime.now() + timeout
