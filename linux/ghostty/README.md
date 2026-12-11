@@ -70,6 +70,12 @@ The library is shipped as a shared object. Zig also emits a static archive
 (`ghostty-internal.a`, ~235 MB in Debug, with bundled C++ dependencies), which
 the build does not install; linking it would also require `-lEGL -lc++`.
 
+The Linux shared library exports only the Ghostty C embedder ABI. Bundled
+symbols stay local so GTK/Pango and other libraries resolve their own
+dependencies instead of Ghostty's. When adding a Linux embedder API, add it
+to `src/build/libghostty-linux.map` in the Ghostty checkout. The GTK widget's
+entry points are exported separately by `libtoastty-ghostty-gtk.so`.
+
 ### Changing Ghostty
 
 Edit and commit in `linux/.deps/ghostty-src` (any branch on top of the
@@ -96,6 +102,7 @@ Each patch is a self-contained commit meant to be upstreamed to the fork.
 | `0008-renderer-send-OpenGL-frame-notifications-after-relea` | The OpenGL frame completes inside `drawFrameLocked`, so its `.redraw` and `renderer_health` surface messages were pushed with `.forever` while the render thread held `draw_mutex`. The app mailbox (64 slots) is drained on the main thread, which also takes `draw_mutex` in `displayRealized`/`displayUnrealized`. Restoring many terminals at once filled the mailbox before the next app tick, so a render thread blocked on it holding the mutex while the main thread, realizing the next terminal, blocked on the mutex: Toastty froze at launch (and, as the unique GApplication, made every later launch fail with "Failed to register: Timeout was reached"). The messages are now recorded under the mutex and sent once `drawFrame` releases it. |
 | `0009-App-let-blocked-mailbox-pushes-give-up-once-the-embe` | After the GTK main loop returns nothing ticks the app, so the app mailbox is no longer drained. `ghostty_surface_free` joins the surface's render and IO threads, and a thread blocked on a `.forever` push into the full mailbox (terminal output, OSC titles during quit) would never finish: quit hung. New `ghostty_app_begin_shutdown`, called by `toastty_ghostty_free_all_surfaces` before any surface is freed: afterwards a push that would wait for room drops its message. `.forever` pushes now wait in 10 ms slices so an already-blocked thread sees the flag. |
 | `0010-Surface-let-a-closing-surface-s-threads-give-up-on-a` | The same wait while the app runs: `ghostty_surface_free` runs on the main thread, which alone drains the app mailbox, and joins the surface's render, IO and search threads. A joined thread blocked on a `.forever` push into the full mailbox waited for room the blocked main thread could never make. Closing 13 finished task spaces in a row, with other terminals busy, froze Toastty on 2026-12-07. Each surface now sets `mailbox_closed` at the start of its deinit, before any join, and its threads' `.forever` pushes drop their message once it is set. `scripts/linux/e2e-task-close-cleanup.py --phase close-many` closes many busy terminals in a row and checks that the app keeps answering. |
+| `0011-build-restrict-Linux-libghostty-exports-to-the-embed` | An ELF version script exports the C embedder API and localizes everything else, including bundled HarfBuzz, so GTK/Pango binds to system HarfBuzz. |
 
 ### Why there is no GtkGLArea
 
