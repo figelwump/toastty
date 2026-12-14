@@ -166,7 +166,14 @@ final class CoordinatorChatView {
     func render() {
         guard let model else { return }
         let items = ui.board.items()
-        let chips = TaskChipColors.chips(items)
+        // Only the tasks that the transcript names get a chip, and each
+        // block draws again only when its own tasks' chips change: an agent
+        // that starts or ends a turn elsewhere redraws nothing here.
+        let linked = transcript.linkedTaskIDs(in: model.presentation)
+        let chips = TaskChipColors.chips(items.filter { item in
+            guard case .task(let taskID) = item.id else { return false }
+            return linked.contains(taskID)
+        })
         var actions = transcript.actions
         actions.linkPresenter = { url in ConversationLinkPresenter.taskLinkPresentation(for: url, chips: chips) }
         transcript.actions = actions
@@ -177,7 +184,7 @@ final class CoordinatorChatView {
             workingIndicator: model.workingIndicator,
             newMessages: model.newMessages,
             jumpRequest: model.jumpToLiveEdgeRequest,
-            chipsRevision: chips.hashValue,
+            chips: chips,
             // The cards read the records of the tasks they name when they
             // draw, so a card follows its task's stage and pull request.
             cards: ToasttyMessageCards(
