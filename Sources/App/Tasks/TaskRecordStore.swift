@@ -6,10 +6,13 @@ import Foundation
 ///
 /// Adding, removing and `save` write the file before they return and throw
 /// when the disk refuses, so after a crash the file names every task space
-/// and agent that setup made. `update` saves after a short delay.
+/// and agent that setup made. `update` saves after a short delay: the
+/// records are taken once at the end of the delay and encoded and written
+/// off the main thread, so a burst of changes costs the main thread nothing
+/// for the file.
 @MainActor
 final class TaskRecordStore: ObservableObject {
-    private static let currentSnapshotVersion = 1
+    private nonisolated static let currentSnapshotVersion = 1
 
     @Published private(set) var records: [TaskRecord]
     private var recordIndicesByID: [UUID: Int]?
@@ -17,7 +20,9 @@ final class TaskRecordStore: ObservableObject {
     private let fileURL: URL?
     private let persistDebounceInterval: TimeInterval
     private let persistQueue = DispatchQueue(label: "toastty.task-records.persist")
-    private var pendingPersistWorkItem: DispatchWorkItem?
+    /// Takes the records for a delayed save at the end of the delay. Set
+    /// while a delayed save waits, so a change during the wait joins it.
+    private var pendingSnapshotTask: Task<Void, Never>?
 
     static func inMemory() -> TaskRecordStore {
         TaskRecordStore(fileURL: nil)
@@ -132,6 +137,18 @@ final class TaskRecordStore: ObservableObject {
         try commit(records)
     }
 
+    /// Saves every record now, off the main thread: the records are taken
+    /// here and the persist queue encodes and writes them at once, after
+    /// any earlier write. For a mark that must not wait for the delayed
+    /// save, such as a turn's start, but that the caller does not need on
+    /// disk before it goes on. A failure is logged.
+    func saveSoon() {
+        guard let fileURL else { return }
+        pendingSnapshotTask?.cancel()
+        pendingSnapshotTask = nil
+        persistQueue.async(execute: Self.delayedWriteWorkItem(records, to: fileURL))
+    }
+
     func flushForTesting() {
         try? flush()
     }
@@ -142,8 +159,9 @@ final class TaskRecordStore: ObservableObject {
     /// state that the disk refused.
     private func commit(_ next: [TaskRecord], changesIndices: Bool = false) throws {
         if let fileURL {
-            pendingPersistWorkItem?.cancel()
-            pendingPersistWorkItem = nil
+            // `next` holds every change a waiting delayed save would take.
+            pendingSnapshotTask?.cancel()
+            pendingSnapshotTask = nil
             let data = try Self.encodeSnapshot(next)
             // The serial queue also finishes any earlier write first, so an
             // older snapshot can never land after this one.
@@ -157,31 +175,26 @@ final class TaskRecordStore: ObservableObject {
         if changesIndices { recordIndicesByID = nil }
     }
 
+    /// Saves the records after `persistDebounceInterval`: once for every
+    /// change made in that time. The main thread only takes the records;
+    /// the persist queue encodes and writes them, after any earlier write.
     private func schedulePersist() {
-        guard let fileURL else { return }
-        pendingPersistWorkItem?.cancel()
-        let data: Data
-        do {
-            data = try Self.encodeSnapshot(records)
-        } catch {
-            ToasttyLog.warning(
-                "Failed encoding task records",
-                category: .tasks,
-                metadata: ["error": error.localizedDescription]
-            )
-            return
+        guard fileURL != nil, pendingSnapshotTask == nil else { return }
+        let delay = persistDebounceInterval
+        pendingSnapshotTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self, let fileURL = self.fileURL else { return }
+            self.pendingSnapshotTask = nil
+            self.persistQueue.async(execute: Self.delayedWriteWorkItem(self.records, to: fileURL))
         }
-        let workItem = Self.delayedWriteWorkItem(data, to: fileURL)
-        pendingPersistWorkItem = workItem
-        persistQueue.asyncAfter(deadline: .now() + persistDebounceInterval, execute: workItem)
     }
 
     /// Made outside the main actor: a closure formed in a main-actor method
     /// is main-actor isolated, and running it on the persist queue traps.
-    private nonisolated static func delayedWriteWorkItem(_ data: Data, to fileURL: URL) -> DispatchWorkItem {
+    private nonisolated static func delayedWriteWorkItem(_ records: [TaskRecord], to fileURL: URL) -> DispatchWorkItem {
         DispatchWorkItem {
             do {
-                try writeSnapshotData(data, to: fileURL)
+                try writeSnapshotData(encodeSnapshot(records), to: fileURL)
             } catch {
                 ToasttyLog.warning(
                     "Failed saving task records",
@@ -235,7 +248,7 @@ final class TaskRecordStore: ObservableObject {
         }
     }
 
-    private static func encodeSnapshot(_ records: [TaskRecord]) throws -> Data {
+    private nonisolated static func encodeSnapshot(_ records: [TaskRecord]) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601

@@ -146,6 +146,26 @@ final class ToasttyWaitingCardRowsTests: XCTestCase {
         XCTAssertEqual(rows.map(\.title), ["First", "Second"])
         XCTAssertEqual(rows.first?.card?.card.text, "New words.")
         XCTAssertEqual(rows.first?.card?.message.rowID.sequence, 3)
+
+        // Editing a card or replying to it does not change its row ID.
+        // A disappearing task must not leave its old answer or buttons.
+        let state = ToasttyWaitingCardRowsState()
+        var history = messages
+        let cards = Self.cards([first, second])
+        XCTAssertEqual(state.cardRows(in: history, cards: cards).waiting, rows)
+        var renamed = first
+        renamed.title = "Renamed"
+        let changed = state.cardRows(in: history, cards: Self.cards([renamed, second]))
+        XCTAssertEqual(changed.waiting.map(\.title), ["Renamed", "Second"])
+        XCTAssertEqual(changed.waiting.first?.card?.message.rowID.sequence, 3)
+        history[2] = try Self.message(3, [Self.card("first-again", first, "review", text: "Edited.")])
+        XCTAssertEqual(state.cardRows(in: history, cards: cards).waiting.first?.card?.card.text, "Edited.")
+        history[2].repliedCardIDs.insert("first-again")
+        let answered = state.cardRows(in: history, cards: cards)
+        XCTAssertEqual(answered.waiting.map(\.title), ["Second"])
+        XCTAssertEqual(answered.replied.map(\.taskID), [first.id])
+        XCTAssertTrue(state.cardRows(in: history, cards: Self.cards([second])).replied.isEmpty)
+        XCTAssertTrue(state.cardRows(in: [], cards: cards).waiting.isEmpty)
     }
 
     // MARK: - Open, new and answered cards
@@ -166,7 +186,8 @@ final class ToasttyWaitingCardRowsTests: XCTestCase {
         /// The rows' view, as it updates the rows from the records.
         func update(now: Date) {
             let cards = ToasttyWaitingCardRowsTests.cards(tasks)
-            state.update(waiting: cards.waitingRows(in: messages), ending: { $0.card.flatMap(cards.ending) }, now: now)
+            state.update(waiting: state.cardRows(in: messages, cards: cards).waiting,
+                         ending: { $0.card.flatMap(cards.ending) }, now: now)
         }
 
         var titles: [String] { state.rows.map { $0.ending.map { ending in "✓ \(ending)" } ?? $0.title } }

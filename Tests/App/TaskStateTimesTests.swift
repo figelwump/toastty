@@ -311,7 +311,11 @@ extension TaskAppControlTests {
         report(fixture, session, .working)
         #expect(try agentState()["state"] == .string("busy"))
         #expect(try agentState()["interruptedAtQuit"] == .bool(false))
-        // A crash writes nothing more: the turn's mark is on disk already.
+        // A crash writes nothing more: the turn's mark goes to disk at once,
+        // written off the main thread.
+        await fixture.waitUntil("the turn's mark is on disk", timeout: .seconds(2)) {
+            fixture.savedRecord(task.id)?.stateTimes?.turnLaunchID != nil
+        }
         #expect(fixture.savedRecord(task.id)?.stateTimes?.turnLaunchID != nil)
 
         // Toastty relaunches and restores the agent at its prompt.

@@ -9,8 +9,9 @@ extension TaskCoordinator {
     /// before they answer, so a reported time always belongs to the state
     /// reported with it, also after a change no event announced.
     ///
-    /// A turn's start is saved at once, so a crash during the turn leaves
-    /// its mark. Everything else is saved with the next delayed write.
+    /// A turn's start is saved at once, off the main thread, so a crash
+    /// during the turn leaves its mark. Everything else is saved with the
+    /// next delayed write.
     ///
     /// It also clears the production-down mark of a task that reached Done
     /// or Archived without `task.mark-done` or an archive, such as a task
@@ -81,13 +82,9 @@ extension TaskCoordinator {
             ])
         }
         if turnStarted {
-            do {
-                try records.flush()
-            } catch {
-                ToasttyLog.warning("Failed saving a task's turn start at once", category: .tasks, metadata: [
-                    "error": error.localizedDescription,
-                ])
-            }
+            // Written at once off the main thread: encoding every record here
+            // held the main thread for each turn that started.
+            records.saveSoon()
         }
         return items
     }

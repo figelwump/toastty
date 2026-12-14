@@ -30,6 +30,7 @@ struct CoordinatorChatView: View {
     var host: CoordinatorChatModel.Host = .panel
     var settledDockWidth: CGFloat?
     @StateObject private var linkOpener = CoordinatorChatLinkOpener()
+    @State private var taskLinks = CoordinatorChatTaskLinks()
     @State private var waitingCardRows = ToasttyWaitingCardRowsState()
 
     /// The size of the notice's text before the text scale: the caption
@@ -57,11 +58,11 @@ struct CoordinatorChatView: View {
 
     var body: some View {
         let items = board.items()
-        let chips = CoordinatorTaskChips(items: items)
+        let linkInputs = taskLinks.inputs { [board] in board.item(taskID: $0) }
         // The handler of this pass, for the one action the text views hold.
         // It takes what it needs and not the view, which holds the opener.
         linkOpener.open = { [board, store, controller, windowID] url in
-            Self.open(url, chips: chips, board: board, store: store, controller: controller, windowID: windowID)
+            Self.open(url, board: board, store: store, controller: controller, windowID: windowID)
         }
         let criticalTasks = TaskBoardPresentation.criticalTasks(items).map { $0.task }
         return VStack(spacing: 0) {
@@ -86,11 +87,13 @@ struct CoordinatorChatView: View {
                 .accessibilityHidden(true)
         }
         .background(ConversationDesignTokens.background)
-        .environment(\.conversationLinkPresenter, chips.presenter)
+        .environment(\.conversationLinkPresenter, taskLinks.presenter)
+        .onChange(of: linkInputs, initial: true) { _, inputs in taskLinks.update(inputs) }
+        .onChange(of: model.summary?.conversationID) { taskLinks = CoordinatorChatTaskLinks() }
         // The cards read the records of the tasks they name when they draw.
         .toasttyMessageCards(CoordinatorMessageCardHost.cards(
             taskIDs: model.cardTaskIDs.union(waitingCardRows.taskIDs),
-            askingTaskIDs: Set(model.cardMessages.flatMap(\.askingTaskIDs)),
+            askingTaskIDs: model.askingTaskIDs,
             items: items,
             board: board,
             store: store,
@@ -436,7 +439,6 @@ struct CoordinatorChatView: View {
     /// browser. Nothing else is opened and nothing is run.
     private static func open(
         _ url: URL,
-        chips: CoordinatorTaskChips,
         board: TaskBoardStore,
         store: AppStore,
         controller: CoordinatorController,
@@ -450,7 +452,8 @@ struct CoordinatorChatView: View {
             for: url,
             webPagesOpenInSystemBrowser: holdsShift || workspaceIsCovered,
             taskTarget: { taskID in
-                guard chips.chips[taskID] != nil, let record = board.coordinator?.records.record(id: taskID) else { return nil }
+                guard board.item(taskID: taskID) != nil,
+                      let record = board.coordinator?.records.record(id: taskID) else { return nil }
                 if let workspaceID = record.taskSpaceWorkspaceID, store.state.workspacesByID[workspaceID] != nil {
                     return .taskSpace(workspaceID: workspaceID)
                 }
@@ -569,6 +572,71 @@ final class CoordinatorChatLinkOpener: ObservableObject {
     var open: (URL) -> OpenURLAction.Result = { _ in .discarded }
     private(set) lazy var action = OpenURLAction { [weak self] url in
         self?.open(url) ?? .discarded
+    }
+}
+
+/// Resolve links where the renderer actually uses them. This includes live
+/// text, table cells and open cards, without a second parser for task URLs.
+/// Each reader observes just the entries it used, including missing tasks.
+@MainActor
+final class CoordinatorChatTaskLinks {
+    struct Input: Equatable {
+        let content: CoordinatorChatPresentation.TaskChip
+        let mark: Color
+
+        init(_ item: TaskBoardItem) {
+            content = .init(item)
+            mark = CoordinatorTaskChips.markColor(for: item)
+        }
+
+        var chip: ConversationLinkChip {
+            content.chip(color: CoordinatorTaskChips.chipColor(mark))
+        }
+    }
+
+    @MainActor @Observable fileprivate final class Entry {
+        @ObservationIgnored var input: Input?
+        var chip: ConversationLinkChip?
+        init(_ input: Input?) {
+            self.input = input
+            chip = input?.chip
+        }
+    }
+
+    private var entries: [UUID: Entry] = [:]
+    private var lookup: (UUID) -> TaskBoardItem? = { _ in nil }
+
+    private(set) lazy var presenter = ConversationLinkPresenter(revision: ObjectIdentifier(self).hashValue) {
+        [weak self] url in
+        guard CoordinatorTaskLink.isToasttyURL(url) else { return nil }
+        guard let id = CoordinatorTaskLink.taskID(in: url), let chip = self?.entry(id).chip else { return .plainText }
+        return .chip(chip)
+    }
+
+    private func entry(_ id: UUID) -> Entry {
+        if let entry = entries[id] { return entry }
+        let entry = Entry(lookup(id).map(Input.init))
+        entries[id] = entry
+        return entry
+    }
+
+    /// A first read can come between board updates, for instance when a
+    /// streamed answer grows. Keep the lookup for that read. Include absent
+    /// IDs in the comparison so the first removal also reaches the reader.
+    func inputs(_ lookup: @escaping (UUID) -> TaskBoardItem?) -> [UUID: Input?] {
+        self.lookup = lookup
+        return Dictionary(uniqueKeysWithValues: entries.keys.map { ($0, lookup($0).map(Input.init)) })
+    }
+
+    /// Publish after the body pass. No observable value is read by the chat
+    /// itself, so a change here redraws only the consumers of this task.
+    func update(_ inputs: [UUID: Input?]) {
+        for (id, input) in inputs {
+            guard let entry = entries[id], entry.input != input else { continue }
+            entry.input = input
+            let chip = input?.chip
+            if entry.chip != chip { entry.chip = chip }
+        }
     }
 }
 

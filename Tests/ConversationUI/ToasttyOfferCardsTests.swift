@@ -253,6 +253,11 @@ final class ToasttyOfferCardsTests: XCTestCase {
             offers(1, ["a"]), answers(2, [("a", .skip)]), offers(4, ["a"]), answers(5, [("a", .yes)]),
         ])
         XCTAssertEqual(answered.choice(for: "a", offeredAt: 4), .yes)
+        let older = ToasttyOfferAnswers(events: [offers(1, ["a"]), answers(2, [("a", .skip)])])
+        let newer = ToasttyOfferAnswers(events: [offers(4, ["a"])])
+        let reply = ToasttyOfferAnswers(events: [answers(5, [("a", .yes)])])
+        XCTAssertNil(older.appending(newer).choice(for: "a", offeredAt: 4))
+        XCTAssertEqual(older.appending(newer.appending(reply)), answered)
     }
 
     /// An answer counts from the click: its message can wait for the

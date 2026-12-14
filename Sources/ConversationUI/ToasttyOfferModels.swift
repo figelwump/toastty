@@ -78,6 +78,15 @@ public struct ToasttyOfferAnswers: Equatable, Sendable {
         }
     }
 
+    /// Combine two pages in conversation order. A later list replaces the
+    /// previous list, and a later answer replaces only that offer's answer.
+    public func appending(_ later: Self) -> Self {
+        var result = self
+        result.entries.merge(later.entries) { _, new in new }
+        result.newestOffersSequence = later.newestOffersSequence ?? newestOffersSequence
+        return result
+    }
+
     /// These answers with those of the messages that wait or that the
     /// conversation does not show yet, as Toastty types them.
     public func adding(waitingMessages: [String]) -> Self {

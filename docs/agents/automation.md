@@ -78,8 +78,10 @@ from a target being called a unit test. Leave the default desktop reservation
 for broad `ToasttyApp` suites. Tests remain responsible for isolated files,
 ports and other process-wide or user-wide state.
 
-`TOASTTY_REMOTE_QUEUE_TIMEOUT_SECONDS` bounds admission waiting (default 3600).
-It is separate from `TOASTTY_REMOTE_TEST_TIMEOUT_SECONDS`, which starts when
+`TOASTTY_REMOTE_QUEUE_TIMEOUT_SECONDS` bounds admission waiting on the Mac mini
+(default 3600). It does not bound the NoMac queue, which `scripts/remote/nomac.py`
+sets to 30 minutes and which comes before a fallback to the Mac mini. It is
+separate from `TOASTTY_REMOTE_TEST_TIMEOUT_SECONDS`, which starts when
 xcodebuild runs. A queue timeout fails without starting native work.
 `TOASTTY_REMOTE_BUILD_JOBS` sets the test/build wrapper's default `-jobs` limit
 (default 4); an explicit `-jobs` after `--` wins. Custom validation and Computer

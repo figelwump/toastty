@@ -330,8 +330,9 @@ public enum ConversationLinkPresentation: Equatable, Sendable {
 }
 
 /// Decides how links in assistant messages are drawn. The transcript asks
-/// for each link when it draws, so `revision` must change when an answer
-/// would: a chip then follows the record it shows.
+/// for each link when it draws. A snapshot changes `revision` when an
+/// answer changes. A live presenter keeps its identity and reads the
+/// observable value for that link in the drawing view.
 public struct ConversationLinkPresenter: Sendable {
     public let revision: Int
     /// `nil` leaves the link as the transcript draws every link.
@@ -347,7 +348,7 @@ public struct ConversationLinkPresenter: Sendable {
 }
 
 extension ConversationLinkPresenter: Equatable {
-    /// Two presenters with one revision answer alike: see `revision`.
+    /// Two presenters with one revision use the same snapshot or source.
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.revision == rhs.revision
     }

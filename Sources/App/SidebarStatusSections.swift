@@ -108,9 +108,8 @@ struct SidebarStatusSections: Equatable {
                 item.record?.createdAt ?? .distantFuture
             )
         }
-        // Sorts the positions by keys read once, then takes the items once:
-        // sorting the large items themselves copies them over and over, on
-        // the main thread at each change of a task.
+        // Sort positions by precomputed keys so the sort never moves
+        // the large task records.
         let keys = items.map(key)
         return keys.indices.sorted { lhs, rhs in
             let left = keys[lhs], right = keys[rhs]

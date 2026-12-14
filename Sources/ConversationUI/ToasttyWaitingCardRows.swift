@@ -286,50 +286,17 @@ extension ToasttyMessageCards {
     /// their tasks' records are now, oldest first. A card that the
     /// coordinator repeats keeps the place of the first one.
     func waitingRows(in messages: [ToasttyCardMessage]) -> [ToasttyWaitingCardRow] {
-        cardRows(in: messages).waiting
+        WaitingCardIndex(messages).rows(for: self).waiting
     }
 
     /// The rows of `messages` whose newest card got a reply: they wait no
     /// more, and say "Replied" until they go.
     func repliedRowIDs(in messages: [ToasttyCardMessage]) -> Set<ToasttyWaitingCardRow.ID> {
-        cardRows(in: messages).replied
+        WaitingCardIndex(messages).rows(for: self).replied
     }
 
     /// The words that end a row whose card got a reply.
     public static let repliedEnding = "Replied"
-
-    /// The rows of the cards that wait, and those of the cards whose newest
-    /// one got a reply. A card that comes after the reply asks again: its row
-    /// joins as a new one.
-    private func cardRows(
-        in messages: [ToasttyCardMessage]
-    ) -> (waiting: [ToasttyWaitingCardRow], replied: Set<ToasttyWaitingCardRow.ID>) {
-        var rows: [ToasttyWaitingCardRow?] = []
-        var indexes: [ToasttyWaitingCardRow.ID: Int] = [:]
-        var replied: Set<ToasttyWaitingCardRow.ID> = []
-        for message in messages {
-            for card in message.cards {
-                guard let task = tasks[card.taskID] else { continue }
-                let presentation = ToasttyMessageCardPresentation.make(card, task: task, canActOnTasks: canActOnTasks)
-                guard presentation.isWaiting else { continue }
-                var row = ToasttyWaitingCardRow(.init(card: card, message: message, presentation: presentation))
-                if let index = indexes[row.id], let earlier = rows[index], replied.contains(row.id) == false {
-                    row.since = earlier.since
-                    rows[index] = row
-                } else {
-                    if let index = indexes[row.id] { rows[index] = nil }
-                    indexes[row.id] = rows.count
-                    rows.append(row)
-                }
-                if message.repliedCardIDs.contains(card.id) {
-                    replied.insert(row.id)
-                } else {
-                    replied.remove(row.id)
-                }
-            }
-        }
-        return (rows.compactMap { $0 }.filter { replied.contains($0.id) == false }, replied)
-    }
 
     /// What ended the ask of a card that waited, from its task's record now:
     /// such as "PR #506 merged", or "Merging PR #506…" while a merge that
@@ -342,6 +309,73 @@ extension ToasttyMessageCards {
         case .review(let review): Self.mergingTitle(for: review.task)
         case .stopped, .question, .released, .note, .plain: nil
         }
+    }
+}
+
+/// A waiting row belongs to one task. A change to that task can change
+/// which of its cards wait, but cannot affect another task's rows. Keep
+/// the original positions so repeated asks and replies retain their order
+/// even when timestamps match or the clock moves backwards.
+private final class WaitingCardIndex {
+    typealias Rows = (waiting: [ToasttyWaitingCardRow], replied: Set<ToasttyWaitingCardRow.ID>)
+    private struct Source {
+        let position: Int
+        let message: Int
+        let card: Int
+    }
+    private struct Match {
+        let position: Int
+        var row: ToasttyWaitingCardRow
+        let replied: Bool
+    }
+
+    let messages: [ToasttyCardMessage]
+    private var sources: [UUID: [Source]] = [:]
+    private var matches: [UUID: [Match]] = [:]
+    private var previous: (tasks: [UUID: RemoteTaskSummary], canAct: Bool, rows: Rows)?
+
+    init(_ messages: [ToasttyCardMessage]) {
+        self.messages = messages
+        var position = 0
+        for (i, message) in messages.enumerated() {
+            for (j, card) in message.cards.enumerated() {
+                sources[card.taskID, default: []].append(Source(position: position, message: i, card: j))
+                position += 1
+            }
+        }
+    }
+
+    func rows(for cards: ToasttyMessageCards) -> Rows {
+        let sameActions = previous?.canAct == cards.canActOnTasks
+        if let previous, sameActions, previous.tasks == cards.tasks { return previous.rows }
+        for (id, history) in sources {
+            let task = cards.tasks[id]
+            if sameActions, previous?.tasks[id] == task { continue }
+            matches[id] = task.map { rows(in: history, task: $0, canAct: cards.canActOnTasks) }
+        }
+        let all = matches.values.joined()
+        let waiting = all.filter { !$0.replied }.sorted { $0.position < $1.position }.map(\.row)
+        let replied = Set(all.compactMap { $0.replied ? $0.row.id : nil })
+        previous = (cards.tasks, cards.canActOnTasks, (waiting, replied))
+        return (waiting, replied)
+    }
+
+    private func rows(in history: [Source], task: RemoteTaskSummary, canAct: Bool) -> [Match] {
+        var latest: [ToasttyWaitingCardRow.ID: Match] = [:]
+        for source in history {
+            let message = messages[source.message]
+            let card = message.cards[source.card]
+            let presentation = ToasttyMessageCardPresentation.make(card, task: task, canActOnTasks: canAct)
+            guard presentation.isWaiting else { continue }
+            let row = ToasttyWaitingCardRow(.init(card: card, message: message, presentation: presentation))
+            // A repeat keeps the first ask's place. After a reply it starts a new ask.
+            let earlier = latest[row.id].flatMap { $0.replied ? nil : $0 }
+            var match = Match(position: earlier?.position ?? source.position, row: row,
+                              replied: message.repliedCardIDs.contains(card.id))
+            if let earlier { match.row.since = earlier.row.since }
+            latest[row.id] = match
+        }
+        return Array(latest.values)
     }
 }
 
@@ -383,6 +417,18 @@ public final class ToasttyWaitingCardRowsState {
     static let pointerLeaveTime: TimeInterval = 0.15
 
     public init() {}
+
+    // The chat also draws on keystrokes, scrolls and unrelated task
+    // updates. Keep one projection of the conversation's cards. Requests
+    // and the endings of rows under the pointer still update separately.
+    @ObservationIgnored private var history = WaitingCardIndex([])
+
+    func cardRows(
+        in messages: [ToasttyCardMessage], cards: ToasttyMessageCards
+    ) -> (waiting: [ToasttyWaitingCardRow], replied: Set<ToasttyWaitingCardRow.ID>) {
+        if history.messages != messages { history = WaitingCardIndex(messages) }
+        return history.rows(for: cards)
+    }
 
     /// Rows still shown, including answered cards that have not gone yet.
     public var rowCount: Int { rows.count }

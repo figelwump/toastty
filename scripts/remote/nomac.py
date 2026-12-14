@@ -30,7 +30,7 @@ KEY = os.environ.pop("NOMAC_API_KEY", "")
 GUEST = "/Users/agent/workspace/toastty"
 GUEST_SCRIPT = GUEST + "/run/controller/scripts/remote/nomac-guest.sh"
 # A start waits in line, free, for this long before the caller uses the Mac mini.
-QUEUE_SECONDS = 600
+QUEUE_SECONDS = 1800
 # Time for the tools, the evidence and the stop, besides the check's own limit.
 OVERHEAD_SECONDS = 1800
 USD_PER_HOUR = 0.90
@@ -98,7 +98,9 @@ class Mac:
         self.image = {}
 
     def start(self, time_limit):
-        duration = time_limit + OVERHEAD_SECONDS
+        # Billing counts only ready time, so the spend cap leaves out the queue.
+        # NoMac does not say when the time limit starts: it also covers the queue.
+        billable = time_limit + OVERHEAD_SECONDS
         # A signal must not lose the ID of a Mac that just started.
         signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
         try:
@@ -107,9 +109,9 @@ class Mac:
                 "parallel": True,
                 "queue_seconds": QUEUE_SECONDS,
                 "limits": {
-                    "max_duration_seconds": duration,
+                    "max_duration_seconds": QUEUE_SECONDS + billable,
                     "idle_timeout_seconds": 900,
-                    "spend_cap_microunits": str(round(duration / 3600 * USD_PER_HOUR * 1.1 * 1_000_000)),
+                    "spend_cap_microunits": str(round(billable / 3600 * USD_PER_HOUR * 1.1 * 1_000_000)),
                 },
             }, idempotency_key="toastty-" + str(uuid.uuid4()), stopping=True))
         finally:
