@@ -4780,7 +4780,7 @@ struct PanelCardView: View {
             in: owningTab,
             sessionRegistry: sessionRuntimeStore.sessionRegistry,
             defaultDocumentID: sessionRuntimeStore.sessionRegistry.activeSession(for: panelID).flatMap {
-                store.defaultScratchpadPanel(sessionID: $0.sessionID)?.documentID
+                store.preferredScratchpadDocumentID(sessionID: $0.sessionID)
             }
         )
     }
