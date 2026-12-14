@@ -597,6 +597,7 @@ final class CoordinatorChatModel: ObservableObject {
         guard case .page(let page) = subscription.events(before: nil, limit: Self.pageSize) else {
             events = []
             loaded = nil
+            updateCardMessages([], runID: nil, generation: 0)
             publishRows(revision: .rebuilt)
             return
         }
@@ -1550,13 +1551,13 @@ final class CoordinatorChatModel: ObservableObject {
     // loaded. Toastty keeps those messages apart from the conversation's
     // events (`RemoteConversationProjectionStore.cardMessages`).
 
-    /// Names one list of messages with cards, so that each new event of the
-    /// conversation does not parse them again.
+    /// Unrelated events leave the projection store's card array in place.
+    /// A replacement can keep its count and last sequence, even when it
+    /// belongs to another conversation. Compare the source before reuse.
     private struct CardMessagesVersion: Equatable {
         var runID: RemoteProjectionRunID?
         var generation: UInt64
-        var count: Int
-        var lastSequence: UInt64?
+        var events: [ConversationEvent]
     }
 
     private func updateCardMessages(from subscription: any LocalConversationSubscription) {
@@ -1569,9 +1570,7 @@ final class CoordinatorChatModel: ObservableObject {
     /// `events` are the conversation's messages with cards and the user's
     /// replies.
     private func updateCardMessages(_ events: [ConversationEvent], runID: RemoteProjectionRunID?, generation: UInt64) {
-        let version = CardMessagesVersion(
-            runID: runID, generation: generation, count: events.count, lastSequence: events.last?.sequence
-        )
+        let version = CardMessagesVersion(runID: runID, generation: generation, events: events)
         guard version != cardMessagesVersion else { return }
         cardMessagesVersion = version
         conversationCardMessages = runID.map { runID in
