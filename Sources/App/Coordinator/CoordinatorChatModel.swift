@@ -441,12 +441,7 @@ final class CoordinatorChatModel: ObservableObject {
             // Anchor the elapsed time once for a running turn. Sampling
             // uptime on every read makes equal transcript inputs differ.
             if summary?.state != snapshot?.summary.state || summary?.turnStartedAt != snapshot?.summary.turnStartedAt {
-                workingIndicator = snapshot?.summary.state == .working
-                    ? ToasttyTranscriptWorkingIndicator(turnElapsed: snapshot?.summary.turnStartedAt.map { startedAt in
-                        .init(secondsAtReceipt: Int(max(0, now().timeIntervalSince(startedAt))),
-                              receivedAtMonotonicTime: ProcessInfo.processInfo.systemUptime)
-                    })
-                    : nil
+                workingIndicator = makeWorkingIndicator(for: snapshot?.summary)
             }
             summary = snapshot?.summary
         }
@@ -1681,6 +1676,22 @@ final class CoordinatorChatModel: ObservableObject {
     }
 
     private(set) var workingIndicator: ToasttyTranscriptWorkingIndicator?
+
+    /// Uptime stops in sleep. Take the turn's age again on wake, even
+    /// when no new event or summary has arrived from the agent.
+    func refreshWorkingTimeAfterWake() {
+        guard workingIndicator?.turnElapsed != nil else { return }
+        objectWillChange.send()
+        workingIndicator = makeWorkingIndicator(for: summary)
+    }
+
+    private func makeWorkingIndicator(for summary: RemoteConversationSummary?) -> ToasttyTranscriptWorkingIndicator? {
+        guard let summary, summary.state == .working else { return nil }
+        return ToasttyTranscriptWorkingIndicator(turnElapsed: summary.turnStartedAt.map { startedAt in
+            .init(secondsAtReceipt: Int(max(0, now().timeIntervalSince(startedAt))),
+                  receivedAtMonotonicTime: ProcessInfo.processInfo.systemUptime)
+        })
+    }
 }
 
 private extension CoordinatorChatModel.LoadedPage {

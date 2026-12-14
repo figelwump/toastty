@@ -66,6 +66,30 @@ final class CoordinatorChatViewTests: XCTestCase {
         XCTAssertEqual(text.selectedRange(), selection)
     }
 
+    func testWorkingTimeIncludesSleepDuringTheSameTurn() async throws {
+        let fixture = try CoordinatorChatFixture()
+        defer { fixture.tearDown() }
+        let chat = fixture.chat
+        chat.show(panelID: fixture.panelID)
+        try fixture.startTurn(1, userText: "Keep working")
+        let start = try await fixture.waitFor("the running turn's start") {
+            chat.workingIndicator?.turnElapsed == nil ? nil : chat.summary?.turnStartedAt
+        }
+        // Advance wall time without advancing uptime, as when the Mac sleeps.
+        fixture.clock.secondsAhead = 1_800
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: NSWorkspace.shared)
+        try await fixture.waitUntil("the timer includes sleep") {
+            (chat.workingIndicator?.turnElapsed?.secondsAtReceipt ?? 0) >= 1_800
+        }
+        let indicator = try XCTUnwrap(chat.workingIndicator)
+        let elapsed = try XCTUnwrap(indicator.turnElapsed)
+        XCTAssertEqual(Double(elapsed.secondsAtReceipt), fixture.clock.now.timeIntervalSince(start), accuracy: 2)
+        chat.draft = "Another thought"
+        XCTAssertEqual(chat.workingIndicator, indicator)
+        try fixture.endTurn(1)
+        try await fixture.waitUntil("the timer disappears") { chat.workingIndicator == nil }
+    }
+
     func testReadingPositionSurvivesDraftEditsAndTheNextJumpReachesTheBottom() async throws {
         guard #available(macOS 15.0, *) else { throw XCTSkip() }
         let fixture = try CoordinatorChatFixture(initialUserMessages: (1...40).map { "Request \($0)" })

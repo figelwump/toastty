@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ConversationUI
 import Foundation
 
@@ -14,6 +15,7 @@ final class CoordinatorChatPlatform {
     /// gives that view's field the keyboard.
     fileprivate let panelDropTarget: AttachmentDropTarget
     fileprivate let dockDropTarget: AttachmentDropTarget
+    private var wakeObserver: AnyCancellable?
 
     init(attachmentDraft: DraftAttachments) {
         panelDropTarget = AttachmentDropTarget(attachments: attachmentDraft)
@@ -23,6 +25,9 @@ final class CoordinatorChatPlatform {
     func connect(to model: CoordinatorChatModel) {
         panelDropTarget.onDrop = { [weak model] in model?.takeKeyboardAfterDrop(host: .panel) }
         dockDropTarget.onDrop = { [weak model] in model?.takeKeyboardAfterDrop(host: .dock) }
+        wakeObserver = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak model] _ in model?.refreshWorkingTimeAfterWake() }
     }
 }
 
