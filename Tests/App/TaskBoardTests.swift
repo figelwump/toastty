@@ -2252,11 +2252,13 @@ struct TaskBoardTests {
             item("no-project", project: nil, space: nil, createdAt: 0),
             item("a-unplaced-old", project: projectA, space: nil, createdAt: 3),
             item("a1", project: projectA, space: spaceA1, createdAt: 4),
+            // A tie keeps board order even when the titles sort the other way.
+            item("a-unplaced-also-old", project: projectA, space: nil, createdAt: 3),
         ]
         let ordered = SidebarStatusSections.sidebarOrder(
             board, workspaceIDs: [projectA, projectB, spaceA1, spaceB1, spaceA2]
         )
-        let expected = ["a1", "a2", "a-unplaced-old", "a-unplaced-new", "b1", "no-project"]
+        let expected = ["a1", "a2", "a-unplaced-old", "a-unplaced-also-old", "a-unplaced-new", "b1", "no-project"]
         #expect(ordered.map(\.title) == expected)
         #expect(SidebarStatusSections.make(ordered).needsYou.map(\.item.title) == expected)
     }

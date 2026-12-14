@@ -572,6 +572,7 @@ final class WorkspaceViewTests: XCTestCase {
         let otherPadID = UUID()
         let stalePadID = UUID()
         let mismatchedSourcePadID = UUID()
+        let movedDocumentID = UUID()
         let workspaceID = UUID()
         var tab = makeTerminalTabWithScratchpad(
             terminalPanelID: panelID, scratchpadPanelID: unboundPadID,
@@ -588,7 +589,8 @@ final class WorkspaceViewTests: XCTestCase {
                 displayTitle: "Old Title", startedAt: Date(timeIntervalSince1970: 100)
             )
             let pad = try XCTUnwrap(makeScratchpadRightAuxPanel(
-                panelID: padID, isVisible: true, title: title, sessionLink: link
+                panelID: padID, isVisible: true, title: title, sessionLink: link,
+                documentID: padID == mismatchedSourcePadID ? movedDocumentID : UUID()
             ).orderedTabs.first)
             tab.rightAuxPanel.appendTab(pad, activate: false)
         }
@@ -605,10 +607,12 @@ final class WorkspaceViewTests: XCTestCase {
             cwd: nil, repoRoot: nil, at: Date(timeIntervalSince1970: 100)
         )
 
+        // A stored preference can still point to the session's previous terminal.
         let state = try XCTUnwrap(PanelCardView.scratchpadTerminalBindingIndicatorState(
-            for: panelID, in: tab, sessionRegistry: registry
+            for: panelID, in: tab, sessionRegistry: registry, defaultDocumentID: movedDocumentID
         ))
         XCTAssertEqual(state.entries.map(\.panelID), [unboundPadID, otherPadID, stalePadID, mismatchedSourcePadID])
+        XCTAssertTrue(state.entries.allSatisfy { !$0.isDefault })
         XCTAssertEqual(state.entries.map(\.title), ["Available Notes", "Test Checklist", "Old Notes", "Moved Notes"])
         XCTAssertEqual(state.entries.map(\.isBound), [false, false, false, false])
         XCTAssertEqual(state.entries.map(\.ownerLabel), [nil, "Claude · Tests", nil, "Codex"])

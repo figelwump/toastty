@@ -2790,12 +2790,18 @@ final class AppStore: ObservableObject {
         return result.sorted { $0.panelID.uuidString < $1.panelID.uuidString }
     }
 
+    /// The session's stored preference. Callers that already have the bound
+    /// panels can check it there and fall back to the sole binding.
+    func preferredScratchpadDocumentID(sessionID: String) -> UUID? {
+        defaultScratchpadDocumentIDsBySessionID[sessionID]
+    }
+
     func defaultScratchpadPanel(sessionID: String) -> ScratchpadPanelReference? {
         defaultScratchpadPanel(sessionID: sessionID, panels: linkedScratchpadPanels(sessionID: sessionID))
     }
 
     private func defaultScratchpadPanel(sessionID: String, panels: [ScratchpadPanelReference]) -> ScratchpadPanelReference? {
-        if let documentID = defaultScratchpadDocumentIDsBySessionID[sessionID],
+        if let documentID = preferredScratchpadDocumentID(sessionID: sessionID),
            let panel = panels.first(where: { $0.documentID == documentID }) {
             return panel
         }

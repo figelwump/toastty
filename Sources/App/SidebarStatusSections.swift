@@ -108,13 +108,16 @@ struct SidebarStatusSections: Equatable {
                 item.record?.createdAt ?? .distantFuture
             )
         }
-        return items.enumerated().sorted { lhs, rhs in
-            let left = key(lhs.element), right = key(rhs.element)
+        // Sort positions by precomputed keys so the sort never moves
+        // the large task records.
+        let keys = items.map(key)
+        return keys.indices.sorted { lhs, rhs in
+            let left = keys[lhs], right = keys[rhs]
             if left.project != right.project { return left.project < right.project }
             if left.taskSpace != right.taskSpace { return left.taskSpace < right.taskSpace }
             if left.createdAt != right.createdAt { return left.createdAt < right.createdAt }
-            return lhs.offset < rhs.offset
-        }.map(\.element)
+            return lhs < rhs
+        }.map { items[$0] }
     }
 
     /// `items` in the order the sidebar lists them; see `sidebarOrder`.
