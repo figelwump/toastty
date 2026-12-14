@@ -141,7 +141,10 @@ final class CoordinatorChatModel: ObservableObject {
     /// The messages with cards in the whole conversation, oldest first, for
     /// the rows of cards that wait, with the cards that the user replied
     /// to. See "The cards that wait".
-    @Published private(set) var cardMessages: [ToasttyCardMessage] = []
+    @Published private(set) var cardMessages: [ToasttyCardMessage] = [] {
+        didSet { askingTaskIDs = Set(cardMessages.flatMap(\.askingTaskIDs)) }
+    }
+    private(set) var askingTaskIDs: Set<UUID> = []
     /// The user's replies, in the whole conversation and among the messages
     /// that wait: a task's permission request that got one waits no more.
     @Published private(set) var cardReplies = ToasttyCardReplies()
@@ -435,6 +438,11 @@ final class CoordinatorChatModel: ObservableObject {
         // A new event leaves the summary as it was; publish it only when it
         // changed, so the chat does not draw again for an equal value.
         if summary != snapshot?.summary {
+            // Anchor the elapsed time once for a running turn. Sampling
+            // uptime on every read makes equal transcript inputs differ.
+            if summary?.state != snapshot?.summary.state || summary?.turnStartedAt != snapshot?.summary.turnStartedAt {
+                workingIndicator = makeWorkingIndicator(for: snapshot?.summary)
+            }
             summary = snapshot?.summary
         }
         reconcileQuestionAnswers(snapshot?.pendingInteractions ?? [])
@@ -499,6 +507,7 @@ final class CoordinatorChatModel: ObservableObject {
             events = []
             loaded = nil
             updateCardMessages([], runID: nil, generation: 0)
+            cardTaskIDs = []
             conversationOfferAnswers = ToasttyOfferAnswers()
             updateOfferAnswers()
             presentation = ToasttyConversationPresentationState(
@@ -583,6 +592,7 @@ final class CoordinatorChatModel: ObservableObject {
         guard case .page(let page) = subscription.events(before: nil, limit: Self.pageSize) else {
             events = []
             loaded = nil
+            updateCardMessages([], runID: nil, generation: 0)
             publishRows(revision: .rebuilt)
             return
         }
@@ -627,7 +637,7 @@ final class CoordinatorChatModel: ObservableObject {
         events.append(contentsOf: appended)
         updateCardMessages(from: subscription)
         reconcilePendingSends(with: appended)
-        publishRows(revision: .appended)
+        publishRows(revision: .appended, adding: appended)
     }
 
     /// Reads the page before the oldest loaded event, or every page back to
@@ -658,7 +668,7 @@ final class CoordinatorChatModel: ObservableObject {
         }
         let anchor = presentation.rows.first?.id
         events.insert(contentsOf: older, at: 0)
-        publishRows(revision: .prepended, prependAnchorID: anchor)
+        publishRows(revision: .prepended, adding: older, prependAnchorID: anchor)
     }
 
     private var hasOlder: Bool {
@@ -686,12 +696,26 @@ final class CoordinatorChatModel: ObservableObject {
         )
     }
 
-    private func publishRows(revision: ToasttyTranscriptRevision, prependAnchorID: ToasttyTranscriptRowID? = nil) {
+    private func publishRows(
+        revision: ToasttyTranscriptRevision, adding page: [ConversationEvent]? = nil,
+        prependAnchorID: ToasttyTranscriptRowID? = nil
+    ) {
         let rows = loaded.map { self.rows(for: events, runID: $0.projectionRunID, generation: $0.projectionGeneration) } ?? []
-        conversationOfferAnswers = ToasttyOfferAnswers(events: loaded == nil ? [] : events)
+        // Only a successful cursor read extends the existing page. A new
+        // projection or a replacement reads its own cards and answers.
+        let additions = page ?? (loaded == nil ? [] : events)
+        let answers = ToasttyOfferAnswers(events: additions)
+        var taskIDs = ToasttyMarkdownBlock.cardTaskIDs(in: additions)
+        if page != nil {
+            taskIDs.formUnion(cardTaskIDs)
+            conversationOfferAnswers = revision == .prepended
+                ? answers.appending(conversationOfferAnswers)
+                : conversationOfferAnswers.appending(answers)
+        } else {
+            conversationOfferAnswers = answers
+        }
         updateOfferAnswers()
-        let cardTaskIDs = ToasttyMarkdownBlock.cardTaskIDs(in: loaded == nil ? [] : events)
-        if cardTaskIDs != self.cardTaskIDs { self.cardTaskIDs = cardTaskIDs }
+        if taskIDs != cardTaskIDs { cardTaskIDs = taskIDs }
         presentation = ToasttyConversationPresentationState(
             rows: rows,
             sendItems: sendItems(),
@@ -699,7 +723,8 @@ final class CoordinatorChatModel: ObservableObject {
             revision: revision,
             historyTruncated: historyTruncated,
             hasOlder: hasOlder,
-            prependAnchorID: prependAnchorID
+            prependAnchorID: prependAnchorID,
+            reusing: presentation.preparedTranscript
         )
         // In the same pass: the row of the answer that the agent wrote
         // takes the live text's place.
@@ -1521,13 +1546,13 @@ final class CoordinatorChatModel: ObservableObject {
     // loaded. Toastty keeps those messages apart from the conversation's
     // events (`RemoteConversationProjectionStore.cardMessages`).
 
-    /// Names one list of messages with cards, so that each new event of the
-    /// conversation does not parse them again.
+    /// Unrelated events leave the projection store's card array in place.
+    /// A replacement can keep its count and last sequence, even when it
+    /// belongs to another conversation. Compare the source before reuse.
     private struct CardMessagesVersion: Equatable {
         var runID: RemoteProjectionRunID?
         var generation: UInt64
-        var count: Int
-        var lastSequence: UInt64?
+        var events: [ConversationEvent]
     }
 
     private func updateCardMessages(from subscription: any LocalConversationSubscription) {
@@ -1540,9 +1565,7 @@ final class CoordinatorChatModel: ObservableObject {
     /// `events` are the conversation's messages with cards and the user's
     /// replies.
     private func updateCardMessages(_ events: [ConversationEvent], runID: RemoteProjectionRunID?, generation: UInt64) {
-        let version = CardMessagesVersion(
-            runID: runID, generation: generation, count: events.count, lastSequence: events.last?.sequence
-        )
+        let version = CardMessagesVersion(runID: runID, generation: generation, events: events)
         guard version != cardMessagesVersion else { return }
         cardMessagesVersion = version
         conversationCardMessages = runID.map { runID in
@@ -1652,13 +1675,21 @@ final class CoordinatorChatModel: ObservableObject {
         }
     }
 
-    var workingIndicator: ToasttyTranscriptWorkingIndicator? {
+    private(set) var workingIndicator: ToasttyTranscriptWorkingIndicator?
+
+    /// Uptime stops in sleep. Take the turn's age again on wake, even
+    /// when no new event or summary has arrived from the agent.
+    func refreshWorkingTimeAfterWake() {
+        guard workingIndicator?.turnElapsed != nil else { return }
+        objectWillChange.send()
+        workingIndicator = makeWorkingIndicator(for: summary)
+    }
+
+    private func makeWorkingIndicator(for summary: RemoteConversationSummary?) -> ToasttyTranscriptWorkingIndicator? {
         guard let summary, summary.state == .working else { return nil }
         return ToasttyTranscriptWorkingIndicator(turnElapsed: summary.turnStartedAt.map { startedAt in
-            ToasttyTranscriptWorkingIndicator.TurnElapsed(
-                secondsAtReceipt: Int(max(0, now().timeIntervalSince(startedAt))),
-                receivedAtMonotonicTime: ProcessInfo.processInfo.systemUptime
-            )
+            .init(secondsAtReceipt: Int(max(0, now().timeIntervalSince(startedAt))),
+                  receivedAtMonotonicTime: ProcessInfo.processInfo.systemUptime)
         })
     }
 }

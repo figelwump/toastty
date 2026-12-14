@@ -2,10 +2,19 @@ import Foundation
 import RemoteProtocol
 import SwiftUI
 
-/// The transcript's Reply action on an agent's message. The host's action
-/// is not compared: it is the same for the life of one transcript.
-struct ToasttyMessageReplyAction {
-    let reply: @MainActor (ToasttyMessageReplyRequest) -> Void
+/// Every message reads the Reply action. Keep its identity while the
+/// transcript is mounted, and forward clicks to the current host.
+@MainActor
+final class ToasttyMessageReplyAction {
+    typealias Handler = @MainActor (ToasttyMessageReplyRequest) -> Void
+    private var handler: Handler?
+
+    func action(for handler: Handler?) -> ToasttyMessageReplyAction? {
+        self.handler = handler
+        return handler == nil ? nil : self
+    }
+
+    func reply(_ request: ToasttyMessageReplyRequest) { handler?(request) }
 }
 
 /// Scrolls the transcript to the row that a quote names.

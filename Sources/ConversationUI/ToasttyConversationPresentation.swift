@@ -125,7 +125,7 @@ public struct ToasttyTranscriptMessageChunk: Equatable, Sendable {
     public var isFirst: Bool { index == 0 }
 }
 
-public struct ToasttyTranscriptBlock: Identifiable, Equatable, Sendable {
+public final class ToasttyTranscriptBlock: Identifiable, Equatable, Sendable {
     public enum Content: Equatable, Sendable {
         case row(ToasttyTranscriptRow)
         case messageChunk(ToasttyTranscriptMessageChunk)
@@ -135,9 +135,41 @@ public struct ToasttyTranscriptBlock: Identifiable, Equatable, Sendable {
     public let id: ToasttyTranscriptBlockID
     public let content: Content
 
+    private init(id: ToasttyTranscriptBlockID, content: Content) {
+        self.id = id
+        self.content = content
+    }
+
+    public static func == (lhs: ToasttyTranscriptBlock, rhs: ToasttyTranscriptBlock) -> Bool {
+        lhs === rhs || (lhs.id == rhs.id && lhs.content == rhs.content)
+    }
+
     public static func group(_ rows: [ToasttyTranscriptRow]) -> [ToasttyTranscriptBlock] {
+        group(rows, reusing: nil)
+    }
+
+    fileprivate static func group(
+        _ rows: [ToasttyTranscriptRow], reusing previous: ToasttyPreparedTranscript?
+    ) -> [ToasttyTranscriptBlock] {
         var blocks: [ToasttyTranscriptBlock] = []
         var toolRows: [ToasttyTranscriptRow] = []
+        // A message's chunks depend only on its complete source row. Check
+        // that once per new page, before scanning for tables or parsing long
+        // Markdown. Tool batches and turns depend on their neighbors.
+        let prior = Dictionary(grouping: previous?.blocks ?? [], by: \.id.rowID)
+
+        func reuse(_ row: ToasttyTranscriptRow) -> Bool {
+            guard let saved = prior[row.id], let first = saved.first else { return false }
+            let source: ToasttyTranscriptRow
+            switch first.content {
+            case .row(let old): source = old
+            case .messageChunk(let chunk): source = chunk.row
+            case .toolBatch: return false
+            }
+            guard source == row else { return false }
+            blocks.append(contentsOf: saved)
+            return true
+        }
 
         func flushTools() {
             guard let first = toolRows.first else { return }
@@ -185,7 +217,12 @@ public struct ToasttyTranscriptBlock: Identifiable, Equatable, Sendable {
                 toolRows.append(row)
             case .assistantMessage(let text, _):
                 flushTools()
-                appendChunked(row, text: text)
+                if !reuse(row) { appendChunked(row, text: text) }
+            case .userMessage:
+                flushTools()
+                if !reuse(row) {
+                    blocks.append(ToasttyTranscriptBlock(id: ToasttyTranscriptBlockID(rowID: row.id), content: .row(row)))
+                }
             default:
                 flushTools()
                 blocks.append(ToasttyTranscriptBlock(
@@ -503,9 +540,9 @@ public final class ToasttyPreparedTranscript: Equatable, Sendable {
     private let cardBlockCache = ToasttyTranscriptCardBlock.Cache<[ToasttyTranscriptCardBlock]>()
     private let cardMessageCache = ToasttyTranscriptCardBlock.Cache<[ToasttyCardMessage]>()
 
-    public init(rows: [ToasttyTranscriptRow]) {
+    public init(rows: [ToasttyTranscriptRow], reusing previous: ToasttyPreparedTranscript? = nil) {
         self.rows = rows
-        blocks = ToasttyTranscriptBlock.group(rows)
+        blocks = ToasttyTranscriptBlock.group(rows, reusing: previous)
         turns = ToasttyTranscriptTurn.turns(for: blocks)
         toolCallsByBlock = ToasttyToolCall.callsByBlock(blocks)
         quietCheckRuns = ToasttyQuietCheckRun.runs(in: blocks, turns: turns)
@@ -532,7 +569,9 @@ public final class ToasttyPreparedTranscript: Equatable, Sendable {
     }
 
     public static func == (lhs: ToasttyPreparedTranscript, rhs: ToasttyPreparedTranscript) -> Bool {
-        lhs === rhs || (lhs.rows == rhs.rows && lhs.blocks == rhs.blocks && lhs.turns == rhs.turns)
+        // All remaining fields are derived from the rows, including the
+        // attributed text of long messages.
+        lhs === rhs || lhs.rows == rhs.rows
     }
 }
 
@@ -604,9 +643,10 @@ public struct ToasttyConversationPresentationState: Equatable, Sendable {
         historyTruncated: Bool,
         hasOlder: Bool = false,
         isLoadingOlder: Bool = false,
-        prependAnchorID: ToasttyTranscriptRowID? = nil
+        prependAnchorID: ToasttyTranscriptRowID? = nil,
+        reusing previous: ToasttyPreparedTranscript? = nil
     ) {
-        preparedTranscript = ToasttyPreparedTranscript(rows: rows)
+        preparedTranscript = ToasttyPreparedTranscript(rows: rows, reusing: previous)
         self.sendItems = sendItems
         self.phase = phase
         self.revision = revision
