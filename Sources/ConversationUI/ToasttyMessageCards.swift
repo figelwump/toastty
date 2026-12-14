@@ -37,6 +37,17 @@ extension ToasttyMessageCardTone {
 
 // MARK: - The cards of one block
 
+private extension ToasttyMessageCards {
+    /// SwiftUI compares the value at the environment key path. A block
+    /// needs only the records of its own cards, even when one disappears.
+    subscript(taskIDs ids: [UUID]) -> Self {
+        var result = self
+        result.tasks = [:]
+        for id in ids { result.tasks[id] = tasks[id] }
+        return result
+    }
+}
+
 /// The cards of one block, one under the other. One-line cards next to each
 /// other share one box.
 struct ToasttyMessageCardGroupView: View {
@@ -44,8 +55,15 @@ struct ToasttyMessageCardGroupView: View {
     /// The block is the message's last: its last card holds the message's
     /// Copy and Reply, when the row gives them (`ToasttyOfferRow.endButtons`).
     var endsMessage = false
-    @Environment(\.toasttyMessageCards) private var cards
+    @Environment private var cards: ToasttyMessageCards?
     @Environment(\.toasttyOfferRow) private var row
+
+    init(group: CoordinatorMessageCardGroup, endsMessage: Bool) {
+        self.group = group
+        self.endsMessage = endsMessage
+        let ids = group.cards.map(\.taskID)
+        _cards = Environment(\.toasttyMessageCards?[taskIDs: ids])
+    }
 
     var body: some View {
         if let cards, let row {
@@ -70,6 +88,8 @@ struct ToasttyMessageCardGroupView: View {
                     }
                 }
             }
+            // Scratchpad shortcuts inside the block read the same scope.
+            .environment(\.toasttyMessageCards, cards)
         }
     }
 }

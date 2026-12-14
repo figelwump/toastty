@@ -11,15 +11,21 @@ extension CoordinatorMentionCandidate {
     /// them. A task space without a task record cannot be mentioned: the
     /// coordinator reads tasks by their ID.
     static func candidates(from items: [TaskBoardItem]) -> [CoordinatorMentionCandidate] {
-        items.compactMap { item in
+        // The picker still needs every candidate, including tasks with no
+        // link in the chat. Resolve each stage color once for this pass.
+        var colors: [Color: ConversationChipColor] = [:]
+        return items.compactMap { item in
             guard case .task(let taskID) = item.id else { return nil }
+            let mark = CoordinatorTaskChips.markColor(for: item)
+            let color = colors[mark] ?? CoordinatorTaskChips.chipColor(mark)
+            colors[mark] = color
             return CoordinatorMentionCandidate(
                 taskID: taskID,
                 title: item.title,
                 projectTitle: item.projectTitle,
                 pullRequestNumber: item.pullRequest?.number,
                 group: group(for: item.stage),
-                markColor: CoordinatorTaskChips.chipColor(CoordinatorTaskChips.markColor(for: item)),
+                markColor: color,
                 doneAt: item.record?.doneAt ?? item.activityAt
             )
         }

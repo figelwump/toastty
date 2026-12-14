@@ -66,6 +66,138 @@ final class CoordinatorChatViewTests: XCTestCase {
         XCTAssertEqual(text.selectedRange(), selection)
     }
 
+    func testReadingPositionSurvivesDraftEditsAndTheNextJumpReachesTheBottom() async throws {
+        guard #available(macOS 15.0, *) else { throw XCTSkip() }
+        let fixture = try CoordinatorChatFixture(initialUserMessages: (1...40).map { "Request \($0)" })
+        defer { fixture.tearDown() }
+        let (host, window) = Self.host(CoordinatorChatView(
+            model: fixture.chat, controller: fixture.controller,
+            sessionRuntimeStore: fixture.conversations.sessionRuntimeStore, board: .disabled, store: fixture.store,
+            panelID: fixture.panelID, windowID: try XCTUnwrap(fixture.store.state.coordinator?.windowID),
+            isOnScreen: true, hasPanelFocus: false
+        ))
+        defer { window.close() }
+        let scroll = try await fixture.waitFor("scrollable history") {
+            Self.descendants(of: host, as: NSScrollView.self).first {
+                ($0.documentView?.frame.height ?? 0) > $0.contentSize.height + 400
+            }
+        }
+        Self.settle(host)
+        let document = try XCTUnwrap(scroll.documentView)
+        let bottom = scroll.documentVisibleRect.origin.y
+        let reading = bottom + (document.isFlipped ? -250 : 250)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: reading))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        Self.settle(host)
+        fixture.chat.draft = "Keep my place"
+        Self.settle(host)
+        XCTAssertEqual(scroll.documentVisibleRect.origin.y, reading, accuracy: 2)
+        fixture.chat.jumpToLiveEdgeRequest = 1
+        host.layoutSubtreeIfNeeded()
+        fixture.chat.jumpToLiveEdgeRequest = 2
+        try await fixture.waitUntil("the latest jump completes") { fixture.chat.jumpToLiveEdgeRequest == 0 }
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(scroll.documentVisibleRect.origin.y, bottom, accuracy: 2)
+    }
+
+    func testMountedLinksFollowTheirOwnTaskAndLiveTextWithoutReplacingTheSelection() throws {
+        guard #available(macOS 15.0, *) else { throw XCTSkip() }
+        let links = CoordinatorChatTaskLinks()
+        let live = ToasttyLiveMessage()
+        var items = [
+            Self.reviewTaskID: Self.item(Self.reviewTaskID, title: "Review", stage: .running),
+            Self.questionTaskID: Self.item(Self.questionTaskID, title: "Question", stage: .idle),
+        ]
+        func refresh() {
+            links.update(links.inputs { items[$0] })
+        }
+        refresh()
+        let transcript = ToasttyTranscriptView(
+            state: Self.state, isSubmitting: false, jumpToLiveEdgeRequest: .constant(0),
+            canAcknowledgeRead: false, options: CoordinatorChatView.transcriptOptions, liveMessage: live
+        )
+        .environment(\.conversationLinkPresenter, links.presenter)
+        let (host, window) = Self.host(transcript)
+        defer { window.close() }
+        func line(_ text: String) -> ToasttyTranscriptTextView? {
+            Self.descendants(of: host, as: ToasttyTranscriptTextView.self).first { $0.string.contains(text) }
+        }
+        let stable = try XCTUnwrap(line("Sent. Added"))
+        let selection = NSRange(location: 0, length: 4)
+        stable.setSelectedRange(selection)
+        let initial = links.inputs { items[$0] }
+        XCTAssertEqual(Set(initial.keys), [Self.reviewTaskID, Self.questionTaskID, Self.missingTaskID])
+        let liveID = UUID()
+        items[liveID] = Self.item(liveID, title: "LiveTask", stage: .idle)
+        refresh()
+        live.show(partialText: "Streaming [draft](toastty://task/\(liveID))")
+        items[Self.reviewTaskID] = Self.item(Self.reviewTaskID, title: "Renamed", stage: .running,
+                                             agent: .working, pullRequest: 913)
+        items[Self.questionTaskID] = nil
+        items[Self.missingTaskID] = Self.item(Self.missingTaskID, title: "Restored", stage: .done)
+        refresh()
+        Self.settle(host)
+        XCTAssertTrue(line("Renamed")?.string.contains("#913") == true)
+        XCTAssertNotNil(line("LiveTask"))
+        XCTAssertNotNil(line("Restored"))
+        let removed = try XCTUnwrap(line("Composer blank line")?.textStorage)
+        let range = (removed.string as NSString).range(of: "Composer blank line")
+        XCTAssertNil(removed.attribute(.link, at: range.location, effectiveRange: nil))
+        items[liveID] = nil
+        refresh()
+        Self.settle(host)
+        XCTAssertNotNil(line("Streaming draft"))
+        XCTAssertTrue(stable === line("Sent. Added"))
+        XCTAssertEqual(stable.selectedRange(), selection)
+    }
+
+    func testLongMessageKeepsSelectionAcrossPagingAndShowsEditsToTheSameRow() throws {
+        guard #available(macOS 15.0, *) else { throw XCTSkip() }
+        let conversation = UUID(), run = UUID()
+        func row(_ sequence: UInt64, _ text: String) -> ToasttyTranscriptRow {
+            .init(id: .init(projectionRunID: run, projectionGeneration: 1, conversationID: conversation, sequence: sequence),
+                  timestamp: .distantPast, provider: .claude, content: .assistantMessage(text: text, phase: .final))
+        }
+        let original = row(2, "Original\n\n" + Self.longAnswer)
+        let tail = row(3, "Later")
+        var state = ToasttyConversationPresentationState(
+            rows: [original], phase: .live, revision: .initial, historyTruncated: false
+        )
+        XCTAssertGreaterThan(state.blocks.count, 1)
+        func transcript() -> some View {
+            ToasttyTranscriptView(state: state, isSubmitting: false, jumpToLiveEdgeRequest: .constant(0),
+                                  canAcknowledgeRead: false, options: CoordinatorChatView.transcriptOptions)
+        }
+        let (host, window) = Self.host(transcript())
+        defer { window.close() }
+        func text(_ fragment: String) -> ToasttyTranscriptTextView? {
+            Self.descendants(of: host, as: ToasttyTranscriptTextView.self).first { $0.string.contains(fragment) }
+        }
+        func show(_ rows: [ToasttyTranscriptRow], _ revision: ToasttyTranscriptRevision) {
+            state = .init(rows: rows, phase: .live, revision: revision, historyTruncated: false,
+                          reusing: state.preparedTranscript)
+            host.rootView = Self.hosted(transcript())
+            Self.settle(host)
+        }
+        let view = try XCTUnwrap(text("Original"))
+        let selected = NSRange(location: 0, length: 5)
+        view.setSelectedRange(selected)
+        show([original, tail], .appended)
+        XCTAssertNotNil(text("Later"))
+        show([row(1, "Earlier"), original, tail], .prepended)
+        XCTAssertNotNil(text("Earlier"))
+        XCTAssertTrue(view === text("Original"))
+        XCTAssertEqual(view.selectedRange(), selected)
+        show([row(2, "Edited\n\n" + Self.longAnswer), tail], .rebuilt)
+        XCTAssertNotNil(text("Edited"))
+        XCTAssertNil(text("Original"))
+        show([], .rebuilt)
+        XCTAssertNil(text("Edited"))
+        show([row(2, "Replacement")], .initial)
+        XCTAssertNotNil(text("Replacement"))
+        XCTAssertNil(text(Self.longAnswerLastParagraph))
+    }
+
     func testTaskMessageAndAnswerStayVisibleBeforeAFoldedWakeTurn() throws {
         guard #available(macOS 15.0, *) else { throw XCTSkip("The transcript requires macOS 15.") }
         let conversationID = RemoteConversationID()

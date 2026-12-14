@@ -28,6 +28,7 @@ public struct ToasttyTranscriptView: View {
     let options: ToasttyTranscriptOptions
     /// Reply on an agent's message. `nil` offers no Reply.
     let replyToMessage: (@MainActor (ToasttyMessageReplyRequest) -> Void)?
+    @State private var replyAction = ToasttyMessageReplyAction()
     /// Set by a chat that answers the coordinator's offers.
     let offers: ToasttyOfferCards?
     /// Where the messages that the reader has not seen start, or `nil` to
@@ -40,7 +41,21 @@ public struct ToasttyTranscriptView: View {
     /// A card that the transcript scrolls to when the request changes.
     let cardReveal: ToasttyCardReveal?
     private let onViewportChange: ((ToasttyTranscriptViewport) -> Void)?
+    #if os(macOS)
+    // The Mac pane already observes the request number. A second dynamic
+    // binding here runs the entire transcript on every chat update, even
+    // when the pane compared equal. Capture the number for layout, but
+    // always consult the live binding before completing a delayed scroll.
+    private let layoutJumpRequest: UInt64
+    private let currentJump: () -> Binding<UInt64>
+    private var jumpToLiveEdgeRequest: UInt64 {
+        get { currentJump().wrappedValue }
+        nonmutating set { currentJump().wrappedValue = newValue }
+    }
+    #else
     @Binding private var jumpToLiveEdgeRequest: UInt64
+    private var layoutJumpRequest: UInt64 { jumpToLiveEdgeRequest }
+    #endif
     /// Set by a host that also draws the cards outside the transcript.
     @Environment(ToasttyOfferSelections.self) private var sharedSelections: ToasttyOfferSelections?
 
@@ -160,7 +175,12 @@ public struct ToasttyTranscriptView: View {
         let normallyFollows = readAcknowledgementEpoch?.activity != .ready
             || state.phase == .loading || state.phase == .resyncing
         _followsLiveEdge = State(initialValue: !restoresReading && (opensAtSavedLiveEdge || normallyFollows))
+        #if os(macOS)
+        layoutJumpRequest = jumpToLiveEdgeRequest.wrappedValue
+        currentJump = { jumpToLiveEdgeRequest }
+        #else
         _jumpToLiveEdgeRequest = jumpToLiveEdgeRequest
+        #endif
     }
 
     public var body: some View {
@@ -215,7 +235,7 @@ public struct ToasttyTranscriptView: View {
                 // keyboard dismissal, composer collapse, and appended rows.
                 // A pending submit applies before its command task executes.
                 .defaultScrollAnchor(
-                    followsLiveEdge || scrollCoordinator.ownsLiveEdge || jumpToLiveEdgeRequest > 0
+                    followsLiveEdge || scrollCoordinator.ownsLiveEdge || layoutJumpRequest > 0
                         ? .bottom : nil,
                     for: .sizeChanges
                 )
@@ -376,7 +396,7 @@ public struct ToasttyTranscriptView: View {
                         .padding(14)
                     }
                 }
-                .onChange(of: jumpToLiveEdgeRequest) { _, request in
+                .onChange(of: layoutJumpRequest) { _, request in
                     guard request > 0 else { return }
                     entryScrollPosition.cancelForInteraction()
                     handoffTarget = nil
@@ -555,7 +575,7 @@ public struct ToasttyTranscriptView: View {
             .background(ConversationDesignTokens.background)
             .environment(\.toasttyTranscriptOptions, options)
             .environment(messageHover)
-            .environment(\.toasttyMessageReply, replyToMessage.map(ToasttyMessageReplyAction.init))
+            .environment(\.toasttyMessageReply, replyAction.action(for: replyToMessage))
             .environment(\.toasttyOfferCards, offers)
             .environment(\.toasttyDrawsOfferCards, offers != nil)
             .environment(sharedSelections ?? offerSelections)
@@ -1015,6 +1035,8 @@ public struct ToasttyTranscriptView: View {
         workingLine: ToasttyTranscriptWorkingLine
     ) -> some View {
         switch block.content {
+        case .row(let row) where row.isMessage:
+            TranscriptMessageBlock(block: block, row: row, isDemoted: demoted).equatable()
         case .row(let row):
             ToasttyTranscriptRowView(
                 row: row,
@@ -1040,17 +1062,7 @@ public struct ToasttyTranscriptView: View {
                 interactionAnswerFeedback: interactionAnswerFeedback
             )
         case .messageChunk(let chunk):
-            ToasttyTranscriptRowView(
-                row: chunk.row,
-                chunk: chunk,
-                isDemoted: demoted,
-                subagentIsExpanded: false,
-                toggleSubagentExpansion: {},
-                interactionAnswerStates: interactionAnswerStates,
-                editInteractionAnswer: editInteractionAnswer,
-                submitInteractionAnswer: submitInteractionAnswer,
-                interactionAnswerFeedback: interactionAnswerFeedback
-            )
+            TranscriptMessageBlock(block: block, row: chunk.row, chunk: chunk, isDemoted: demoted).equatable()
         case .toolBatch(let rows):
             if options.foldsRunningWork {
                 ToasttyToolCallList(
@@ -2937,6 +2949,34 @@ struct ToasttyMessageReplyIconButton: View {
         .opacity(isVisible ? 1 : 0)
         .allowsHitTesting(isVisible)
         .animation(.easeOut(duration: 0.12), value: isVisible)
+    }
+}
+
+private extension ToasttyTranscriptRow {
+    var isMessage: Bool {
+        switch content {
+        case .assistantMessage, .userMessage: true
+        default: false
+        }
+    }
+}
+
+/// Only finished messages can skip the form and disclosure inputs. The
+/// immutable block holds the whole source row and, for a chunk, its slice.
+/// Environment changes and a live answer still reach their own readers.
+private struct TranscriptMessageBlock: View, Equatable {
+    let block: ToasttyTranscriptBlock
+    let row: ToasttyTranscriptRow
+    var chunk: ToasttyTranscriptMessageChunk?
+    let isDemoted: Bool
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.block === rhs.block && lhs.isDemoted == rhs.isDemoted
+    }
+
+    var body: some View {
+        ToasttyTranscriptRowView(row: row, chunk: chunk, isDemoted: isDemoted,
+                                 subagentIsExpanded: false, toggleSubagentExpansion: {})
     }
 }
 

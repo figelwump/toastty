@@ -35,6 +35,7 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
     /// A wide chat's rows show the task's question after its title.
     let showsQuestions: Bool
     let reply: (@MainActor (ToasttyMessageReplyRequest) -> Void)?
+    @State private var replyAction = ToasttyMessageReplyAction()
     /// Scrolls the transcript to a card, or `nil` for a message that the
     /// transcript cannot show.
     let showInChat: @MainActor (_ message: ToasttyCardMessage, _ cardID: String) -> (@MainActor () -> Void)?
@@ -93,16 +94,16 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
 
     private var update: Update {
         guard let cards else { return Update(waiting: [], endings: [:]) }
-        let waiting = ToasttyWaitingCardRow.merging(cards.waitingRows(in: messages), requests)
+        let rows = state.cardRows(in: messages, cards: cards)
+        let waiting = ToasttyWaitingCardRow.merging(rows.waiting, requests)
         let waitingIDs = Set(waiting.map(\.id))
         var endings: [ToasttyWaitingCardRow.ID: String] = [:]
         let gone = state.rows.filter { waitingIDs.contains($0.id) == false }
-        let replied = gone.contains { $0.card != nil } ? cards.repliedRowIDs(in: messages) : []
         for row in gone {
             endings[row.id] = switch row.content {
             case .card(let card):
                 // The record's words first: "PR #506 merged" says more.
-                cards.ending(of: card) ?? (replied.contains(row.id) ? ToasttyMessageCards.repliedEnding : nil)
+                cards.ending(of: card) ?? (rows.replied.contains(row.id) ? ToasttyMessageCards.repliedEnding : nil)
             case .request(let request): requestEnding(request)
             }
         }
@@ -163,7 +164,7 @@ public struct ToasttyWaitingCardRowsView<RequestCard: View>: View {
         #if os(macOS)
         .onHover { state.pointerMoved(inside: $0) }
         #endif
-        .environment(\.toasttyMessageReply, reply.map(ToasttyMessageReplyAction.init))
+        .environment(\.toasttyMessageReply, replyAction.action(for: reply))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Self.title(count: state.rows.count { $0.isAnswered == false }))
         .accessibilityIdentifier("toastty-waiting-cards")

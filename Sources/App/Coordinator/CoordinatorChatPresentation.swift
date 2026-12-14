@@ -60,8 +60,27 @@ enum CoordinatorChatPresentation {
         }
     }
 
-    /// Both desktop chats use the same chip content and activity rule. The
-    /// toolkit supplies its own stage colors.
+    /// Keep the raw title until a chip is actually drawn. Both desktop
+    /// chats supply their own stage colors.
+    struct TaskChip: Equatable {
+        let title: String
+        let number: Int?
+        let showsActivity: Bool
+
+        init(_ item: TaskBoardItem) {
+            title = item.title
+            number = item.pullRequest?.number
+            showsActivity = TaskBoardPresentation.showsAgentActivity(item)
+        }
+
+        func chip(color: ConversationChipColor) -> ConversationLinkChip {
+            ConversationLinkChip(
+                markColor: color, title: ConversationLinkChip.taskTitle(title),
+                detail: number.map { "#\($0)" }, showsActivity: showsActivity
+            )
+        }
+    }
+
     static func taskChips(
         _ items: [TaskBoardItem],
         color: (TaskBoardItem) -> ConversationChipColor
@@ -69,12 +88,7 @@ enum CoordinatorChatPresentation {
         var chips: [UUID: ConversationLinkChip] = [:]
         for item in items {
             guard case .task(let taskID) = item.id else { continue }
-            chips[taskID] = ConversationLinkChip(
-                markColor: color(item),
-                title: ConversationLinkChip.taskTitle(item.title),
-                detail: item.pullRequest.map { "#\($0.number)" },
-                showsActivity: TaskBoardPresentation.showsAgentActivity(item)
-            )
+            chips[taskID] = TaskChip(item).chip(color: color(item))
         }
         return chips
     }
