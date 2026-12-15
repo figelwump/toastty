@@ -708,6 +708,18 @@ extension LinuxAppLogic {
             return .handled
         case "panel.process-watch.create":
             return watchRunningCommand(windowID: windowID) ? .handled : .failed("No running command to watch")
+        case "text-size.increase", "text-size.decrease", "text-size.reset":
+            // Consume the shortcut even at a limit or while a view is loading.
+            guard case .scratchpad(_, let panelID)? = store.focusedScaleCommandTarget(preferredWindowID: windowID) else {
+                return .handled
+            }
+            let adjustment: ScratchpadMagnificationAdjustment = switch commandID {
+            case "text-size.increase": .increase
+            case "text-size.decrease": .decrease
+            default: .reset
+            }
+            webPanelRuntimeRegistry.adjustScratchpadMagnification(panelID: panelID, adjustment: adjustment)
+            return .handled
         case "scratchpad.create":
             guard let workspaceID = store.commandSelection(preferredWindowID: windowID)?.workspace.id else {
                 return .failed("No workspace for a Scratchpad")

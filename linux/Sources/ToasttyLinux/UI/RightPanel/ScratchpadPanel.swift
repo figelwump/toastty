@@ -17,6 +17,19 @@ public final class ScratchpadPanelController: WebPanelController {
     public private(set) var renderedRevision: Int?
     private var pendingBootstrapScript: String?
     private var theme: ScratchpadPanelTheme
+    private let zoomLabel = Gtk.label("", classes: ["monospace", "heading"], ellipsize: false)
+    private let zoomBadge = Gtk.vbox(classes: ["osd"])
+    private var hideZoomBadge: guint = 0
+
+    // Like WKWebView magnification, this follows the view across tab and
+    // split moves, and is never written to the document or window settings.
+    public var magnification: Double = 1 {
+        didSet {
+            guard magnification != oldValue else { return }
+            if isBridgeReady { applyMagnification() }
+            showZoomBadge()
+        }
+    }
 
     nonisolated static let entryURI = "toastty://scratchpad/index.html"
 
@@ -29,7 +42,18 @@ public final class ScratchpadPanelController: WebPanelController {
             classes: ["scratchpad-panel"]
         )
         useHostBackground()
-        Gtk.append(root, webViewWidget)
+        let overlay = gtk_overlay_new()!
+        Gtk.expand(overlay)
+        gtk_overlay_set_child(cast(overlay), webViewWidget)
+        gtk_widget_set_halign(zoomBadge, GTK_ALIGN_CENTER)
+        gtk_widget_set_valign(zoomBadge, GTK_ALIGN_START)
+        gtk_widget_set_can_target(zoomBadge, 0)
+        Gtk.margins(zoomBadge, top: 12)
+        Gtk.margins(zoomLabel, top: 8, bottom: 8, start: 12, end: 12)
+        Gtk.append(zoomBadge, zoomLabel)
+        Gtk.setVisible(zoomBadge, false)
+        gtk_overlay_add_overlay(cast(overlay), zoomBadge)
+        Gtk.append(root, overlay)
 
         registerMessageHandler(ScratchpadBridgeScript.handlerName) { [weak self] json in
             guard let self, let json, let data = json.data(using: .utf8),
@@ -76,6 +100,7 @@ public final class ScratchpadPanelController: WebPanelController {
         case "bridgeReady":
             // A fresh page: (re)deliver the current bootstrap.
             isBridgeReady = true
+            if magnification != 1 { applyMagnification() }
             pendingBootstrapScript = currentBootstrap?.deliveryJavaScript()
             pushBootstrap()
         case "renderReady":
@@ -90,6 +115,38 @@ public final class ScratchpadPanelController: WebPanelController {
             record("csp: \(body["violatedDirective"] as? String ?? "") \(body["blockedURI"] as? String ?? "")")
         default:
             break
+        }
+    }
+
+    /// WebKitGTK page zoom would resize the iframe's layout viewport. Scale
+    /// its persistent parent instead, leaving the sandbox and its own scroll
+    /// position intact. Read the old scale and offsets in the same script so
+    /// repeated keys stay centered even before the next frame is painted.
+    private func applyMagnification() {
+        evaluate("""
+        (() => {
+          const shell = document.getElementById("root");
+          const scale = \(magnification);
+          const ratio = scale / Number(shell.style.scale || 1);
+          const x = (scrollX + innerWidth / 2) * ratio - innerWidth / 2;
+          const y = (scrollY + innerHeight / 2) * ratio - innerHeight / 2;
+          document.body.style.overflow = scale === 1 ? "" : "auto";
+          shell.style.transformOrigin = "0 0";
+          shell.style.scale = scale === 1 ? "" : String(scale);
+          window.scrollTo(Math.round(x), Math.round(y));
+        })()
+        """)
+    }
+
+    private func showZoomBadge() {
+        Gtk.setLabel(zoomLabel, "Zoom \(Int((magnification * 100).rounded()))%")
+        Gtk.setVisible(zoomBadge, true)
+        MainLoop.cancel(hideZoomBadge)
+        hideZoomBadge = MainLoop.timeout(milliseconds: 1200) { [weak self] in
+            guard let self else { return false }
+            Gtk.setVisible(self.zoomBadge, false)
+            self.hideZoomBadge = 0
+            return false
         }
     }
 
@@ -138,6 +195,7 @@ public final class ScratchpadPanelController: WebPanelController {
     override func automationFacts() -> [String: String] {
         [
             "kind": "scratchpad",
+            "zoom": String(format: "%.2f", magnification),
             "title": currentBootstrap?.displayName ?? "",
             "bridgeReady": "\(isBridgeReady)",
             "documentID": currentBootstrap?.documentID?.uuidString ?? "",

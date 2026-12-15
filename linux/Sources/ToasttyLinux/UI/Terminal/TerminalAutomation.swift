@@ -172,7 +172,6 @@ enum TerminalAutomation {
         ]
         guard let window = app.selectedWindowController() else { return result }
         let state = app.store.state
-        result["terminalFontPoints"] = String(format: "%.1f", state.effectiveTerminalFontPoints(for: window.windowID))
         if let tab = state.workspaceSelection(in: window.windowID)?.workspace.selectedTab {
             result["unreadPanels"] = "\(tab.unreadPanelIDs.count)"
         }

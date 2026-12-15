@@ -225,9 +225,14 @@ struct ShortcutMatcherTests {
     @Test func shiftedSymbolUsesConsumedShift() {
         // Ctrl+Shift+/ produces "question".
         #expect(matcher.match(keyval: key("question"), unshiftedKeyval: key("slash"), state: control | shift, consumed: shift) == "app.shortcuts")
+    }
+
+    @Test func textSizeKeys() {
         // Ctrl+Shift+= produces "plus".
         #expect(matcher.match(keyval: key("plus"), unshiftedKeyval: key("equal"), state: control | shift, consumed: shift) == "text-size.increase")
         #expect(matcher.match(keyval: key("equal"), unshiftedKeyval: key("equal"), state: control, consumed: 0) == "text-size.increase")
+        #expect(matcher.match(keyval: key("minus"), unshiftedKeyval: key("minus"), state: control, consumed: 0) == "text-size.decrease")
+        #expect(matcher.match(keyval: key("0"), unshiftedKeyval: key("0"), state: control, consumed: 0) == "text-size.reset")
     }
 
     @Test func altShiftDigitMatchesPhysicalKey() {

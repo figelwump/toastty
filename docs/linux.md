@@ -640,9 +640,9 @@ the WKWebView runtime); that logic belongs in the panels port.
 It accepts the registry's Markdown view mode, appearance and link opener and
 keeps the appearance in step across panels (`applyAppearance`), but the
 WebKitGTK host has no view-mode toggle or appearance menu yet: Markdown
-shows formatted, the bundle's default. Scratchpad zoom
-(`adjustMagnification`) returns `nil` (unsupported) and reports a
-magnification of 1.
+shows formatted, the bundle's default. The Scratchpad runtime applies
+`adjustMagnification` to its attached view. The `panel.scratchpad.state`
+query reports that view's `runtimeMagnification`, or 1 when detached.
 
 ### Remote Access on Linux
 
@@ -1028,6 +1028,10 @@ macOS still keeps every panel's `WKWebView` until the panel closes (see
   script world (`toastty-scratchpad-links`) and open a browser tab;
   navigation is limited to the bundle and `about:`. Documents are read from
   `<config>/scratchpad` (the `ScratchpadDocumentStore` files).
+  In a focused Scratchpad, Ctrl+plus or Ctrl+= magnifies the whole page,
+  Ctrl+minus steps back down, and Ctrl+0 resets to 100%. The browser
+  steps from 100% to 300% apply to the live view only. The generated
+  iframe keeps its layout and scroll position.
 
 ### Browser automation (`toastty browser`)
 
