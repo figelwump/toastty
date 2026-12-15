@@ -18,11 +18,14 @@ struct LinuxScratchpadZoomTests {
         let other = Host()
         registry.scratchpadRuntime(for: UUID()).attach(host: other)
         runtime.attach(host: host)
+        runtime.receiveBridgeMessage(["type": "consoleMessage", "level": "warn", "message": "test warning"])
 
         let steps = [1.0, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3]
         for step in steps.dropFirst() {
             #expect(registry.adjustScratchpadMagnification(panelID: id, adjustment: .increase))
-            #expect(runtime.automationState().magnification == step)
+            let state = runtime.automationState()
+            #expect(state.magnification == step)
+            #expect(state.recentDiagnostics.map(\.message) == ["test warning"])
         }
         #expect(!registry.adjustScratchpadMagnification(panelID: id, adjustment: .increase))
         #expect(host.magnification == 3)

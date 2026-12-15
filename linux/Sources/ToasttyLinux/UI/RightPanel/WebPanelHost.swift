@@ -45,6 +45,7 @@ public final class WebPanelHost: RightPanelContentHosting, WindowCommandHandling
         let resources = WebPanelResources.resourcesDirectory()
         // First use creates the shared web context.
         let environment = WebKitRendererSelection.withDMABufRenderer { WebKitEnvironment.shared }
+        WebKitRendererSelection.disableGLVideoSinkIfNeeded()
         environment.pageDirectories = WebPanelResources.pageDirectories(resources: resources)
         if resources == nil {
             FileHandle.standardError.write(Data("toastty-linux: web panel resources not found; set TOASTTY_APP_RESOURCES_PATH\n".utf8))

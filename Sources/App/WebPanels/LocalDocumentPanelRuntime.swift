@@ -48,7 +48,7 @@ final class LocalDocumentPanelRuntime: NSObject, ObservableObject, PanelHostLife
     private var activeSaveOperationID: UUID?
     private var reloadGeneration: UInt64 = 0
     private var pendingBootstrapScript: String?
-    private var pendingRevealLine: Int?
+    private(set) var pendingRevealLine: Int?
     private var currentAssetURL: URL?
     private var currentBootstrap: LocalDocumentPanelBootstrap?
     private var session: LocalDocumentEditingSession?
@@ -167,7 +167,9 @@ final class LocalDocumentPanelRuntime: NSObject, ObservableObject, PanelHostLife
             return [self.appearanceContextMenuItem()]
         }
         webView.navigationDelegate = self
-        webView.configuration.userContentController.add(self, name: Self.scriptMessageHandlerName)
+        webView.configuration.userContentController.add(
+            WeakWebPanelScriptMessageHandler(self), name: Self.scriptMessageHandlerName
+        )
     }
 
     deinit {
@@ -323,6 +325,12 @@ final class LocalDocumentPanelRuntime: NSObject, ObservableObject, PanelHostLife
 
     func closeConfirmationState() -> LocalDocumentCloseConfirmationState? {
         session?.closeConfirmationState
+    }
+
+    var keepsPageAliveWhileHidden: Bool {
+        // Keep the editor even before Swift has received the first asynchronous
+        // draft message. An active save is also part of an editing session.
+        session?.isEditing == true
     }
 
     func searchState() -> LocalDocumentSearchState? {

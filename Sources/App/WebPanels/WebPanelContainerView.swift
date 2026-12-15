@@ -3,6 +3,21 @@ import CoreState
 import Foundation
 import WebKit
 
+/// WKUserContentController retains its handlers. The panel runtime already
+/// owns the web view, so registering it directly prevents both from releasing.
+@MainActor
+final class WeakWebPanelScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    private weak var target: (any WKScriptMessageHandler)?
+
+    init(_ target: any WKScriptMessageHandler) {
+        self.target = target
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(controller, didReceive: message)
+    }
+}
+
 private final class EventMonitorToken: @unchecked Sendable {
     let value: Any
 

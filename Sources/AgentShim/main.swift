@@ -540,6 +540,10 @@ private enum AgentCommandShim {
 
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()
+        defer {
+            stdoutPipe.closeSubprocessHandles()
+            stderrPipe.closeSubprocessHandles()
+        }
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
 

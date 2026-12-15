@@ -116,6 +116,26 @@ final class ToasttyCardRepliesTests: XCTestCase {
         XCTAssertEqual(Self.cards([review, other]).repliedRowIDs(in: marked).map(\.taskID), [review.id])
     }
 
+    func testTypedQuoteCacheKeepsCanonicallyEquivalentMessagesSeparate() throws {
+        let review = Self.task("Image review", pullRequest: 611)
+        let card = Self.card("review", review, "review")
+        let first = try Self.message(1, [card], words: #"Image K:\folder\logo.png"#)
+        let second = try Self.message(2, [card], words: #"Image K:\folder\logo.png"#)
+        XCTAssertEqual(first.text, second.text, "Swift treats K and the Kelvin sign as equivalent")
+
+        let firstTyped = CoordinatorMessageHeader.typedQuoteText(first.text)
+        let secondTyped = CoordinatorMessageHeader.typedQuoteText(second.text)
+        XCTAssertNotEqual(firstTyped, secondTyped, "The image-path rule distinguishes ASCII drive letters")
+
+        // Warm the cache with the ASCII message, then match the distinct typed quote.
+        let firstReply = CoordinatorReplyTarget(text: firstTyped, time: nil).message(text: "First.")
+        let firstMarked = ToasttyCardReplies(events: [Self.userEvent(1, firstReply)]).marking([first])
+        XCTAssertEqual(firstMarked.map(\.repliedCardIDs), [["review"]])
+        let secondReply = CoordinatorReplyTarget(text: secondTyped, time: nil).message(text: "Second.")
+        let secondMarked = ToasttyCardReplies(events: [Self.userEvent(3, secondReply)]).marking([first, second])
+        XCTAssertEqual(secondMarked.map(\.repliedCardIDs), [[], ["review"]])
+    }
+
     /// In a message with two cards that can wait, Reply quotes its own card,
     /// and only that card's row leaves. A quote of the whole message, as
     /// from an older build, names neither card.

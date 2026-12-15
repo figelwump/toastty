@@ -140,6 +140,16 @@ public final class LocalDocumentPanelController: WebPanelController {
         }
     }
 
+    /// A new web process starts with a fresh page: its `bridgeReady`
+    /// delivers the current session (including an unsaved draft) again.
+    override func reloadAfterTermination() {
+        isBridgeReady = false
+        isSearchControllerReady = false
+        lastRenderedRevision = nil
+        pendingBootstrapScript = nil
+        webkit_web_view_load_uri(webView, Self.entryURI)
+    }
+
     private func pushPendingReveal() {
         guard let line = pendingRevealLine, isBridgeReady, pendingBootstrapScript == nil else { return }
         if session?.isEditing == true { pendingRevealLine = nil; return }

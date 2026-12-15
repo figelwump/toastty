@@ -37,7 +37,11 @@ extension WebPanelHost {
                 }
                 browser.attachAnnotations(logic.browserAnnotationController(panelID: panelID))
             case let document as LocalDocumentPanelController: logic.attachLocalDocumentHost(document, panelID: panelID)
-            case let scratchpad as ScratchpadPanelController: logic.attachScratchpadHost(scratchpad, panelID: panelID)
+            case let scratchpad as ScratchpadPanelController:
+                logic.attachScratchpadHost(scratchpad, panelID: panelID)
+                scratchpad.onBridgeMessage = { [weak logic] body in
+                    logic?.scratchpadDidReceiveBridgeMessage(panelID: panelID, body: body)
+                }
             default: break
             }
         }
