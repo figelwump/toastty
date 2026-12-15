@@ -8,6 +8,8 @@
 #      (read back with automation.dump_state in automation mode);
 #   4. the workspace layout persists across a SIGTERM quit and restart;
 #   5. automation.capture_screenshot writes a PNG of the window;
+#   5b. an agent Scratchpad's console messages and errors reach
+#      panel.scratchpad.state recentDiagnostics;
 #   6. the `scratchpad.create` window command (scripted UI run) reaches
 #      LinuxAppLogic.performAppCommand and opens a Scratchpad panel;
 #   7. the Remote Access dialog pairs against a fake Tailscale Serve;
@@ -100,6 +102,18 @@ check "Claude launch stages the $SHIPPED shipped Toastty skills" "[ -n \"$STAGED
 python3 "$(dirname "$0")/../automation/socket-request.py" $SOCK automation.capture_screenshot '{"step": "e2e"}' > $WORK/shot.json
 SHOT=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["result"]["path"])' $WORK/shot.json 2>/dev/null)
 check "automation.capture_screenshot writes a PNG of the window" "[ -s \"$SHOT\" ] && head -c 8 \"$SHOT\" | grep -q PNG"
+# The agent's Scratchpad reports its page's console messages and errors in
+# panel.scratchpad.state recentDiagnostics.
+SESSION=$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1]))["result"]; print(r.get("sessionID",""))' $WORK/launch2.json)
+cat > $WORK/diag.html <<'HTML'
+<!doctype html><title>Diagnostics</title><p>diagnostics</p>
+<script>console.warn("e2e console warning"); setTimeout(() => { throw new Error("e2e thrown error"); }, 0);</script>
+HTML
+SP=$(cli action run panel.scratchpad.set-content sessionID="$SESSION" title=Diagnostics filePath=$WORK/diag.html | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["panelID"])' 2>/dev/null)
+# WebKit reports an error thrown in the sandboxed content frame as "Script error.".
+diagnostics_ok() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1]))["result"]["recentDiagnostics"]; k={(x["kind"], x["message"]) for x in d}; sys.exit(0 if ("console-message", "e2e console warning") in k and any(a == "javascript-error" for a, _ in k) else 1)' $WORK/spstate.json 2>/dev/null; }
+for i in $(seq 1 100); do cli query run panel.scratchpad.state --panel "$SP" > $WORK/spstate.json 2>/dev/null; diagnostics_ok && break; sleep 0.2; done
+check "Scratchpad console messages and errors reach recentDiagnostics (session ${SESSION:-missing})" "diagnostics_ok"
 kill -TERM $APID; sleep 1; kill -9 $APID 2>/dev/null; { kill -9 $BPID; wait $BPID; } 2>/dev/null
 # Phase C: a scripted UI session. The `scratchpad.create` window action goes
 # GAction -> AppLogicStoreBinding -> LinuxAppLogic.performAppCommand.

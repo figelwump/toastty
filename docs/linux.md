@@ -43,6 +43,10 @@ scripts/linux/test.sh CoreStateTests         # swift test --filter
 scripts/linux/test.sh --shared-only          # shared-core tests only
 ```
 
+The Linux-only `WorkspaceMergeLiveCommandRunnerPipeTests` suite checks
+`/proc/self/fd` for pipe descriptors left open by real subprocesses after
+exit, failed launch, and timeout.
+
 `test.sh` builds with your normal environment, then runs `swift test
 --skip-build` with an isolated environment under a fresh
 `$XDG_RUNTIME_DIR/toastty-tests.XXXXXX` (falling back to `~/.cache`):
@@ -372,7 +376,9 @@ End-to-end check on a private Broadway display:
 agent whose `session ingest-agent-event` makes its session working, layout
 persistence across a SIGTERM restart, a scripted UI run whose
 `scratchpad.create` window action reaches `performAppCommand` and opens a
-Scratchpad panel, the Claude launch staging the shipped Toastty skills and
+Scratchpad panel, an agent Scratchpad's console messages and errors in
+`panel.scratchpad.state` `recentDiagnostics`, the Claude launch staging the
+shipped Toastty skills and
 `toastty setup guide --topic workflows` naming an existing examples
 directory, and background browser loading: after a restart, browser panels
 in an unselected workspace load through `panel.browser.state` /
@@ -979,6 +985,22 @@ the slot only while it is shown:
 macOS still keeps every panel's `WKWebView` until the panel closes (see
 `WebPanelRuntimeRegistry.synchronize`); that remains a Mac follow-up.
 
+Renderer and video on NVIDIA (`WebKitRendererSelection.swift`): Ubuntu's
+WebKitGTK turns its DMA-BUF (GPU) renderer off when the NVIDIA driver is
+loaded, and web views then repaint through Cairo at ~80 ms a frame at 4K.
+`WEBKIT_FORCE_DMABUF_RENDERER=1` is set only around the web context's
+creation, so frames stay at 16 ms. With that renderer, WebKit's GStreamer GL
+video sink draws H.264 and AV1 as a flat green box on NVIDIA, so
+while `/sys/module/nvidia` exists `WEBKIT_GST_DISABLE_GL_SINK=1` stays set
+for the app's life: the web processes read it, and WebKit launches them at
+any time, including for a cross-site navigation. Children inherit it
+harmlessly: another WebKit app on NVIDIA runs Ubuntu's unaccelerated
+renderer, which never uses the GL sink. An explicit value of either variable,
+or `WEBKIT_DISABLE_DMABUF_RENDERER`, wins. `scripts/linux/web-video-check.sh`
+checks both in a real window: it plays H.264, VP9 and AV1 clips in a browser
+panel and a Scratchpad, reads screenshots for green or frozen tiles, and
+measures edit-to-frame and frame interval in a large local document.
+
 - Browser (`BrowserPanelController`): location entry (Ctrl+L), back /
   forward / reload-stop (Ctrl+R, F5), progress bar, find (Ctrl+Shift+F, F3),
   page zoom from `WebPanelState.browserPageZoom` (Ctrl+plus/minus/0 route to
@@ -1358,6 +1380,7 @@ code (macOS branches unchanged); run a macOS build
 | `Sources/CLIKit/ToasttyCLI.swift` | `#if os(Linux)` hook at the top of `run` hands `toastty browser …` to `BrowserCLICommand` |
 | `Sources/App/Automation/AutomationCommandExecutor.swift` | `#if os(Linux)` `browser.automation` command case runs `LinuxBrowserAutomation` |
 | `Sources/App/AppControl/AppControlExecutor.swift` | `#if os(Linux)` extension at the end exposes browser target/workspace resolution, placement parsing and the `panel.browser.state` snapshot (file-private there) to `LinuxBrowserAutomation` |
+| `Sources/App/WebPanels/WebPanelRuntimeRegistry.swift` | macOS reconciles `WKWebView` lifetime with workspace visibility and task completion. Linux keeps runtime bookkeeping until the panel closes because its GTK frontend releases hidden WebKit pages independently. |
 | `plugins/toastty/skills/toastty-capabilities/SKILL.md` | (text, ships on macOS too) "Testing A Web App In A Browser Panel (Linux)" section for `toastty browser` |
 | `Sources/App/Agents/BundledResourceCopier.swift` (new; used by `ClaudeSkillsBundleManager.swift` and `CodexSkillsManager.swift` to stage the bundled agent plugin) | on Linux, copies a directory tree without keeping ownership: corelibs `copyItem` calls `fchown` on each copied directory, which fails with `EPERM` for the root-owned resources of an AppImage or an installed `.deb`, so Claude and Codex launched without Toastty's skills. macOS still calls `copyItem`. New file: `tuist generate` on macOS |
 | `Sources/App/Agents/CodexDaemonOptOutProbe.swift` (new), `AgentLaunchInstrumentation.swift`, `CodexManagedLaunchSkillsResolver.swift`, `ManagedAgentLaunchPlanner.swift` | (unguarded, applies to macOS too) managed Codex launches pass `--no-daemon` when `codex --help` lists it, so Codex 0.157+ cannot run the session in its shared app-server daemon, whose hooks carry the environment of whichever session started it. On macOS the `--profile` Toastty adds kept Codex in-process whenever skills were delivered; this also covers launches without the profile. New file: `tuist generate` on macOS |

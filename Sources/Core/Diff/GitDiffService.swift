@@ -155,6 +155,7 @@ public struct GitDiffService: Sendable {
         process.arguments = arguments
 
         let outputPipe = Pipe()
+        defer { outputPipe.closeSubprocessHandles() }
         process.standardOutput = outputPipe
         process.standardError = outputPipe
 

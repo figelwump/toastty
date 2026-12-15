@@ -3,6 +3,71 @@ import Foundation
 import Testing
 @testable import ToasttyApp
 
+struct WorkspaceMergeLiveCommandRunnerTests {
+    @Test func drainsBothStreamsBeyondThePipeBuffer() async {
+        let runner = WorkspaceMergeLiveCommandRunner(
+            socketPath: "/unused.sock", cliExecutablePath: nil, pathOverride: "/usr/bin:/bin"
+        )
+        let result = await runner.run(
+            arguments: ["sh", "-c", "head -c 262144 /dev/zero; head -c 262144 /dev/zero >&2"],
+            directory: NSTemporaryDirectory(),
+            timeout: 5
+        )
+        #expect(result.exitCode == 0)
+        #expect(result.stdout.utf8.count == 262_144)
+        #expect(result.stderr.utf8.count == 262_144)
+        #expect(result.failure == nil)
+    }
+}
+
+#if os(Linux)
+struct WorkspaceMergeLiveCommandRunnerPipeTests {
+    @Test func completedAndFailedCommandsDoNotLeavePipesOpen() async throws {
+        let fileManager = FileManager.default
+        let directory = fileManager.temporaryDirectory.appending(path: UUID().uuidString)
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? fileManager.removeItem(at: directory) }
+        let runner = WorkspaceMergeLiveCommandRunner(
+            socketPath: "/unused.sock",
+            cliExecutablePath: nil,
+            pathOverride: "/usr/bin:/bin"
+        )
+
+        let before = try Self.openPipes()
+        for _ in 0..<12 {
+            let result = await runner.run(
+                arguments: ["sh", "-c", "printf out; printf err >&2; exit 3"],
+                directory: directory.path,
+                timeout: 5
+            )
+            #expect(result == WorkspaceMergeCommandResult(exitCode: 3, stdout: "out", stderr: "err", failure: nil))
+        }
+        let notStarted = await runner.run(
+            arguments: ["true"], directory: directory.appending(path: "missing").path, timeout: 5
+        )
+        #expect(notStarted.exitCode == nil)
+        #expect(notStarted.failure?.hasPrefix("Could not run") == true)
+        let timedOut = await runner.run(
+            arguments: ["sleep", "0.2"], directory: directory.path, timeout: 0.01
+        )
+        #expect(timedOut.exitCode == nil)
+        #expect(timedOut.failure?.contains("did not finish") == true)
+
+        let leaked = try Self.openPipes().subtracting(before)
+        #expect(leaked.isEmpty, "Newly leaked pipe descriptors: \(leaked.count)")
+    }
+
+    private static func openPipes() throws -> Set<String> {
+        let fileManager = FileManager.default
+        return try Set(fileManager.contentsOfDirectory(atPath: "/proc/self/fd").compactMap { descriptor in
+            guard let destination = try? fileManager.destinationOfSymbolicLink(atPath: "/proc/self/fd/\(descriptor)"),
+                  destination.hasPrefix("pipe:[") else { return nil }
+            return "\(descriptor) -> \(destination)"
+        })
+    }
+}
+#endif
+
 /// Answers `gh` and the pull request script from scripted results and records
 /// each call. `onScript` runs on the main actor before the script's result
 /// returns, as the real script closes the workspace through the socket.

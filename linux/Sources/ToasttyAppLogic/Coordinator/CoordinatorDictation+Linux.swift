@@ -51,7 +51,7 @@ final class LinuxDictationRecording: CoordinatorAudioRecording {
     static let sampleRate: UInt32 = 16_000
     private static let gstreamer = "/usr/bin/gst-launch-1.0"
     private let process = Process()
-    private let pipe = Pipe()
+    private let pipe: Pipe
     private let pcm = LinuxDictationPCM()
 
     init(testTone: Bool = false) throws {
@@ -59,6 +59,7 @@ final class LinuxDictationRecording: CoordinatorAudioRecording {
         guard FileManager.default.isExecutableFile(atPath: executable) else {
             throw CoordinatorDictationError.captureUnavailable
         }
+        pipe = Pipe()
         process.executableURL = URL(filePath: executable)
         let source = testTone ? ["audiotestsrc", "is-live=true"] : ["autoaudiosrc"]
         process.arguments = ["-q"] + source + [
@@ -78,6 +79,7 @@ final class LinuxDictationRecording: CoordinatorAudioRecording {
             try process.run()
         } catch {
             pipe.fileHandleForReading.readabilityHandler = nil
+            pipe.closeSubprocessHandles()
             throw CoordinatorDictationError.captureFailed
         }
     }
@@ -85,6 +87,7 @@ final class LinuxDictationRecording: CoordinatorAudioRecording {
     deinit {
         pipe.fileHandleForReading.readabilityHandler = nil
         if process.isRunning { process.terminate() }
+        pipe.closeSubprocessHandles()
     }
 
     func finish() throws -> Data {
@@ -105,6 +108,7 @@ final class LinuxDictationRecording: CoordinatorAudioRecording {
     private func stop() {
         pipe.fileHandleForReading.readabilityHandler = nil
         if process.isRunning { process.terminate() }
+        pipe.closeSubprocessHandles()
     }
 
     var capturedBytes: Int { pcm.count }

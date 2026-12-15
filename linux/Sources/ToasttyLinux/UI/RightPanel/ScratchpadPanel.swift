@@ -17,6 +17,9 @@ public final class ScratchpadPanelController: WebPanelController {
     public private(set) var renderedRevision: Int?
     private var pendingBootstrapScript: String?
     private var theme: ScratchpadPanelTheme
+    /// Every message from the page's bridge, for the app logic's
+    /// diagnostics (`panel.scratchpad.state`).
+    public var onBridgeMessage: (([String: Any]) -> Void)?
 
     nonisolated static let entryURI = "toastty://scratchpad/index.html"
 
@@ -72,6 +75,7 @@ public final class ScratchpadPanelController: WebPanelController {
     /// message's source frame (macOS drops non-main-frame messages). Every
     /// case only records state, and numbers are converted exactly.
     private func handle(_ body: [String: Any]) {
+        onBridgeMessage?(body)
         switch body["type"] as? String {
         case "bridgeReady":
             // A fresh page: (re)deliver the current bootstrap.
