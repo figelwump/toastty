@@ -233,6 +233,58 @@ struct LinuxAppLogicIntegrationTests {
         #expect(terminal.cwd == "/home/test/notes")
     }
 
+    /// A working agent animates its terminal title several times a second. A
+    /// title alone must reach `observeLiveTitles` and not the observers that
+    /// render the whole window.
+    @Test func aLiveTitleDoesNotNotifyStateObservers() async throws {
+        let instance = try makeInstance()
+        defer { instance.tearDown() }
+        let logic = instance.logic
+        let workspaceID = try #require(logic.store.selectedWorkspace?.id)
+        let panelID = try #require(logic.store.selectedWorkspace?.focusedPanelID)
+        let surface = RecordingTerminalSurface()
+        logic.attachTerminalSurface(surface, panelID: panelID)
+        logic.terminalSurfaceDidLaunch(panelID: panelID)
+
+        func waitForTitle(_ title: String) async throws {
+            for _ in 0..<100 where logic.terminalDisplayTitle(panelID: panelID) != title {
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            try await Task.sleep(nanoseconds: 50_000_000) // observers run on the next main-queue turn
+            #expect(logic.terminalDisplayTitle(panelID: panelID) == title)
+        }
+        // The first title can come with state changes of the launch.
+        logic.reportTerminalMetadata(panelID: panelID, title: "first", workingDirectory: nil)
+        try await waitForTitle("first")
+
+        var stateNotifications = 0
+        var titlePanelIDs: [UUID] = []
+        let stateSubscription = logic.observeDisplayState { _ in stateNotifications += 1 }
+        let titleSubscription = logic.observeLiveTitles { titlePanelIDs.append($0) }
+        stateNotifications = 0 // the current state arrives on subscribing
+        logic.reportTerminalMetadata(panelID: panelID, title: "second", workingDirectory: nil)
+        try await waitForTitle("second")
+        #expect(titlePanelIDs == [panelID])
+        #expect(stateNotifications == 0)
+
+        // What the window draws a title from agrees with the full state.
+        let workspace = try #require(logic.displayWorkspace(containingPanelID: panelID))
+        #expect(workspace.id == workspaceID)
+        #expect(workspace == logic.displayState.workspacesByID[workspaceID])
+        guard case .terminal(let terminal)? = workspace.panelState(for: panelID) else {
+            Issue.record("expected terminal panel")
+            return
+        }
+        #expect(terminal.title == "second")
+        #expect(logic.displayWorkspace(containingPanelID: UUID()) == nil)
+
+        titleSubscription.cancel()
+        logic.reportTerminalMetadata(panelID: panelID, title: "third", workingDirectory: nil)
+        try await waitForTitle("third")
+        #expect(titlePanelIDs == [panelID])
+        stateSubscription.cancel()
+    }
+
     /// The frontend entry points the GTK shell calls besides the socket:
     /// terminal link clicks (macOS command-click rules), app commands
     /// (`scratchpad.create`), browser secondary opens, and desktop

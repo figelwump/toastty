@@ -16,6 +16,7 @@ public final class LinuxAppController {
     private var windowOrder: [UUID] = []
     private var observation: LinuxObservation?
     private var sessionObservation: LinuxObservation?
+    private var liveTitleObservation: LinuxObservation?
     private var hasActivated = false
     public var automation: AutomationScript?
     /// App-wide UI features the app keeps alive (tasks and the coordinator).
@@ -95,6 +96,9 @@ public final class LinuxAppController {
         }
         hasActivated = true
         observation = store.observe { [weak self] state in self?.stateChanged(state) }
+        liveTitleObservation = store.observeLiveTitles { [weak self] panelID in
+            self?.windows.values.forEach { $0.liveTitleChanged(panelID: panelID) }
+        }
         sessionObservation = store.sessions.observe { [weak self] in
             self?.windows.values.forEach { $0.scheduleRender() }
         }

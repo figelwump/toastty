@@ -146,6 +146,24 @@ struct SidebarTasksModel: Equatable {
             },
             workspaceIDs: window.workspaceIDs
         )
+        // Each card reads its own project's items. One pass here, since a
+        // pass over every item for each card copies the large items again
+        // and again.
+        let topLevelSet = Set(topLevel)
+        /// The card that lists a task, `nil` for Other tasks.
+        func cardWorkspaceID(_ item: TaskBoardItem) -> UUID? {
+            item.projectWorkspaceID.flatMap { topLevelSet.contains($0) ? $0 : nil }
+        }
+        var toShipItems: [UUID?: [TaskBoardItem]] = [:]
+        var doneCounts: [UUID?: Int] = [:]
+        for item in windowItems {
+            switch item.stage.group {
+            case .toShip: toShipItems[cardWorkspaceID(item), default: []].append(item)
+            case .done: doneCounts[cardWorkspaceID(item), default: 0] += 1
+            case .needsYou, .running, .idle, .archived: break
+            }
+        }
+        let recordItemsByCard = Dictionary(grouping: recordItems, by: cardWorkspaceID)
         let now = Date()
         func taskRow(_ item: TaskBoardItem) -> TaskRow {
             TaskRow(
@@ -221,11 +239,10 @@ struct SidebarTasksModel: Equatable {
                 if case .workspace(let id) = candidate.key { return id }
                 return nil
             })
-            let toShip = workspaceID.map { SidebarRecentToShip.card(windowItems, projectWorkspaceID: $0, shownTaskSpaceIDs: shownTaskSpaceIDs) }
-                ?? SidebarRecentToShip.make(windowItems.filter { item in item.projectWorkspaceID.map(topLevel.contains) != true })
-            let doneCount = windowItems.filter { item in
-                item.stage.group == .done && (workspaceID.map { item.projectWorkspaceID == $0 } ?? (item.projectWorkspaceID.map(topLevel.contains) != true))
-            }.count
+            let projectToShip = toShipItems[workspaceID] ?? []
+            let toShip = workspaceID.map {
+                SidebarRecentToShip.card(projectToShip, projectWorkspaceID: $0, shownTaskSpaceIDs: shownTaskSpaceIDs)
+            } ?? SidebarRecentToShip.make(projectToShip)
             let cardKey = workspaceID ?? Self.otherTasksCardID
             return Card(
                 workspaceID: workspaceID,
@@ -235,7 +252,7 @@ struct SidebarTasksModel: Equatable {
                 counts: SidebarBucket.allCases.map { counts[$0] ?? 0 },
                 sections: sections,
                 toShipCount: toShip.shown.count + toShip.hidden.count,
-                doneCount: doneCount,
+                doneCount: doneCounts[workspaceID] ?? 0,
                 toShipRows: expandedToShip.contains(cardKey) ? toShip.shown.map(taskRow) : [],
                 isToShipExpanded: expandedToShip.contains(cardKey),
                 heldDoneRows: heldDone,
@@ -267,7 +284,10 @@ struct SidebarTasksModel: Equatable {
             for subspaceID in state.subspaceWorkspaceIDs(of: workspaceID) {
                 guard let space = state.workspacesByID[subspaceID] else { continue }
                 let statuses = sessions.sessions(workspaceID: subspaceID)
-                let item = board.item(taskSpace: space, statuses: statuses)
+                // The board's own workspace: `state` has live terminal titles
+                // folded in, and a workspace that differs from the board's
+                // makes it build the item again from every record.
+                let item = board.item(taskSpace: ui.store.state.workspacesByID[subspaceID] ?? space, statuses: statuses)
                 let lines = statuses.map { status in
                     (kind: status.status.kind, showsUnreadSessionAccent: SidebarSessionPresentation.showsUnreadSessionAccent(
                         for: status.panelID, in: space,
@@ -317,15 +337,14 @@ struct SidebarTasksModel: Equatable {
                     payload: .taskSpace(row)
                 ))
             }
-            candidates += recordCandidates(recordItems.filter { $0.projectWorkspaceID == workspaceID })
+            candidates += recordCandidates(recordItemsByCard[workspaceID] ?? [])
             model.cards.append(card(
                 workspaceID: workspaceID, title: workspace.title, candidates: candidates,
                 heldFinished: heldFinished, ownProjectKeys: ownProjectKeys, mergedAt: mergedAt,
                 isSelected: isCardSelected
             ))
         }
-        let topLevelSet = Set(topLevel)
-        let otherCandidates = recordCandidates(recordItems.filter { $0.projectWorkspaceID.map(topLevelSet.contains) != true })
+        let otherCandidates = recordCandidates(recordItemsByCard[nil] ?? [])
         if otherCandidates.isEmpty == false {
             model.cards.append(card(workspaceID: nil, title: Self.otherTasksTitle, candidates: otherCandidates, isSelected: false))
         }

@@ -585,7 +585,13 @@ Flow for each terminal panel the UI shows:
 7. Titles: live titles are display state (not persisted), as on macOS. Read
    `logic.terminalDisplayTitle(panelID:)`, or `logic.displayState` /
    `observeDisplayState(_:)`, which fold live titles into each terminal
-   panel's `title` (the GTK store binding does this). Process-cwd fallback for
+   panel's `title` (the GTK store binding does this). A change of only a
+   title does not run `observeDisplayState`: a working agent animates its
+   title several times a second, and a full window render for each one made
+   typing and the busy spinner stutter. `observeLiveTitles(_:)` reports the
+   panel, and `LinuxWindowController.liveTitleChanged` updates the pane
+   header, the tab and the window subtitle. A new place that shows a live
+   title must be updated there too. Process-cwd fallback for
    shells without OSC 7 uses `/proc` (`linux/Sources/ToasttyAppLogic/Terminal/LinuxTerminalProcessWorkingDirectoryResolver.swift`),
    bound in `terminalLaunchConfiguration` / `terminalSurfaceDidLaunch`.
    `setGhosttyConfiguredFontPoints(_:)` after loading Ghostty config.

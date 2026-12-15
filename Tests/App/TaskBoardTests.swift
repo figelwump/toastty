@@ -2130,6 +2130,47 @@ struct TaskBoardTests {
         #expect(progress?.total == 3)
     }
 
+    /// `grouped` indexes children by parent. This states its rule the plain
+    /// way, one pass over the items for each parent, and compares the two on
+    /// lists with missing, looping and self parents and repeated items.
+    @Test func groupingMatchesItsRuleOnAnyParentLinks() {
+        func expected(_ items: [TaskBoardItem]) -> [SidebarStatusSections.Entry] {
+            let taskIDs = Set(items.compactMap(\.taskID))
+            let topLevel = items.filter { item in
+                item.parentTaskID.map { taskIDs.contains($0) == false || $0 == item.taskID } ?? true
+            }
+            let topLevelTaskIDs = Set(topLevel.compactMap(\.taskID))
+            var placed: Set<TaskBoardItem.Subject> = []
+            var result: [SidebarStatusSections.Entry] = []
+            for item in items where placed.contains(item.id) == false {
+                if let parentID = item.parentTaskID, topLevelTaskIDs.contains(parentID), parentID != item.taskID { continue }
+                result.append(.init(item: item))
+                placed.insert(item.id)
+                guard let taskID = item.taskID, topLevelTaskIDs.contains(taskID) else { continue }
+                for child in items where child.parentTaskID == taskID && child.taskID != taskID && placed.contains(child.id) == false {
+                    result.append(.init(item: child, isLinkedChild: true))
+                    placed.insert(child.id)
+                }
+            }
+            return result
+        }
+        var generator = SystemRandomNumberGenerator()
+        for _ in 0..<200 {
+            let ids = (0..<Int.random(in: 0...12, using: &generator)).map { _ in UUID() }
+            var items = ids.map { id -> TaskBoardItem in
+                let parent: UUID? = switch Int.random(in: 0..<10, using: &generator) {
+                case 0: UUID()
+                case 1: id
+                case 2..<7: ids.randomElement(using: &generator)
+                default: nil
+                }
+                return statusItem("task", taskID: id, parent: parent, stage: .done)
+            }
+            if let repeated = items.randomElement(using: &generator), Bool.random(using: &generator) { items.append(repeated) }
+            #expect(SidebarStatusSections.grouped(items) == expected(items))
+        }
+    }
+
     @Test func aDoneMarkIsNotAMergeInChildProgress() {
         let parent = UUID()
         var done = statusItem("Investigate", parent: parent, stage: .done)

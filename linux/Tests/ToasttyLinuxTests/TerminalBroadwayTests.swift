@@ -85,7 +85,7 @@ struct TerminalBroadwayTests {
         # buttons (`dialog-click`), as a click or Enter does.
         terminal-type sleep 300
         terminal-key Return
-        terminal-wait-state 5000 focusedPrompt=busy focusedNeedsCloseConfirm=true focusedTerminalTitle=sleep_300
+        terminal-wait-state 5000 focusedPrompt=busy focusedNeedsCloseConfirm=true focusedTerminalTitle=sleep_300 focusedHeaderTitle=sleep_300 shownTabTitle=sleep_300
         action panel.close
         expect dialog=AdwAlertDialog dialogDefault=confirm panes=2
         screenshot \(artifacts)/05-close-confirm.png

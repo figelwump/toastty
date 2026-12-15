@@ -124,6 +124,18 @@ public final class TabViewSync {
         }
     }
 
+    /// The title a tab shows now (automation).
+    public func title(of id: UUID) -> String? {
+        pageByID[id].map { String(cString: adw_tab_page_get_title($0)) }
+    }
+
+    /// Sets a tab's title without a full sync.
+    public func setTitle(_ title: String, of id: UUID) {
+        guard let page = pageByID[id], String(cString: adw_tab_page_get_title(page)) != title else { return }
+        adw_tab_page_set_title(page, title)
+        adw_tab_page_set_tooltip(page, title)
+    }
+
     private func configure(_ page: OpaquePointer, _ item: TabItem) {
         if String(cString: adw_tab_page_get_title(page)) != item.title {
             adw_tab_page_set_title(page, item.title)

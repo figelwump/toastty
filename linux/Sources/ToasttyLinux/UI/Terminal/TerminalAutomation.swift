@@ -175,6 +175,9 @@ enum TerminalAutomation {
         result["terminalFontPoints"] = String(format: "%.1f", state.effectiveTerminalFontPoints(for: window.windowID))
         if let tab = state.workspaceSelection(in: window.windowID)?.workspace.selectedTab {
             result["unreadPanels"] = "\(tab.unreadPanelIDs.count)"
+            if let workspaceID = state.selectedWorkspaceID(in: window.windowID) {
+                result["shownTabTitle"] = window.content.shownTabTitle(workspaceID: workspaceID, tabID: tab.id)
+            }
         }
         guard let panelID = focusedPanelID(app), let surface = host.surface(for: panelID) else { return result }
         if case .terminal(let terminal)? = state.workspaceSelection(in: window.windowID)?.workspace.selectedTab?.panels[panelID] {

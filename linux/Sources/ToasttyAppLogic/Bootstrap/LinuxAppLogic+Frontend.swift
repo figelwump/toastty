@@ -108,43 +108,58 @@ extension LinuxAppLogic {
     /// `title`, for UIs that render titles from state.
     public var displayState: AppState {
         var state = store.state
-        let titles = terminalRuntimeRegistry.terminalLiveTitleStore
         for (workspaceID, workspace) in state.workspacesByID {
-            var updatedWorkspace = workspace
-            var changed = false
-            for (tabID, tab) in workspace.tabsByID {
-                var updatedTab = tab
-                for (panelID, panel) in tab.panels {
-                    guard case .terminal(var terminal) = panel,
-                          let live = titles.title(for: panelID),
-                          live != terminal.title else { continue }
-                    terminal.title = live
-                    updatedTab.panels[panelID] = .terminal(terminal)
-                    changed = true
-                }
-                updatedWorkspace.tabsByID[tabID] = updatedTab
-            }
-            if changed {
-                state.workspacesByID[workspaceID] = updatedWorkspace
+            if let updated = foldingLiveTitles(into: workspace) {
+                state.workspacesByID[workspaceID] = updated
             }
         }
         return state
     }
 
-    /// Like `observeState`, delivering `displayState`, and also when only a
-    /// live terminal title changed.
+    /// The workspace that shows `panelID` in a tab, with its ID and its live
+    /// terminal titles folded in: what one title change needs of
+    /// `displayState`.
+    public func displayWorkspace(containingPanelID panelID: UUID) -> WorkspaceState? {
+        guard let workspace = store.state.workspacesByID.values.first(where: { workspace in
+            workspace.tabsByID.values.contains { $0.panels[panelID] != nil }
+        }) else { return nil }
+        return foldingLiveTitles(into: workspace) ?? workspace
+    }
+
+    /// `workspace` with live terminal titles in its panels, or nil when no
+    /// title differs.
+    private func foldingLiveTitles(into workspace: WorkspaceState) -> WorkspaceState? {
+        let titles = terminalRuntimeRegistry.terminalLiveTitleStore
+        var updated: WorkspaceState?
+        for (tabID, tab) in workspace.tabsByID {
+            for (panelID, panel) in tab.panels {
+                guard case .terminal(var terminal) = panel,
+                      let live = titles.title(for: panelID),
+                      live != terminal.title else { continue }
+                terminal.title = live
+                if updated == nil { updated = workspace }
+                updated?.tabsByID[tabID]?.panels[panelID] = .terminal(terminal)
+            }
+        }
+        return updated
+    }
+
+    /// Like `observeState`, delivering `displayState`. A change of only a
+    /// live terminal title does not arrive here; see `observeLiveTitles`.
     public func observeDisplayState(_ handler: @escaping @MainActor (AppState) -> Void) -> LinuxAppLogicSubscription {
+        observeState { [weak self] _ in
+            guard let self else { return }
+            handler(self.displayState)
+        }
+    }
+
+    /// `handler` runs with the panel after its live terminal title changed.
+    /// A working agent animates its title several times a second, so a
+    /// handler should update only what shows that title.
+    public func observeLiveTitles(_ handler: @escaping @MainActor (UUID) -> Void) -> LinuxAppLogicSubscription {
         let token = UUID()
-        liveTitleObservers[token] = { [weak self] in
-            guard let self else { return }
-            handler(self.displayState)
-        }
-        let stateSubscription = observeState { [weak self] _ in
-            guard let self else { return }
-            handler(self.displayState)
-        }
+        liveTitleObservers[token] = handler
         return LinuxAppLogicSubscription(AnyCancellable { [weak self] in
-            stateSubscription.cancel()
             MainActor.assumeIsolated { _ = self?.liveTitleObservers.removeValue(forKey: token) }
         })
     }
@@ -158,7 +173,7 @@ extension LinuxAppLogic {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    for observer in Array(self.liveTitleObservers.values) { observer() }
+                    for observer in Array(self.liveTitleObservers.values) { observer(panelID) }
                 }
             }
         }

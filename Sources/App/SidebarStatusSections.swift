@@ -220,22 +220,34 @@ struct SidebarStatusSections: Equatable {
     /// in the group. One level only, as in the project cards. The Tasks view
     /// lists each group this way.
     static func grouped(_ items: [TaskBoardItem]) -> [Entry] {
-        let taskIDs = Set(items.compactMap(\.taskID))
-        let topLevel = items.filter { item in
-            item.parentTaskID.map { taskIDs.contains($0) == false || $0 == item.taskID } ?? true
+        // Reads each item's two IDs once and indexes the children by their
+        // parent. The Tasks view calls this with every finished task, so a
+        // pass over all items for each of them held the main thread for
+        // hundreds of milliseconds, mostly copying the large items.
+        let links = items.map { (taskID: $0.taskID, parentTaskID: $0.parentTaskID) }
+        let taskIDs = Set(links.compactMap(\.taskID))
+        let topLevelTaskIDs = Set(links.compactMap { link -> UUID? in
+            guard let parentID = link.parentTaskID, parentID != link.taskID, taskIDs.contains(parentID) else {
+                return link.taskID
+            }
+            return nil
+        })
+        var childPositions: [UUID: [Int]] = [:]
+        var isChild = [Bool](repeating: false, count: links.count)
+        for (position, link) in links.enumerated() {
+            guard let parentID = link.parentTaskID, parentID != link.taskID, topLevelTaskIDs.contains(parentID) else { continue }
+            childPositions[parentID, default: []].append(position)
+            isChild[position] = true
         }
-        let topLevelTaskIDs = Set(topLevel.compactMap(\.taskID))
         var placed: Set<TaskBoardItem.Subject> = []
         var result: [Entry] = []
-        for item in items where placed.contains(item.id) == false {
-            let isChild = item.parentTaskID.map { topLevelTaskIDs.contains($0) && $0 != item.taskID } ?? false
-            if isChild { continue }
-            result.append(Entry(item: item))
-            placed.insert(item.id)
-            guard let taskID = item.taskID, topLevelTaskIDs.contains(taskID) else { continue }
-            for child in items where child.parentTaskID == taskID && placed.contains(child.id) == false && child.taskID != taskID {
-                result.append(Entry(item: child, isLinkedChild: true))
-                placed.insert(child.id)
+        result.reserveCapacity(items.count)
+        for position in items.indices where isChild[position] == false {
+            guard placed.insert(items[position].id).inserted else { continue }
+            result.append(Entry(item: items[position]))
+            guard let taskID = links[position].taskID, topLevelTaskIDs.contains(taskID) else { continue }
+            for child in childPositions[taskID] ?? [] where placed.insert(items[child].id).inserted {
+                result.append(Entry(item: items[child], isLinkedChild: true))
             }
         }
         return result

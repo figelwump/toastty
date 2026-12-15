@@ -54,12 +54,29 @@ public protocol LinuxStoreBinding: AnyObject {
     /// `handler` runs on the main thread after every state change.
     func observe(_ handler: @escaping @MainActor (AppState) -> Void) -> LinuxObservation
 
+    /// `handler` runs with a panel whose terminal title changed without a
+    /// state change. `observe` does not run for these.
+    func observeLiveTitles(_ handler: @escaping @MainActor (UUID) -> Void) -> LinuxObservation
+
+    /// The workspace that shows `panelID` in a tab, as `state` has it.
+    func workspace(containingPanelID panelID: UUID) -> WorkspaceState?
+
     var sessions: any LinuxSessionSource { get }
 
     var commands: any LinuxAppCommandHandling { get }
 }
 
 extension LinuxStoreBinding {
+    /// No live titles without the app-logic layer: titles are state.
+    public func observeLiveTitles(_ handler: @escaping @MainActor (UUID) -> Void) -> LinuxObservation {
+        LinuxObservation {}
+    }
+
+    public func workspace(containingPanelID panelID: UUID) -> WorkspaceState? {
+        let state = self.state
+        return state.workspaceSelection(containingPanelID: panelID)?.workspace
+    }
+
     /// No navigation history without the app-logic layer.
     @discardableResult
     public func sendNavigation(_ actions: [AppAction]) -> Bool {
