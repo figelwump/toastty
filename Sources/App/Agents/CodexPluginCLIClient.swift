@@ -1,3 +1,4 @@
+import CoreState
 import Darwin
 import Foundation
 
@@ -266,6 +267,8 @@ struct CodexPluginCLIProcessExecutor: CodexPluginCLIExecuting, @unchecked Sendab
         defer {
             stdoutPipe.fileHandleForReading.readabilityHandler = nil
             stderrPipe.fileHandleForReading.readabilityHandler = nil
+            stdoutPipe.closeSubprocessHandles()
+            stderrPipe.closeSubprocessHandles()
         }
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe

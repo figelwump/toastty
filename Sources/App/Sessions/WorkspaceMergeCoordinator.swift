@@ -100,6 +100,8 @@ struct WorkspaceMergeLiveCommandRunner: WorkspaceMergeCommandRunning {
         do {
             try process.run()
         } catch {
+            stdoutPipe.closeSubprocessHandles()
+            stderrPipe.closeSubprocessHandles()
             return WorkspaceMergeCommandResult(
                 exitCode: nil,
                 stdout: "",
@@ -109,17 +111,12 @@ struct WorkspaceMergeLiveCommandRunner: WorkspaceMergeCommandRunning {
         }
 
         // Drain both pipes while the process runs, so a full pipe buffer
-        // cannot stall it.
+        // cannot stall it. Unlike a blocking read to EOF, these reads can
+        // be stopped if a descendant still holds a writer after the grace period.
         let output = PipeOutput()
         let drained = DispatchGroup()
-        for (pipe, isStdout) in [(stdoutPipe, true), (stderrPipe, false)] {
-            drained.enter()
-            DispatchQueue.global(qos: .utility).async {
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                output.set(data, isStdout: isStdout)
-                drained.leave()
-            }
-        }
+        let stdout = drain(stdoutPipe, into: output, isStdout: true, drained: drained)
+        let stderr = drain(stderrPipe, into: output, isStdout: false, drained: drained)
 
         var failure: String?
         if exited.wait(timeout: .now() + timeout) == .timedOut {
@@ -130,7 +127,10 @@ struct WorkspaceMergeLiveCommandRunner: WorkspaceMergeCommandRunning {
                 _ = exited.wait(timeout: .now() + terminationGracePeriod)
             }
         }
-        _ = drained.wait(timeout: .now() + terminationGracePeriod)
+        if drained.wait(timeout: .now() + terminationGracePeriod) == .timedOut {
+            stdout.close(flags: .stop)
+            stderr.close(flags: .stop)
+        }
         return WorkspaceMergeCommandResult(
             exitCode: failure == nil ? process.terminationStatus : nil,
             stdout: output.stdout,
@@ -139,14 +139,31 @@ struct WorkspaceMergeLiveCommandRunner: WorkspaceMergeCommandRunning {
         )
     }
 
+    private static func drain(
+        _ pipe: Pipe, into output: PipeOutput, isStdout: Bool, drained: DispatchGroup
+    ) -> DispatchIO {
+        let queue = DispatchQueue.global(qos: .utility)
+        drained.enter()
+        let channel = DispatchIO(type: .stream, fileDescriptor: pipe.fileHandleForReading.fileDescriptor, queue: queue) { _ in
+            pipe.closeSubprocessHandles()
+            drained.leave()
+        }
+        channel.setLimit(highWater: 64 * 1024)
+        channel.read(offset: 0, length: Int.max, queue: queue) { done, data, _ in
+            if let data { output.append(Data(data), isStdout: isStdout) }
+            if done { channel.close() }
+        }
+        return channel
+    }
+
     private final class PipeOutput: @unchecked Sendable {
         private let lock = NSLock()
         private var stdoutData = Data()
         private var stderrData = Data()
 
-        func set(_ data: Data, isStdout: Bool) {
+        func append(_ data: Data, isStdout: Bool) {
             lock.withLock {
-                if isStdout { stdoutData = data } else { stderrData = data }
+                if isStdout { stdoutData.append(data) } else { stderrData.append(data) }
             }
         }
 
