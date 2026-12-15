@@ -225,4 +225,14 @@ struct WebKitRendererSelectionTests {
         #expect(seen == "1")
         #expect(ProcessInfo.processInfo.environment[WebKitRendererSelection.forceVariable] == nil)
     }
+
+    @Test func keepsVideoOffTheGLSinkOnlyOnNVIDIA() {
+        #expect(WebKitRendererSelection.shouldDisableGLVideoSink(environment: [:], nvidiaDriverLoaded: true))
+        #expect(WebKitRendererSelection.shouldDisableGLVideoSink(environment: [:], nvidiaDriverLoaded: false) == false)
+        // The user turned the DMA-BUF renderer off, or chose a sink.
+        #expect(WebKitRendererSelection.shouldDisableGLVideoSink(
+            environment: ["WEBKIT_DISABLE_DMABUF_RENDERER": "1"], nvidiaDriverLoaded: true) == false)
+        #expect(WebKitRendererSelection.shouldDisableGLVideoSink(
+            environment: ["WEBKIT_GST_DISABLE_GL_SINK": "0"], nvidiaDriverLoaded: true) == false)
+    }
 }

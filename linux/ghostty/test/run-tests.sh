@@ -21,10 +21,21 @@ fi
 test_bin="$out/bin/toastty-ghostty-test"
 [[ -x "$test_bin" ]] || { echo "missing $test_bin; run build-libghostty.sh" >&2; exit 1; }
 
-# Every ghostty_* function the shared Swift sources call must be exported by
-# libghostty.so, or the Linux app will not link.
+# Only the embedder ABI may be public. Check the complete dynamic export
+# table, not a list of third-party prefixes that can go stale.
+exported="$(nm -D --defined-only "$out/lib/libghostty.so" | awk 'NF >= 3 {print $3}')"
+unexpected="$(LC_ALL=C comm -23 \
+  <(printf '%s\n' "$exported" | LC_ALL=C sort -u) \
+  <(sed -nE 's/^GHOSTTY_API .*\b(ghostty_[a-z_]+)\(.*/\1/p' "$out/include/ghostty.h" | LC_ALL=C sort -u))"
+if [[ -n "$unexpected" ]]; then
+  printf 'FAIL: libghostty.so exports symbols outside the embedder ABI:\n%s\n' "$unexpected" >&2
+  exit 1
+fi
+echo "ok: libghostty.so exports only declared embedder APIs"
+
+# Every ghostty_* function the shared Swift sources call must still be
+# available, or the Linux app will not link.
 missing=()
-exported="$(nm -D --defined-only "$out/lib/libghostty.so" | awk '{print $3}')"
 while read -r fn; do
   grep -qE "\\b$fn\\(" "$out/include/ghostty.h" || continue
   grep -qx "$fn" <<<"$exported" || missing+=("$fn")

@@ -41,6 +41,11 @@ Area-specific checks:
   a runtime-isolated dev instance (see
   `toastty-dev-run` `references/linux.md`), tell the user a window will
   open, and say in the handoff what was checked on the real display.
+- **WebKit renderer, GStreamer or web-panel video** changes: also run
+  `scripts/linux/web-video-check.sh` (a real window for about 40 seconds).
+  It reads screenshots for H.264, VP9 and AV1 clips that draw green or
+  freeze in a browser panel and a Scratchpad, and reports frame time at
+  2400x1350.
 
 Handoff additions: say which checks ran offscreen and which in a real window,
 and give the test totals reported by `test.sh` and the pass/fail counts from
