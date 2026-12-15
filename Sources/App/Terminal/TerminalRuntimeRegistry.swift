@@ -80,8 +80,9 @@ final class TerminalRuntimeRegistry: ObservableObject {
 
     private static let backgroundRestoreBatchSize = 8
     private static let backgroundRestoreBatchInterval: Duration = .milliseconds(250)
-    private static let restoredManagedLaunchSubmitTimeout: TimeInterval = 5.0
-    private static let restoredCoordinatorLaunchSubmitTimeout: TimeInterval = 30.0
+    // A terminal can take many seconds to accept input when Toastty restores
+    // a lot of panes on a busy computer. The resume is lost after this limit.
+    private static let restoredManagedLaunchSubmitTimeout: TimeInterval = 30.0
     private static let restoredManagedLaunchSubmitRetryDelayNanoseconds: UInt64 = 100_000_000
     private static let restoredManagedLaunchPostSubmitGraceInterval: TimeInterval = 2.0
     static let restoredAgentCommandEnvironmentKey = "TOASTTY_RESTORED_AGENT_COMMAND"
@@ -2346,8 +2347,7 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
         guard restoredManagedLaunchSubmitTasksByPanelID[panelID] == nil,
               let launch = restoredManagedLaunchesByPanelID[panelID] else { return }
         let sessionID = launch.sessionID
-        let timeout = isCoordinator ? Self.restoredCoordinatorLaunchSubmitTimeout : Self.restoredManagedLaunchSubmitTimeout
-        let deadline = Date().addingTimeInterval(timeout)
+        let deadline = Date().addingTimeInterval(Self.restoredManagedLaunchSubmitTimeout)
         restoredManagedLaunchSubmitTasksByPanelID[panelID] = Task { @MainActor [weak self] in
             await self?.submitRestoredManagedLaunchCommand(
                 panelID: panelID,

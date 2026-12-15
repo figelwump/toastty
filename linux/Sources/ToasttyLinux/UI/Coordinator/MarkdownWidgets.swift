@@ -138,8 +138,7 @@ enum MarkdownWidgets {
         onLink: @escaping (URL) -> Void,
         xalign: Float = 0
     ) -> WidgetPtr {
-        let label = gtk_label_new(nil)!
-        gtk_label_set_markup(cast(label), markup)
+        let label = Gtk.markupLabel(markup)
         gtk_label_set_xalign(cast(label), xalign)
         gtk_label_set_wrap(cast(label), 1)
         gtk_label_set_wrap_mode(cast(label), PANGO_WRAP_WORD_CHAR)

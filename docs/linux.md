@@ -805,6 +805,12 @@ over its terminal and in the dock (with a fake Claude transcript), quick
 entry, and the What's new question. Screenshots go to
 `artifacts/manual/linux-tasks/`.
 
+`scripts/linux/e2e-accessibility.sh` runs an accessibility client against the
+coordinator's chat. GTK 4.24 crashes when a client lists its objects after a
+label with links is gone, so make such labels with `Gtk.markupLabel`. GTK has
+no accessibility on Broadway: the script uses a private headless sway display,
+and reports SKIP when sway, the AT-SPI bus launcher or PyGObject is missing.
+
 ## Terminal integration (Ghostty)
 
 Every terminal panel in `toastty-linux` is a real Ghostty terminal

@@ -71,6 +71,8 @@ step "UI smoke" scripts/automation/smoke-ui.sh
 # Tasks and the coordinator: CLI, Tasks view, sidebar, chat and dock, quick
 # entry, What's new (debug build, Broadway).
 step "Tasks end-to-end" scripts/linux/e2e-tasks.sh
+# An accessibility client against chat messages with links, on headless sway.
+step "Accessibility end-to-end" scripts/linux/e2e-accessibility.sh
 # The packages a release ships (.deb and AppImage), launched and checked
 # without agents (scripts/linux/test-package.sh runs Claude and Codex in the
 # release flow). Version 0.0.0-0 keeps them apart from real release builds.
