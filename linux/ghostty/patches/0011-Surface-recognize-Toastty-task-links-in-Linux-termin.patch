@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Faraz Khan <farazrkhan@gmail.com>
+Date: Tue, 15 Dec 2026 11:37:13 -0800
+Subject: [PATCH] Surface: recognize Toastty task links in Linux terminals
+
+
+diff --git a/src/Surface.zig b/src/Surface.zig
+index 03d7a985d..40aecfbae 100644
+--- a/src/Surface.zig
++++ b/src/Surface.zig
+@@ -1734,2 +1734,5 @@ fn mouseRefreshLinks(
+         const link = (try self.linkAtPos(pos)) orelse break :link .{ null, false };
++        // In mouse-reporting agents, reserve Ctrl+click only for Toastty
++        // task links. Other Ctrl+clicks still belong to the application.
++        const task_only = self.isMouseReporting() and self.mouse.mods.equal(input.ctrlOrSuper(.{}));
+         switch (link.action) {
+@@ -1740,2 +1743,3 @@ fn mouseRefreshLinks(
+                 });
++                if (task_only and !std.ascii.startsWithIgnoreCase(str, "toastty://task/")) break :link .{ null, false };
+                 break :link .{
+@@ -1753,2 +1757,3 @@ fn mouseRefreshLinks(
+                 };
++                if (task_only and !std.ascii.startsWithIgnoreCase(uri, "toastty://task/")) break :link .{ null, false };
+                 break :link .{
+@@ -3966,2 +3971,5 @@ fn mouseShiftCapture(self: *const Surface, lock: bool) bool {
+ fn mouseLinkHoverEnabled(self: *const Surface) bool {
++    // Check for a task link even in a TUI. Refresh on modifier release
++    // too, so a plain click at the same position goes back to the TUI.
++    if (self.mouse.mods.equal(input.ctrlOrSuper(.{})) or self.mouse.over_link) return true;
+     return SurfaceMouse.linkHoverEnabled(
+diff --git a/src/config/url.zig b/src/config/url.zig
+index 463ea9bfc..e14c4152a 100644
+--- a/src/config/url.zig
++++ b/src/config/url.zig
+@@ -27,3 +27,3 @@ const oni = @import("oniguruma");
+ const url_schemes =
+-    \\https?://|mailto:|ftp://|file:|ssh:|git://|ssh://|tel:|magnet:|ipfs://|ipns://|gemini://|gopher://|news:
++    \\https?://|toastty://task/|mailto:|ftp://|file:|ssh:|git://|ssh://|tel:|magnet:|ipfs://|ipns://|gemini://|gopher://|news:
+ ;
