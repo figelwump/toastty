@@ -291,12 +291,17 @@ final class CoordinatorWindowUI {
         coordinator?.dockShortcutAction.map(CoordinatorDockPresentation.shortcutTitle) ?? "Show Coordinator Dock"
     }
 
-    /// The chat's text size, while a chat's field has the keyboard
-    /// (Ctrl+=, Ctrl+-, Ctrl+0 as on macOS).
-    func changeTextScale(_ change: CoordinatorChatModel.TextScaleChange) -> Bool {
-        guard let chat = coordinator?.chat,
-              chat.composerHasKeyboard(host: .dock) || chat.composerHasKeyboard(host: .panel) else { return false }
-        chat.changeTextScale(change)
+    /// The chat on screen: the dock's, else the full view's.
+    var visibleChat: CoordinatorChatView? {
+        if gtk_widget_get_mapped(dockChat.root).bool { return dockChat }
+        if gtk_widget_get_mapped(panelChat.root).bool { return panelChat }
+        return nil
+    }
+
+    /// Only this window's focused composer redirects the text size keys.
+    func changeInterfaceScale(_ change: CoordinatorChatModel.TextScaleChange) -> Bool {
+        guard let controller, visibleChat?.composer.hasKeyboard == true else { return false }
+        controller.preferences.changeInterfaceScale(change)
         return true
     }
 

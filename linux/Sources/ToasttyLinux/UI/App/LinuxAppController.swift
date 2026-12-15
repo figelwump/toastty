@@ -82,7 +82,7 @@ public final class LinuxAppController {
     }
 
     private func startup() {
-        LinuxTheme.install()
+        LinuxTheme.install(interfaceScale: preferences.interfaceScale)
         AppIcon.install()
         LinuxTheme.apply(preferences.colorScheme)
         registerAccelerators()

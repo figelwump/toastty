@@ -600,7 +600,7 @@ final class TranscriptView {
             let spin = toastty_clock_spinner_new()!
             Gtk.append(content, spin)
         }
-        let label = Gtk.label(text, classes: ["transcript-disclosure-text"], ellipsize: false)
+        let label = Gtk.label(text, classes: ["transcript-disclosure-text"])
         Gtk.append(content, label)
         if spinner == false {
             Gtk.append(content, Gtk.image(isExpanded ? "pan-down-symbolic" : "pan-end-symbolic", pixelSize: 10))
@@ -618,7 +618,7 @@ final class TranscriptView {
             Gtk.append(chip, Gtk.image(isExpanded ? "pan-down-symbolic" : "pan-end-symbolic", pixelSize: 10))
         }
         let text = turn.workSummary(isLive: isLive, showsWorking: isWorking, elapsed: nil)
-        let label = Gtk.label(text, classes: ["transcript-strip-text"], ellipsize: false)
+        let label = Gtk.label(text, classes: ["transcript-strip-text"])
         if isWorking {
             let counts = turn.workSummary(isLive: isLive, showsWorking: false, elapsed: nil)
             elapsedLabels.append((label, "working", isLive && counts.hasPrefix("working") == false ? " · " + counts : ""))

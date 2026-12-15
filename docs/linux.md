@@ -189,10 +189,18 @@ loaded before the first window is built:
 | Setting | Store |
 |---|---|
 | Ask Before Quitting | `AppStore.setAskBeforeQuitting` → `toastty.askBeforeQuitting` (`ToasttySettingsStore`, as the macOS menu toggle); the quit confirmation reads the same value |
+| Interface Scale | Reuses the coordinator's `toastty.coordinator.chatTextScale` value in `ToasttyAppDefaults.current`. Reset removes the override. |
 | Default Font Size | `terminal-font-size` in the Toastty `config` (the active line is rewritten, or the template's commented example is uncommented in place); startup, Reload Configuration and Ghostty config loads re-apply it |
 | Style (Linux only) | `toastty.linux.colorScheme` (`system`/`light`/`dark`) in `ToasttyAppDefaults.current`; `TOASTTY_LINUX_COLOR_SCHEME` overrides it for one run without saving |
 | Shortcut Hints (Linux only) | `toastty.linux.showsShortcutHintsWithAlt` |
 | Tab bar autohide (Linux only, no dialog row yet) | `toastty.linux.tabBarAutohide` |
+
+Choose **Preferences → General → Interface Scale** to resize native text in
+all windows from 80% to 200%. At 100%, GTK uses the desktop font and text
+scaling. With the coordinator composer focused, Ctrl++ or Ctrl+= and Ctrl+-
+adjust the scale by ten percentage points. Ctrl+0 restores 100%. Terminal
+fonts, browser pages, local documents and Scratchpad content keep their own
+sizes.
 
 Choose **Preferences → General → Style** to use **Follow System** (the
 default), **Light**, or **Dark**. Changes apply immediately to the sidebar,

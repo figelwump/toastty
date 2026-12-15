@@ -28,7 +28,7 @@ public final class LinuxWindowController {
     /// The store's sessions, for features that draw session rows.
     public var sessions: any LinuxSessionSource { store.sessions }
     let hosts: PanelHostRegistry
-    private let preferences: LinuxUIPreferences
+    let preferences: LinuxUIPreferences
     private let toastOverlay: WidgetPtr
     private let outerSplit: WidgetPtr
     private let innerSplit: WidgetPtr
@@ -165,7 +165,19 @@ public final class LinuxWindowController {
         innerSplit = adw_overlay_split_view_new()
         adw_overlay_split_view_set_sidebar_position(cast(innerSplit), GTK_PACK_END)
         adw_overlay_split_view_set_sidebar(cast(innerSplit), rightPanelResize.root)
-        adw_overlay_split_view_set_content(cast(innerSplit), toolbar)
+        // The main column can get much narrower than the window beside
+        // the coordinator dock. Drop its title before it displaces controls.
+        let column = adw_breakpoint_bin_new()!
+        gtk_widget_set_size_request(column, 400, 240)
+        adw_breakpoint_bin_set_child(cast(column), toolbar)
+        let compact = adw_breakpoint_new(adw_breakpoint_condition_parse("max-width: 540sp"))!
+        var hidden = GValue()
+        g_value_init(&hidden, toasttyBooleanType)
+        g_value_set_boolean(&hidden, 0)
+        adw_breakpoint_add_setter(compact, cast(windowTitle), "visible", &hidden)
+        g_value_unset(&hidden)
+        adw_breakpoint_bin_add_breakpoint(cast(column), compact)
+        adw_overlay_split_view_set_content(cast(innerSplit), column)
         // Drag handles and persisted widths use GTK logical pixels, not
         // libadwaita's text-scaled units.
         adw_overlay_split_view_set_sidebar_width_unit(cast(innerSplit), ADW_LENGTH_UNIT_PX)
@@ -371,11 +383,19 @@ public final class LinuxWindowController {
         let profiles = TerminalProfileShortcuts.shared
         // Without the app-logic frontend there is nothing to launch.
         guard profiles.agentLauncher != nil else { return }
+        // Leave room for window controls when the dock is open at a large
+        // text size. The tooltip still carries the full profile name.
+        func addButton(_ button: WidgetPtr) {
+            if let label = gtk_button_get_child(cast(button)), isInstance(label, of: gtk_label_get_type()) {
+                gtk_label_set_ellipsize(cast(label), PANGO_ELLIPSIZE_END)
+            }
+            Gtk.append(agentButtons, button)
+        }
         if profiles.agentCatalog.profiles.isEmpty {
             let start = Gtk.button("Get Started…", action: "win.help.getting-started", classes: ["flat", "agent-button"])
             gtk_widget_set_tooltip_text(start, "Set up agents (opens Getting Started)")
             Gtk.setName(start, "topbar.agent.add")
-            Gtk.append(agentButtons, start)
+            addButton(start)
             return
         }
         guard profiles.agentCatalog.showsTopBarButtons else { return }
@@ -386,7 +406,7 @@ public final class LinuxWindowController {
             Gtk.setName(button, "topbar.agent.\(command.profileID)")
             let commandID = command.id
             Signal.connect(button, "clicked") { [weak self] in _ = self?.perform(commandID) }
-            Gtk.append(agentButtons, button)
+            addButton(button)
             agentButtonsByProfileID[command.profileID] = button
         }
     }

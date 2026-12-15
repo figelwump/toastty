@@ -2,12 +2,16 @@ import CGtk
 import CGtkShim
 import CoreState
 import Foundation
+import OpenCombine
+@testable import ToasttyAppLogic
 
 /// Where `LinuxUIPreferences` persists. The app-logic frontend routes each
 /// setting to the store macOS uses (`AppLogicUIPreferenceStorage`); without
 /// it (the reducer-only binding) preferences stay in memory.
 @MainActor
 public protocol LinuxUIPreferenceStorage: AnyObject {
+    /// Shared with the former coordinator text scale. Nil follows GTK.
+    var interfaceScale: Double? { get set }
     /// The shared Ask Before Quitting setting (`toastty.askBeforeQuitting`).
     var askBeforeQuitting: Bool { get }
     func setAskBeforeQuitting(_ value: Bool)
@@ -34,6 +38,18 @@ public final class LinuxUIPreferences {
     }
 
     private let storage: (any LinuxUIPreferenceStorage)?
+
+    @Published private(set) var interfaceScale: Double
+
+    var interfaceScalePercent: Int { Int((interfaceScale * 100).rounded()) }
+
+    func changeInterfaceScale(_ change: CoordinatorChatModel.TextScaleChange) {
+        let next = CoordinatorChatModel.textScale(after: change, from: interfaceScale)
+        guard next != interfaceScale else { return }
+        interfaceScale = next
+        storage?.interfaceScale = next == CoordinatorChatModel.defaultTextScale ? nil : next
+        LinuxTheme.applyInterfaceScale(next)
+    }
 
     public var colorScheme: LinuxColorSchemePreference {
         didSet {
@@ -67,6 +83,8 @@ public final class LinuxUIPreferences {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) {
         self.storage = storage
+        interfaceScale = storage?.interfaceScale.map(CoordinatorChatModel.normalizedTextScale)
+            ?? CoordinatorChatModel.defaultTextScale
         colorScheme = environment["TOASTTY_LINUX_COLOR_SCHEME"].flatMap(LinuxColorSchemePreference.init(rawValue:))
             ?? storage?.string(forKey: Key.colorScheme).flatMap(LinuxColorSchemePreference.init(rawValue:))
             ?? .system
@@ -86,6 +104,7 @@ public final class LinuxUIPreferences {
     /// Script summary keys: the model values, and the style Adwaita applies.
     func summary() -> [String: String] {
         [
+            "prefInterfaceScale": String(interfaceScalePercent),
             "prefStyle": colorScheme.rawValue,
             "prefAskBeforeQuitting": String(askBeforeQuitting),
             "prefShortcutHints": String(showsShortcutHintsWithAlt),
@@ -141,6 +160,7 @@ public final class PreferencesDialog {
             }
         }
         adw_preferences_group_add(cast(appearance), style)
+        adw_preferences_group_add(cast(appearance), Self.interfaceScaleRow(preferences))
         adw_preferences_page_add(cast(general), cast(appearance))
 
         let behavior = Self.group("Behavior", description: nil)
@@ -231,6 +251,9 @@ public final class PreferencesDialog {
     /// What the open dialog's rows show (`expect prefsDialogStyle=dark`).
     func widgetSummary() -> [String: String] {
         var result: [String: String] = [:]
+        if let scale = Gtk.find(named: "preferences-scale-value", in: dialog) {
+            result["prefsDialogInterfaceScale"] = String(cString: gtk_label_get_text(cast(scale)))
+        }
         if let style = Gtk.find(named: Self.styleRowName, in: dialog) {
             let index = Int(adw_combo_row_get_selected(cast(style)))
             let cases = LinuxColorSchemePreference.allCases
@@ -253,6 +276,14 @@ public final class PreferencesDialog {
     /// error, else nil.
     func set(row: String, value: String) -> String? {
         switch row {
+        case "interface-scale":
+            guard ["decrease", "increase", "reset"].contains(value),
+                  let button = Gtk.find(named: "preferences-scale-\(value)", in: dialog) else {
+                return "no interface scale button for \(value)"
+            }
+            if gtk_widget_is_sensitive(button).bool {
+                toastty_signal_emit_void(button.rawGPointer, "clicked")
+            }
         case "style":
             guard let style = Gtk.find(named: Self.styleRowName, in: dialog),
                   let index = LinuxColorSchemePreference.allCases.firstIndex(where: { $0.rawValue == value }) else {
@@ -275,6 +306,38 @@ public final class PreferencesDialog {
             return "unknown preferences row \(row)"
         }
         return nil
+    }
+
+    private static func interfaceScaleRow(_ preferences: LinuxUIPreferences) -> WidgetPtr {
+        let row = adw_action_row_new()!
+        adw_preferences_row_set_title(cast(row), "Interface Scale")
+        adw_action_row_set_subtitle(cast(row), "100% follows the system text size")
+        let controls = Gtk.hbox(spacing: 4)
+        gtk_widget_set_valign(controls, GTK_ALIGN_CENTER)
+        func button(_ icon: String, _ title: String, _ change: CoordinatorChatModel.TextScaleChange) -> WidgetPtr {
+            let button = Gtk.iconButton(icon, tooltip: title)
+            Gtk.setName(button, "preferences-scale-\(change)")
+            Signal.connect(button, "clicked") { preferences.changeInterfaceScale(change) }
+            Gtk.append(controls, button)
+            return button
+        }
+        let smaller = button("list-remove-symbolic", "Decrease Interface Scale", .decrease)
+        let value = Gtk.label("", xalign: 0.5, ellipsize: false)
+        Gtk.setName(value, "preferences-scale-value")
+        Gtk.append(controls, value)
+        let larger = button("list-add-symbolic", "Increase Interface Scale", .increase)
+        let reset = button("edit-undo-symbolic", "Reset Interface Scale to 100%", .reset)
+        adw_action_row_add_suffix(cast(row), controls)
+
+        // A shortcut or a second preferences dialog can change the same value.
+        let observation = preferences.$interfaceScale.sink { scale in
+            Gtk.setLabel(value, "\(Int((scale * 100).rounded()))%")
+            gtk_widget_set_sensitive(smaller, (scale > CoordinatorChatModel.minimumTextScale).gboolean)
+            gtk_widget_set_sensitive(larger, (scale < CoordinatorChatModel.maximumTextScale).gboolean)
+            gtk_widget_set_sensitive(reset, (scale != CoordinatorChatModel.defaultTextScale).gboolean)
+        }
+        Signal.connect(controls, "destroy") { observation.cancel() }
+        return row
     }
 
     private static func page(_ title: String, icon: String) -> WidgetPtr {

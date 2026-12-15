@@ -3,7 +3,7 @@ import CGtk
 import CoreState
 import Foundation
 import ToasttyAppKitShim
-import ToasttyAppLogic
+@testable import ToasttyAppLogic
 
 /// `LinuxStoreBinding` over the app-logic layer's `AppStore`
 /// (`LinuxAppLogic`): every UI action goes through `AppStore.send`, so
@@ -263,6 +263,19 @@ extension ToasttyLinuxMain {
 final class AppLogicUIPreferenceStorage: LinuxUIPreferenceStorage {
     private let logic: LinuxAppLogic
     init(logic: LinuxAppLogic) { self.logic = logic }
+
+    // Keep the coordinator's existing Double key and its automation isolation.
+    var interfaceScale: Double? {
+        get { logic.tasks.userDefaults?.object(forKey: CoordinatorChatModel.textScaleDefaultsKey) as? Double }
+        set {
+            let key = CoordinatorChatModel.textScaleDefaultsKey
+            if let newValue {
+                logic.tasks.userDefaults?.set(newValue, forKey: key)
+            } else {
+                logic.tasks.userDefaults?.removeObject(forKey: key)
+            }
+        }
+    }
 
     var askBeforeQuitting: Bool { logic.askBeforeQuitting }
     func setAskBeforeQuitting(_ value: Bool) { logic.setAskBeforeQuitting(value) }

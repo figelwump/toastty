@@ -250,7 +250,7 @@ public enum LinuxCommandTable {
                   macOS: "Cmd+C", keywords: ["copy", "clipboard"], inPalette: false),
             .init("terminal.paste", "Paste", ["<Control><Shift>v", "<Shift>Insert"], scope: .terminal, section: .findAndText,
                   macOS: "Cmd+V", keywords: ["paste", "clipboard"], inPalette: false),
-            .init("text-size.increase", "Increase Text Size", ["<Control>plus", "<Control>equal", "<Control>KP_Add"],
+            .init("text-size.increase", "Increase Text Size", ["<Control>plus", "<Control>equal", "<Control>KP_Add", "<Control><Shift>plus"],
                   section: .findAndText, macOS: "Cmd+=", keywords: ["text", "size", "zoom", "bigger", "font"]),
             .init("text-size.decrease", "Decrease Text Size", ["<Control>minus", "<Control>KP_Subtract"],
                   section: .findAndText, macOS: "Cmd+-", keywords: ["text", "size", "zoom", "smaller", "font"]),

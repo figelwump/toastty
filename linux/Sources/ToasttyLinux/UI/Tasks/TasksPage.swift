@@ -61,7 +61,7 @@ final class TasksPage {
         let newTaskContent = Gtk.hbox(spacing: 7)
         Gtk.append(newTaskContent, Gtk.image("list-add-symbolic", pixelSize: 14))
         Gtk.append(newTaskContent, Gtk.label("New Task", ellipsize: false))
-        newTaskShortcut = Gtk.label("", classes: ["tasks-new-key"], ellipsize: false)
+        newTaskShortcut = Gtk.label("", classes: ["tasks-new-key"])
         Gtk.append(newTaskContent, newTaskShortcut)
         gtk_button_set_child(cast(newTaskButton), newTaskContent)
         Gtk.setName(newTaskButton, "tasks.view.new")
@@ -163,6 +163,7 @@ final class TasksPage {
         let shortcut = board.newTaskShortcut
         Gtk.setVisible(newTaskButton, board.newTask != nil)
         Gtk.setLabel(newTaskShortcut, shortcut?.label ?? "")
+        gtk_widget_set_tooltip_text(newTaskButton, shortcut?.label)
         Gtk.setVisible(newTaskShortcut, shortcut != nil)
 
         let banners = Banners(
@@ -755,7 +756,9 @@ final class TasksPage {
             gtk_widget_set_vexpand(empty, 1)
             Gtk.append(empty, Gtk.label("No tasks yet.", xalign: 0.5))
             if ui.board.newTask != nil, let hint = Self.emptyStateShortcutHint(ui.board.newTaskShortcut) {
-                let label = Gtk.label(hint, classes: ["dim-label"], xalign: 0.5)
+                let label = Gtk.label(hint, classes: ["dim-label"], xalign: 0.5, ellipsize: false)
+                gtk_label_set_wrap(cast(label), 1)
+                gtk_label_set_justify(cast(label), GTK_JUSTIFY_CENTER)
                 Gtk.setName(label, "tasks.view.empty.shortcut")
                 Gtk.append(empty, label)
             }
