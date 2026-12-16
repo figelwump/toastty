@@ -20,7 +20,9 @@ on a clean tree. Then:
    self-tests, web panel tests, the Ghostty widget test, builds, smoke
    scripts, the release install end-to-end and an agent-free package test on
    private Broadway displays, then `scripts/linux/test.sh`. If it already
-   passed on this exact commit, say so instead of rerunning it.
+   passed on this exact commit, say so instead of rerunning it. Pull requests
+   run a shorter check, often in a container, so run this one on a PC or in a
+   VM, where no test is skipped.
 
 ## 2. Build the packages
 
