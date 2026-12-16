@@ -188,7 +188,7 @@ struct BrowserAnnotationBroadwayTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TOASTTY_LINUX_SKIP_GUI_TESTS"] != "1"))
     func annotateAndSendToAgent() throws {
         typealias S = PanelsBroadwaySmokeTests
-        guard let broadwayd = S.which("gtk4-broadwayd") else { Issue.record("gtk4-broadwayd not installed"); return }
+        guard S.which("gtk4-broadwayd") != nil else { Issue.record("gtk4-broadwayd not installed"); return }
         guard let binary = S.appBinary() else { Issue.record("toastty-linux binary not found; build it first"); return }
         guard let bash = S.which("bash") else { Issue.record("bash not found"); return }
 
@@ -223,7 +223,7 @@ struct BrowserAnnotationBroadwayTests {
         for key in environment.keys where key.hasPrefix("TOASTTY_GHOSTTY_CONFIG") { environment.removeValue(forKey: key) }
 
         let (broadway, display) = try BroadwayLauncher.start(
-            broadwayd, displays: 90..<100, environment: environment, log: work.appendingPathComponent("broadwayd.log")
+            displays: 90..<100, environment: environment, log: work.appendingPathComponent("broadwayd.log")
         )
         defer { kill(broadway.processIdentifier, SIGKILL); _ = S.waitForExit(broadway, timeout: 5) }
 

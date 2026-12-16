@@ -23,7 +23,7 @@ APP=$B/toastty-linux; CLI=$B/toastty
 WORK=$(mktemp -d "${XDG_RUNTIME_DIR}/tttasks.XXXX")
 HOMEDIR=$WORK/home; RT=$WORK/rt; mkdir -p $HOMEDIR/.toastty $RT; chmod 700 $RT
 SOCK=$WORK/s.sock
-DISPLAYNUM=$((90 + RANDOM % 20))
+DISPLAYNUM=$((160 + RANDOM % 20))
 # The project: a git repository, as a task's workspace needs.
 PROJECT=$WORK/project; mkdir -p $PROJECT
 git -C $PROJECT init -q -b main && git -C $PROJECT -c user.email=e2e@example.com -c user.name=e2e commit -q --allow-empty -m init
@@ -121,21 +121,14 @@ envs=(env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=$HOMEDIR CFFIXED_USER_HOME=$
   GDK_DEBUG=no-portals GSETTINGS_BACKEND=memory TOASTTY_LINUX_NON_UNIQUE=1 TOASTTY_SOCKET_PATH=$SOCK
   TOASTTY_WORKSPACE_SYNOPSIS_COMMAND=off
   LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-})
-"${envs[@]}" gtk4-broadwayd :$DISPLAYNUM > $WORK/broadwayd.log 2>&1 &
+"${envs[@]}" "$REPO/scripts/automation/broadway-display.py" --screen 1600x900 :$DISPLAYNUM > $WORK/broadwayd.log 2>&1 &
 BPID=$!; sleep 0.5
 start_app() { (cd $PROJECT && "${envs[@]}" $APP > $WORK/app-$1.log 2>&1) & APID=$!; for i in $(seq 1 100); do [ -S $SOCK ] && $CLI --socket-path $SOCK query list >/dev/null 2>&1 && return 0; sleep 0.1; done; echo "app did not start"; return 1; }
 stop_app() { kill -TERM $APID 2>/dev/null; for i in $(seq 1 50); do kill -0 $APID 2>/dev/null || break; sleep 0.1; done; kill -9 $APID 2>/dev/null; pkill -f "$WORK/bin/claude" 2>/dev/null; rm -f $SOCK; }
 cli() { "${envs[@]}" $CLI --json --socket-path $SOCK "$@"; }
 json() { python3 -c "import json,sys; d=json.load(open(sys.argv[1])); r=d.get('result',d); print(eval(sys.argv[2]))" "$@"; }
 fail=0; check() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fail=1; fi; }
-stop_viewer() {
-  if [[ -n "${VIEWER_PID:-}" ]]; then
-    kill "$VIEWER_PID" 2>/dev/null
-    wait "$VIEWER_PID" 2>/dev/null
-    VIEWER_PID=""
-  fi
-}
-cleanup() { stop_viewer; stop_app; { kill -9 $BPID; wait $BPID; } 2>/dev/null; }
+cleanup() { stop_app; { kill -9 $BPID; wait $BPID; } 2>/dev/null; }
 trap cleanup EXIT
 
 start_app 1 || { tail -30 $WORK/app-1.log; exit 1; }
@@ -191,15 +184,6 @@ fi
 GH
 chmod +x "$WORK/bin/gh"
 printf 'export PATH="%s:$PATH"\n' "$WORK/bin" > "$HOMEDIR/.profile"
-# Keep a viewer attached for the scripted UI phases. Broadway only runs GTK
-# layout frames with a viewer; the forced-layout fallback can't test scrolling.
-if VIEWER=$(command -v google-chrome || command -v chromium); then
-  "${envs[@]}" "$VIEWER" --headless=new --disable-gpu --no-first-run \
-    --disable-background-timer-throttling --disable-renderer-backgrounding \
-    --disable-backgrounding-occluded-windows --window-size=1600,900 \
-    --user-data-dir="$WORK/chrome" "http://127.0.0.1:$((8080 + DISPLAYNUM))/" > "$WORK/chrome.log" 2>&1 &
-  VIEWER_PID=$!
-fi
 cat > $WORK/ui.script <<SCRIPT
 wait-file $WORK/go
 wait 500
@@ -474,10 +458,11 @@ done
 pkill -f "$WORK/bin/claude" 2>/dev/null; rm -f $SOCK
 
 # Phase C: the coordinator's chat over its terminal and the dock.
-SCROLL_CHECKS=""
-DOCK_SCROLL_CHECK=""
-if [[ -n "${VIEWER_PID:-}" ]]; then
-  SCROLL_CHECKS=$(cat <<'SCROLL'
+cat > $WORK/coordinator.script <<SCRIPT
+wait 500
+perform coordinator.open
+wait 3000
+expect coordinatorRunning=true coordinatorCover=chat
 terminal-wait-state 5000 coordinatorLatestVisible=true
 coordinator scroll-top
 wait 250
@@ -485,18 +470,6 @@ terminal-wait-state 5000 coordinatorLatestVisible=false
 coordinator jump
 wait 400
 terminal-wait-state 5000 coordinatorLatestVisible=true
-SCROLL
-)
-  DOCK_SCROLL_CHECK="terminal-wait-state 5000 coordinatorLatestVisible=true"
-else
-  echo "SKIP coordinator scroll assertions (no Chrome or Chromium Broadway viewer)"
-fi
-cat > $WORK/coordinator.script <<SCRIPT
-wait 500
-perform coordinator.open
-wait 3000
-expect coordinatorRunning=true coordinatorCover=chat
-$SCROLL_CHECKS
 screenshot $WORK/coordinator-full.png
 expect coordinatorChatFits=true
 coordinator dictation
@@ -523,11 +496,12 @@ wait 300
 expect coordinatorCover=terminal
 click coordinator.panel.mode
 wait 300
-expect coordinatorCover=chat
+# The shortcut shows or hides the dock only once the chat has the keyboard.
+expect coordinatorCover=chat coordinatorDockShortcut=Show_Coordinator_Dock
 perform coordinator.dock.toggle
 wait 800
-expect coordinatorDock=shown
-$DOCK_SCROLL_CHECK
+expect coordinatorDock=shown coordinatorDockShortcut=Hide_Coordinator_Dock
+terminal-wait-state 5000 coordinatorLatestVisible=true
 screenshot $WORK/coordinator-dock.png
 perform coordinator.dock.toggle
 wait 500
@@ -538,7 +512,7 @@ SCRIPT
 (cd $PROJECT && "${envs[@]}" TOASTTY_LINUX_SMOKE_SCRIPT=$WORK/coordinator.script $APP > $WORK/app-coordinator.log 2>&1) & APID=$!
 for i in $(seq 1 400); do kill -0 $APID 2>/dev/null || break; sleep 0.1; done
 kill -9 $APID 2>/dev/null; wait $APID; CRC=$?
-check "the coordinator script passes (chat cover, scrolling with a viewer, reply, send, Terminal/Chat, dock)" "[ $CRC = 0 ] && ! grep -q 'FAIL' $WORK/app-coordinator.log"
+check "the coordinator script passes (chat cover, scrolling, reply, send, Terminal/Chat, dock)" "[ $CRC = 0 ] && ! grep -q 'FAIL' $WORK/app-coordinator.log"
 grep -B 4 '\[automation\] FAIL' $WORK/app-coordinator.log | head -22
 echo "coordinator chat minimum width after the reply: $(json $WORK/coordinator-chat-state.json 'r.get("coordinatorChatMinWidth")' 2>/dev/null) px"
 for shot in coordinator-full coordinator-dictation-setup coordinator-replying coordinator-reply-sent coordinator-dock; do

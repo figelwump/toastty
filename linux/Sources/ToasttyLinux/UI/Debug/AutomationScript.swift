@@ -12,7 +12,7 @@ import Foundation
 ///     action layout.split.horizontal  # activate win.<command-id> in the selected window
 ///     screenshot artifacts/manual/linux-ui/split.png
 ///     state out/state.json          # write a JSON summary of state + widgets
-///     expect panes=2 zoomed=false   # compare summary values (`_` = space); failures exit 1
+///     expect panes=2 zoomed=false   # summary values (`_` = space) within 3 s; failures exit 1
 ///     palette split                 # open the command palette with a query
 ///     dialog-respond rename Notes   # type into the alert's entry, click its "rename" button, wait for it to close
 ///     dialog-submit Notes           # type into the alert's entry, press Enter, wait for it to close
@@ -343,10 +343,10 @@ public final class AutomationScript {
     }
 
     /// Waits for the frame clock to lay out and paint pending changes. A
-    /// Broadway display only produces frames while a viewer is attached
-    /// (the smoke harness runs headless Chrome); without one, falls back to
-    /// an explicit layout pass (`toastty_window_force_layout`), which cannot
-    /// restyle widgets, so screenshots are only faithful with a viewer.
+    /// Broadway display produces one frame a second unless a viewer is
+    /// attached, as `scripts/automation/broadway-display.py` does. With no
+    /// frame at all, falls back to an explicit layout pass
+    /// (`toastty_window_force_layout`), which cannot restyle widgets.
     private var forcedSize: (Int32, Int32)?
 
     private func settle(app: LinuxAppController) {
@@ -354,12 +354,14 @@ public final class AutomationScript {
         for controller in app.orderedWindows {
             guard let clock = gtk_widget_get_frame_clock(controller.window) else { continue }
             let start = gdk_frame_clock_get_frame_counter(clock)
-            gtk_widget_queue_draw(controller.window)
-            gtk_widget_queue_resize(controller.window)
             // Two frames: paned positions applied during the first layout
-            // land in the second.
-            MainLoop.spin(untilMilliseconds: 3000) {
-                gdk_frame_clock_get_frame_counter(clock) >= start + 2
+            // land in the second. GTK draws a frame only on request, so each
+            // is requested.
+            for _ in 0..<2 {
+                let previous = gdk_frame_clock_get_frame_counter(clock)
+                gtk_widget_queue_draw(controller.window)
+                gtk_widget_queue_resize(controller.window)
+                MainLoop.spin(untilMilliseconds: 1500) { gdk_frame_clock_get_frame_counter(clock) > previous }
             }
             let advanced = gdk_frame_clock_get_frame_counter(clock) > start
             if advanced == false {
@@ -526,16 +528,27 @@ public final class AutomationScript {
     }
 
     private func expect(app: LinuxAppController, _ argument: String) {
-        let summary = Self.summary(app: app)
+        var terms: [(key: String, expected: String)] = []
         for pair in argument.split(separator: " ") {
             let kv = pair.split(separator: "=", maxSplits: 1).map(String.init)
             guard kv.count == 2 else { fail("bad expect term \(pair)"); continue }
-            let actual = summary[kv[0]] ?? "<missing>"
             // `_` stands for a space in expected values.
-            let expected = kv[1].replacingOccurrences(of: "_", with: " ")
-            if actual != expected {
-                fail("expected \(kv[0])=\(expected) but was \(actual)")
+            terms.append((kv[0], kv[1].replacingOccurrences(of: "_", with: " ")))
+        }
+        func mismatches() -> [String] {
+            let summary = Self.summary(app: app)
+            return terms.compactMap { key, expected in
+                let actual = summary[key] ?? "<missing>"
+                return actual == expected ? nil : "expected \(key)=\(expected) but was \(actual)"
             }
         }
+        // Dialogs close, pages change and statuses arrive over several frames.
+        var found = mismatches()
+        let deadline = Date().addingTimeInterval(3)
+        while found.isEmpty == false, Date() < deadline {
+            MainLoop.spin(untilMilliseconds: 50)
+            found = mismatches()
+        }
+        found.forEach(fail)
     }
 }

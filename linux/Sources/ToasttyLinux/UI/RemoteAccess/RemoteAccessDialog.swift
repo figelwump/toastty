@@ -331,6 +331,10 @@ extension LinuxAppController {
                 }
                 script.settleWindows(app)
             case "origin":
+                // The window shows the entry at its next status poll.
+                MainLoop.spin(untilMilliseconds: 3000) {
+                    RemoteAccessDialog.current.flatMap { Gtk.find(named: "remote-access-origin", in: $0.dialog) } != nil
+                }
                 guard parts.count > 1, let dialog = RemoteAccessDialog.current,
                       let entry = Gtk.find(named: "remote-access-origin", in: dialog.dialog) else {
                     script.reportFailure("remote-access origin: no tailnet origin entry (enable Remote Access first)")

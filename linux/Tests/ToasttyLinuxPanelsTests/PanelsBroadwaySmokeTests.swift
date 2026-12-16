@@ -175,7 +175,7 @@ struct PanelsBroadwaySmokeTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TOASTTY_LINUX_SKIP_GUI_TESTS"] != "1"))
     func browserDocumentScratchpad() throws {
-        guard let broadwayd = Self.which("gtk4-broadwayd") else { Issue.record("gtk4-broadwayd not installed"); return }
+        guard Self.which("gtk4-broadwayd") != nil else { Issue.record("gtk4-broadwayd not installed"); return }
         guard let binary = Self.appBinary() else { Issue.record("toastty-linux binary not found; build it first"); return }
 
         let output = Self.repoRoot.appendingPathComponent("artifacts/manual/linux-panels")
@@ -188,7 +188,7 @@ struct PanelsBroadwaySmokeTests {
         defer { try? FileManager.default.removeItem(at: work) }
 
         let (broadway, display) = try BroadwayLauncher.start(
-            broadwayd, displays: 30..<55, environment: Self.environment([:]), log: work.appendingPathComponent("broadwayd.log")
+            displays: 30..<55, environment: Self.environment([:]), log: work.appendingPathComponent("broadwayd.log")
         )
         defer { kill(broadway.processIdentifier, SIGKILL); _ = Self.waitForExit(broadway, timeout: 5) }
 

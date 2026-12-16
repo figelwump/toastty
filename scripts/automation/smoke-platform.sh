@@ -154,14 +154,14 @@ toastty_smoke_start_display() {
   local log_file="${1:-/dev/null}"
   local display attempt
   for attempt in $(seq 1 20); do
-    display=$((60 + RANDOM % 30))
+    display=$((110 + RANDOM % 30))
     # broadwayd :N listens on $XDG_RUNTIME_DIR/broadway<N+1>.socket. A socket
     # with no broadwayd behind it is left over from a killed run: reuse it.
     if [[ -e "$runtime_dir/broadway$((display + 1)).socket" ]]; then
       pgrep -u "$(id -u)" -f "^gtk4-broadwayd :$display( |\$)" >/dev/null 2>&1 && continue
       rm -f "$runtime_dir/broadway$((display + 1)).socket"
     fi
-    gtk4-broadwayd ":$display" >"$log_file" 2>&1 &
+    "$(dirname "${BASH_SOURCE[0]}")/broadway-display.py" ":$display" >"$log_file" 2>&1 &
     TOASTTY_SMOKE_BROADWAY_PID=$!
     local _
     for _ in $(seq 1 50); do
@@ -172,7 +172,7 @@ toastty_smoke_start_display() {
     if [[ -S "$runtime_dir/broadway$((display + 1)).socket" ]]; then
       export GDK_BACKEND=broadway BROADWAY_DISPLAY=":$display"
       export GTK_A11Y=none NO_AT_BRIDGE=1 GDK_DEBUG=no-portals GSETTINGS_BACKEND=memory
-      # The viewer, for watching a run: http://127.0.0.1:$((8080 + display))
+      # To watch a run, open http://127.0.0.1:$((8080 + display))
       TOASTTY_SMOKE_BROADWAY_DISPLAY="$display"
       return 0
     fi

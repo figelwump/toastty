@@ -27,7 +27,7 @@ APP=$B/toastty-linux; CLI=$B/toastty
 WORK=$(mktemp -d "${XDG_RUNTIME_DIR}/tte2e.XXXX")
 HOMEDIR=$WORK/home; RT=$WORK/rt; mkdir -p $HOMEDIR/.toastty $RT; chmod 700 $RT
 SOCK=$WORK/s.sock
-DISPLAYNUM=$((70 + RANDOM % 20))
+DISPLAYNUM=$((140 + RANDOM % 20))
 cat > $WORK/fake-agent.sh <<'AGENT'
 #!/bin/bash
 # A fake managed agent: report a submitted prompt through the Toastty hook CLI, then idle.
@@ -54,7 +54,7 @@ envs=(env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=$HOMEDIR CFFIXED_USER_HOME=$
   # The normal sessions below (TOASTTY_AUTOMATION=0) would ask What's new
   # at their first launch; e2e-tasks.sh tests the question.
   TOASTTY_LINUX_TEST_START_OFFER=0)
-"${envs[@]}" gtk4-broadwayd :$DISPLAYNUM > $WORK/broadwayd.log 2>&1 &
+"${envs[@]}" "$REPO/scripts/automation/broadway-display.py" :$DISPLAYNUM > $WORK/broadwayd.log 2>&1 &
 BPID=$!; sleep 0.5
 start_app() { "${envs[@]}" $APP > $WORK/app-$1.log 2>&1 & APID=$!; for i in $(seq 1 100); do [ -S $SOCK ] && $CLI --socket-path $SOCK query list >/dev/null 2>&1 && return 0; sleep 0.1; done; echo "app did not start"; return 1; }
 cli() { "${envs[@]}" $CLI --json --socket-path $SOCK "$@"; }
@@ -85,7 +85,7 @@ kill -TERM $APID; sleep 1; kill -9 $APID 2>/dev/null; { kill -9 $BPID; wait $BPI
 # Phase B: automation mode (dump_state with the session registry) to read the
 # session status the sidebar renders.
 SOCK=$WORK/b.sock; envs+=(TOASTTY_AUTOMATION=1 TOASTTY_ARTIFACTS_DIR=$WORK/artifacts TOASTTY_SOCKET_PATH=$SOCK TOASTTY_RUN_ID=e2e)
-"${envs[@]}" gtk4-broadwayd :$DISPLAYNUM > $WORK/broadwayd2.log 2>&1 & BPID=$!; sleep 0.5
+"${envs[@]}" "$REPO/scripts/automation/broadway-display.py" :$DISPLAYNUM > $WORK/broadwayd2.log 2>&1 & BPID=$!; sleep 0.5
 start_app 3 || { tail -30 $WORK/app-3.log; exit 1; }
 WIN=$(cli query run workspace.list | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["workspaces"][0]["windowID"])')
 WSID=$(cli action run workspace.create --window "$WIN" title=Agent-E2E | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["workspaceID"])')
@@ -125,7 +125,7 @@ web-wait ready
 expect webKind=scratchpad rightPanelTabs=1
 quit
 SCRIPT
-"${envs[@]}" gtk4-broadwayd :$DISPLAYNUM > $WORK/broadwayd3.log 2>&1 & BPID=$!; sleep 0.5
+"${envs[@]}" "$REPO/scripts/automation/broadway-display.py" :$DISPLAYNUM > $WORK/broadwayd3.log 2>&1 & BPID=$!; sleep 0.5
 "${envs[@]}" TOASTTY_LINUX_SMOKE_SCRIPT=$WORK/scratchpad.script TOASTTY_SOCKET_PATH=$WORK/c.sock timeout 120 $APP > $WORK/app-4.log 2>&1
 check "scratchpad.create through the GTK command handler opens a Scratchpad panel" "[ $? -eq 0 ]"
 { kill -9 $BPID; wait $BPID; } 2>/dev/null
@@ -144,7 +144,7 @@ screenshot $WORK/artifacts/remote-pairing.png
 quit
 SCRIPT
 RPORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
-"${envs[@]}" gtk4-broadwayd :$DISPLAYNUM > $WORK/broadwayd4.log 2>&1 & BPID=$!; sleep 0.5
+"${envs[@]}" "$REPO/scripts/automation/broadway-display.py" :$DISPLAYNUM > $WORK/broadwayd4.log 2>&1 & BPID=$!; sleep 0.5
 "${envs[@]}" TOASTTY_LINUX_SMOKE_SCRIPT=$WORK/remote.script TOASTTY_SOCKET_PATH=$WORK/d.sock \
   TOASTTY_LINUX_FAKE_TAILNET_ORIGIN=https://toastty-e2e.example.ts.net TOASTTY_LINUX_FAKE_TAILNET_PORT=$RPORT \
   timeout 120 $APP > $WORK/app-5.log 2>&1
@@ -171,7 +171,7 @@ expect windowFrame=1000x700 sidebarWidth=260 rightPanelWidth=300
 quit
 SCRIPT
 mkdir -p $WORK/size-home
-"${envs[@]}" gtk4-broadwayd :$DISPLAYNUM > $WORK/broadwayd5.log 2>&1 & BPID=$!; sleep 0.5
+"${envs[@]}" "$REPO/scripts/automation/broadway-display.py" :$DISPLAYNUM > $WORK/broadwayd5.log 2>&1 & BPID=$!; sleep 0.5
 size_ok=0
 for n in 1 2; do
   "${envs[@]}" TOASTTY_AUTOMATION=0 TOASTTY_RUNTIME_HOME=$WORK/size-home TOASTTY_LINUX_SMOKE_SCRIPT=$WORK/size$n.script \
@@ -208,7 +208,7 @@ wait 800
 expect agentButtons=Get_Started…
 quit
 SCRIPT
-"${envs[@]}" gtk4-broadwayd :$DISPLAYNUM > $WORK/broadwayd6.log 2>&1 & BPID=$!; sleep 0.5
+"${envs[@]}" "$REPO/scripts/automation/broadway-display.py" :$DISPLAYNUM > $WORK/broadwayd6.log 2>&1 & BPID=$!; sleep 0.5
 "${envs[@]}" TOASTTY_LINUX_SMOKE_SCRIPT=$WORK/agents.script TOASTTY_SOCKET_PATH=$WORK/f.sock timeout 90 $APP > $WORK/app-agents.log 2>&1
 check "agent header button, palette entry and launch mark the session working" "[ $? -eq 0 ]"
 mv $HOMEDIR/.toastty/agents.toml $WORK/agents.toml.off
@@ -226,7 +226,7 @@ wait 600
 screenshot $WORK/about.png
 quit
 SCRIPT
-"${envs[@]}" gtk4-broadwayd :$DISPLAYNUM > $WORK/broadwayd8.log 2>&1 & BPID=$!; sleep 0.5
+"${envs[@]}" "$REPO/scripts/automation/broadway-display.py" :$DISPLAYNUM > $WORK/broadwayd8.log 2>&1 & BPID=$!; sleep 0.5
 "${envs[@]}" TOASTTY_LINUX_SMOKE_SCRIPT=$WORK/icon.script TOASTTY_SOCKET_PATH=$WORK/i.sock timeout 60 $APP > $WORK/app-icon.log 2>&1
 check "the Toastty icon resolves from this build and is the window icon" "[ $? -eq 0 ]"
 check "the Linux icons are current with the macOS AppIcon (render-app-icon.py --check)" "python3 $REPO/scripts/linux/render-app-icon.py --check"
@@ -241,7 +241,7 @@ HTML
 PAGE_URL=file://$WORK/page.html; MISSING_URL=file://$WORK/missing.html
 SOCK=$WORK/h.sock; envs+=(TOASTTY_AUTOMATION=0 TOASTTY_RUNTIME_HOME=$WORK/browser-home TOASTTY_SOCKET_PATH=$SOCK)
 mkdir -p $WORK/browser-home
-"${envs[@]}" gtk4-broadwayd :$DISPLAYNUM > $WORK/broadwayd7.log 2>&1 & BPID=$!; sleep 0.5
+"${envs[@]}" "$REPO/scripts/automation/broadway-display.py" :$DISPLAYNUM > $WORK/broadwayd7.log 2>&1 & BPID=$!; sleep 0.5
 start_app browser1 || { tail -30 $WORK/app-browser1.log; exit 1; }
 WIN=$(cli query run workspace.list | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["workspaces"][0]["windowID"])')
 HIDDEN=$(cli action run workspace.create --window "$WIN" title=Browser-Hidden | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["workspaceID"])')

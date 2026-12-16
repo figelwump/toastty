@@ -32,6 +32,8 @@ public final class LinuxWindowController {
     private let toastOverlay: WidgetPtr
     private let outerSplit: WidgetPtr
     private let innerSplit: WidgetPtr
+    /// The right panel with its resize handle: `innerSplit`'s sidebar.
+    private let rightPanelSlide: WidgetPtr
     private let header: WidgetPtr
     private let windowTitle: WidgetPtr
     private let tabBar: WidgetPtr
@@ -184,6 +186,8 @@ public final class LinuxWindowController {
         adw_overlay_split_view_set_min_sidebar_width(cast(innerSplit), RightAuxPanelState.minWidth)
         adw_overlay_split_view_set_sidebar_width_fraction(cast(innerSplit), RightAuxPanelState.defaultWidthFraction)
         adw_overlay_split_view_set_show_sidebar(cast(innerSplit), 0)
+        rightPanelSlide = rightPanelResize.root
+        if Self.splitViewKeepsHiddenSidebarMapped { gtk_widget_set_child_visible(rightPanelSlide, 0) }
 
         // Widths follow AppState (render): the sidebar uses its override or
         // the Linux default, capped at half the window.
@@ -454,6 +458,29 @@ public final class LinuxWindowController {
     private func setShowSidebar(_ split: WidgetPtr, _ show: Bool) {
         if adw_overlay_split_view_get_show_sidebar(cast(split)).bool != show {
             adw_overlay_split_view_set_show_sidebar(cast(split), show.gboolean)
+        }
+    }
+
+    /// libadwaita 1.6 and later unmap a hidden sidebar. 1.5 (Ubuntu 24.04)
+    /// only moves it out of view, so its web pages would never learn that
+    /// they left the screen and would keep their processes.
+    private static var splitViewKeepsHiddenSidebarMapped: Bool {
+        adw_get_major_version() == 1 && adw_get_minor_version() < 6
+    }
+
+    /// Does for the right panel what libadwaita 1.6 does.
+    private func mapRightPanelWhileShown() {
+        guard Self.splitViewKeepsHiddenSidebarMapped else { return }
+        if adw_overlay_split_view_get_show_sidebar(cast(innerSplit)).bool {
+            gtk_widget_set_child_visible(rightPanelSlide, 1)
+            return
+        }
+        // Once it has slid out.
+        _ = MainLoop.timeout(milliseconds: 500) { [weak self] in
+            guard let self, self.isClosing == false,
+                  adw_overlay_split_view_get_show_sidebar(cast(self.innerSplit)).bool == false else { return false }
+            gtk_widget_set_child_visible(self.rightPanelSlide, 0)
+            return false
         }
     }
 
@@ -817,6 +844,7 @@ public final class LinuxWindowController {
                 self.store.send(.toggleSidebar(windowID: self.windowID))
             }
         }
+        Signal.notify(innerSplit, "show-sidebar") { [weak self] in self?.mapRightPanelWhileShown() }
         Signal.notify(innerSplit, "show-sidebar") { [weak self] in
             guard let self, self.isSyncing == false,
                   let selection = self.store.state.workspaceSelection(in: self.windowID) else { return }

@@ -110,10 +110,23 @@ enum ToasttyMarkdownChunking {
     }
 }
 
+#if os(Linux)
+/// Foundation on Linux can give two `NSString`s with the same text different
+/// hashes. `NSCache` ends the process when it finds such a pair as it grows.
+private final class ParsedBlocksKey: NSObject {
+    private let text: String
+    init(string text: String) { self.text = text }
+    override var hash: Int { text.hashValue }
+    override func isEqual(_ object: Any?) -> Bool { (object as? ParsedBlocksKey)?.text == text }
+}
+#else
+private typealias ParsedBlocksKey = NSString
+#endif
+
 /// Foundation owns Markdown grammar; layout consumes its semantic blocks.
 enum ToasttyMarkdownParser {
-    @MainActor private static let cache: NSCache<NSString, ParsedBlocks> = {
-        let cache = NSCache<NSString, ParsedBlocks>()
+    @MainActor private static let cache: NSCache<ParsedBlocksKey, ParsedBlocks> = {
+        let cache = NSCache<ParsedBlocksKey, ParsedBlocks>()
         cache.countLimit = 600
         return cache
     }()
@@ -124,7 +137,7 @@ enum ToasttyMarkdownParser {
     }
 
     @MainActor static func cachedBlocks(_ text: String) -> [ToasttyMarkdownBlock] {
-        let key = text as NSString
+        let key = ParsedBlocksKey(string: text)
         if let cached = cache.object(forKey: key) { return cached.value }
         let blocks = parse(text)
         cache.setObject(ParsedBlocks(blocks), forKey: key)

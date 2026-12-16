@@ -76,7 +76,7 @@ struct UnreadBroadwayTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TOASTTY_LINUX_SKIP_GUI_TESTS"] != "1"))
     func unreadIndicatorFollowsReading() throws {
-        guard let broadwayd = BroadwaySmokeTests.which("gtk4-broadwayd") else {
+        guard BroadwaySmokeTests.which("gtk4-broadwayd") != nil else {
             Issue.record("gtk4-broadwayd not installed")
             return
         }
@@ -120,7 +120,7 @@ struct UnreadBroadwayTests {
         for key in environment.keys where key.hasPrefix("TOASTTY_") { environment.removeValue(forKey: key) }
 
         let (broadway, display) = try BroadwayLauncher.start(
-            broadwayd, displays: 60..<90,
+            displays: 60..<90,
             preferred: ProcessInfo.processInfo.environment["BROADWAY_TEST_DISPLAY"].flatMap(Int.init),
             environment: environment, log: work.appendingPathComponent("broadwayd.log")
         )

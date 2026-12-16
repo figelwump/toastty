@@ -22,7 +22,7 @@ import Foundation
 ///
 /// Summary keys (`expect`): `webPanels`, `webKind`, `webURI`, `webTitle`,
 /// `webBridgeReady`, `webLoading`, `webEditing`, `webDirty`, `webSearchMatches`,
-/// `webTerminations`, `webStoppedNotice`.
+/// `webTerminations`, `webStoppedNotice`, `webSandboxNotice` (right panel).
 @MainActor
 enum WebPanelAutomation {
     static func install(host: WebPanelHost) {
@@ -313,6 +313,9 @@ enum WebPanelAutomation {
         var result = ["webPanels": "\(host.controllers.count)"]
         result["webProcesses"] = "\(webProcessCount())"
         result["recentEntries"] = "\(RightPanelController.recentsSource?.recentEntries().prefix(RightPanelController.recentMenuLimit).count ?? 0)"
+        let activePanelID = app.selectedWindowController()
+            .flatMap { app.store.state.workspaceSelection(in: $0.windowID)?.workspace.rightAuxPanel.activePanelID }
+        result["webSandboxNotice"] = "\(activePanelID.map { host.isSandboxNoticeShown(panelID: $0) } ?? false)"
         guard let controller = activeController(host: host, app: app) else { return result }
         let facts = controller.automationFacts()
         result["webKind"] = facts["kind"] ?? ""
