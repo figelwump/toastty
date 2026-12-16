@@ -977,6 +977,9 @@ the slot only while it is shown:
   from the panel's state. A browser reloads its URL and loses its page
   history; a Scratchpad or a local document reloads from its stored
   document or file. Pages are not cached.
+  "Off the screen" is the panel's `unmap`, which libadwaita 1.5 (Ubuntu
+  24.04) does not give a hidden side panel, so `LinuxWindowController` unmaps
+  it there (`mapRightPanelWhileShown`).
 - A page with unsaved work (a local document's draft) is never released.
 - Automation can build a hidden panel's page off screen
   (`LinuxBrowserHostMaterializer`, `loadPage(offscreen:)`). That page stays

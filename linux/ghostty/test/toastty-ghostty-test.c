@@ -395,11 +395,13 @@ main (int argc, char **argv)
   {
     ghostty_surface_size_s before = ghostty_surface_size (toastty_ghostty_surface_get_surface (term));
     GridWait w = { toastty_ghostty_surface_get_surface (term), before.columns, before.rows };
-    gtk_widget_set_size_request (GTK_WIDGET (term), 1000, 640);
-    /* Without a browser attached, GTK 4.14 Broadway may not tick the frame
-       clock for a queued toplevel resize. Deliver the child allocation
-       directly, just as the app's headless automation layout does. */
-    gtk_widget_allocate (GTK_WIDGET (term), 1000, 640, -1, NULL);
+    gtk_window_set_default_size (GTK_WINDOW (window), 1000, 640);
+    /* GTK 4.14 on Broadway works out a window's size only when GDK presents
+       it, and gtk_window_present() does not do that for a mapped window. */
+    GdkToplevelLayout *layout = gdk_toplevel_layout_new ();
+    gdk_toplevel_layout_set_resizable (layout, TRUE);
+    gdk_toplevel_present (GDK_TOPLEVEL (gtk_native_get_surface (GTK_NATIVE (window))), layout);
+    gdk_toplevel_layout_unref (layout);
     gboolean changed = spin_until (grid_changed, &w, 10000);
     ghostty_surface_size_s after = ghostty_surface_size (toastty_ghostty_surface_get_surface (term));
     CHECK (changed && after.columns > before.columns && after.rows > before.rows,
