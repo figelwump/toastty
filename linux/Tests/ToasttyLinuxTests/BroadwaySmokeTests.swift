@@ -150,7 +150,7 @@ struct BroadwaySmokeTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TOASTTY_LINUX_SKIP_GUI_TESTS"] != "1"))
     func workspaceSplitTabZoomSidebar() throws {
-        guard let broadwayd = Self.which("gtk4-broadwayd") else {
+        guard Self.which("gtk4-broadwayd") != nil else {
             Issue.record("gtk4-broadwayd not installed")
             return
         }
@@ -167,7 +167,7 @@ struct BroadwaySmokeTests {
         try Self.script.write(to: scriptURL, atomically: true, encoding: .utf8)
 
         let (broadway, display) = try BroadwayLauncher.start(
-            broadwayd, displays: 60..<90,
+            displays: 60..<90,
             environment: Self.cleanEnvironment(extra: [:]),
             log: work.appendingPathComponent("broadwayd.log")
         )

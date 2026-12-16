@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Install and launch built Linux packages, then check what a user does first:
-# the window comes up, a terminal runs commands, and Claude Code and Codex
-# start as managed agents and answer a one-word prompt. Saves screenshots,
-# terminal transcripts and a report as proof.
+# the window comes up, a terminal runs commands, a web panel opens, and Claude
+# Code and Codex start as managed agents and answer a one-word prompt. Saves
+# screenshots, terminal transcripts and a report as proof.
 #
 # Usage: scripts/linux/test-package.sh [--release-dir DIR] [--deb FILE] [--appimage FILE]
 #          [--installed-deb] [--real-window] [--agents claude,codex|none] [--no-prompt]
@@ -171,6 +171,32 @@ test_instance() {
   json_get result.text < "$dir/transcripts/terminal.json" > "$dir/transcripts/terminal.txt"
   check "a terminal opens and runs a command" "echo $marker round-trip; transcripts/terminal.txt" test "$seen" = 0
   shot terminal >/dev/null
+
+  # A browser panel opens its page. WebKit's sandbox needs the AppArmor profile
+  # that the .deb installs. Without it, on a stock Ubuntu 24.04, the panel
+  # shows a notice instead (see the screenshot), and the app keeps running.
+  local page="$dir/web-panel.html" title=""
+  echo "<!doctype html><title>$marker</title><h1>Web panel $marker</h1>" > "$page"
+  cli action run panel.create.browser --workspace "$ws" "url=file://$page" >/dev/null
+  for i in $(seq 1 75); do
+    cli query run panel.browser.state --workspace "$ws" > "$dir/transcripts/web-panel.json" 2>&1
+    title="$(json_get result.title < "$dir/transcripts/web-panel.json")"
+    [[ "$title" == "$marker" ]] && break
+    kill -0 "$app_pid" 2>/dev/null || break
+    sleep 0.2
+  done
+  shot web-panel >/dev/null
+  if [[ ! ( "$current" == deb && "$installed_deb" == 1 ) ]] && command -v bwrap >/dev/null \
+    && ! bwrap --unshare-user --ro-bind / / true 2>/dev/null; then
+    check "the app keeps running where the web sandbox is blocked" "screenshots/web-panel.png shows the notice" \
+      test "$(cli query run panel.browser.state --workspace "$ws" | json_get ok)" = True
+  else
+    check "a web panel opens its page" "page title: ${title:-none}; transcripts/web-panel.json" test "$title" = "$marker"
+  fi
+  if [[ "$current" == deb && "$installed_deb" == 1 ]] && aa-enabled --quiet 2>/dev/null; then
+    local confined; confined="$(tr -d '\0' < "/proc/$app_pid/attr/current" 2>/dev/null)"
+    check "the app runs under the package's AppArmor profile" "${confined:-none}" test "$confined" = "toastty (unconfined)"
+  fi
 
   # Managed agents.
   local agent
@@ -343,6 +369,8 @@ for deb in "${debs[@]}"; do
     root="$out/deb/root"
     rm -rf "$root"; mkdir -p "$root"
     dpkg-deb -x "$deb" "$root"
+    check "AppArmor profile parses" "etc/apparmor.d/toastty" \
+      bash -c "test -f '$root/etc/apparmor.d/toastty' && { ! command -v apparmor_parser || apparmor_parser -Q -K '$root/etc/apparmor.d/toastty'; }"
     check "package extracts" "dpkg-deb -x into deb/root" test -x "$root/usr/lib/toastty/bin/toastty-linux"
     check "desktop entry validates" "usr/share/applications/com.GiantThings.toastty.desktop" \
       desktop-file-validate "$root/usr/share/applications/com.GiantThings.toastty.desktop"

@@ -129,7 +129,7 @@ struct TerminalBroadwayTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TOASTTY_LINUX_SKIP_GUI_TESTS"] != "1"))
     func ghosttyTerminalsClosedLoop() throws {
-        guard let broadwayd = BroadwaySmokeTests.which("gtk4-broadwayd") else {
+        guard BroadwaySmokeTests.which("gtk4-broadwayd") != nil else {
             Issue.record("gtk4-broadwayd not installed")
             return
         }
@@ -191,7 +191,7 @@ struct TerminalBroadwayTests {
         environment.removeValue(forKey: "DBUS_SESSION_BUS_ADDRESS")
 
         let (broadway, display) = try BroadwayLauncher.start(
-            broadwayd, displays: 60..<90, environment: environment, log: work.appendingPathComponent("broadwayd.log")
+            displays: 60..<90, environment: environment, log: work.appendingPathComponent("broadwayd.log")
         )
         defer { BroadwaySmokeTests.stop(broadway, signal: SIGKILL) }
 

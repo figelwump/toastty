@@ -22,7 +22,7 @@ final class RestartTestHarness {
 
     /// nil (with an issue recorded) when Broadway or the app binary is missing.
     init?(name: String, extraEnvironment: [String: String] = [:]) throws {
-        guard let broadwayd = Smoke.which("gtk4-broadwayd") else { Issue.record("gtk4-broadwayd not installed"); return nil }
+        guard Smoke.which("gtk4-broadwayd") != nil else { Issue.record("gtk4-broadwayd not installed"); return nil }
         guard let binary = Smoke.appBinary() else { Issue.record("toastty-linux binary not found; build it first"); return nil }
         self.binary = binary
 
@@ -58,7 +58,7 @@ final class RestartTestHarness {
 
         do {
             let started = try BroadwayLauncher.start(
-                broadwayd, displays: 30..<55, environment: base, log: work.appendingPathComponent("broadwayd.log")
+                displays: 30..<55, environment: base, log: work.appendingPathComponent("broadwayd.log")
             )
             broadway = started.process
             display = started.display

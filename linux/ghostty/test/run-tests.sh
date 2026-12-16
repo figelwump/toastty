@@ -75,7 +75,7 @@ iso_env=(
 # HTTP port (8080 + N) is taken (e.g. by another test run).
 start_broadway() {
   local n="$1"
-  "${iso_env[@]}" gtk4-broadwayd ":$n" >"$runtime_dir/broadwayd.log" 2>&1 &
+  "${iso_env[@]}" "$repo/scripts/automation/broadway-display.py" ":$n" >"$runtime_dir/broadwayd.log" 2>&1 &
   broadway_pid=$!
   for _ in $(seq 1 100); do
     if ! kill -0 "$broadway_pid" 2>/dev/null; then

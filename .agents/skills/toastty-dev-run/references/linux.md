@@ -39,7 +39,8 @@ mkdir -p "$WORK/home"
 DISPLAYNUM=77                                        # free when no gtk4-broadwayd runs as :77; viewer http://127.0.0.1:$((8080+DISPLAYNUM))
 SOCK="$WORK/s.sock"
 # broadwayd puts its socket in $XDG_RUNTIME_DIR: give it the app's.
-XDG_RUNTIME_DIR="$WORK" gtk4-broadwayd ":$DISPLAYNUM" >"$WORK/broadwayd.log" 2>&1 &
+# The script attaches a viewer: without one GTK draws one frame a second.
+XDG_RUNTIME_DIR="$WORK" scripts/automation/broadway-display.py ":$DISPLAYNUM" >"$WORK/broadwayd.log" 2>&1 &
 BROADWAY_PID=$!
 
 env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$WORK/home" CFFIXED_USER_HOME="$WORK/home" \
@@ -83,9 +84,8 @@ toastty() { env -i PATH=/usr/bin:/bin HOME="$WORK/home" XDG_RUNTIME_DIR="$WORK" 
 - Runtime-isolated and automation runs are separate GApplication instances
   automatically. `TOASTTY_LINUX_NON_UNIQUE=1` is only needed for a run with
   neither.
-- Broadway runs always have animations off: with no viewer attached the
-  frame clock never ticks, and pending libadwaita animations later crash the
-  tab bar.
+- Broadway runs always have animations off: on a display without a viewer
+  frames stall, and pending libadwaita animations later crash the tab bar.
 - The smoke scripts run here unchanged (`scripts/automation/smoke-ui.sh`,
   `workspace-tabs-smoke.sh`, `workspace-scope-smoke.sh`,
   `smoke-cli-live-control.sh`, `shortcut-hints-smoke.sh`): on Linux they build
@@ -94,7 +94,8 @@ toastty() { env -i PATH=/usr/bin:/bin HOME="$WORK/home" XDG_RUNTIME_DIR="$WORK" 
   macOS-only.
 - `scripts/linux/e2e-app-logic.sh` is the reference for a complete,
   self-cleaning Broadway session with a fake managed agent.
-- To watch the run, open the Broadway viewer URL in a browser.
+- To watch the run, open the Broadway viewer URL in a browser. It takes over
+  from the script's viewer, and frames stall again once you close it.
 
 Drive and inspect it (`toastty action list` and `toastty query list` print
 the catalog):

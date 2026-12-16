@@ -38,7 +38,7 @@ Products land in `linux/.build/debug/` (or `release/`).
 ```bash
 scripts/automation/check.sh                  # full local gate (runs scripts/linux/check.sh)
 scripts/automation/smoke-ui.sh               # shared smoke scripts, on a private Broadway display
-scripts/linux/test.sh                        # all test targets
+scripts/linux/test.sh                        # all test targets, several runs at a time
 scripts/linux/test.sh CoreStateTests         # swift test --filter
 scripts/linux/test.sh --shared-only          # shared-core tests only
 ```
@@ -56,15 +56,30 @@ inherited `TOASTTY_*`, `CODEX_*`, and `CLAUDE*` variables are removed. The
 temp directory deliberately avoids `/tmp` (a stray `/tmp/.git` breaks the
 repository-root tests) and any git checkout, and is short enough for 108-byte
 `AF_UNIX` socket paths. `TOASTTY_LINUX_TEST_KEEP=1` keeps it for inspection.
-Without a FILTER each test target runs as its own `swift test --filter
-'^<Target>\.'` with a fresh isolation directory (SwiftPM links every target
-into one test runner, so one home would be shared across workstreams'
-suites). The test processes' `PATH` drops `~/.local/bin` and `~/bin`, so
-installed agent CLIs (`codex`, `claude`) do not change what launch tests plan;
-tests that need a real agent CLI skip. Swift Testing runs serially
+Without a FILTER `scripts/linux/test-units.py` splits the suites into runs of
+their own, and `test.sh` starts as many at a time as the processors and the
+free memory allow (`TOASTTY_LINUX_TEST_JOBS` sets a number). Each run has a
+fresh isolation directory, so suites that run at the same time share neither
+a home nor sockets. A run that passes prints one line, a run that fails its
+whole output, and the script fails unless every listed test ran.
+
+The test processes' `PATH` drops `~/.local/bin` and `~/bin`, so installed agent CLIs (`codex`, `claude`) do not change what launch tests plan;
+tests that need a real agent CLI skip. Within a run Swift Testing is serial
 (`--no-parallel`; `TOASTTY_LINUX_TEST_PARALLEL=1` restores the default): the
 App-layer suites share process-wide state (UserDefaults, environment,
 `NotificationCenter`, platform services) and race in parallel.
+
+GUI tests and smoke scripts start their display with
+`scripts/automation/broadway-display.py`, which runs `gtk4-broadwayd` with a
+viewer attached. GTK limits a display without a viewer to one frame a second,
+and GTK draws only when something asks for a frame. A script that waits for
+frames must therefore request each one, as `AutomationScript.settle` does.
+`expect` steps wait up to 3 seconds for their values.
+
+`scripts/linux/check.sh` runs its independent parts at the same time: the
+self-tests, the smoke scripts, the Tasks check, the test suites, and the
+release build with the install and package tests. The release build has a build
+directory of its own, `linux/.build/check-release`.
 
 `--shared-only` (both scripts) uses `linux/.shared-only/`, a generated package
 holding only the block between `// MARK: shared-core` and
@@ -1259,10 +1274,19 @@ code hops back to the main thread with `MainLoop.dispatch` (g_idle_add), not
   `lib/toastty/share/toastty/version`, which the About dialog shows. The
   default formats are `deb` and `appimage`; `scripts/linux/fetch-appimagetool.sh`
   installs the pinned, checksum-verified appimagetool.
+- WebKit runs each page's web process in a `bwrap` sandbox, which needs an
+  unprivileged user namespace. Ubuntu 24.04's AppArmor refuses those to
+  programs without a profile, and WebKit then aborts the app. The `.deb`
+  installs a profile that allows it, `/etc/apparmor.d/toastty`
+  (`linux/packaging/deb/`), as Ubuntu does for its own apps with a web view.
+  The AppImage and `install.sh` cannot install one, so `WebSandbox` tries the
+  sandbox before the first page. While it fails, web panels show
+  `WebSandboxNotice` with the command that allows it, and Try Again. Toastty
+  never turns the sandbox off. `WebSandboxTests` covers both.
 - `scripts/linux/test-package.sh`: launches the built `.deb` and AppImage on
-  Broadway (or `--real-window`), runs a terminal command, starts Claude Code
-  and Codex with a one-word prompt, and writes screenshots, transcripts and
-  `report.md` under `artifacts/package-tests/`. `scripts/linux/check.sh` runs
+  Broadway (or `--real-window`), runs a terminal command, opens a web panel,
+  starts Claude Code and Codex with a one-word prompt, and writes screenshots,
+  transcripts and `report.md` under `artifacts/package-tests/`. `scripts/linux/check.sh` runs
   it with `--agents none`.
 - `scripts/release/publish-linux-release.sh`: attaches the packages to the
   `v<version>` GitHub Release after the macOS publish created it.
@@ -1445,8 +1469,8 @@ list). Inside mirrored files, these are guarded (`#if os(macOS)` or
   and format from the panel state, and the 6 socket tests listed above stay
   disabled.
 - `automation.capture_screenshot` forces a layout pass before snapshotting
-  (Broadway without a viewer never ticks the frame clock, so a window whose
-  state just changed had no allocation). Under Broadway the Ghostty texture
+  (without a viewer a Broadway display draws one frame a second, so a window
+  whose state just changed can have no allocation yet). Under Broadway the Ghostty texture
   in the capture can lag the terminal contents; on a real display it is
   current. `scripts/linux/e2e-app-logic.sh` checks that a PNG is written.
 - The command palette catalog and `CommandPaletteActionHandler` are not

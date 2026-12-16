@@ -151,7 +151,12 @@ build_deb() {
   local root="$work/deb"
   rm -rf "$root"
   cp -a "$stage" "$root"
-  mkdir -p "$root/DEBIAN"
+  mkdir -p "$root/DEBIAN" "$root/etc/apparmor.d"
+  # WebKit's sandbox needs an AppArmor profile on Ubuntu 24.04 and later.
+  install -m 0644 "$repo_root/linux/packaging/deb/toastty.apparmor" "$root/etc/apparmor.d/toastty"
+  chmod 0755 "$root/etc" "$root/etc/apparmor.d"
+  echo /etc/apparmor.d/toastty > "$root/DEBIAN/conffiles"
+  install -m 0755 "$repo_root/linux/packaging/deb/postinst" "$repo_root/linux/packaging/deb/postrm" "$root/DEBIAN/"
   local depends installed_size maintainer
   # Like dh_make: DEBFULLNAME/DEBEMAIL, else the git identity.
   maintainer="${DEBFULLNAME:-$(git -C "$repo_root" config user.name)} <${DEBEMAIL:-$(git -C "$repo_root" config user.email)}>"

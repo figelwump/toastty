@@ -87,7 +87,7 @@ struct WebPageReleaseBroadwayTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TOASTTY_LINUX_SKIP_GUI_TESTS"] != "1"))
     func hiddenAndFinishedWorkspacesReleasePagesAndClosedScratchpadsReopen() throws {
-        guard let broadwayd = Smoke.which("gtk4-broadwayd") else { Issue.record("gtk4-broadwayd not installed"); return }
+        guard Smoke.which("gtk4-broadwayd") != nil else { Issue.record("gtk4-broadwayd not installed"); return }
         guard let binary = Smoke.appBinary() else { Issue.record("toastty-linux binary not found; build it first"); return }
 
         let output = Smoke.repoRoot.appendingPathComponent("artifacts/manual/linux-page-release")
@@ -100,7 +100,7 @@ struct WebPageReleaseBroadwayTests {
         defer { try? FileManager.default.removeItem(at: work) }
 
         let (broadway, display) = try BroadwayLauncher.start(
-            broadwayd, displays: 55..<80, environment: Smoke.environment([:]), log: work.appendingPathComponent("broadwayd.log")
+            displays: 55..<80, environment: Smoke.environment([:]), log: work.appendingPathComponent("broadwayd.log")
         )
         defer { kill(broadway.processIdentifier, SIGKILL); _ = Smoke.waitForExit(broadway, timeout: 5) }
 
