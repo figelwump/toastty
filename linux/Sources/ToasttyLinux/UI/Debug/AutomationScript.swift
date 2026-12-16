@@ -357,10 +357,7 @@ public final class AutomationScript {
             // Two frames: paned positions applied during the first layout
             // land in the second.
             MainLoop.spin(untilMilliseconds: 3000) {
-                let frames = gdk_frame_clock_get_frame_counter(clock) - start
-                // A quiet window draws one frame for the request above.
-                if frames == 1 { gtk_widget_queue_draw(controller.window) }
-                return frames >= 2
+                gdk_frame_clock_get_frame_counter(clock) >= start + 2
             }
             let advanced = gdk_frame_clock_get_frame_counter(clock) > start
             if advanced == false {
