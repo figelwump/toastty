@@ -733,6 +733,18 @@ final class ToasttyMessageCardsTests: XCTestCase {
     /// A folded card shows its first block, and all of the labeled lines
     /// that the coordinator's instructions ask for: a list at the start
     /// counts as one block.
+    /// Texts that compare as equal but are stored differently. On Linux they
+    /// had different hashes as `NSString` keys, which ended the process once
+    /// the cache grew.
+    func testTheParsedTextCacheTakesEqualTextsInDifferentForms() {
+        for number in 0..<200 {
+            for text in ["caf\u{E9} \(number)", "cafe\u{301} \(number)"] {
+                let blocks = ToasttyMarkdownParser.cachedBlocks(text)
+                XCTAssertEqual(blocks.map { String($0.content.characters) }, [text])
+            }
+        }
+    }
+
     func testAFoldedTextShowsItsFirstBlockOrTheListItStartsWith() {
         func shown(_ text: String) -> (shown: Int, all: Int) {
             let blocks = ToasttyMarkdownParser.cachedBlocks(text)
