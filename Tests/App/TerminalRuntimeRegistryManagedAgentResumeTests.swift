@@ -1,5 +1,5 @@
 import RemoteProtocol
-#if TOASTTY_HAS_GHOSTTY_KIT
+#if TOASTTY_HAS_GHOSTTY_KIT || os(Linux)
 import CoreState
 import Foundation
 import XCTest
@@ -85,6 +85,7 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
         return (fixture.rootURL, record.cwd, settings)
     }
 
+    #if TOASTTY_HAS_GHOSTTY_KIT
     func testLargeRestorePrioritizesInteractivePanelsAndDrainsRemainingResumesOnce() async throws {
         let fixture = try makeRuntimeResumeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
@@ -158,7 +159,53 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
         let last = try XCTUnwrap(submissions.last)
         XCTAssertGreaterThanOrEqual(start.duration(to: last.time), .milliseconds(500))
     }
+    #endif
 
+    /// Restoring many panes on a busy computer can keep a terminal from
+    /// accepting input for more than five seconds. The agent must still resume.
+    func testRestoredAgentResumesInATerminalThatIsNotReadyForSeveralSeconds() async throws {
+        let fixture = try makeRuntimeResumeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+        let panelID = UUID()
+        let record = ManagedAgentResumeRecord(
+            agent: .codex,
+            nativeSessionID: UUID().uuidString.lowercased(),
+            sessionFilePath: fixture.sessionFileURL.path,
+            cwd: fixture.cwdURL.path,
+            capturedAt: Date()
+        )
+        let store = AppStore(
+            state: makeRuntimeResumeState(
+                windowID: UUID(), workspaceID: UUID(), panelID: panelID,
+                resumeRecord: record, profileBinding: nil
+            ),
+            persistTerminalFontPreference: false
+        )
+        let registry = TerminalRuntimeRegistry()
+        let sessions = SessionRuntimeStore()
+        sessions.bind(store: store)
+        let profiles = makeRuntimeResumeProfileProvider()
+        let planner = makeRestoredManagedLaunchPlanner(store: store, sessionRuntimeStore: sessions)
+        registry.setTerminalProfileProvider(profiles, restoredTerminalPanelIDs: [panelID])
+        registry.bind(sessionLifecycleTracker: sessions)
+        registry.setRestoredManagedLaunchPlanner(planner)
+        registry.bind(store: store)
+        let delivered = expectation(description: "The late terminal gets its resume command")
+        let start = ContinuousClock.now
+        registry.setRestoredManagedLaunchSubmitterForTesting { _, _ in
+            guard start.duration(to: .now) > .seconds(6) else { return .unavailable }
+            delivered.fulfill()
+            return .delivered
+        }
+
+        _ = registry.surfaceLaunchConfiguration(for: panelID)
+        registry.markInitialSurfaceLaunchCompleted(for: panelID)
+        await fulfillment(of: [delivered], timeout: 15)
+        withExtendedLifetime((profiles, planner)) {}
+        XCTAssertEqual(sessions.sessionRegistry.activeSession(for: panelID)?.agent, .codex)
+    }
+
+    #if TOASTTY_HAS_GHOSTTY_KIT
     func testSurfaceLaunchConfigurationUsesValidManagedAgentResumeRecordForRestoredPanel() async throws {
         let fixture = try makeRuntimeResumeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
@@ -265,7 +312,9 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
         }
         XCTAssertNil(stopped.resumeRecord)
     }
+    #endif
 
+    #if TOASTTY_HAS_GHOSTTY_KIT
     /// Codex's hooks report nothing when `codex resume` opens its prompt. Its
     /// chat's idle report in the terminal ends the restore instead.
     func testRestoredCodexLeavesStartingWhenItsChatReportsIdle() async throws {
@@ -372,6 +421,7 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
         XCTAssertFalse(isStarting(2))
         withExtendedLifetime((profiles, planner)) {}
     }
+    #endif
 
     func testSurfaceLaunchConfigurationRestoresWorkspaceScopeForRestoredPanel() async throws {
         let fixture = try makeRuntimeResumeFixture()
@@ -434,6 +484,7 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
         XCTAssertTrue(sessionRuntimeStore.isWorkspaceScoped(sessionID: activeSession.sessionID))
     }
 
+    #if TOASTTY_HAS_GHOSTTY_KIT
     func testSurfaceLaunchConfigurationUsesValidClaudeResumeRecordForRestoredPanel() async throws {
         let fixture = try makeRuntimeResumeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
@@ -510,6 +561,7 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
         }
         XCTAssertTrue(sessionRuntimeStore.sessionRegistry.activeSession(for: panelID)?.isStartingRestore == true)
     }
+    #endif
 
     func testSurfaceLaunchConfigurationUsesValidPiResumeRecordForRestoredPanel() throws {
         AgentLaunchInstrumentation.piExtensionPathProviderForTesting = { "/toastty/pi-extension.js" }
@@ -836,6 +888,7 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
         XCTAssertNil(terminalState.resumeRecord)
     }
 
+    #if TOASTTY_HAS_GHOSTTY_KIT
     /// A missing directory skips the resume but keeps the record, so a later
     /// restore can resume once the directory is back. The pane prints why; the
     /// notice's own finish must not clear the record, a later command's does.
@@ -897,6 +950,7 @@ final class TerminalRuntimeRegistryManagedAgentResumeTests: XCTestCase {
         finishCommand()
         XCTAssertNil(resumeRecord(), "A later command in the pane clears the record as before")
     }
+    #endif
 
     /// After a relaunch the coordinator's agent resumes in its restored
     /// terminal through a typed command. That command sets the

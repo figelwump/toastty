@@ -78,6 +78,8 @@ smoke_lane() {
 # entry, What's new (debug build, Broadway).
 tasks_lane() {
   step "Tasks end-to-end" scripts/linux/e2e-tasks.sh
+  # Exercise linked chat messages with an accessibility client on headless sway.
+  step "Accessibility end-to-end" scripts/linux/e2e-accessibility.sh
 }
 
 # The packages a release ships (.deb and AppImage), launched and checked
