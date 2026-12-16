@@ -6,7 +6,7 @@ import Foundation
 ///
 ///     browser-open file:///tmp/page.html     # new right-panel browser tab
 ///     doc-open /path/README.md               # local-document panel
-///     scratchpad-open /path/content.html Title  # store a Scratchpad document + open it
+///     scratchpad-open [--split] /path/content.html Title  # store a Scratchpad document + open it
 ///     web-wait ready                         # active right-panel tab loaded / bridge ready (15 s)
 ///     web-wait text Hello world              # page text contains (docs: rendered text; Scratchpad: srcdoc)
 ///     web-eval <js>                          # logs the JSON result
@@ -43,7 +43,8 @@ enum WebPanelAutomation {
                 script.settleWindows(app)
             },
             "scratchpad-open": { app, argument, script in
-                let parts = argument.split(separator: " ", maxSplits: 1).map(String.init)
+                let split = argument.hasPrefix("--split ")
+                let parts = argument.dropFirst(split ? "--split ".count : 0).split(separator: " ", maxSplits: 1).map(String.init)
                 guard let first = parts.first, let workspaceID = workspaceID(app) else { script.reportFailure("scratchpad-open: bad argument"); return }
                 do {
                     let html = try String(contentsOf: script.resolvePath(first), encoding: .utf8)
@@ -52,7 +53,7 @@ enum WebPanelAutomation {
                         workspaceID: workspaceID,
                         panel: WebPanelState(definition: .scratchpad, title: parts.count > 1 ? parts[1] : nil,
                                              scratchpad: ScratchpadState(documentID: documentID, revision: 1)),
-                        placement: .rightPanel
+                        placement: split ? .splitRight : .rightPanel
                     ))
                     script.settleWindows(app)
                 } catch {

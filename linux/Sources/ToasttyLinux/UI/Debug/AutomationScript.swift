@@ -384,6 +384,7 @@ public final class AutomationScript {
             return result
         }
         result["workspaces"] = "\(window.workspaceIDs.count)"
+        result["terminalFontPoints"] = String(format: "%.1f", state.effectiveTerminalFontPoints(for: window.id))
         result["sidebar"] = "\(window.sidebarVisible)"
         if let clock = gtk_widget_get_frame_clock(controller.window) {
             result["frameCounter"] = "\(gdk_frame_clock_get_frame_counter(clock))"

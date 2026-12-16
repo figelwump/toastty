@@ -89,6 +89,7 @@ public enum LinuxLocalDocumentCloseConfirmation: Sendable, Equatable {
 @MainActor
 public protocol LinuxScratchpadPanelHost: AnyObject {
     func focus() -> Bool
+    var magnification: Double { get set }
     /// The panel's document changed (new revision in the document store).
     func reloadDocument()
 }
@@ -635,16 +636,22 @@ final class ScratchpadPanelRuntime: ObservableObject {
             currentAssetPath: nil,
             currentBootstrap: nil,
             recentDiagnostics: diagnostics.recent,
-            // WebKitGTK Scratchpads have no zoom yet.
-            magnification: 1
+            magnification: host?.magnification ?? 1
         )
     }
 
-    /// Zoom commands are not supported by the WebKitGTK Scratchpad yet;
-    /// `nil` tells the registry nothing changed.
     func adjustMagnification(_ adjustment: ScratchpadMagnificationAdjustment) -> Double? {
-        _ = adjustment
-        return nil
+        guard let host else { return nil }
+        let current = host.magnification
+        // Match the Mac's browser steps, with the authored size as the floor.
+        let next: Double = switch adjustment {
+        case .increase: WebPanelState.increasedBrowserPageZoom(from: current)
+        case .decrease: max(1, WebPanelState.decreasedBrowserPageZoom(from: current))
+        case .reset: 1
+        }
+        guard abs(next - current) >= WebPanelState.browserPageZoomComparisonEpsilon else { return nil }
+        host.magnification = next
+        return host.magnification
     }
 
     func focusWebView() -> Bool { host?.focus() ?? false }
