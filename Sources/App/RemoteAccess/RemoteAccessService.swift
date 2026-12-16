@@ -782,6 +782,10 @@ final class RemoteAccessService: ObservableObject {
     private var storeActionObserverToken: UUID?
     private var conversationTrackingGeneration: UInt64 = 0
     private var sessionListBroadcastTask: Task<Void, Never>?
+    /// Whether `syncConversations` runs, and whether the session list changed
+    /// meanwhile.
+    private var holdsSessionListBroadcast = false
+    private var heldSessionListBroadcast = false
     /// The task spaces the last broadcast session list told clients to hide
     /// the done checkbox for.
     private var publishedDoneMarkRefusals: Set<UUID> = []
@@ -3151,6 +3155,10 @@ final class RemoteAccessService: ObservableObject {
 
     private func syncConversations(broadcast: Bool = true) {
         guard isTrackingConversations else { return }
+        // Each changed binding below asks for a new session list. Build one
+        // at the end: a relaunch binds every restored agent in one sync.
+        let wasHoldingSessionList = holdsSessionListBroadcast
+        holdsSessionListBroadcast = true
         let candidates = scanConversationCandidates(mintingIDs: true)
         var seenConversationIDs: Set<RemoteConversationID> = []
         var listChanged = false
@@ -3424,7 +3432,8 @@ final class RemoteAccessService: ObservableObject {
             writeControllableSessions = controllableSessions
         }
 
-        if broadcast, listChanged || candidates.isEmpty == false {
+        holdsSessionListBroadcast = wasHoldingSessionList
+        if heldSessionListBroadcast || (broadcast && (listChanged || candidates.isEmpty == false)) {
             broadcastSessionList()
         }
     }
@@ -4406,6 +4415,8 @@ final class RemoteAccessService: ObservableObject {
     /// differs from the one it last saw.
     private func broadcastSessionList() {
         guard isTrackingConversations else { return }
+        heldSessionListBroadcast = holdsSessionListBroadcast
+        guard holdsSessionListBroadcast == false else { return }
         sessionListBroadcastTask?.cancel()
         sessionListBroadcastTask = nil
         if isEnabled {

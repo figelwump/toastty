@@ -18,6 +18,9 @@ protocol ManagedAgentLaunchPlanning: AnyObject {
         inheritedScopedWorkspaceIDs: Set<UUID>?,
         isAutomaticRestore: Bool
     ) throws -> ManagedAgentLaunchPlan
+    /// Runs `body`, in which restored launches of the same agent use one
+    /// check of its skills on disk instead of one check each.
+    func sharingRestoredSkillsPreparation(_ body: () -> Void)
     func discardManagedLaunch(sessionID: String)
     func cancelNativeSessionObservation(sessionID: String)
     /// Toastty knows that the session's launch did not give the agent its
@@ -32,6 +35,8 @@ protocol TaskFolderProviding: AnyObject {
 }
 
 extension ManagedAgentLaunchPlanning {
+    func sharingRestoredSkillsPreparation(_ body: () -> Void) { body() }
+
     func prepareManagedLaunch(_ request: ManagedAgentLaunchRequest) throws -> ManagedAgentLaunchPlan {
         try prepareManagedLaunch(request, inheritedScopedWorkspaceIDs: nil)
     }
@@ -95,6 +100,8 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
     /// Bound on user-snapshot preparation during async launch prep; matches
     /// the Codex skills operation budget. Settable for tests.
     var userSkillSnapshotPreparationTimeout: TimeInterval = CodexSkillsManager.operationTimeout
+    private var sharesRestoredSkillsPreparation = false
+    private var sharedStagedSkillsConfiguration: ClaudeSkillsLaunchConfiguration?
     private var sessionRegistryObservation: AnyCancellable?
     private var lastSweptActiveSessionIDs: Set<String>?
     private var managedArtifactsBySessionID: [String: ManagedLaunchArtifacts] = [:]
@@ -271,8 +278,11 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
             )
             : nil
         let stagedSkillsConfiguration = request.agent.usesStagedSkillsTree
-            ? claudeSkillsBundleManager.prepareForRestoredManagedLaunch()
+            ? sharedStagedSkillsConfiguration ?? claudeSkillsBundleManager.prepareForRestoredManagedLaunch()
             : nil
+        if sharesRestoredSkillsPreparation, let stagedSkillsConfiguration {
+            sharedStagedSkillsConfiguration = stagedSkillsConfiguration
+        }
         let plan = try prepareManagedLaunch(
             request,
             inheritedScopedWorkspaceIDs: inheritedScopedWorkspaceIDs,
@@ -294,6 +304,15 @@ final class ManagedAgentLaunchPlanner: ManagedAgentLaunchPlanning {
             userSkillSnapshot: userSkillResolution?.snapshot
         )
         return plan
+    }
+
+    func sharingRestoredSkillsPreparation(_ body: () -> Void) {
+        sharesRestoredSkillsPreparation = true
+        defer {
+            sharesRestoredSkillsPreparation = false
+            sharedStagedSkillsConfiguration = nil
+        }
+        codexSkillsResolver.sharingRestoredPreparation(body)
     }
 
     /// Runtime-specific projection of one user skills snapshot: Claude and

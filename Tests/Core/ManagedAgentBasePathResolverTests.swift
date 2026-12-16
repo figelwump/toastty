@@ -128,4 +128,45 @@ final class ManagedAgentBasePathResolverTests: XCTestCase {
             ]
         )
     }
+    #if os(Linux)
+    private func runShell(_ script: String, timeout: TimeInterval = 10) -> ManagedAgentBasePathResolver.ProbeOutput? {
+        ManagedAgentBasePathResolver.runShellCommand(
+            shellPath: "/bin/sh",
+            arguments: ["-c", script],
+            environment: ["PATH": "/usr/bin:/bin"],
+            timeout: timeout
+        )
+    }
+
+    /// A shell in Toastty's own session shares the terminal that Toastty was
+    /// started from, and Linux stops an interactive one at once.
+    func testProbeShellRunsInItsOwnSession() throws {
+        // Field 6 of /proc/<pid>/stat is the session, 7 the terminal.
+        let output = try XCTUnwrap(runShell("echo $$ $(cut -d' ' -f6,7 /proc/$$/stat)"))
+        let fields = output.stdout.split(whereSeparator: \.isWhitespace)
+        XCTAssertEqual(fields.count, 3, output.stdout)
+        XCTAssertEqual(fields.first, fields.dropFirst().first, "The shell leads its session")
+        XCTAssertEqual(fields.last, "0", "The session has no terminal")
+    }
+
+    /// A stopped shell ignores SIGINT and SIGTERM until it continues.
+    func testTimedOutProbeEndsAStoppedShell() throws {
+        let pidFile = FileManager.default.temporaryDirectory.appendingPathComponent("toastty-probe-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: pidFile) }
+        let startedAt = Date()
+        XCTAssertNil(runShell("echo $$ > '\(pidFile.path)'; kill -STOP $$", timeout: 0.5))
+        XCTAssertLessThan(Date().timeIntervalSince(startedAt), 1.4, "The probe adds no second wait")
+        let pid = try XCTUnwrap(pid_t(String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+        XCTAssertEqual(kill(pid, 0), -1, "The stopped shell is gone")
+    }
+
+    func testProbeKeepsLongOutputAndDoesNotWaitForBackgroundCommands() throws {
+        let startedAt = Date()
+        let output = try XCTUnwrap(runShell("sleep 8 & head -c 300000 /dev/zero | tr '\\0' x; echo err >&2; exit 3"))
+        XCTAssertLessThan(Date().timeIntervalSince(startedAt), 5)
+        XCTAssertEqual(output.stdout.count, 300_000)
+        XCTAssertEqual(output.stderr, "err\n")
+        XCTAssertEqual(output.exitCode, 3)
+    }
+    #endif
 }

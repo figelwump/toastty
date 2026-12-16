@@ -2127,6 +2127,36 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
         restoredManagedLaunchPlanner?.discardManagedLaunch(sessionID: launch.sessionID)
     }
 
+    /// Prepares the resume of each restored agent, and starts its session,
+    /// before the terminals exist. The sidebar, tasks and the phone then know
+    /// all restored agents from the start, also when a frontend makes the
+    /// hidden terminals later. A terminal picks its resume up when it asks
+    /// for its launch configuration, and types it once its shell runs.
+    func prepareRestoredManagedLaunches() {
+        guard let store, let restoredManagedLaunchPlanner else { return }
+        let state = store.state
+        restoredManagedLaunchPlanner.sharingRestoredSkillsPreparation {
+            for workspaceID in state.windows.flatMap(\.workspaceIDs) {
+                for tab in state.workspacesByID[workspaceID]?.orderedTabs ?? [] {
+                    for panelID in tab.layoutTree.allSlotInfos.map(\.panelID) {
+                        guard managedAgentRestoreState(panelID: panelID) == .pending,
+                              case .terminal(let terminalState)? = tab.panels[panelID],
+                              // A record that cannot resume is handled, and
+                              // explained in the pane, with its terminal.
+                              case .launch = ManagedAgentResumeResolver.resolve(
+                                  panelID: panelID,
+                                  terminalState: terminalState,
+                                  launchReason: launchReason(for: panelID),
+                                  baseEnvironmentVariables: [:],
+                                  agentCatalog: agentCatalogProvider?.catalog ?? .empty
+                              ) else { continue }
+                        _ = surfaceLaunchConfiguration(for: panelID)
+                    }
+                }
+            }
+        }
+    }
+
     private func restoredManagedLaunchConfiguration(
         panelID: UUID,
         terminalState: TerminalPanelState,
@@ -2464,8 +2494,17 @@ extension TerminalRuntimeRegistry: TerminalSurfaceControllerDelegate {
         }
         // A delayed resume can arrive after the user has started typing.
         // Send it to its PTY without moving the keyboard to a background pane.
+        #if os(Linux)
+        // GTK gives a widget the keyboard only while its window has it, and
+        // only in the workspace on screen. A resume that asked for it was
+        // refused until its time limit, and the agent never came back, when
+        // Toastty started behind another window. The window itself focuses
+        // the selected terminal.
+        let isBackground = true
+        #else
         let isBackground = batchesBackgroundRestores &&
             store?.state.selectedWorkspaceSelection()?.workspace.focusedPanelID != panelID
+        #endif
         return sendManagedAgentCommandResult(
             Self.restoredAgentInput,
             panelID: panelID,

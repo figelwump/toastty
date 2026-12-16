@@ -78,9 +78,14 @@ protocol CodexManagedLaunchSkillsResolving: AnyObject, Sendable {
         workingDirectory: String?,
         userSkillResolution: UserSkillSnapshotResolution
     ) -> CodexManagedLaunchSkillsDecision
+    /// Runs `body`, in which restored launches with the same Codex and home
+    /// use one check of its skills instead of one check each.
+    func sharingRestoredPreparation(_ body: () -> Void)
 }
 
 extension CodexManagedLaunchSkillsResolving {
+    func sharingRestoredPreparation(_ body: () -> Void) { body() }
+
     func resolveForManagedLaunch(
         request: ManagedAgentLaunchRequest,
         workingDirectory: String?
@@ -123,6 +128,11 @@ final class CodexManagedLaunchSkillsResolver: CodexManagedLaunchSkillsResolving,
     private let daemonOptOutProbe: CodexDaemonOptOutProbe
     private let unsupportedLock = NSLock()
     private var unsupportedRuntimeKeys = Set<String>()
+    private let sharedRestoredLock = NSLock()
+    /// The checks of the current `sharingRestoredPreparation`, by runtime;
+    /// `nil` outside one. A failed check counts too, so one that times out
+    /// does not hold up each agent. Every check outside reads the disk.
+    private var sharedRestoredDecisions: [String: CodexManagedLaunchSkillsDecision]?
 
     init(
         homeDirectoryURL: URL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true),
@@ -183,6 +193,12 @@ final class CodexManagedLaunchSkillsResolver: CodexManagedLaunchSkillsResolving,
         ) { [manager] runtime in
             try manager.prepareForManagedLaunch(runtime: runtime, userSkills: userSkillResolution)
         }
+    }
+
+    func sharingRestoredPreparation(_ body: () -> Void) {
+        sharedRestoredLock.withLock { sharedRestoredDecisions = [:] }
+        defer { sharedRestoredLock.withLock { sharedRestoredDecisions = nil } }
+        body()
     }
 
     func resolveForRestoredManagedLaunch(
@@ -263,8 +279,13 @@ private extension CodexManagedLaunchSkillsResolver {
                 supportsNoDaemon: daemonOptOutProbe.cachedSupport(runtime: runtime)
             )
         }
-        return decision(preparing: prepare, runtime: runtime, unsupportedKey: key,
-                        supportsNoDaemon: daemonOptOutProbe.cachedSupport(runtime: runtime))
+        if let shared = sharedRestoredLock.withLock({ sharedRestoredDecisions?[key] }) {
+            return shared
+        }
+        let decision = decision(preparing: prepare, runtime: runtime, unsupportedKey: key,
+                                supportsNoDaemon: daemonOptOutProbe.cachedSupport(runtime: runtime))
+        sharedRestoredLock.withLock { sharedRestoredDecisions?[key] = decision }
+        return decision
     }
 
     func decision(
