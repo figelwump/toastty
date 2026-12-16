@@ -92,30 +92,29 @@ enum WebSandboxNotice {
         copy: @escaping @MainActor (String) -> Void,
         tryAgain: @escaping @MainActor () -> Void
     ) -> WidgetPtr {
-        let page = adw_status_page_new()!
-        Gtk.addClasses(page, ["compact"])
-        Gtk.expand(page)
-        Gtk.setName(page, widgetName)
-        adw_status_page_set_icon_name(cast(page), "dialog-warning-symbolic")
-        adw_status_page_set_title(cast(page), "This panel can’t open")
-        adw_status_page_set_description(cast(page), restrictedByAppArmor
-            ? "Ubuntu is blocking the sandbox that keeps web pages apart from your files. To allow it, run this command in a terminal, then try again. Toastty’s .deb package doesn’t need it."
-            : "The sandbox that keeps web pages apart from your files can’t start on this system. Toastty’s log has the error.")
-
+        // Not an `AdwStatusPage`: libadwaita 1.5 (Ubuntu 24.04) draws its text
+        // in a column as narrow as the icon.
         let content = Gtk.vbox(spacing: 12)
-        gtk_widget_set_halign(content, GTK_ALIGN_CENTER)
+        gtk_widget_set_valign(content, GTK_ALIGN_CENTER)
+        Gtk.margins(content, top: 24, bottom: 24, start: 12, end: 12)
+        Gtk.append(content, Gtk.image("dialog-warning-symbolic", pixelSize: 64, classes: ["dim-label"]))
+        Gtk.append(content, text("This panel can’t open", classes: ["title-2"]))
+        Gtk.append(content, text(restrictedByAppArmor
+            ? "Ubuntu is blocking the sandbox that keeps web pages apart from your files. To allow it, run this command in a terminal, then try again. Toastty’s .deb package doesn’t need it."
+            : "The sandbox that keeps web pages apart from your files can’t start on this system. Toastty’s log has the error."))
+
         // Below each other: a narrow panel stays narrow.
         let buttons = Gtk.vbox(spacing: 8)
         gtk_widget_set_halign(buttons, GTK_ALIGN_CENTER)
         if restrictedByAppArmor {
-            let command = Gtk.label(allowCommand, classes: ["monospace"], ellipsize: false)
-            gtk_label_set_wrap(cast(command), 1)
-            gtk_label_set_wrap_mode(cast(command), PANGO_WRAP_WORD_CHAR)
+            let command = text(allowCommand, classes: ["monospace"])
+            gtk_label_set_xalign(cast(command), 0)
+            gtk_label_set_justify(cast(command), GTK_JUSTIFY_LEFT)
             gtk_label_set_selectable(cast(command), 1)
-            gtk_label_set_max_width_chars(cast(command), 48)
             Gtk.setName(command, "web-sandbox-notice.command")
             Gtk.margins(command, 12)
             let card = Gtk.vbox(classes: ["card"])
+            gtk_widget_set_halign(card, GTK_ALIGN_CENTER)
             Gtk.append(card, command)
             Gtk.append(content, card)
             let copyButton = Gtk.button("Copy Command", classes: ["pill"])
@@ -127,7 +126,22 @@ enum WebSandboxNotice {
         Signal.connect(tryAgainButton, "clicked") { tryAgain() }
         Gtk.append(buttons, tryAgainButton)
         Gtk.append(content, buttons)
-        adw_status_page_set_child(cast(page), content)
+
+        let page = gtk_scrolled_window_new()!
+        gtk_scrolled_window_set_policy(cast(page), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC)
+        gtk_scrolled_window_set_child(cast(page), content)
+        Gtk.expand(page)
+        Gtk.setName(page, widgetName)
         return page
+    }
+
+    /// Centered text of up to about 50 characters a line.
+    private static func text(_ string: String, classes: [String] = []) -> WidgetPtr {
+        let label = Gtk.label(string, classes: classes, xalign: 0.5, ellipsize: false)
+        gtk_label_set_wrap(cast(label), 1)
+        gtk_label_set_wrap_mode(cast(label), PANGO_WRAP_WORD_CHAR)
+        gtk_label_set_justify(cast(label), GTK_JUSTIFY_CENTER)
+        gtk_label_set_max_width_chars(cast(label), 50)
+        return label
     }
 }
