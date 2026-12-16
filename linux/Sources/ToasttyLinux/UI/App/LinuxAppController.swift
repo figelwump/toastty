@@ -16,6 +16,7 @@ public final class LinuxAppController {
     private var windowOrder: [UUID] = []
     private var observation: LinuxObservation?
     private var sessionObservation: LinuxObservation?
+    private var liveTitleObservation: LinuxObservation?
     private var hasActivated = false
     /// Runs once, before the first windows are made.
     public var onFirstActivation: (() -> Void)?
@@ -98,6 +99,9 @@ public final class LinuxAppController {
         hasActivated = true
         onFirstActivation?()
         observation = store.observe { [weak self] state in self?.stateChanged(state) }
+        liveTitleObservation = store.observeLiveTitles { [weak self] panelID in
+            self?.windows.values.forEach { $0.liveTitleChanged(panelID: panelID) }
+        }
         sessionObservation = store.sessions.observe { [weak self] in
             self?.windows.values.forEach { $0.scheduleRender() }
         }

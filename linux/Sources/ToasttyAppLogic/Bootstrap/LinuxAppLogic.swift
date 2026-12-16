@@ -97,7 +97,7 @@ public final class LinuxAppLogic {
     let codexQuestionChanges = PassthroughSubject<Void, Never>()
     var pendingSurfaceChildSnapshots: [UUID: Set<pid_t>] = [:]
     var liveTitleSubscriptions: [UUID: AnyCancellable] = [:]
-    var liveTitleObservers: [UUID: @MainActor () -> Void] = [:]
+    var liveTitleObservers: [UUID: @MainActor (UUID) -> Void] = [:]
     private(set) var automationSocketServer: AutomationSocketServer?
     let automationLifecycle: AutomationLifecycle?
     private let systemNotificationResponseCoordinator: SystemNotificationResponseCoordinator

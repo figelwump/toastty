@@ -23,6 +23,8 @@ public final class WorkspaceContentController {
     private let hosts: PanelHostRegistry
     private var entries: [UUID: WorkspaceEntry] = [:]
     private var frames: [UUID: PanelFrame] = [:]
+    /// The workspace on screen, from the last render.
+    public private(set) var visibleWorkspaceID: UUID?
     /// Workspaces that the window has not made yet, in the order it will.
     /// Nil before the first render.
     private var remainingWorkspaceIDs: [UUID]?
@@ -46,8 +48,7 @@ public final class WorkspaceContentController {
     }
 
     public var visibleTabView: OpaquePointer? {
-        guard let workspaceID = store.state.selectedWorkspaceID(in: windowID) else { return nil }
-        return entries[workspaceID]?.tabs.view
+        visibleWorkspaceID.flatMap { entries[$0]?.tabs.view }
     }
 
     public func renderer(workspaceID: UUID, tabID: UUID) -> SplitLayoutRenderer? {
@@ -90,6 +91,7 @@ public final class WorkspaceContentController {
                 gtk_stack_set_visible_child_name(cast(stack), name)
             }
         }
+        visibleWorkspaceID = state.selectedWorkspaceID(in: windowID)
         onVisibleTabViewChanged?(visibleTabView)
 
         // Keyboard focus follows the state's focused panel.
@@ -105,6 +107,24 @@ public final class WorkspaceContentController {
                 }
             }
         }
+    }
+
+    /// A panel's terminal title changed and nothing else did: its header and
+    /// its tab show the new title. `render` draws everything else.
+    public func renderTitle(panelID: UUID, workspace: WorkspaceState) {
+        guard let entry = entries[workspace.id], let frame = frames[panelID],
+              let tab = workspace.tabsByID.values.first(where: { $0.panels[panelID] != nil }),
+              let panel = tab.panels[panelID] else { return }
+        frame.update(PanelFramePresentation.make(
+            panelID: panelID, panel: panel, tab: tab,
+            plan: SplitLayoutPlan.make(workspaceID: workspace.id, tab: tab)
+        ))
+        entry.tabs.setTitle(tab.displayTitle, of: tab.id)
+    }
+
+    /// The title a workspace's tab shows now (automation).
+    public func shownTabTitle(workspaceID: UUID, tabID: UUID) -> String? {
+        entries[workspaceID]?.tabs.title(of: tabID)
     }
 
     /// Makes or updates one workspace's tabs and splits. Returns its panels.

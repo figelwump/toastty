@@ -61,6 +61,9 @@ public final class LinuxWindowController {
         guard let self else { return }
         self.render(self.store.state)
     }
+    /// Panels whose live terminal title changed since the last frame.
+    private var changedTitlePanelIDs: Set<UUID> = []
+    private lazy var titleScheduler = RenderScheduler("window-titles") { [weak self] in self?.renderChangedTitles() }
     private var isClosing = false
     public private(set) var palette: CommandPaletteDialog?
 
@@ -292,6 +295,26 @@ public final class LinuxWindowController {
         renderScheduler.schedule()
     }
 
+    /// A terminal's title changed and the state did not. A working agent
+    /// animates its title several times a second, so this must not render
+    /// the window: the sidebar and the Tasks view build their rows from
+    /// every task.
+    func liveTitleChanged(panelID: UUID) {
+        changedTitlePanelIDs.insert(panelID)
+        titleScheduler.schedule()
+    }
+
+    private func renderChangedTitles() {
+        let panelIDs = changedTitlePanelIDs
+        changedTitlePanelIDs = []
+        guard isClosing == false else { return }
+        for panelID in panelIDs {
+            guard let workspace = store.workspace(containingPanelID: panelID) else { continue }
+            content.renderTitle(panelID: panelID, workspace: workspace)
+            if workspace.id == content.visibleWorkspaceID { updateWindowSubtitle(workspace) }
+        }
+    }
+
     public func render(_ state: AppState) {
         guard isClosing == false, let windowState = state.window(id: windowID) else { return }
         isSyncing = true
@@ -373,12 +396,16 @@ public final class LinuxWindowController {
     func updateWorkspaceHeader() {
         let state = store.state
         if let workspace = state.workspaceSelection(in: windowID)?.workspace {
-            let paneCount = workspace.layoutTree.allSlotInfos.count
-            let subtitle = "\(workspace.selectedTabDisplayTitle) · \(paneCount == 1 ? "1 pane" : "\(paneCount) panes")"
-            let hasControls = features.contains { $0.workspaceHeaderControls.map { gtk_widget_get_visible($0).bool } ?? false }
-            adw_window_title_set_subtitle(cast(windowTitle), hasControls ? "" : subtitle)
+            updateWindowSubtitle(workspace)
         }
         updateActionStates(state)
+    }
+
+    private func updateWindowSubtitle(_ workspace: WorkspaceState) {
+        let paneCount = workspace.layoutTree.allSlotInfos.count
+        let subtitle = "\(workspace.selectedTabDisplayTitle) · \(paneCount == 1 ? "1 pane" : "\(paneCount) panes")"
+        let hasControls = features.contains { $0.workspaceHeaderControls.map { gtk_widget_get_visible($0).bool } ?? false }
+        adw_window_title_set_subtitle(cast(windowTitle), hasControls ? "" : subtitle)
     }
 
     private func rebuildAgentButtons() {

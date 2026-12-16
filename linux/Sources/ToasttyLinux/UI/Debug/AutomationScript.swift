@@ -194,14 +194,13 @@ public final class AutomationScript {
                 // Presses the response button itself, so the choice arrives
                 // through the dialog's own `response` signal as a user's
                 // click does. The handle is not held across the click.
-                guard Dialogs.current != nil else { fail("dialog-click: no dialog"); continue }
-                guard let button = Dialogs.current?.responseButton(argument) else {
-                    fail("dialog-click: no button for response \(argument)")
-                    continue
+                // Waits for the answer: GTK sends an activated button's
+                // click only after 250 ms. No settle: a confirmed quit
+                // destroys the windows meanwhile.
+                answerDialog(command, app: app, settles: false) { dialog in
+                    guard let button = dialog.responseButton(argument) else { return "no button for response \(argument)" }
+                    return gtk_widget_activate(button) == 0 ? "\(argument) button did not activate" : nil
                 }
-                if gtk_widget_activate(button) == 0 { fail("dialog-click: \(argument) button did not activate") }
-                // No settle: a confirmed quit destroys the windows meanwhile.
-                MainLoop.spin(untilMilliseconds: 50)
             case "close-dialog":
                 if let window = app.selectedWindowController(), let dialog = window.visibleDialog {
                     adw_dialog_force_close(cast(dialog))
@@ -282,7 +281,7 @@ public final class AutomationScript {
     /// on a later main-loop turn. Holds no reference to the alert while
     /// waiting: in the app nothing but `Dialogs.current` owns it, and the
     /// response must arrive without the script keeping it alive.
-    private func answerDialog(_ command: String, app: LinuxAppController, _ act: (Dialogs.AlertHandle) -> String?) {
+    private func answerDialog(_ command: String, app: LinuxAppController, settles: Bool = true, _ act: (Dialogs.AlertHandle) -> String?) {
         let answered: ObjectIdentifier? = {
             guard let dialog = Dialogs.current else { fail("\(command): no dialog"); return nil }
             if let error = act(dialog) { fail("\(command): \(error)"); return nil }
@@ -293,7 +292,7 @@ public final class AutomationScript {
             Dialogs.current.map { ObjectIdentifier($0) } != answered
         }
         if closed == false { fail("\(command): the dialog did not close") }
-        settle(app: app)
+        if settles { settle(app: app) }
     }
 
     /// Stand-in for another application's window (`app-focus off`).

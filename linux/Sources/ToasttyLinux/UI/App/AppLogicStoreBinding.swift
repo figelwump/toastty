@@ -49,6 +49,15 @@ public final class AppLogicStoreBinding: LinuxStoreBinding, LinuxSessionSource, 
         return LinuxObservation { MainActor.assumeIsolated { subscription.cancel() } }
     }
 
+    public func observeLiveTitles(_ handler: @escaping @MainActor (UUID) -> Void) -> LinuxObservation {
+        let subscription = logic.observeLiveTitles(handler)
+        return LinuxObservation { MainActor.assumeIsolated { subscription.cancel() } }
+    }
+
+    public func workspace(containingPanelID panelID: UUID) -> WorkspaceState? {
+        logic.displayWorkspace(containingPanelID: panelID)
+    }
+
     public var sessions: any LinuxSessionSource { self }
     public var commands: any LinuxAppCommandHandling { self }
 
