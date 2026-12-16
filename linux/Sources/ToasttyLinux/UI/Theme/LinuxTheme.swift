@@ -30,8 +30,9 @@ public enum LinuxColorSchemePreference: String, CaseIterable, Sendable {
 @MainActor
 public enum LinuxTheme {
     private static var provider: OpaquePointer?
+    private static var scaleProvider: OpaquePointer?
 
-    public static func install() {
+    public static func install(interfaceScale: Double = 1) {
         guard provider == nil, let display = gdk_display_get_default() else { return }
         let cssProvider = gtk_css_provider_new()!
         let manager = adw_style_manager_get_default()!
@@ -41,8 +42,22 @@ public enum LinuxTheme {
         updatePalette()
         gtk_style_context_add_provider_for_display(display, OpaquePointer(cssProvider), guint(GTK_STYLE_PROVIDER_PRIORITY_APPLICATION))
         provider = OpaquePointer(cssProvider)
+
+        let scale = gtk_css_provider_new()!
+        gtk_style_context_add_provider_for_display(display, OpaquePointer(scale), guint(GTK_STYLE_PROVIDER_PRIORITY_APPLICATION))
+        scaleProvider = OpaquePointer(scale)
+        applyInterfaceScale(interfaceScale)
         // Includes desktop preference changes while Follow System is selected.
         Signal.notify(manager, "dark") { updatePalette() }
+    }
+
+    /// Scale each GTK root once. Descendants retain their relative sizes,
+    /// and GTK keeps resolving the base font and DPI from the desktop.
+    static func applyInterfaceScale(_ scale: Double) {
+        guard let scaleProvider else { return }
+        let percent = Int((scale * 100).rounded())
+        let css = percent == 100 ? "" : "window { font-size: \(percent)%; }"
+        gtk_css_provider_load_from_string(cast(scaleProvider), css)
     }
 
     public static func apply(_ preference: LinuxColorSchemePreference) {
@@ -152,6 +167,10 @@ public enum LinuxTheme {
       --toastty-card-amber: #e8930c;
       --toastty-card-ink: #1c1917;
     }
+
+    /* Adwaita sizes narrow view-switcher labels in rem, relative to
+       GTK's default rather than the containing window. */
+    viewswitcher button > stack > box.narrow { font-size: 0.75em; }
 
     /* Sidebar */
     .toastty-sidebar { background-color: var(--sidebar-bg-color); }
@@ -301,7 +320,7 @@ public enum LinuxTheme {
       --toastty-done: #7cc47f;
       --toastty-quiet: #8a8279;
     }
-    .task-mark { min-width: 10px; min-height: 10px; border-radius: 2px; font-size: 7pt; font-weight: 900; }
+    .task-mark { min-width: 10px; min-height: 10px; border-radius: 2px; font-size: 0.65em; font-weight: 900; }
     .task-mark.starting { min-width: 8px; min-height: 8px; border: 1px dashed var(--toastty-quiet); border-radius: 2px; }
     .task-mark.setup-problem { min-width: 8px; min-height: 8px; border: 1px dashed var(--toastty-approval); border-radius: 2px; }
     .task-mark.review { background-color: color-mix(in srgb, var(--toastty-review) 22%, transparent); }

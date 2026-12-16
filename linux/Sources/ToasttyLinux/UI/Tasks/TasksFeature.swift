@@ -407,14 +407,12 @@ final class TasksWindowFeature: LinuxWindowFeature {
         case "coordinator.restart":
             coordinatorUI.perform(.restart)
             return true
-        // While a chat's field has the keyboard, the text size keys size
-        // the chat, not the terminals.
         case "text-size.increase":
-            return coordinatorUI.changeTextScale(.increase)
+            return coordinatorUI.changeInterfaceScale(.increase)
         case "text-size.decrease":
-            return coordinatorUI.changeTextScale(.decrease)
+            return coordinatorUI.changeInterfaceScale(.decrease)
         case "text-size.reset":
-            return coordinatorUI.changeTextScale(.reset)
+            return coordinatorUI.changeInterfaceScale(.reset)
         default:
             return false
         }

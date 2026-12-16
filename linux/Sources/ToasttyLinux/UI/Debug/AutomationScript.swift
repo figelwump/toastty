@@ -22,6 +22,7 @@ import Foundation
 ///     sidebar-double-click 0        # double-click sidebar row 0 (rename)
 ///     alt-hints on|off              # show sidebar shortcut hints
 ///     preferences style dark        # in the open Preferences dialog: style system|light|dark,
+///                                   # interface-scale decrease|increase|reset,
 ///                                   # ask-before-quitting on|off, shortcut-hints on|off, font-size <points>
 ///     resize 1280 800
 ///     perform agent.run.claude      # run a window command by id (shortcut/button path)

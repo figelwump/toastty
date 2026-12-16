@@ -1,6 +1,7 @@
 import CoreState
 import Foundation
 import Testing
+@testable import ToasttyAppLogic
 @testable import ToasttyLinuxUI
 
 /// `LinuxUIPreferences` loads from and writes through to its storage
@@ -9,6 +10,7 @@ import Testing
 @MainActor
 struct LinuxUIPreferencesTests {
     final class FakeStorage: LinuxUIPreferenceStorage {
+        var interfaceScale: Double?
         var askBeforeQuitting = true
         var values: [String: Any] = [:]
         var fontSizes: [Double] = []
@@ -59,6 +61,25 @@ struct LinuxUIPreferencesTests {
         #expect(preferences.showsShortcutHintsWithAlt == true)
         #expect(preferences.tabBarAutohide == false)
         #expect(storage.values.isEmpty)
+    }
+
+    @Test func interfaceScaleReusesCoordinatorStepsAndBounds() {
+        let storage = FakeStorage()
+        storage.interfaceScale = 0.9
+        let preferences = LinuxUIPreferences(storage: storage)
+        #expect(preferences.interfaceScalePercent == 90)
+        preferences.changeInterfaceScale(.decrease)
+        preferences.changeInterfaceScale(.decrease)
+        #expect(storage.interfaceScale == 0.8)
+        preferences.changeInterfaceScale(.increase)
+        #expect(storage.interfaceScale == 0.9)
+        for _ in 0..<12 { preferences.changeInterfaceScale(.increase) }
+        #expect(storage.interfaceScale == 2)
+        #expect(LinuxUIPreferences(storage: storage).interfaceScalePercent == 200)
+        preferences.changeInterfaceScale(.reset)
+        #expect(storage.interfaceScale == nil)
+        #expect(LinuxUIPreferences(storage: storage).interfaceScalePercent == 100)
+        #expect(storage.fontSizes.isEmpty)
     }
 
     @Test func withoutStorageTheyStayInMemory() {
