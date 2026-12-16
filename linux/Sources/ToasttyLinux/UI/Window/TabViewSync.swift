@@ -44,7 +44,7 @@ public final class TabViewSync {
         widget = ToasttyLinuxUI.widget(tabView)
         viewRef = GObjectRef(sinking: widget)
         // Toastty's command table owns every tab shortcut.
-        adw_tab_view_set_shortcuts(view, ADW_TAB_VIEW_SHORTCUT_NONE)
+        adw_tab_view_set_shortcuts(view, .init(rawValue: 0))
         Gtk.expand(widget)
 
         Signal.notify(view, "selected-page") { [weak self] in

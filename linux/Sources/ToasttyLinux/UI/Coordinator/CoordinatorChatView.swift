@@ -28,14 +28,10 @@ final class CoordinatorChatView {
     private let noticeLabel: WidgetPtr
     private let noticeButtons: WidgetPtr
     let composer: CoordinatorComposer
-    private let scaleProvider: OpaquePointer
-    private let scaleClass: String
     private var subscriptions: [AnyCancellable] = []
     private var shownPanelID: UUID?
     private lazy var renderScheduler = RenderScheduler("coordinator-chat") { [weak self] in self?.render() }
     private var lastNotice: CoordinatorChatModel.Notice??
-    private var lastScale: Double = 0
-    private static var nextScaleID = 0
 
     init(ui: TasksUI, windowID: UUID, host: CoordinatorChatModel.Host) {
         self.ui = ui
@@ -45,13 +41,6 @@ final class CoordinatorChatView {
         rootRef = GObjectRef(sinking: root)
         Gtk.setName(root, "coordinator.chat.\(host == .dock ? "dock" : "panel")")
         Gtk.expand(root)
-        Self.nextScaleID += 1
-        scaleClass = "coordinator-chat-scale-\(Self.nextScaleID)"
-        Gtk.addClasses(root, [scaleClass])
-        scaleProvider = OpaquePointer(gtk_css_provider_new()!)
-        if let display = gdk_display_get_default() {
-            gtk_style_context_add_provider_for_display(display, cast(scaleProvider), guint(GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1))
-        }
 
         let stack = gtk_overlay_new()!
         Gtk.expand(stack)
@@ -118,9 +107,6 @@ final class CoordinatorChatView {
         unmapped()
         transcript.teardown()
         composer.teardown()
-        if let display = gdk_display_get_default() {
-            gtk_style_context_remove_provider_for_display(display, cast(scaleProvider))
-        }
     }
 
     private var controller: CoordinatorController? { ui.tasks.coordinatorController }
@@ -200,11 +186,6 @@ final class CoordinatorChatView {
         Gtk.setVisible(introduction, model.showsIntroduction)
         renderNotice(model.notice)
         composer.render(placeholderText: CoordinatorChatPresentation.composerPlaceholder(quickEntryShortcut: ui.board.newTaskShortcut))
-        if model.textScale != lastScale {
-            lastScale = model.textScale
-            let css = ".\(scaleClass) .transcript, .\(scaleClass) .composer-text { font-size: \(Int((model.textScale * 100).rounded()))%; }"
-            gtk_css_provider_load_from_string(cast(scaleProvider), css)
-        }
     }
 
     private func renderNotice(_ notice: CoordinatorChatModel.Notice?) {

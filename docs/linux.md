@@ -38,7 +38,7 @@ Products land in `linux/.build/debug/` (or `release/`).
 ```bash
 scripts/automation/check.sh                  # full local gate (runs scripts/linux/check.sh)
 scripts/automation/smoke-ui.sh               # shared smoke scripts, on a private Broadway display
-scripts/linux/test.sh                        # all test targets
+scripts/linux/test.sh                        # all test targets, several runs at a time
 scripts/linux/test.sh CoreStateTests         # swift test --filter
 scripts/linux/test.sh --shared-only          # shared-core tests only
 ```
@@ -56,15 +56,30 @@ inherited `TOASTTY_*`, `CODEX_*`, and `CLAUDE*` variables are removed. The
 temp directory deliberately avoids `/tmp` (a stray `/tmp/.git` breaks the
 repository-root tests) and any git checkout, and is short enough for 108-byte
 `AF_UNIX` socket paths. `TOASTTY_LINUX_TEST_KEEP=1` keeps it for inspection.
-Without a FILTER each test target runs as its own `swift test --filter
-'^<Target>\.'` with a fresh isolation directory (SwiftPM links every target
-into one test runner, so one home would be shared across workstreams'
-suites). The test processes' `PATH` drops `~/.local/bin` and `~/bin`, so
-installed agent CLIs (`codex`, `claude`) do not change what launch tests plan;
-tests that need a real agent CLI skip. Swift Testing runs serially
+Without a FILTER `scripts/linux/test-units.py` splits the suites into runs of
+their own, and `test.sh` starts as many at a time as the processors and the
+free memory allow (`TOASTTY_LINUX_TEST_JOBS` sets a number). Each run has a
+fresh isolation directory, so suites that run at the same time share neither
+a home nor sockets. A run that passes prints one line, a run that fails its
+whole output, and the script fails unless every listed test ran.
+
+The test processes' `PATH` drops `~/.local/bin` and `~/bin`, so installed agent CLIs (`codex`, `claude`) do not change what launch tests plan;
+tests that need a real agent CLI skip. Within a run Swift Testing is serial
 (`--no-parallel`; `TOASTTY_LINUX_TEST_PARALLEL=1` restores the default): the
 App-layer suites share process-wide state (UserDefaults, environment,
 `NotificationCenter`, platform services) and race in parallel.
+
+GUI tests and smoke scripts start their display with
+`scripts/automation/broadway-display.py`, which runs `gtk4-broadwayd` with a
+viewer attached. GTK limits a display without a viewer to one frame a second,
+and GTK draws only when something asks for a frame. A script that waits for
+frames must therefore request each one, as `AutomationScript.settle` does.
+`expect` steps wait up to 3 seconds for their values.
+
+`scripts/linux/check.sh` runs its independent parts at the same time: the
+self-tests, the smoke scripts, the Tasks check, the test suites, and the
+release build with the install and package tests. The release build has a build
+directory of its own, `linux/.build/check-release`.
 
 `--shared-only` (both scripts) uses `linux/.shared-only/`, a generated package
 holding only the block between `// MARK: shared-core` and
@@ -193,10 +208,18 @@ loaded before the first window is built:
 | Setting | Store |
 |---|---|
 | Ask Before Quitting | `AppStore.setAskBeforeQuitting` → `toastty.askBeforeQuitting` (`ToasttySettingsStore`, as the macOS menu toggle); the quit confirmation reads the same value |
+| Interface Scale | Reuses the coordinator's `toastty.coordinator.chatTextScale` value in `ToasttyAppDefaults.current`. Reset removes the override. |
 | Default Font Size | `terminal-font-size` in the Toastty `config` (the active line is rewritten, or the template's commented example is uncommented in place); startup, Reload Configuration and Ghostty config loads re-apply it |
 | Style (Linux only) | `toastty.linux.colorScheme` (`system`/`light`/`dark`) in `ToasttyAppDefaults.current`; `TOASTTY_LINUX_COLOR_SCHEME` overrides it for one run without saving |
 | Shortcut Hints (Linux only) | `toastty.linux.showsShortcutHintsWithAlt` |
 | Tab bar autohide (Linux only, no dialog row yet) | `toastty.linux.tabBarAutohide` |
+
+Choose **Preferences → General → Interface Scale** to resize native text in
+all windows from 80% to 200%. At 100%, GTK uses the desktop font and text
+scaling. With the coordinator composer focused, Ctrl++ or Ctrl+= and Ctrl+-
+adjust the scale by ten percentage points. Ctrl+0 restores 100%. Terminal
+fonts, browser pages, local documents and Scratchpad content keep their own
+sizes.
 
 Choose **Preferences → General → Style** to use **Follow System** (the
 default), **Light**, or **Dark**. Changes apply immediately to the sidebar,
@@ -613,6 +636,34 @@ mouse, rendering, clipboard, search UI) is the GTK frontend's
 implements `LinuxTerminalSurface` and forwards runtime events); the macOS
 AppKit host files stay excluded.
 
+#### Startup order
+
+A restored terminal costs about 50 ms on the main thread (a shell and an
+OpenGL context), so a start with dozens of them shows the window first:
+
+1. `LinuxAppController.onFirstActivation` calls `logic.prepareRestoredAgents()`
+   (`TerminalRuntimeRegistry.prepareRestoredManagedLaunches`). It plans the
+   resume of each restored agent and starts its session, before any window,
+   terminal or store observer. Without it, tasks and the sidebar would take an
+   agent whose terminal does not exist yet for one that ended. Within this
+   batch, the agents share one check of Toastty's skills on disk.
+2. `WorkspaceContentController` makes only the selected workspace in its first
+   render, and `present()` shows the window.
+3. After the first frame it makes the other workspaces one at a time from an
+   idle callback: the coordinator, then workspaces with an agent to resume,
+   then the rest. Input and drawing run between two of them. A workspace is
+   made at once when the user opens it, or when a running pane moves into it.
+   `terminalLaunchConfiguration` then returns the prepared resume.
+
+`LinuxAppController.hasRemainingWorkspaces` is true until step 3 ends.
+Automation is reported ready, and automation scripts start, only after it.
+
+A resume command goes to its terminal without asking for the keyboard: GTK
+gives a widget the focus only in the active window and the visible workspace.
+The login shell that finds the agents' `PATH` (`ManagedAgentBasePathResolver`)
+runs in a session of its own: an interactive shell in the background of the
+terminal that started Toastty would be stopped by the kernel.
+
 ### Web panel seam
 
 `WebPanelRuntimeRegistry` is shared; `linux/Sources/ToasttyAppLogic/WebPanels/LinuxWebPanelRuntimes.swift`
@@ -652,9 +703,9 @@ the WKWebView runtime); that logic belongs in the panels port.
 It accepts the registry's Markdown view mode, appearance and link opener and
 keeps the appearance in step across panels (`applyAppearance`), but the
 WebKitGTK host has no view-mode toggle or appearance menu yet: Markdown
-shows formatted, the bundle's default. Scratchpad zoom
-(`adjustMagnification`) returns `nil` (unsupported) and reports a
-magnification of 1.
+shows formatted, the bundle's default. The Scratchpad runtime applies
+`adjustMagnification` to its attached view. The `panel.scratchpad.state`
+query reports that view's `runtimeMagnification`, or 1 when detached.
 
 ### Remote Access on Linux
 
@@ -817,6 +868,12 @@ over its terminal and in the dock (with a fake Claude transcript), quick
 entry, and the What's new question. Screenshots go to
 `artifacts/manual/linux-tasks/`.
 
+`scripts/linux/e2e-accessibility.sh` runs an accessibility client against the
+coordinator's chat. GTK 4.24 crashes when a client lists its objects after a
+label with links is gone, so make such labels with `Gtk.markupLabel`. GTK has
+no accessibility on Broadway: the script uses a private headless sway display,
+and reports SKIP when sway, the AT-SPI bus launcher or PyGObject is missing.
+
 ## Terminal integration (Ghostty)
 
 Every terminal panel in `toastty-linux` is a real Ghostty terminal
@@ -859,9 +916,11 @@ Behavior:
   command from `/proc/<pid>/cmdline`). `exit` or Ctrl+D in the shell closes
   the pane without asking. As on macOS, Enter in the close, close-tab,
   close-workspace and quit prompts picks Close/Quit (Escape cancels).
-- **Links.** Ghostty `open_url` (Ctrl+click): http(s) opens in the right
-  panel browser; Shift held or other URLs go to the desktop handler
-  (`g_app_info_launch_default_for_uri`).
+- **Links.** Ctrl+click a printed `toastty://task/<id>` URL or an OSC 8
+  task link to visit the task space or select the task in Tasks when
+  its space is closed. This works even when an agent captures the mouse.
+  Other `toastty:` URLs are ignored. Ordinary links follow the shared
+  terminal routing preferences.
 - **Drops.** File lists insert shell-escaped paths
   (`TerminalDropPayloadBuilder`); dropped images without a file are saved as
   PNG under `$XDG_CACHE_HOME/toastty/dropped-images/` and inserted as a path;
@@ -968,6 +1027,9 @@ the slot only while it is shown:
   from the panel's state. A browser reloads its URL and loses its page
   history; a Scratchpad or a local document reloads from its stored
   document or file. Pages are not cached.
+  "Off the screen" is the panel's `unmap`, which libadwaita 1.5 (Ubuntu
+  24.04) does not give a hidden side panel, so `LinuxWindowController` unmaps
+  it there (`mapRightPanelWhileShown`).
 - A page with unsaved work (a local document's draft) is never released.
 - Automation can build a hidden panel's page off screen
   (`LinuxBrowserHostMaterializer`, `loadPage(offscreen:)`). That page stays
@@ -1065,6 +1127,10 @@ measures edit-to-frame and frame interval in a large local document.
   script world (`toastty-scratchpad-links`) and open a browser tab;
   navigation is limited to the bundle and `about:`. Documents are read from
   `<config>/scratchpad` (the `ScratchpadDocumentStore` files).
+  In a focused Scratchpad, Ctrl+plus or Ctrl+= magnifies the whole page,
+  Ctrl+minus steps back down, and Ctrl+0 resets to 100%. The browser
+  steps from 100% to 300% apply to the live view only. The generated
+  iframe keeps its layout and scroll position.
 
 ### Browser automation (`toastty browser`)
 
@@ -1265,10 +1331,19 @@ code hops back to the main thread with `MainLoop.dispatch` (g_idle_add), not
   `lib/toastty/share/toastty/version`, which the About dialog shows. The
   default formats are `deb` and `appimage`; `scripts/linux/fetch-appimagetool.sh`
   installs the pinned, checksum-verified appimagetool.
+- WebKit runs each page's web process in a `bwrap` sandbox, which needs an
+  unprivileged user namespace. Ubuntu 24.04's AppArmor refuses those to
+  programs without a profile, and WebKit then aborts the app. The `.deb`
+  installs a profile that allows it, `/etc/apparmor.d/toastty`
+  (`linux/packaging/deb/`), as Ubuntu does for its own apps with a web view.
+  The AppImage and `install.sh` cannot install one, so `WebSandbox` tries the
+  sandbox before the first page. While it fails, web panels show
+  `WebSandboxNotice` with the command that allows it, and Try Again. Toastty
+  never turns the sandbox off. `WebSandboxTests` covers both.
 - `scripts/linux/test-package.sh`: launches the built `.deb` and AppImage on
-  Broadway (or `--real-window`), runs a terminal command, starts Claude Code
-  and Codex with a one-word prompt, and writes screenshots, transcripts and
-  `report.md` under `artifacts/package-tests/`. `scripts/linux/check.sh` runs
+  Broadway (or `--real-window`), runs a terminal command, opens a web panel,
+  starts Claude Code and Codex with a one-word prompt, and writes screenshots,
+  transcripts and `report.md` under `artifacts/package-tests/`. `scripts/linux/check.sh` runs
   it with `--agents none`.
 - `scripts/release/publish-linux-release.sh`: attaches the packages to the
   `v<version>` GitHub Release after the macOS publish created it.
@@ -1354,6 +1429,7 @@ code (macOS branches unchanged); run a macOS build
 | `Sources/App/Tasks/TaskBoard.swift`, `TaskCoordinator+Merge.swift`, `Sources/App/AppControl/AppControlExecutor+Tasks.swift` | Linux requires an agent waiting at its prompt for Mark Done, including on the CLI and after completion confirmation. Apply the same rule to the Mac task UI and its close-task-space confirmation when that work is implemented. |
 | `Sources/Core/Tasks/QuickEntryShortcut.swift` | `symbolLabel` reads `Alt+Shift+T` on Linux (GTK's form; Command is Super) |
 | `Sources/App/Tasks/QuickEntry/QuickEntryController.swift` | no `willTerminate` observer on Linux: `LinuxTaskStack.prepareForTermination` calls `handleTermination()` from the shutdown (a `queue: .main` observer deadlocked the shutdown under Swift Testing, see Known issues) |
+| `Sources/ConversationUI/ToasttyMarkdownChunking.swift` | the parsed-text cache has its own key type on Linux: Foundation there can give equal `NSString`s different hashes, and `NSCache` then ends the process. Both Tuist graphs build this file |
 | `Sources/App/Tasks/QuickEntry/QuickEntryModel.swift` | `QuickEntryKeyLabels`: the picker keys read Ctrl+1/Ctrl+2/Ctrl+→ on Linux; the two `NSPasteboard` methods are macOS-only (GTK reads its clipboard and drops itself) |
 | `Sources/App/Coordinator/CoordinatorComposerDelivery.swift` (new, from `CoordinatorComposerView.swift`) | the send button's help names Ctrl+Return on Linux |
 | `Sources/App/Tasks/TaskWebhookApprovalPresentation.swift` (new) | the sheet names Toastty's key file and "this computer" on Linux, the Keychain and "this Mac" on macOS |
@@ -1376,7 +1452,10 @@ code (macOS branches unchanged); run a macOS build
 | `Tests/Core/ToasttyLogConfigurationTests.swift` | Linux default log path expectation |
 | `Tests/Core/ToasttyRuntimePathsTests.swift` | Linux default log path expectation; Linux-only XDG path test |
 | `Tests/Core/ManagedAgentPathResolverTests.swift` | (unguarded, platform-neutral) expectation accounts for merged-/usr systems where `/bin` -> `/usr/bin` |
-| `Sources/App/Terminal/TerminalRuntimeRegistry.swift` | `#elseif os(Linux)` prompt state and close confirmation read the Linux surface; `#if TOASTTY_HAS_GHOSTTY_KIT \|\| os(Linux)` exposes `workspaceID(containing:)` and the launch-configuration / restored-launch logic (`surfaceLaunchConfiguration`, `markInitialSurfaceLaunchCompleted`) without GhosttyKit |
+| `Sources/App/Terminal/TerminalRuntimeRegistry.swift` | `#elseif os(Linux)` prompt state and close confirmation read the Linux surface; `#if TOASTTY_HAS_GHOSTTY_KIT \|\| os(Linux)` exposes `workspaceID(containing:)` and the launch-configuration / restored-launch logic (`surfaceLaunchConfiguration`, `markInitialSurfaceLaunchCompleted`) without GhosttyKit; a restored agent's resume command never asks for keyboard focus on Linux. Unguarded, called only on Linux: `prepareRestoredManagedLaunches` (see Startup order) |
+| `Sources/Core/Sessions/ManagedAgentBasePathResolver.swift`, `Tests/Core/ManagedAgentBasePathResolverTests.swift` | the login-shell `PATH` probe runs with `posix_spawn` in its own session on Linux (Glibc's `POSIX_SPAWN_SETSID`), and its timeout kills the shell's process group; three tests cover it |
+| `Sources/App/Agents/ManagedAgentLaunchPlanner.swift`, `AgentLaunchService.swift`, `CodexManagedLaunchSkillsResolver.swift` | (unguarded, called only by `prepareRestoredManagedLaunches`) `sharingRestoredSkillsPreparation` lets the restored agents share one check of Toastty's skills on disk |
+| `Sources/App/Tasks/TaskBoard.swift` | (unguarded, applies to macOS too) a terminal's title or folder report no longer syncs the task records, which do not hold either |
 | `Sources/App/Terminal/Runtime/TerminalMetadataService.swift` | compiled on Linux (`#if TOASTTY_HAS_GHOSTTY_KIT \|\| os(Linux)`); a Linux-only `handleDesktopNotification(title:body:workspaceID:panelID:state:)` entry routes notifications by panel instead of Ghostty surface handle |
 | `Sources/App/Terminal/GhosttyRuntimeAction.swift` | mechanical split of the `GhosttyRuntimeAction` value type out of `GhosttyRuntimeManager.swift`, compiled for `TOASTTY_HAS_GHOSTTY_KIT \|\| os(Linux)` |
 | `Sources/App/Persistence/WorkspaceLayoutPersistence.swift` | no `#selector` on Linux: the display-change observer uses a block observer (no target queue, see `SystemNotificationSender.swift`) |
@@ -1390,6 +1469,7 @@ code (macOS branches unchanged); run a macOS build
 | `Tests/App/WorkspaceMergeEndToEndTests.swift` | Linux CLI path next to the test runner; the pull-request script comes from the resolved app resources (the test runner has no bundle resources) |
 | `Sources/App/Agents/ToasttyAgentPluginBundle.swift` | `bundleRootURL(bundle:)` (macOS value unchanged: `<resources>/ToasttyAgentPluginBundle`) backs `bundledPluginURL`; on Linux, for `Bundle.main`, `linuxBundleRootURL` looks in `TOASTTY_APP_RESOURCES_PATH` (install) and then the checkout root (same layout) |
 | `Sources/App/Agents/ManagedAgentHelperInstaller.swift` | staging the CLI and agent shim into a runtime home also links the `lib*.so*` files beside the source executables: an installed helper finds the Swift runtime only through `$ORIGIN` |
+| `Tests/App/TerminalRuntimeRegistryManagedAgentResumeTests.swift` | the tests that send Ghostty runtime actions, and the one for a queued pane that moves ahead on selection, are macOS-only |
 | `Tests/App/ManagedAgentResumeResolverTests.swift` | (unguarded, platform-neutral) the transcript-path assertion compares symlink-resolved paths (`/var` vs `/private/var` on macOS) |
 | `Sources/App/Agents/CodexSkillsManager.swift` | (unguarded, same path on macOS) the default marketplace source is `ToasttyAgentPluginBundle.bundleRootURL()` instead of a restated `Bundle.main.resourceURL` path |
 | `Sources/CLIKit/ToasttyCLI.swift` | `#if os(Linux)` hook at the top of `run` hands `toastty browser …` to `BrowserCLICommand` |
@@ -1451,8 +1531,8 @@ list). Inside mirrored files, these are guarded (`#if os(macOS)` or
   and format from the panel state, and the 6 socket tests listed above stay
   disabled.
 - `automation.capture_screenshot` forces a layout pass before snapshotting
-  (Broadway without a viewer never ticks the frame clock, so a window whose
-  state just changed had no allocation). Under Broadway the Ghostty texture
+  (without a viewer a Broadway display draws one frame a second, so a window
+  whose state just changed can have no allocation yet). Under Broadway the Ghostty texture
   in the capture can lag the terminal contents; on a real display it is
   current. `scripts/linux/e2e-app-logic.sh` checks that a PNG is written.
 - The command palette catalog and `CommandPaletteActionHandler` are not

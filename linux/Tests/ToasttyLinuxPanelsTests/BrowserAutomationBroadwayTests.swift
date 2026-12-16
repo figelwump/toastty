@@ -58,7 +58,7 @@ struct BrowserAutomationBroadwayTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TOASTTY_LINUX_SKIP_GUI_TESTS"] != "1"))
     func browserCommandsDriveALocalApp() throws {
-        guard let broadwayd = PanelsBroadwaySmokeTests.which("gtk4-broadwayd") else { Issue.record("gtk4-broadwayd not installed"); return }
+        guard PanelsBroadwaySmokeTests.which("gtk4-broadwayd") != nil else { Issue.record("gtk4-broadwayd not installed"); return }
         guard let binary = PanelsBroadwaySmokeTests.appBinary() else { Issue.record("toastty-linux binary not found; build it first"); return }
         let cliPath = URL(fileURLWithPath: binary).deletingLastPathComponent().appendingPathComponent("toastty").path
         guard FileManager.default.isExecutableFile(atPath: cliPath) else { Issue.record("toastty CLI not found next to \(binary)"); return }
@@ -88,7 +88,7 @@ struct BrowserAutomationBroadwayTests {
         for key in environment.keys where key.hasPrefix("TOASTTY_") { environment.removeValue(forKey: key) }
 
         let (broadway, display) = try BroadwayLauncher.start(
-            broadwayd, displays: 55..<80, environment: environment, log: work.appendingPathComponent("broadwayd.log")
+            displays: 55..<80, environment: environment, log: work.appendingPathComponent("broadwayd.log")
         )
         defer { kill(broadway.processIdentifier, SIGKILL); _ = PanelsBroadwaySmokeTests.waitForExit(broadway, timeout: 5) }
 

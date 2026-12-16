@@ -3,7 +3,7 @@ import Testing
 
 /// Preferences dialog settings survive a restart. Change every setting
 /// through the dialog's rows (Style, Ask Before Quitting, Shortcut Hints,
-/// Default Font Size), quit as a user does, relaunch with the same home and
+/// Default Font Size, Interface Scale), quit as a user does, relaunch with the same home and
 /// check the model, the applied style and the reopened dialog's rows; then
 /// change them back and check that sticks too.
 ///
@@ -28,6 +28,9 @@ struct PreferencesPersistenceTests {
         action app.preferences
         wait 300
         expect dialog=AdwPreferencesDialog prefsDialogStyle=system prefsDialogAskBeforeQuitting=true prefsDialogShortcutHints=true
+        expect prefInterfaceScale=100 prefsDialogInterfaceScale=100%
+        preferences interface-scale decrease
+        expect prefInterfaceScale=90 prefsDialogInterfaceScale=90%
         preferences style dark
         preferences ask-before-quitting off
         preferences shortcut-hints off
@@ -37,6 +40,7 @@ struct PreferencesPersistenceTests {
         window-close
         """)
         var stored = try harness.storedDefaults()
+        #expect(stored["toastty.coordinator.chatTextScale"] as? Double == 0.9)
         #expect(stored["toastty.askBeforeQuitting"] as? Bool == false)
         #expect(stored["toastty.linux.colorScheme"] as? String == "dark")
         #expect(stored["toastty.linux.showsShortcutHintsWithAlt"] as? Bool == false)
@@ -51,6 +55,9 @@ struct PreferencesPersistenceTests {
         action app.preferences
         wait 300
         expect prefsDialogStyle=dark prefsDialogAskBeforeQuitting=false prefsDialogShortcutHints=false prefsDialogFontSize=17
+        expect prefInterfaceScale=90 prefsDialogInterfaceScale=90%
+        preferences interface-scale reset
+        expect prefInterfaceScale=100 prefsDialogInterfaceScale=100% defaultFontSize=17
         preferences style light
         preferences ask-before-quitting on
         preferences shortcut-hints on
@@ -62,6 +69,7 @@ struct PreferencesPersistenceTests {
         dialog-click confirm
         """)
         stored = try harness.storedDefaults()
+        #expect(stored["toastty.coordinator.chatTextScale"] == nil)
         #expect(stored["toastty.askBeforeQuitting"] as? Bool == true)
         #expect(stored["toastty.linux.colorScheme"] as? String == "light")
         #expect(stored["toastty.linux.showsShortcutHintsWithAlt"] as? Bool == true)
@@ -72,6 +80,7 @@ struct PreferencesPersistenceTests {
         expect prefStyle=light appliedStyle=light prefAskBeforeQuitting=true sharedAskBeforeQuitting=true prefShortcutHints=true defaultFontSize=11
         action app.preferences
         wait 300
+        expect prefInterfaceScale=100 prefsDialogInterfaceScale=100%
         expect prefsDialogStyle=light prefsDialogAskBeforeQuitting=true prefsDialogShortcutHints=true prefsDialogFontSize=11
         close-dialog
         quit

@@ -214,6 +214,23 @@ struct CommandRouterTests {
         #expect(fixture.tab.resolvedFocusedPanelID == slots[0])
     }
 
+    @Test(arguments: [WebPanelPlacement.rightPanel, .splitRight])
+    func scratchpadOwnsTextSizeOnlyWhileFocused(_ placement: WebPanelPlacement) throws {
+        let fixture = Fixture()
+        let terminal = try #require(fixture.tab.resolvedFocusedPanelID)
+        fixture.store.send(.createWebPanel(
+            workspaceID: fixture.workspaceID,
+            panel: WebPanelState(definition: .scratchpad, scratchpad: ScratchpadState(documentID: UUID(), revision: 1)),
+            placement: placement
+        ))
+        for command in ["text-size.increase", "text-size.decrease", "text-size.reset"] {
+            #expect(CommandRouter.route(command, windowID: fixture.windowID, state: fixture.store.state) == .app(command))
+        }
+        fixture.store.send(.focusPanel(workspaceID: fixture.workspaceID, panelID: terminal))
+        #expect(CommandRouter.route("text-size.increase", windowID: fixture.windowID, state: fixture.store.state)
+            == .actions([.increaseWindowTerminalFont(windowID: fixture.windowID)]))
+    }
+
     @Test func textSizeIsPerWindow() {
         let fixture = Fixture()
         let base = fixture.store.state.effectiveTerminalFontPoints(for: fixture.windowID)

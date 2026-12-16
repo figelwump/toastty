@@ -1,0 +1,5 @@
+#!/bin/sh
+set -e
+if [ "$1" = purge ]; then
+  rm -f /etc/apparmor.d/disable/toastty /etc/apparmor.d/force-complain/toastty /etc/apparmor.d/local/toastty
+fi

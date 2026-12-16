@@ -982,6 +982,10 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         )
     }
 
+    func sharingRestoredSkillsPreparation(_ body: () -> Void) {
+        managedLaunchPlanner.sharingRestoredSkillsPreparation(body)
+    }
+
     func discardManagedLaunch(sessionID: String) {
         managedLaunchPlanner.discardManagedLaunch(sessionID: sessionID)
     }

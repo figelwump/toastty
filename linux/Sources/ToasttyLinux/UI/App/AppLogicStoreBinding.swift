@@ -3,7 +3,7 @@ import CGtk
 import CoreState
 import Foundation
 import ToasttyAppKitShim
-import ToasttyAppLogic
+@testable import ToasttyAppLogic
 
 /// `LinuxStoreBinding` over the app-logic layer's `AppStore`
 /// (`LinuxAppLogic`): every UI action goes through `AppStore.send`, so
@@ -188,6 +188,10 @@ extension ToasttyLinuxMain {
         webPanels.attach(logic: logic)
         RightPanelController.recentsSource = AppLogicRightPanelRecents(logic: logic)
         logic.setBrowserHostMaterializer { [weak app] panelID in app?.materializeWebPanel(panelID: panelID) }
+        app.onFirstActivation = { [weak app] in
+            // The placeholder terminals resume no agents.
+            if app?.ghosttyTerminalHost != nil { logic.prepareRestoredAgents() }
+        }
         app.installTerminals { app in AppLogicTerminalRuntimeBridge(logic: logic, store: app.store) }
         app.installRemoteAccessUI(logic: logic)
         app.installTasksUI(logic: logic)
@@ -231,7 +235,13 @@ extension ToasttyLinuxMain {
             logic.map { ["sharedAskBeforeQuitting": String($0.askBeforeQuitting)] } ?? [:]
         }
         Signal.connect(app.application, "activate", after: true) {
-            MainLoop.idle { logic.markAutomationReady() }
+            // Automation can use every restored terminal once it is told that
+            // the app is ready.
+            MainLoop.timeout(milliseconds: 10) { [weak app] in
+                if app?.hasRemainingWorkspaces == true { return true }
+                logic.markAutomationReady()
+                return false
+            }
         }
         Signal.connect(app.application, "shutdown") {
             logic.shutdown()
@@ -272,6 +282,19 @@ extension ToasttyLinuxMain {
 final class AppLogicUIPreferenceStorage: LinuxUIPreferenceStorage {
     private let logic: LinuxAppLogic
     init(logic: LinuxAppLogic) { self.logic = logic }
+
+    // Keep the coordinator's existing Double key and its automation isolation.
+    var interfaceScale: Double? {
+        get { logic.tasks.userDefaults?.object(forKey: CoordinatorChatModel.textScaleDefaultsKey) as? Double }
+        set {
+            let key = CoordinatorChatModel.textScaleDefaultsKey
+            if let newValue {
+                logic.tasks.userDefaults?.set(newValue, forKey: key)
+            } else {
+                logic.tasks.userDefaults?.removeObject(forKey: key)
+            }
+        }
+    }
 
     var askBeforeQuitting: Bool { logic.askBeforeQuitting }
     func setAskBeforeQuitting(_ value: Bool) { logic.setAskBeforeQuitting(value) }

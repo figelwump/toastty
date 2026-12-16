@@ -18,6 +18,8 @@ public final class LinuxAppController {
     private var sessionObservation: LinuxObservation?
     private var liveTitleObservation: LinuxObservation?
     private var hasActivated = false
+    /// Runs once, before the first windows are made.
+    public var onFirstActivation: (() -> Void)?
     public var automation: AutomationScript?
     /// App-wide UI features the app keeps alive (tasks and the coordinator).
     var tasksUI: AnyObject?
@@ -83,7 +85,7 @@ public final class LinuxAppController {
     }
 
     private func startup() {
-        LinuxTheme.install()
+        LinuxTheme.install(interfaceScale: preferences.interfaceScale)
         AppIcon.install()
         LinuxTheme.apply(preferences.colorScheme)
         registerAccelerators()
@@ -95,6 +97,7 @@ public final class LinuxAppController {
             return
         }
         hasActivated = true
+        onFirstActivation?()
         observation = store.observe { [weak self] state in self?.stateChanged(state) }
         liveTitleObservation = store.observeLiveTitles { [weak self] panelID in
             self?.windows.values.forEach { $0.liveTitleChanged(panelID: panelID) }
@@ -270,6 +273,9 @@ public final class LinuxAppController {
             confirmIsDefault: true
         ) { quit() }
     }
+
+    /// Whether a window still makes workspaces that it restored.
+    public var hasRemainingWorkspaces: Bool { windows.values.contains(where: \.content.hasRemainingWorkspaces) }
 
     public var orderedWindows: [LinuxWindowController] {
         windowOrder.compactMap { windows[$0] }

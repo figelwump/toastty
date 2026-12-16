@@ -188,6 +188,32 @@ struct RemoteTaskBoardTests {
         #expect(harness.server.sessionListSnapshots.isEmpty)
     }
 
+    /// A relaunch binds every restored agent at once. One session list says
+    /// it, not one for each agent.
+    @Test func agentsThatStartTogetherSendOneSessionList() async throws {
+        let fixture = try TaskCoordinatorTests.Fixture()
+        let harness = try Harness(fixture)
+        defer { harness.removeRuntimeFiles() }
+        let spaces = try (1...6).map { try harness.makeUntrackedTaskSpace(title: "Task space \($0)") }
+        try await harness.waitForSnapshot { Set(spaces).isSubset(of: $0.workspaces.map(\.id)) }
+        try await Task.sleep(for: .milliseconds(200))
+        harness.server.removeAllBroadcasts()
+
+        for space in spaces {
+            let panelID = try #require(fixture.store.state.workspacesByID[space]?.focusedPanelID)
+            let selection = try #require(fixture.store.state.workspaceSelection(containingPanelID: panelID))
+            fixture.sessionRuntimeStore.startSession(
+                sessionID: "agent-\(space)", agent: .claude, panelID: panelID, windowID: selection.windowID,
+                workspaceID: space, codexStatusTrackingSource: .externallyReported, cwd: nil, repoRoot: nil, at: Date()
+            )
+        }
+        try await harness.waitForSnapshot { snapshot in
+            Set(spaces).isSubset(of: snapshot.conversations.filter { $0.state != .ended }.map(\.placement.workspaceID))
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(harness.server.sessionListSnapshots.count < spaces.count)
+    }
+
     @Test func agentActivityUpdatesTheLinkedTaskInTheSessionList() async throws {
         let fixture = try TaskCoordinatorTests.Fixture()
         let harness = try Harness(fixture)

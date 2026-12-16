@@ -42,6 +42,27 @@ public enum Gtk {
         return label
     }
 
+    /// A label with Pango markup. Make every label that can hold `<a href>`
+    /// links here.
+    ///
+    /// GTK (4.24 at least) crashes the app when an accessibility client lists
+    /// its objects after a label with links is gone. GTK makes a link's
+    /// accessible object while it registers the label's own, and that
+    /// registers the label a second time. Removing the label then drops only
+    /// one of the two entries, and the next `GetItems` request reads freed
+    /// memory. So make the links as soon as the label is in a window, before
+    /// GTK registers it. Any earlier, the label would register without its role.
+    public static func markupLabel(_ markup: String) -> WidgetPtr {
+        let label = gtk_label_new(nil)!
+        gtk_label_set_markup(cast(label), markup)
+        Signal.notify(label, "root") {
+            guard gtk_widget_get_root(label) != nil,
+                  let link = gtk_accessible_get_first_accessible_child(cast(label)) else { return }
+            g_object_unref(UnsafeMutableRawPointer(link))
+        }
+        return label
+    }
+
     public static func setLabel(_ label: WidgetPtr, _ text: String) {
         gtk_label_set_text(cast(label), text)
     }

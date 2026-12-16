@@ -207,6 +207,11 @@ public enum CommandRouter {
 
         // Text size: terminals scale per window; web panels zoom per panel.
         case "text-size.increase", "text-size.decrease", "text-size.reset":
+            if case .web(let web)? = panelTarget, web.definition == .scratchpad {
+                // Magnification belongs to the live Scratchpad runtime, even
+                // when the terminal behind the right panel is still selected.
+                return .app(commandID)
+            }
             if let panelTargetID, case .web(let web)? = panelTarget, web.definition == .browser {
                 switch commandID {
                 case "text-size.increase": return .actions([.increaseBrowserPanelPageZoom(panelID: panelTargetID)])

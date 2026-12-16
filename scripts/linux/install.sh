@@ -8,7 +8,8 @@
 #                    still points at PREFIX (scripts/linux/package.sh)
 #   --debug          install the debug build (default: release)
 #   --no-build       do not build; install what is already in the build dir
-#   --build-dir DIR  SwiftPM products directory (default: linux/.build/<config>)
+#   --build-dir DIR  SwiftPM products directory (default: $TOASTTY_LINUX_BUILD_DIR,
+#                    else linux/.build/<config>)
 #   --uninstall      remove a previous install from the prefix
 #   --dry-run        print what would happen
 #
@@ -49,7 +50,7 @@ while [[ $# -gt 0 ]]; do
     --build-dir) build_dir="$2"; shift ;;
     --uninstall) uninstall=1 ;;
     --dry-run) dry_run=1 ;;
-    -h|--help) sed -n '2,28p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,29p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "install.sh: unknown argument: $1" >&2; exit 64 ;;
   esac
   shift
@@ -83,7 +84,7 @@ fi
 # shellcheck source=/dev/null
 source "$repo_root/linux/env.sh"
 if [[ -z "$build_dir" ]]; then
-  build_dir="$repo_root/linux/.build/$configuration"
+  build_dir="${TOASTTY_LINUX_BUILD_DIR:-$repo_root/linux/.build/$configuration}"
 fi
 if [[ "$build" == "1" ]]; then
   run "$repo_root/scripts/linux/build.sh" "--$configuration" \

@@ -1,0 +1,7 @@
+#!/bin/sh
+set -e
+# Load the AppArmor profile now; later boots load it from /etc/apparmor.d. A
+# failure costs web panels only, and Toastty explains it in the panel.
+if [ "$1" = configure ] && aa-enabled --quiet 2>/dev/null; then
+  apparmor_parser -r -T -W /etc/apparmor.d/toastty || true
+fi

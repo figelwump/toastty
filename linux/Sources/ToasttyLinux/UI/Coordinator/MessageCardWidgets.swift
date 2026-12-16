@@ -441,8 +441,7 @@ enum MessageCardWidgets {
         case .new: ("+", "muted")
         case .other: ("→", "muted")
         }
-        let label = gtk_label_new(nil)!
-        gtk_label_set_markup(cast(label), MarkdownWidgets.markup(line.text, linkPresenter: nil))
+        let label = Gtk.markupLabel(MarkdownWidgets.markup(line.text, linkPresenter: nil))
         gtk_label_set_xalign(cast(label), 0)
         gtk_label_set_single_line_mode(cast(label), 1)
         gtk_label_set_ellipsize(cast(label), PANGO_ELLIPSIZE_END)
@@ -467,8 +466,7 @@ enum MessageCardWidgets {
         Gtk.append(line, Gtk.label(text, classes: ["message-card-line-text", "dim-label"]))
         Gtk.append(line, Gtk.label("·", classes: ["dim-label"], ellipsize: false))
         let url = CoordinatorTaskLink.url(taskID: task.id)
-        let title = gtk_label_new(nil)!
-        gtk_label_set_markup(cast(title), "<a href=\"\(MarkdownWidgets.escape(url.absoluteString))\"><b>\(MarkdownWidgets.escape(ConversationLinkChip.taskTitle(task.title)))</b></a>")
+        let title = Gtk.markupLabel("<a href=\"\(MarkdownWidgets.escape(url.absoluteString))\"><b>\(MarkdownWidgets.escape(ConversationLinkChip.taskTitle(task.title)))</b></a>")
         gtk_label_set_xalign(cast(title), 0)
         gtk_label_set_ellipsize(cast(title), PANGO_ELLIPSIZE_END)
         Gtk.addClasses(title, ["message-card-line-title"])
@@ -594,8 +592,7 @@ enum MessageCardWidgets {
         } else {
             "<b>\(MarkdownWidgets.escape(ConversationLinkChip.taskTitle(task.title)))</b>"
         }
-        let label = gtk_label_new(nil)!
-        gtk_label_set_markup(cast(label), "<a href=\"\(MarkdownWidgets.escape(url.absoluteString))\">\(inner)</a>")
+        let label = Gtk.markupLabel("<a href=\"\(MarkdownWidgets.escape(url.absoluteString))\">\(inner)</a>")
         gtk_label_set_xalign(cast(label), 0)
         gtk_label_set_ellipsize(cast(label), PANGO_ELLIPSIZE_END)
         gtk_label_set_single_line_mode(cast(label), 1)
@@ -917,8 +914,7 @@ enum OfferCardWidgets {
             gtk_widget_set_margin_top(kindLabel, 2)
             Gtk.append(line, kindLabel)
         }
-        let title = gtk_label_new(nil)!
-        gtk_label_set_markup(cast(title), titleMarkup(offer.title))
+        let title = Gtk.markupLabel(titleMarkup(offer.title))
         gtk_label_set_xalign(cast(title), 0)
         gtk_label_set_wrap(cast(title), 1)
         gtk_label_set_wrap_mode(cast(title), PANGO_WRAP_WORD_CHAR)

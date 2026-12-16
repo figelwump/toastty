@@ -790,7 +790,9 @@ final class TaskBoardStore: ObservableObject {
             self?.recordAnswer(link: link, state: state)
         }
         storeObserverToken = store.addActionAppliedObserver { [weak self] action, previousState, nextState in
-            self?.syncRecords(state: nextState)
+            // A terminal's title or folder is in no task record, and shells
+            // report one at each prompt.
+            if case .updateTerminalPanelMetadata = action {} else { self?.syncRecords(state: nextState) }
             if Self.stageInputsChanged(from: previousState, to: nextState) {
                 self?.scheduleStateTimesPass()
             }

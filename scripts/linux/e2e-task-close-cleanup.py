@@ -326,7 +326,7 @@ def main():
         directory.mkdir(parents=True)
     rt.chmod(0o700)
     socket_path = str(work / 's.sock')
-    display = 90 + (os.getpid() % 30)
+    display = 180 + (os.getpid() % 20)
 
     origin, project = work / 'origin.git', work / 'project'
 
@@ -376,7 +376,7 @@ def main():
         evidence['steps'].append(dict(step=name, at=round(time.time(), 2), **facts))
         print(f'[close-check] {name} {json.dumps(facts, default=str)}', flush=True)
 
-    broadway = subprocess.Popen(['gtk4-broadwayd', f':{display}'], env=dict(environment),
+    broadway = subprocess.Popen([str(Path(__file__).resolve().parents[1] / 'automation/broadway-display.py'), f':{display}'], env=dict(environment),
                                 stdout=open(work / 'broadwayd.log', 'w'), stderr=subprocess.STDOUT)
     time.sleep(0.5)
     app = App(binary, cli, environment, socket_path, work / 'app.log', project)

@@ -28,10 +28,12 @@ public final class LinuxWindowController {
     /// The store's sessions, for features that draw session rows.
     public var sessions: any LinuxSessionSource { store.sessions }
     let hosts: PanelHostRegistry
-    private let preferences: LinuxUIPreferences
+    let preferences: LinuxUIPreferences
     private let toastOverlay: WidgetPtr
     private let outerSplit: WidgetPtr
     private let innerSplit: WidgetPtr
+    /// The right panel with its resize handle: `innerSplit`'s sidebar.
+    private let rightPanelSlide: WidgetPtr
     private let header: WidgetPtr
     private let windowTitle: WidgetPtr
     private let tabBar: WidgetPtr
@@ -168,13 +170,27 @@ public final class LinuxWindowController {
         innerSplit = adw_overlay_split_view_new()
         adw_overlay_split_view_set_sidebar_position(cast(innerSplit), GTK_PACK_END)
         adw_overlay_split_view_set_sidebar(cast(innerSplit), rightPanelResize.root)
-        adw_overlay_split_view_set_content(cast(innerSplit), toolbar)
+        // The main column can get much narrower than the window beside
+        // the coordinator dock. Drop its title before it displaces controls.
+        let column = adw_breakpoint_bin_new()!
+        gtk_widget_set_size_request(column, 400, 240)
+        adw_breakpoint_bin_set_child(cast(column), toolbar)
+        let compact = adw_breakpoint_new(adw_breakpoint_condition_parse("max-width: 540sp"))!
+        var hidden = GValue()
+        g_value_init(&hidden, toasttyBooleanType)
+        g_value_set_boolean(&hidden, 0)
+        adw_breakpoint_add_setter(compact, cast(windowTitle), "visible", &hidden)
+        g_value_unset(&hidden)
+        adw_breakpoint_bin_add_breakpoint(cast(column), compact)
+        adw_overlay_split_view_set_content(cast(innerSplit), column)
         // Drag handles and persisted widths use GTK logical pixels, not
         // libadwaita's text-scaled units.
         adw_overlay_split_view_set_sidebar_width_unit(cast(innerSplit), ADW_LENGTH_UNIT_PX)
         adw_overlay_split_view_set_min_sidebar_width(cast(innerSplit), RightAuxPanelState.minWidth)
         adw_overlay_split_view_set_sidebar_width_fraction(cast(innerSplit), RightAuxPanelState.defaultWidthFraction)
         adw_overlay_split_view_set_show_sidebar(cast(innerSplit), 0)
+        rightPanelSlide = rightPanelResize.root
+        if Self.splitViewKeepsHiddenSidebarMapped { gtk_widget_set_child_visible(rightPanelSlide, 0) }
 
         // Widths follow AppState (render): the sidebar uses its override or
         // the Linux default, capped at half the window.
@@ -398,11 +414,19 @@ public final class LinuxWindowController {
         let profiles = TerminalProfileShortcuts.shared
         // Without the app-logic frontend there is nothing to launch.
         guard profiles.agentLauncher != nil else { return }
+        // Leave room for window controls when the dock is open at a large
+        // text size. The tooltip still carries the full profile name.
+        func addButton(_ button: WidgetPtr) {
+            if let label = gtk_button_get_child(cast(button)), isInstance(label, of: gtk_label_get_type()) {
+                gtk_label_set_ellipsize(cast(label), PANGO_ELLIPSIZE_END)
+            }
+            Gtk.append(agentButtons, button)
+        }
         if profiles.agentCatalog.profiles.isEmpty {
             let start = Gtk.button("Get Started…", action: "win.help.getting-started", classes: ["flat", "agent-button"])
             gtk_widget_set_tooltip_text(start, "Set up agents (opens Getting Started)")
             Gtk.setName(start, "topbar.agent.add")
-            Gtk.append(agentButtons, start)
+            addButton(start)
             return
         }
         guard profiles.agentCatalog.showsTopBarButtons else { return }
@@ -413,7 +437,7 @@ public final class LinuxWindowController {
             Gtk.setName(button, "topbar.agent.\(command.profileID)")
             let commandID = command.id
             Signal.connect(button, "clicked") { [weak self] in _ = self?.perform(commandID) }
-            Gtk.append(agentButtons, button)
+            addButton(button)
             agentButtonsByProfileID[command.profileID] = button
         }
     }
@@ -461,6 +485,29 @@ public final class LinuxWindowController {
     private func setShowSidebar(_ split: WidgetPtr, _ show: Bool) {
         if adw_overlay_split_view_get_show_sidebar(cast(split)).bool != show {
             adw_overlay_split_view_set_show_sidebar(cast(split), show.gboolean)
+        }
+    }
+
+    /// libadwaita 1.6 and later unmap a hidden sidebar. 1.5 (Ubuntu 24.04)
+    /// only moves it out of view, so its web pages would never learn that
+    /// they left the screen and would keep their processes.
+    private static var splitViewKeepsHiddenSidebarMapped: Bool {
+        adw_get_major_version() == 1 && adw_get_minor_version() < 6
+    }
+
+    /// Does for the right panel what libadwaita 1.6 does.
+    private func mapRightPanelWhileShown() {
+        guard Self.splitViewKeepsHiddenSidebarMapped else { return }
+        if adw_overlay_split_view_get_show_sidebar(cast(innerSplit)).bool {
+            gtk_widget_set_child_visible(rightPanelSlide, 1)
+            return
+        }
+        // Once it has slid out.
+        _ = MainLoop.timeout(milliseconds: 500) { [weak self] in
+            guard let self, self.isClosing == false,
+                  adw_overlay_split_view_get_show_sidebar(cast(self.innerSplit)).bool == false else { return false }
+            gtk_widget_set_child_visible(self.rightPanelSlide, 0)
+            return false
         }
     }
 
@@ -824,6 +871,7 @@ public final class LinuxWindowController {
                 self.store.send(.toggleSidebar(windowID: self.windowID))
             }
         }
+        Signal.notify(innerSplit, "show-sidebar") { [weak self] in self?.mapRightPanelWhileShown() }
         Signal.notify(innerSplit, "show-sidebar") { [weak self] in
             guard let self, self.isSyncing == false,
                   let selection = self.store.state.workspaceSelection(in: self.windowID) else { return }
@@ -836,11 +884,13 @@ public final class LinuxWindowController {
 
     public func present() {
         gtk_window_present(cast(window))
+        content.makeRemainingWorkspaces()
     }
 
     /// Destroys the GTK window without asking (state already dropped it).
     public func destroy() {
         isClosing = true
+        content.teardown()
         for feature in features { feature.teardown() }
         sidebar.teardown()
         gtk_window_destroy(cast(window))

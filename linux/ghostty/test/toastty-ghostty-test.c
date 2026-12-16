@@ -10,7 +10,8 @@
  *   5. clipboard round-trips: OSC 52 write -> GdkClipboard (standard and
  *      primary), GdkClipboard -> paste into the terminal
  *   6. key filter interception
- *   7. quit while a terminal floods title updates: with the app mailbox full
+ *   7. Ctrl+click task links while the program captures mouse input
+ *   8. quit while a terminal floods title updates: with the app mailbox full
  *      and no main loop draining it, toastty_ghostty_free_all_surfaces must
  *      still return (a watchdog fails the test if it hangs)
  * Exits non-zero on the first failure.
@@ -51,6 +52,7 @@ watchdog_thread (gpointer data)
 }
 static int failures = 0;
 static int render_actions = 0;
+static char *opened_url = NULL;
 
 #define CHECK(cond, ...)                                    \
   do                                                        \
@@ -99,7 +101,13 @@ action_func (ghostty_app_t app, ghostty_target_s target, ghostty_action_s action
 {
   if (action.tag == GHOSTTY_ACTION_RENDER)
     render_actions++;
-  return FALSE; /* never claim: let the default handling run */
+  if (action.tag == GHOSTTY_ACTION_OPEN_URL)
+    {
+      g_free (opened_url);
+      opened_url = g_strndup (action.action.open_url.url, action.action.open_url.len);
+      return TRUE; /* never launch a desktop handler in the test */
+    }
+  return FALSE;
 }
 
 static char *
@@ -395,11 +403,13 @@ main (int argc, char **argv)
   {
     ghostty_surface_size_s before = ghostty_surface_size (toastty_ghostty_surface_get_surface (term));
     GridWait w = { toastty_ghostty_surface_get_surface (term), before.columns, before.rows };
-    gtk_widget_set_size_request (GTK_WIDGET (term), 1000, 640);
-    /* Without a browser attached, GTK 4.14 Broadway may not tick the frame
-       clock for a queued toplevel resize. Deliver the child allocation
-       directly, just as the app's headless automation layout does. */
-    gtk_widget_allocate (GTK_WIDGET (term), 1000, 640, -1, NULL);
+    gtk_window_set_default_size (GTK_WINDOW (window), 1000, 640);
+    /* GTK 4.14 on Broadway works out a window's size only when GDK presents
+       it, and gtk_window_present() does not do that for a mapped window. */
+    GdkToplevelLayout *layout = gdk_toplevel_layout_new ();
+    gdk_toplevel_layout_set_resizable (layout, TRUE);
+    gdk_toplevel_present (GDK_TOPLEVEL (gtk_native_get_surface (GTK_NATIVE (window))), layout);
+    gdk_toplevel_layout_unref (layout);
     gboolean changed = spin_until (grid_changed, &w, 10000);
     ghostty_surface_size_s after = ghostty_surface_size (toastty_ghostty_surface_get_surface (term));
     CHECK (changed && after.columns > before.columns && after.rows > before.rows,
@@ -445,6 +455,43 @@ main (int argc, char **argv)
     toastty_ghostty_surface_send_key (term, GDK_KEY_F12, 0, 0, FALSE);
     CHECK (consumed && filter_hits == 1, "key filter claimed F12");
     toastty_ghostty_surface_set_key_filter (term, NULL, NULL, NULL);
+  }
+
+  /* Agent output can be literal Markdown or a label with an OSC 8 URI.
+   * Put each on a known row and click through the embedded mouse API. */
+  {
+    const char *url = "toastty://task/11111111-2222-3333-4444-555555555555";
+    g_autofree char *command = g_strdup_printf (
+      "printf '\\033[2J\\033[H[t](%s)\\n\\033]8;;%s\\007task\\033]8;;\\007\\n"
+      "https://example.org\\n\\033[?1000hready\\n'", url, url);
+    toastty_ghostty_surface_commit_text (term, command);
+    press_enter (term);
+    LineWait lw = { term, "ready" };
+    CHECK (spin_until (has_line, &lw, 5000), "agent links printed");
+    ghostty_surface_t surface = toastty_ghostty_surface_get_surface (term);
+    ghostty_surface_size_s size = ghostty_surface_size (surface);
+    CHECK (ghostty_surface_mouse_captured (surface), "agent enabled mouse reporting");
+    const struct {
+      double column;
+      const char *expected;
+      const char *description;
+    } rows[] = {
+      { 7.5, url, "Markdown task link" },
+      { 1.5, url, "OSC 8 task link" },
+      { 1.5, NULL, "web link stays with agent" },
+    };
+    for (guint row = 0; row < G_N_ELEMENTS (rows); row++)
+      {
+        g_clear_pointer (&opened_url, g_free);
+        ghostty_surface_mouse_pos (surface, rows[row].column * size.cell_width_px,
+                                   (row + 0.5) * size.cell_height_px, GHOSTTY_MODS_CTRL);
+        ghostty_surface_mouse_button (surface, GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, GHOSTTY_MODS_CTRL);
+        ghostty_surface_mouse_button (surface, GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, GHOSTTY_MODS_CTRL);
+        CHECK (g_strcmp0 (opened_url, rows[row].expected) == 0, "Ctrl+click %s", rows[row].description);
+      }
+    /* The TUI receives the web click. Discard its input before exiting. */
+    toastty_ghostty_surface_send_key (term, GDK_KEY_u, 0, GDK_CONTROL_MASK, TRUE);
+    toastty_ghostty_surface_send_key (term, GDK_KEY_u, 0, GDK_CONTROL_MASK, FALSE);
   }
 
   /* Exit status reaches the host */

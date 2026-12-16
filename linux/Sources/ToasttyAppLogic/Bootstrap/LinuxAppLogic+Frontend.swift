@@ -362,6 +362,14 @@ extension LinuxAppLogic {
         )
     }
 
+    /// Starts the sessions of all restored agents. Call it once, before the
+    /// first window: hidden terminals are made after the window shows, and
+    /// tasks, the sidebar and the phone must not take an agent that waits
+    /// for its terminal for one that ended.
+    public func prepareRestoredAgents() {
+        terminalRuntimeRegistry.prepareRestoredManagedLaunches()
+    }
+
     /// The frontend's widget for `panelID` is realized; terminal operations
     /// (send text, read text, search, focus, prompt state) now reach it.
     public func attachTerminalSurface(_ surface: any LinuxTerminalSurface, panelID: UUID) {
@@ -466,13 +474,26 @@ extension LinuxAppLogic {
         }
     }
 
-    /// Cmd/Ctrl-click on a terminal link: local documents open in a Toastty
-    /// panel, directories and local HTML per routing preferences, other URLs
-    /// in the browser panel or the desktop handler (macOS
-    /// `openCommandClickLink`). `alternate` flips the placement preference.
+    /// Ctrl-click keeps task links in Toastty. Other URLs follow the shared
+    /// `openCommandClickLink` routing and placement preferences.
     @discardableResult
     public func openTerminalLink(panelID: UUID, url: URL, alternate: Bool) -> Bool {
-        terminalRuntimeRegistry.openCommandClickLink(url, useAlternatePlacement: alternate, from: panelID)
+        guard CoordinatorTaskLink.isToasttyURL(url) else {
+            return terminalRuntimeRegistry.openCommandClickLink(url, useAlternatePlacement: alternate, from: panelID)
+        }
+        // Claim even invalid or stale Toastty links. Returning false would
+        // let Ghostty retry them with the desktop opener.
+        guard let taskID = CoordinatorTaskLink.taskID(in: url) else { return true }
+        // Ghostty holds its renderer lock during open_url. Wait until it
+        // returns before switching workspaces and changing surface focus.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let windowID = state.workspaceSelection(containingPanelID: panelID)?.windowID else { return }
+            tasks.board.openTask(
+                taskID: taskID, from: windowID, store: store,
+                sessionRuntimeStore: sessionRuntimeStore, source: .ui("terminal_task_link")
+            )
+        }
+        return true
     }
 
     /// Ghostty's configured `font-size` (the baseline Toastty's font steps
@@ -729,6 +750,18 @@ extension LinuxAppLogic {
             return .handled
         case "panel.process-watch.create":
             return watchRunningCommand(windowID: windowID) ? .handled : .failed("No running command to watch")
+        case "text-size.increase", "text-size.decrease", "text-size.reset":
+            // Consume the shortcut even at a limit or while a view is loading.
+            guard case .scratchpad(_, let panelID)? = store.focusedScaleCommandTarget(preferredWindowID: windowID) else {
+                return .handled
+            }
+            let adjustment: ScratchpadMagnificationAdjustment = switch commandID {
+            case "text-size.increase": .increase
+            case "text-size.decrease": .decrease
+            default: .reset
+            }
+            webPanelRuntimeRegistry.adjustScratchpadMagnification(panelID: panelID, adjustment: adjustment)
+            return .handled
         case "scratchpad.create":
             guard let workspaceID = store.commandSelection(preferredWindowID: windowID)?.workspace.id else {
                 return .failed("No workspace for a Scratchpad")

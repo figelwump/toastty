@@ -10,6 +10,9 @@ import Glibc
 /// run) made ours exit on the busy port while the app then found no display
 /// and crashed. Busy displays are skipped, and a server that exits or never
 /// becomes ready is replaced by one on another display.
+///
+/// The server runs under `scripts/automation/broadway-display.py`, which keeps
+/// a viewer attached: without one GTK draws a single frame a second.
 enum BroadwayLauncher {
     struct LaunchError: Error, CustomStringConvertible {
         let description: String
@@ -18,7 +21,6 @@ enum BroadwayLauncher {
     /// `preferred` (e.g. from BROADWAY_TEST_DISPLAY) is tried first, then
     /// displays from `displays` in random order.
     static func start(
-        _ broadwayd: String,
         displays: Range<Int>,
         preferred: Int? = nil,
         environment: [String: String],
@@ -37,10 +39,15 @@ enum BroadwayLauncher {
                 tried.append(":\(display) busy")
                 continue
             }
-            let process = try launch(broadwayd, display: display, environment: environment, log: log)
+            // Another test run can take the display now. Its server answers on
+            // the port, but only ours makes this socket.
+            let socketPath = environment["XDG_RUNTIME_DIR"].map { "\($0)/broadway\(display + 1).socket" }
+            if let socketPath { unlink(socketPath) }
+            let process = try launch(display: display, environment: environment, log: log)
             let deadline = Date().addingTimeInterval(readyTimeout)
             while Date() < deadline, process.isRunning {
-                if portAcceptsConnections(httpPort(display)) { return (process, display) }
+                if socketPath.map({ FileManager.default.fileExists(atPath: $0) }) ?? true,
+                   portAcceptsConnections(httpPort(display)) { return (process, display) }
                 Thread.sleep(forTimeInterval: 0.05)
             }
             if process.isRunning {
@@ -57,9 +64,13 @@ enum BroadwayLauncher {
     /// broadwayd serves display N over HTTP on port 8080 + N.
     static func httpPort(_ display: Int) -> UInt16 { UInt16(8080 + display) }
 
-    private static func launch(_ path: String, display: Int, environment: [String: String], log: URL) throws -> Process {
+    private static let viewerScript = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("scripts/automation/broadway-display.py")
+
+    private static func launch(display: Int, environment: [String: String], log: URL) throws -> Process {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: path)
+        process.executableURL = viewerScript
         process.arguments = [":\(display)"]
         process.environment = environment
         if !FileManager.default.fileExists(atPath: log.path) {

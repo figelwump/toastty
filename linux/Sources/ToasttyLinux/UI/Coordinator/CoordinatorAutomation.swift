@@ -97,13 +97,6 @@ extension CoordinatorWindowUI {
     /// `coordinatorChatFits`: the narrowest dock.
     static let chatMinimumWidthLimit = Int32(WindowState.minCoordinatorDockWidth)
 
-    /// The chat on screen: the dock's, else the full view's.
-    var visibleChat: CoordinatorChatView? {
-        if gtk_widget_get_mapped(dockChat.root).bool { return dockChat }
-        if gtk_widget_get_mapped(panelChat.root).bool { return panelChat }
-        return nil
-    }
-
     var automationSummary: [String: String] {
         let model = automationController?.chat
         var summary: [String: String] = [

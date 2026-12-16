@@ -324,7 +324,7 @@ test('Linux quick gate never builds or launches packages and preserves the full 
     'scripts/automation/runtime-ownership-self-test.sh', 'scripts/automation/cleanup-artifacts-self-test.sh',
     'scripts/automation/tailscale-serve-auth-probe-self-test.sh', 'scripts/agents/toastty-plugin-self-test.sh',
     'linux/ghostty/test/run-tests.sh', 'scripts/linux/build.sh', 'scripts/automation/workspace-tabs-smoke.sh',
-    'scripts/automation/smoke-ui.sh', 'scripts/linux/e2e-tasks.sh', 'scripts/linux/e2e-install.sh',
+    'scripts/automation/smoke-ui.sh', 'scripts/linux/e2e-tasks.sh', 'scripts/linux/e2e-accessibility.sh', 'scripts/linux/e2e-install.sh',
     'scripts/linux/fetch-appimagetool.sh', 'scripts/linux/package.sh', 'scripts/linux/test-package.sh', 'scripts/linux/test.sh',
   ];
   for (const path of fixturePaths) {
@@ -347,7 +347,7 @@ test('Linux quick gate never builds or launches packages and preserves the full 
   for (const args of [[], ['--quick'], ['--quick', '--swift-tests']]) {
     const { status, proof, error } = invoke(...args);
     assert.equal(status, 0, error);
-    for (const command of ['build.sh --product', 'run-tests.sh --no-build', 'smoke-ui.sh', 'workspace-tabs-smoke.sh', 'e2e-tasks.sh']) {
+    for (const command of ['build.sh --product', 'run-tests.sh --no-build', 'smoke-ui.sh', 'workspace-tabs-smoke.sh', 'e2e-tasks.sh', 'e2e-accessibility.sh']) {
       assert.ok(proof.includes(command), command);
     }
     for (const command of ['build.sh --release', 'e2e-install.sh --release', 'fetch-appimagetool.sh', 'package.sh --version', 'test-package.sh']) {

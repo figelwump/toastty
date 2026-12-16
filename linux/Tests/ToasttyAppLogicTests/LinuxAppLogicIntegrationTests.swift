@@ -285,6 +285,58 @@ struct LinuxAppLogicIntegrationTests {
         stateSubscription.cancel()
     }
 
+    @Test func terminalTaskLinksStayInToastty() async throws {
+        let services = HeadlessLinuxPlatformServices()
+        var external: [URL] = []
+        services.urlOpener = { external.append($0); return true }
+        let instance = try makeInstance(platformServices: services)
+        defer { instance.tearDown() }
+        let logic = instance.logic
+        let windowID = try #require(logic.state.windows.first?.id)
+        let parent = try #require(logic.store.selectedWorkspace)
+        let panelID = try #require(parent.focusedPanelID)
+        let workspaceID = UUID()
+        let terminalID = UUID()
+        var open = TaskRecord(createdAt: Date(), text: "Open", title: "Open", slug: "open", source: .cli)
+        open.operation.taskSpace = .init(workspaceID: workspaceID, panelID: terminalID)
+        let closed = TaskRecord(createdAt: Date(), text: "Closed", title: "Closed", slug: "closed", source: .cli)
+        try logic.tasks.coordinator.records.insert(open)
+        try logic.tasks.coordinator.records.insert(closed)
+        #expect(logic.send(.createTaskSpace(
+            windowID: windowID, workspaceID: workspaceID, panelID: terminalID,
+            parentWorkspaceID: parent.id, spawningSessionID: nil, taskID: open.id,
+            title: open.title, terminalCWD: instance.root.path
+        )))
+
+        let url = CoordinatorTaskLink.url(taskID: open.id)
+        for invalid in [
+            CoordinatorTaskLink.url(taskID: UUID()),
+            URL(string: url.absoluteString + "?extra=1")!,
+            URL(string: "toastty://action/open-agent-profiles")!,
+        ] {
+            #expect(logic.openTerminalLink(panelID: panelID, url: invalid, alternate: false))
+        }
+        // Drain queued navigation. None of the links above should act.
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        #expect(logic.store.selectedWorkspace?.id == parent.id)
+        #expect(logic.state.window(id: windowID)?.showsTasksView == false)
+
+        #expect(logic.openTerminalLink(panelID: panelID, url: url, alternate: false))
+        try await LinuxTestSupport.waitUntil("open task space") {
+            logic.store.selectedWorkspace?.id == workspaceID
+        }
+        #expect(logic.openTerminalLink(
+            panelID: terminalID, url: CoordinatorTaskLink.url(taskID: closed.id), alternate: true
+        ))
+        try await LinuxTestSupport.waitUntil("closed task in Tasks") {
+            logic.state.window(id: windowID)?.showsTasksView == true
+        }
+        #expect(logic.tasks.board.tasksViewSelection(windowID: windowID)?.taskID == closed.id)
+        #expect(external.isEmpty)
+    }
+
     /// The frontend entry points the GTK shell calls besides the socket:
     /// terminal link clicks (macOS command-click rules), app commands
     /// (`scratchpad.create`), browser secondary opens, and desktop
@@ -449,13 +501,16 @@ final class RecordingTerminalSurface: LinuxTerminalSurface {
     var needsCloseConfirmation: Bool? = false
     var actions: [String] = []
     var invalidated = false
+    /// Whether the widget can have the keyboard: not while its window, or
+    /// its workspace, is behind another.
+    var acceptsFocus = true
 
     func sendText(_ text: String) { typed.append(text) }
     func sendReturn() -> Bool { returnCount += 1; return true }
     func sendEscape() -> Bool { escapeCount += 1; return true }
     func readText(includeScrollback: Bool) -> String? { visibleText }
     func performBindingAction(_ action: String) -> Bool { actions.append(action); return true }
-    func grabFocus() -> Bool { true }
+    func grabFocus() -> Bool { acceptsFocus }
     var promptState: LinuxTerminalPromptState { prompt }
     func invalidate() { invalidated = true }
 }

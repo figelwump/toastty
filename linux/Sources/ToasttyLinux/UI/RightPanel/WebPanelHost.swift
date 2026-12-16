@@ -25,6 +25,9 @@ public final class WebPanelHost: RightPanelContentHosting, WindowCommandHandling
         var windowID: UUID
     }
     private var slots: [UUID: Slot] = [:]
+    /// The notices in the slots of panels that were refused a page because
+    /// WebKit's sandbox cannot start (`WebSandbox`).
+    private var sandboxNotices: [UUID: GObjectRef] = [:]
     /// Pages built off screen for automation (`loadPage(offscreen:)`) and
     /// not shown since.
     private var offscreenPanelIDs: Set<UUID> = []
@@ -118,6 +121,11 @@ public final class WebPanelHost: RightPanelContentHosting, WindowCommandHandling
     public func loadPage(panelID: UUID, offscreen: Bool = false) -> WebPanelController? {
         if let existing = controllers[panelID] { return existing }
         guard let slot = slots[panelID], case .web(let web) = slot.panel else { return nil }
+        guard WebSandbox.isAvailable() else {
+            showSandboxNotice(panelID: panelID, in: slot.ref.widgetPointer)
+            return nil
+        }
+        if let notice = sandboxNotices.removeValue(forKey: panelID) { Gtk.detachFromParent(notice.widgetPointer) }
         let windowID = services.state.workspaceSelection(containingPanelID: panelID)?.windowID ?? slot.windowID
         let controller: WebPanelController
         switch web.definition {
@@ -142,6 +150,25 @@ public final class WebPanelHost: RightPanelContentHosting, WindowCommandHandling
         (services as? StoreWebPanelServices)?.hooks.panelDidAttach?(panelID, controller)
         decorationObservers.forEach { $0(panelID) }
         return controller
+    }
+
+    /// Whether the panel shows the notice that WebKit's sandbox cannot start.
+    func isSandboxNoticeShown(panelID: UUID) -> Bool { sandboxNotices[panelID] != nil }
+
+    private func showSandboxNotice(panelID: UUID, in slot: WidgetPtr) {
+        guard sandboxNotices[panelID] == nil else { return }
+        let notice = WebSandboxNotice.make(
+            copy: { [services] in services.copyToClipboard($0) },
+            tryAgain: { [weak self] in self?.retrySandbox() }
+        )
+        sandboxNotices[panelID] = GObjectRef(sinking: notice)
+        Gtk.append(slot, notice)
+    }
+
+    /// Builds the pages on screen that the sandbox held back. The others are
+    /// built when they show.
+    private func retrySandbox() {
+        for panelID in Array(sandboxNotices.keys) where isOnScreen(panelID: panelID) { loadPage(panelID: panelID) }
     }
 
     /// Releases the panel's page and its web process, and keeps its slot:
@@ -203,6 +230,7 @@ public final class WebPanelHost: RightPanelContentHosting, WindowCommandHandling
             (services as? StoreWebPanelServices)?.hooks.panelWillDetach?(panelID, controller)
             controller.close()
         }
+        sandboxNotices.removeValue(forKey: panelID)
         if let slot = slots.removeValue(forKey: panelID) {
             Gtk.detachFromParent(slot.ref.widgetPointer)
         }
