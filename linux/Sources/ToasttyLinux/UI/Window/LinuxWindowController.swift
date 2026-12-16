@@ -809,11 +809,13 @@ public final class LinuxWindowController {
 
     public func present() {
         gtk_window_present(cast(window))
+        content.makeRemainingWorkspaces()
     }
 
     /// Destroys the GTK window without asking (state already dropped it).
     public func destroy() {
         isClosing = true
+        content.teardown()
         for feature in features { feature.teardown() }
         sidebar.teardown()
         gtk_window_destroy(cast(window))

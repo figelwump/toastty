@@ -174,6 +174,46 @@ final class CodexSkillsManagerTests: XCTestCase {
         XCTAssertTrue(fixture.recorder.operations.contains("plugin.install"))
     }
 
+    /// A relaunch restores many agents at once: one check of the files on
+    /// disk serves them all, and the next restore checks again.
+    func testRestoredLaunchesPreparedTogetherShareOneSkillsCheck() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let codexURL = try fixture.makeCodexExecutable()
+        let runtime = fixture.runtime()
+        let first = try fixture.manager.prepareForManagedLaunch(runtime: runtime)
+        let skillURL = URL(fileURLWithPath: try XCTUnwrap(first.status.cachePath), isDirectory: true)
+            .appendingPathComponent("skills/toastty-capabilities/SKILL.md")
+        let resolver = CodexManagedLaunchSkillsResolver(
+            homeDirectoryURL: fixture.homeURL,
+            manager: fixture.manager,
+            processEnvironment: { ["PATH": "/usr/bin:/bin"] }
+        )
+        func restore() -> CodexManagedLaunchSkillsDecision {
+            resolver.resolveForRestoredManagedLaunch(
+                request: ManagedAgentLaunchRequest(
+                    agent: .codex, panelID: UUID(), argv: ["codex", "resume", UUID().uuidString], cwd: fixture.rootURL.path,
+                    environment: ["CODEX_HOME": runtime.codexHomeURL.path],
+                    codexCapabilityHint: ManagedCodexCapabilityHint(
+                        resolvedExecutablePath: codexURL.path, processPath: "/usr/bin:/bin"
+                    )
+                ),
+                workingDirectory: fixture.rootURL.path
+            )
+        }
+        fixture.recorder.reset()
+
+        resolver.sharingRestoredPreparation {
+            XCTAssertNotNil(restore().configuration)
+            do { try "\nChanged.\n".append(to: skillURL) } catch { XCTFail("\(error)") }
+            XCTAssertEqual(restore().configuration?.contentDigest, first.configuration?.contentDigest)
+            XCTAssertFalse(fixture.recorder.operations.contains("plugin.install"))
+        }
+
+        XCTAssertEqual(restore().configuration?.contentDigest, first.configuration?.contentDigest)
+        XCTAssertTrue(fixture.recorder.operations.contains("plugin.install"), "A later restore reads the disk")
+    }
+
     func testStaleExtraCacheVersionTriggersRepopulation() throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
@@ -1771,6 +1811,15 @@ private extension CodexSkillsManagerTests {
             userCatalog = ToasttyUserSkillCatalog(
                 runtimePaths: .resolve(homeDirectoryPath: homeURL.path, environment: [:])
             )
+        }
+
+        /// An executable with a name that launch resolution takes for Codex.
+        func makeCodexExecutable() throws -> URL {
+            let url = rootURL.appendingPathComponent("bin/codex")
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("#!/bin/sh\nexit 0\n".utf8).write(to: url)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+            return url
         }
 
         func makeRestartedManager() -> CodexSkillsManager {

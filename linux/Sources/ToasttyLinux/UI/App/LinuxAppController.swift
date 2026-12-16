@@ -17,6 +17,8 @@ public final class LinuxAppController {
     private var observation: LinuxObservation?
     private var sessionObservation: LinuxObservation?
     private var hasActivated = false
+    /// Runs once, before the first windows are made.
+    public var onFirstActivation: (() -> Void)?
     public var automation: AutomationScript?
     /// App-wide UI features the app keeps alive (tasks and the coordinator).
     var tasksUI: AnyObject?
@@ -94,6 +96,7 @@ public final class LinuxAppController {
             return
         }
         hasActivated = true
+        onFirstActivation?()
         observation = store.observe { [weak self] state in self?.stateChanged(state) }
         sessionObservation = store.sessions.observe { [weak self] in
             self?.windows.values.forEach { $0.scheduleRender() }
@@ -266,6 +269,9 @@ public final class LinuxAppController {
             confirmIsDefault: true
         ) { quit() }
     }
+
+    /// Whether a window still makes workspaces that it restored.
+    public var hasRemainingWorkspaces: Bool { windows.values.contains(where: \.content.hasRemainingWorkspaces) }
 
     public var orderedWindows: [LinuxWindowController] {
         windowOrder.compactMap { windows[$0] }

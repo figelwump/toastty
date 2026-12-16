@@ -221,6 +221,111 @@ public struct ManagedAgentBasePathResolver {
         "'\(value.replacingOccurrences(of: "'", with: "'\"'\"'"))'"
     }
 
+    #if os(Linux)
+    /// Runs the shell in a session of its own, with no terminal.
+    ///
+    /// A Toastty started from a terminal would otherwise share it with this
+    /// interactive shell, which is not the terminal's foreground job. Linux
+    /// then stops the shell as soon as it sets up job control, and a stopped
+    /// process outlives SIGINT and SIGTERM: the probe took its whole time
+    /// limit, found no path, and left the stopped shell behind.
+    static func runShellCommand(
+        shellPath: String,
+        arguments: [String],
+        environment: [String: String],
+        timeout: TimeInterval
+    ) -> ProbeOutput? {
+        var stdoutPipe: [Int32] = [-1, -1]
+        var stderrPipe: [Int32] = [-1, -1]
+        defer { for descriptor in stdoutPipe + stderrPipe where descriptor >= 0 { close(descriptor) } }
+        guard pipe(&stdoutPipe) == 0, pipe(&stderrPipe) == 0 else { return nil }
+        // Keeps the pipes out of other processes Toastty starts meanwhile.
+        for descriptor in stdoutPipe + stderrPipe { _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC) }
+
+        var actions = posix_spawn_file_actions_t()
+        var attributes = posix_spawnattr_t()
+        posix_spawn_file_actions_init(&actions)
+        posix_spawnattr_init(&attributes)
+        defer {
+            posix_spawn_file_actions_destroy(&actions)
+            posix_spawnattr_destroy(&attributes)
+        }
+        posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
+        posix_spawn_file_actions_adddup2(&actions, stdoutPipe[1], STDOUT_FILENO)
+        posix_spawn_file_actions_adddup2(&actions, stderrPipe[1], STDERR_FILENO)
+        posix_spawn_file_actions_addclosefrom_np(&actions, 3)
+        // Glibc's POSIX_SPAWN_SETSID, which Swift does not import.
+        let newSession: Int32 = 0x80
+        posix_spawnattr_setflags(&attributes, Int16(newSession | Int32(POSIX_SPAWN_SETSIGDEF) | Int32(POSIX_SPAWN_SETSIGMASK)))
+        var defaultSignals = sigset_t()
+        sigfillset(&defaultSignals)
+        posix_spawnattr_setsigdefault(&attributes, &defaultSignals)
+        var noSignals = sigset_t()
+        sigemptyset(&noSignals)
+        posix_spawnattr_setsigmask(&attributes, &noSignals)
+
+        var argv: [UnsafeMutablePointer<CChar>?] = ([shellPath] + arguments).map { strdup($0) } + [nil]
+        var envp: [UnsafeMutablePointer<CChar>?] = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer { (argv + envp).forEach { free($0) } }
+        var processID = pid_t()
+        guard posix_spawn(&processID, shellPath, &actions, &attributes, &argv, &envp) == 0 else { return nil }
+        close(stdoutPipe[1]); stdoutPipe[1] = -1
+        close(stderrPipe[1]); stderrPipe[1] = -1
+
+        var stdout = Data()
+        var stderr = Data()
+        var openDescriptors: Set<Int32> = [stdoutPipe[0], stderrPipe[0]]
+        for descriptor in openDescriptors {
+            _ = fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK)
+        }
+        // Reads what is there now, so output never fills a pipe and blocks
+        // the shell.
+        func readAvailable() {
+            var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+            for descriptor in openDescriptors {
+                while true {
+                    let count = read(descriptor, &buffer, buffer.count)
+                    if count > 0 {
+                        if descriptor == stdoutPipe[0] { stdout.append(contentsOf: buffer[..<count]) } else { stderr.append(contentsOf: buffer[..<count]) }
+                    } else if count < 0, errno == EINTR {
+                        continue
+                    } else {
+                        if count == 0 { openDescriptors.remove(descriptor) }
+                        break
+                    }
+                }
+            }
+        }
+
+        let deadline = DispatchTime.now() + timeout
+        var status: Int32 = 0
+        while true {
+            let result = waitpid(processID, &status, WNOHANG)
+            if result == processID { break }
+            if result < 0, errno != EINTR { return nil }
+            guard DispatchTime.now() < deadline else {
+                // SIGKILL also ends a stopped shell, and the group is what
+                // the shell started.
+                kill(-processID, SIGKILL)
+                while waitpid(processID, &status, 0) < 0, errno == EINTR {}
+                return nil
+            }
+            var descriptors = openDescriptors.map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) }
+            // A short wait: the shell's exit does not wake `poll` while
+            // something it started in the background holds the pipes open.
+            poll(&descriptors, nfds_t(descriptors.count), descriptors.isEmpty ? 2 : 20)
+            readAvailable()
+        }
+        // The shell's own output is in the pipes by now. What it left
+        // running may keep them open, so do not wait for their end.
+        readAvailable()
+        return ProbeOutput(
+            exitCode: status & 0x7F == 0 ? (status >> 8) & 0xFF : 128 + (status & 0x7F),
+            stdout: String(decoding: stdout, as: UTF8.self),
+            stderr: String(decoding: stderr, as: UTF8.self)
+        )
+    }
+    #else
     private static func runShellCommand(
         shellPath: String,
         arguments: [String],
@@ -268,4 +373,5 @@ public struct ManagedAgentBasePathResolver {
             stderr: String(data: stderrData, encoding: .utf8) ?? ""
         )
     }
+    #endif
 }

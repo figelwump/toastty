@@ -607,6 +607,34 @@ mouse, rendering, clipboard, search UI) is the GTK frontend's
 implements `LinuxTerminalSurface` and forwards runtime events); the macOS
 AppKit host files stay excluded.
 
+#### Startup order
+
+A restored terminal costs about 50 ms on the main thread (a shell and an
+OpenGL context), so a start with dozens of them shows the window first:
+
+1. `LinuxAppController.onFirstActivation` calls `logic.prepareRestoredAgents()`
+   (`TerminalRuntimeRegistry.prepareRestoredManagedLaunches`). It plans the
+   resume of each restored agent and starts its session, before any window,
+   terminal or store observer. Without it, tasks and the sidebar would take an
+   agent whose terminal does not exist yet for one that ended. Within this
+   batch, the agents share one check of Toastty's skills on disk.
+2. `WorkspaceContentController` makes only the selected workspace in its first
+   render, and `present()` shows the window.
+3. After the first frame it makes the other workspaces one at a time from an
+   idle callback: the coordinator, then workspaces with an agent to resume,
+   then the rest. Input and drawing run between two of them. A workspace is
+   made at once when the user opens it, or when a running pane moves into it.
+   `terminalLaunchConfiguration` then returns the prepared resume.
+
+`LinuxAppController.hasRemainingWorkspaces` is true until step 3 ends.
+Automation is reported ready, and automation scripts start, only after it.
+
+A resume command goes to its terminal without asking for the keyboard: GTK
+gives a widget the focus only in the active window and the visible workspace.
+The login shell that finds the agents' `PATH` (`ManagedAgentBasePathResolver`)
+runs in a session of its own: an interactive shell in the background of the
+terminal that started Toastty would be stopped by the kernel.
+
 ### Web panel seam
 
 `WebPanelRuntimeRegistry` is shared; `linux/Sources/ToasttyAppLogic/WebPanels/LinuxWebPanelRuntimes.swift`
@@ -1370,7 +1398,10 @@ code (macOS branches unchanged); run a macOS build
 | `Tests/Core/ToasttyLogConfigurationTests.swift` | Linux default log path expectation |
 | `Tests/Core/ToasttyRuntimePathsTests.swift` | Linux default log path expectation; Linux-only XDG path test |
 | `Tests/Core/ManagedAgentPathResolverTests.swift` | (unguarded, platform-neutral) expectation accounts for merged-/usr systems where `/bin` -> `/usr/bin` |
-| `Sources/App/Terminal/TerminalRuntimeRegistry.swift` | `#elseif os(Linux)` prompt state and close confirmation read the Linux surface; `#if TOASTTY_HAS_GHOSTTY_KIT \|\| os(Linux)` exposes `workspaceID(containing:)` and the launch-configuration / restored-launch logic (`surfaceLaunchConfiguration`, `markInitialSurfaceLaunchCompleted`) without GhosttyKit |
+| `Sources/App/Terminal/TerminalRuntimeRegistry.swift` | `#elseif os(Linux)` prompt state and close confirmation read the Linux surface; `#if TOASTTY_HAS_GHOSTTY_KIT \|\| os(Linux)` exposes `workspaceID(containing:)` and the launch-configuration / restored-launch logic (`surfaceLaunchConfiguration`, `markInitialSurfaceLaunchCompleted`) without GhosttyKit; a restored agent's resume command never asks for keyboard focus on Linux. Unguarded, called only on Linux: `prepareRestoredManagedLaunches` (see Startup order) |
+| `Sources/Core/Sessions/ManagedAgentBasePathResolver.swift`, `Tests/Core/ManagedAgentBasePathResolverTests.swift` | the login-shell `PATH` probe runs with `posix_spawn` in its own session on Linux (Glibc's `POSIX_SPAWN_SETSID`), and its timeout kills the shell's process group; three tests cover it |
+| `Sources/App/Agents/ManagedAgentLaunchPlanner.swift`, `AgentLaunchService.swift`, `CodexManagedLaunchSkillsResolver.swift` | (unguarded, called only by `prepareRestoredManagedLaunches`) `sharingRestoredSkillsPreparation` lets the restored agents share one check of Toastty's skills on disk |
+| `Sources/App/Tasks/TaskBoard.swift` | (unguarded, applies to macOS too) a terminal's title or folder report no longer syncs the task records, which do not hold either |
 | `Sources/App/Terminal/Runtime/TerminalMetadataService.swift` | compiled on Linux (`#if TOASTTY_HAS_GHOSTTY_KIT \|\| os(Linux)`); a Linux-only `handleDesktopNotification(title:body:workspaceID:panelID:state:)` entry routes notifications by panel instead of Ghostty surface handle |
 | `Sources/App/Terminal/GhosttyRuntimeAction.swift` | mechanical split of the `GhosttyRuntimeAction` value type out of `GhosttyRuntimeManager.swift`, compiled for `TOASTTY_HAS_GHOSTTY_KIT \|\| os(Linux)` |
 | `Sources/App/Persistence/WorkspaceLayoutPersistence.swift` | no `#selector` on Linux: the display-change observer uses a block observer (no target queue, see `SystemNotificationSender.swift`) |

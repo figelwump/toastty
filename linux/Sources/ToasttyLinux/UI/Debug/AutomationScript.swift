@@ -86,6 +86,7 @@ public final class AutomationScript {
                 gtk_widget_get_frame_clock(controller.window).map { gdk_frame_clock_get_frame_counter($0) > 0 } ?? false
             }
             if painted == false, Date() < deadline { return true }
+            if app.hasRemainingWorkspaces { return true }
             if painted == false { self.log("no frames yet; continuing without a viewer") }
             self.step()
             return false

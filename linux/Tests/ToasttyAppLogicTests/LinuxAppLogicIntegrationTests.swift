@@ -397,13 +397,16 @@ final class RecordingTerminalSurface: LinuxTerminalSurface {
     var needsCloseConfirmation: Bool? = false
     var actions: [String] = []
     var invalidated = false
+    /// Whether the widget can have the keyboard: not while its window, or
+    /// its workspace, is behind another.
+    var acceptsFocus = true
 
     func sendText(_ text: String) { typed.append(text) }
     func sendReturn() -> Bool { returnCount += 1; return true }
     func sendEscape() -> Bool { escapeCount += 1; return true }
     func readText(includeScrollback: Bool) -> String? { visibleText }
     func performBindingAction(_ action: String) -> Bool { actions.append(action); return true }
-    func grabFocus() -> Bool { true }
+    func grabFocus() -> Bool { acceptsFocus }
     var promptState: LinuxTerminalPromptState { prompt }
     func invalidate() { invalidated = true }
 }

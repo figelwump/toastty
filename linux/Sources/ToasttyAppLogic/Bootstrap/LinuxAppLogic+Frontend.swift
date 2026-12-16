@@ -347,6 +347,14 @@ extension LinuxAppLogic {
         )
     }
 
+    /// Starts the sessions of all restored agents. Call it once, before the
+    /// first window: hidden terminals are made after the window shows, and
+    /// tasks, the sidebar and the phone must not take an agent that waits
+    /// for its terminal for one that ended.
+    public func prepareRestoredAgents() {
+        terminalRuntimeRegistry.prepareRestoredManagedLaunches()
+    }
+
     /// The frontend's widget for `panelID` is realized; terminal operations
     /// (send text, read text, search, focus, prompt state) now reach it.
     public func attachTerminalSurface(_ surface: any LinuxTerminalSurface, panelID: UUID) {
