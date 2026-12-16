@@ -811,6 +811,12 @@ over its terminal and in the dock (with a fake Claude transcript), quick
 entry, and the What's new question. Screenshots go to
 `artifacts/manual/linux-tasks/`.
 
+`scripts/linux/e2e-accessibility.sh` runs an accessibility client against the
+coordinator's chat. GTK 4.24 crashes when a client lists its objects after a
+label with links is gone, so make such labels with `Gtk.markupLabel`. GTK has
+no accessibility on Broadway: the script uses a private headless sway display,
+and reports SKIP when sway, the AT-SPI bus launcher or PyGObject is missing.
+
 ## Terminal integration (Ghostty)
 
 Every terminal panel in `toastty-linux` is a real Ghostty terminal
@@ -1384,6 +1390,7 @@ code (macOS branches unchanged); run a macOS build
 | `Tests/App/WorkspaceMergeEndToEndTests.swift` | Linux CLI path next to the test runner; the pull-request script comes from the resolved app resources (the test runner has no bundle resources) |
 | `Sources/App/Agents/ToasttyAgentPluginBundle.swift` | `bundleRootURL(bundle:)` (macOS value unchanged: `<resources>/ToasttyAgentPluginBundle`) backs `bundledPluginURL`; on Linux, for `Bundle.main`, `linuxBundleRootURL` looks in `TOASTTY_APP_RESOURCES_PATH` (install) and then the checkout root (same layout) |
 | `Sources/App/Agents/ManagedAgentHelperInstaller.swift` | staging the CLI and agent shim into a runtime home also links the `lib*.so*` files beside the source executables: an installed helper finds the Swift runtime only through `$ORIGIN` |
+| `Tests/App/TerminalRuntimeRegistryManagedAgentResumeTests.swift` | the tests that send Ghostty runtime actions, and the one for a queued pane that moves ahead on selection, are macOS-only |
 | `Tests/App/ManagedAgentResumeResolverTests.swift` | (unguarded, platform-neutral) the transcript-path assertion compares symlink-resolved paths (`/var` vs `/private/var` on macOS) |
 | `Sources/App/Agents/CodexSkillsManager.swift` | (unguarded, same path on macOS) the default marketplace source is `ToasttyAgentPluginBundle.bundleRootURL()` instead of a restated `Bundle.main.resourceURL` path |
 | `Sources/CLIKit/ToasttyCLI.swift` | `#if os(Linux)` hook at the top of `run` hands `toastty browser …` to `BrowserCLICommand` |
