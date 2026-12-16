@@ -451,13 +451,26 @@ extension LinuxAppLogic {
         }
     }
 
-    /// Cmd/Ctrl-click on a terminal link: local documents open in a Toastty
-    /// panel, directories and local HTML per routing preferences, other URLs
-    /// in the browser panel or the desktop handler (macOS
-    /// `openCommandClickLink`). `alternate` flips the placement preference.
+    /// Ctrl-click keeps task links in Toastty. Other URLs follow the shared
+    /// `openCommandClickLink` routing and placement preferences.
     @discardableResult
     public func openTerminalLink(panelID: UUID, url: URL, alternate: Bool) -> Bool {
-        terminalRuntimeRegistry.openCommandClickLink(url, useAlternatePlacement: alternate, from: panelID)
+        guard CoordinatorTaskLink.isToasttyURL(url) else {
+            return terminalRuntimeRegistry.openCommandClickLink(url, useAlternatePlacement: alternate, from: panelID)
+        }
+        // Claim even invalid or stale Toastty links. Returning false would
+        // let Ghostty retry them with the desktop opener.
+        guard let taskID = CoordinatorTaskLink.taskID(in: url) else { return true }
+        // Ghostty holds its renderer lock during open_url. Wait until it
+        // returns before switching workspaces and changing surface focus.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let windowID = state.workspaceSelection(containingPanelID: panelID)?.windowID else { return }
+            tasks.board.openTask(
+                taskID: taskID, from: windowID, store: store,
+                sessionRuntimeStore: sessionRuntimeStore, source: .ui("terminal_task_link")
+            )
+        }
+        return true
     }
 
     /// Ghostty's configured `font-size` (the baseline Toastty's font steps

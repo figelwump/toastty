@@ -882,9 +882,11 @@ Behavior:
   command from `/proc/<pid>/cmdline`). `exit` or Ctrl+D in the shell closes
   the pane without asking. As on macOS, Enter in the close, close-tab,
   close-workspace and quit prompts picks Close/Quit (Escape cancels).
-- **Links.** Ghostty `open_url` (Ctrl+click): http(s) opens in the right
-  panel browser; Shift held or other URLs go to the desktop handler
-  (`g_app_info_launch_default_for_uri`).
+- **Links.** Ctrl+click a printed `toastty://task/<id>` URL or an OSC 8
+  task link to visit the task space or select the task in Tasks when
+  its space is closed. This works even when an agent captures the mouse.
+  Other `toastty:` URLs are ignored. Ordinary links follow the shared
+  terminal routing preferences.
 - **Drops.** File lists insert shell-escaped paths
   (`TerminalDropPayloadBuilder`); dropped images without a file are saved as
   PNG under `$XDG_CACHE_HOME/toastty/dropped-images/` and inserted as a path;

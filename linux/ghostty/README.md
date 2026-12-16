@@ -103,6 +103,7 @@ Each patch is a self-contained commit meant to be upstreamed to the fork.
 | `0009-App-let-blocked-mailbox-pushes-give-up-once-the-embe` | After the GTK main loop returns nothing ticks the app, so the app mailbox is no longer drained. `ghostty_surface_free` joins the surface's render and IO threads, and a thread blocked on a `.forever` push into the full mailbox (terminal output, OSC titles during quit) would never finish: quit hung. New `ghostty_app_begin_shutdown`, called by `toastty_ghostty_free_all_surfaces` before any surface is freed: afterwards a push that would wait for room drops its message. `.forever` pushes now wait in 10 ms slices so an already-blocked thread sees the flag. |
 | `0010-Surface-let-a-closing-surface-s-threads-give-up-on-a` | The same wait while the app runs: `ghostty_surface_free` runs on the main thread, which alone drains the app mailbox, and joins the surface's render, IO and search threads. A joined thread blocked on a `.forever` push into the full mailbox waited for room the blocked main thread could never make. Closing 13 finished task spaces in a row, with other terminals busy, froze Toastty on 2026-12-07. Each surface now sets `mailbox_closed` at the start of its deinit, before any join, and its threads' `.forever` pushes drop their message once it is set. `scripts/linux/e2e-task-close-cleanup.py --phase close-many` closes many busy terminals in a row and checks that the app keeps answering. |
 | `0011-build-restrict-Linux-libghostty-exports-to-the-embed` | An ELF version script exports the C embedder API and localizes everything else, including bundled HarfBuzz, so GTK/Pango binds to system HarfBuzz. |
+| `0012-Surface-recognize-Toastty-task-links-in-Linux-termin` | Recognize printed `toastty://task/` links. In mouse-reporting agents let Ctrl+click reach Toastty for those and OSC 8 task links, leaving other clicks with the agent. |
 
 ### Why there is no GtkGLArea
 
@@ -392,7 +393,9 @@ in-memory GSettings, so nothing touches the desktop session. It then runs
    `GdkClipboard` and pasted with `paste_from_clipboard` must reach the
    shell (`echo pasted-$((40+2))` → `pasted-42`);
 6. checks that the key filter consumes F12 before Ghostty;
-7. checks that `exit` is reported through `ghostty_surface_process_exited`.
+7. checks Ctrl+click on printed and OSC 8 task links while a program
+   captures mouse events, including a web link that stays with the program.
+8. checks that `exit` is reported through `ghostty_surface_process_exited`.
 
 It exits non-zero on the first failure and prints the screen contents.
 
