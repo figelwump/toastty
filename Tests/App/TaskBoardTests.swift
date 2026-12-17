@@ -960,10 +960,17 @@ struct TaskBoardTests {
     }
 
     @Test func aProjectWithoutSavedWorktreeMetadataDiscoversItsRepositoryForReleaseSettings() async throws {
+        // Cloning and adding a worktree wait synchronously for Git. Keep
+        // the main actor free for other tests' task setup and observers.
+        let (repository, related) = try await Task.detached {
+            let repository = try TaskGitTestRepository()
+            let related = repository.root.appendingPathComponent("coordinator").path
+            try TaskGitTestRepository.git(
+                ["worktree", "add", "--quiet", "-b", "feature/coordinator", related], in: repository.project
+            )
+            return (repository, related)
+        }.value
         let fixture = try TaskCoordinatorTests.Fixture()
-        let repository = try TaskGitTestRepository()
-        let related = repository.root.appendingPathComponent("coordinator").path
-        try TaskGitTestRepository.git(["worktree", "add", "--quiet", "-b", "feature/coordinator", related], in: repository.project)
         fixture.config = TasksConfig(workspaces: [TasksConfig.Workspace(path: repository.project, releaseTags: "v*", releasePrompt: "Release.")])
         var task = TaskRecord(createdAt: Date(), text: "Merged", title: "Merged", slug: "merged", source: .cli,
             workspaceID: fixture.workspaceID, projectRoot: related, setup: .started)
