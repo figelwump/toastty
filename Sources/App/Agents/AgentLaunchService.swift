@@ -381,13 +381,14 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         guard let terminalCommandRouter else {
             throw AgentLaunchError.serviceUnavailable
         }
+        // Before the terminal check and the plan: the plan's session starts
+        // after the copy, which is not its conversation, and the terminal
+        // is checked as close to the plan as before.
+        try await copyCodexForkSource(&preparation)
         try await ensurePanelBecomesInteractive(
             panelID: preparation.target.panelID,
             terminalCommandRouter: terminalCommandRouter
         )
-        // Before the plan, so that the session's launch starts after the
-        // copy was made: the copy is not the session's conversation.
-        try await copyCodexForkSource(&preparation)
         var plan: ManagedAgentLaunchPlan
         if let resume {
             // Restored preparation registers the new managed session
