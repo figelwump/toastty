@@ -1191,11 +1191,12 @@ final class HomeScreenController {
     /// block an agent, then errors, then unread finished turns; within a
     /// status, Home's recency order applies. Next excludes its current session.
     func sessionsNeedingAttention(excluding conversationID: UUID? = nil) -> [MobileConversation] {
-        // A finished turn in a subspace marked done is one the user already
-        // waved off, often the very turn that set the mark.
-        let doneSubspaceIDs = Set(snapshot.workspaces.lazy.filter {
-            self.snapshot.subspaceRow(id: $0.id)?.status == .done
-        }.map(\.id))
+#if DEBUG
+        let trace = ToasttyPerformanceTrace.active
+        trace?.record(.attentionListBegan)
+        defer { trace?.record(.attentionListEnded) }
+#endif
+        let doneSubspaceIDs = snapshot.doneSubspaceIDs
         let others = snapshot.activitySessions.filter {
             $0.id != conversationID
                 && ($0.state.bucket == .ready && doneSubspaceIDs.contains($0.workspaceID)) == false

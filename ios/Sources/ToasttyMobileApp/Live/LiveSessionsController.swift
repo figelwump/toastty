@@ -1137,6 +1137,12 @@ final class LiveSessionsController {
     }
 
     func consumeCoordinatorState(_ state: ConnectionCoordinator.State) {
+#if DEBUG
+        let trace = ToasttyPerformanceTrace.active
+        trace?.record(.connectionUpdateBegan)
+        defer { trace?.record(.connectionUpdateEnded) }
+#endif
+        let repeatsLiveConnection = state.phase == .live && state == coordinatorState && sessionsState.phase == .live
         coordinatorState = state
         if state.latestTransportFailure != nil {
             endConnectionPresentationGracePeriod()
@@ -1144,7 +1150,15 @@ final class LiveSessionsController {
             finishConnectionPresentationGraceIfNeeded(for: state.phase)
         }
         activeConversationController?.consumeConnectionState(state)
-        applyPresentation()
+        // Each session list also publishes the connection. The list observer
+        // owns the new snapshot in either delivery order. Don't sort it again
+        // or reset its activity ages for an unchanged live connection.
+        if repeatsLiveConnection {
+            applyChatConnection()
+            onFreshness(.live)
+        } else {
+            applyPresentation()
+        }
         activeConversationController?.consumeCoordinatorChatRead(
             isSupported: acceptsCoordinatorChatRead,
             readPoint: homeController.snapshot.coordinatorChatRead
@@ -1161,6 +1175,11 @@ final class LiveSessionsController {
     }
 
     func consumeSessionsState(_ state: SessionsRuntime.State) {
+#if DEBUG
+        let trace = ToasttyPerformanceTrace.active
+        trace?.record(.sessionUpdateBegan)
+        defer { trace?.record(.sessionUpdateEnded) }
+#endif
         sessionsState = state
         // The open chat reads its saved viewport. Keep that read independent
         // of unrelated session changes, even on a warm return to this chat.

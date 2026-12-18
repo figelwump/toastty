@@ -265,6 +265,9 @@ struct ToasttyConversationScreen: View {
     }
 
     var body: some View {
+#if DEBUG
+        let _ = ToasttyPerformanceTrace.active?.record(.chatBody)
+#endif
         let taskChips = ToasttyTaskLinkChips(board: controller.taskBoard, finished: controller.finishedTasks)
         // The coordinator's chat mentions tasks, as the Mac's does. A task's
         // session keeps its plain field.
