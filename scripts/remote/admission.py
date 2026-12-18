@@ -661,13 +661,29 @@ def cancel(args, root: Path) -> int:
         if not record_path.exists():
             continue
         record = read_request(record_path)
+        follower = followed(run_dir)
         if (run_dir / "detached-exit.json").exists() or not keeper_alive(record):
-            print(f"[admission] {args.label} has already ended")
-            return 0
-        # A cancelled run is never reattached: the same command starts anew.
-        write_json(run_dir / "CANCELLED", {"cancelledAt": time.time()})
-        os.killpg(record["pid"], signal.SIGTERM)
-        print(f"[admission] asked {args.label} to stop; its cleanup runs before it ends")
+            print(f"[admission] {args.label} has already ended", file=sys.stderr)
+        else:
+            # A cancelled run is never reattached: the same command starts anew.
+            write_json(run_dir / "CANCELLED", {"cancelledAt": time.time()})
+            os.killpg(record["pid"], signal.SIGTERM)
+            print(f"[admission] asked {args.label} to stop; its cleanup runs before it ends", file=sys.stderr)
+        if args.collect and (run_dir / "CANCELLED").exists():
+            deadline = time.monotonic() + 120
+            while not (run_dir / "detached-exit.json").exists():
+                if time.monotonic() >= deadline:
+                    raise ValueError("run has not ended; its folders stay")
+                time.sleep(0.5)
+            # Exactly one copy owner. The original follower still collects its
+            # requested artifacts. Repeat cancel after a lost follower to recover.
+            if follower:
+                print("[cancel] the following wrapper collects the evidence", file=sys.stderr)
+            else:
+                receipt = read_request(run_dir / "run-cleanup.json")
+                policy = read_request(run_dir / "cache-policy.json")
+                if receipt["state"] != "kept" and policy["keepRemote"] is False:
+                    print(json.dumps(dict(parent=parent, runID=receipt["runID"], full=policy["fullArtifacts"])))
         return 0
     print(f"[admission] no detached run named {args.label}", file=sys.stderr)
     return NOT_DETACHED_EXIT
@@ -704,6 +720,7 @@ def main() -> int:
     cancelling = sub.add_parser("cancel")
     cancelling.add_argument("--root", required=True)
     cancelling.add_argument("--label", required=True)
+    cancelling.add_argument("--collect", action="store_true")
     args = parser.parse_args()
     global ROOT_ARGUMENT
     ROOT_ARGUMENT = args.root

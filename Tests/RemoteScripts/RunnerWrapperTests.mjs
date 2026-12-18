@@ -20,6 +20,8 @@ const fixtureExecution = [
   `  printf 'cache\\n' >"$derived/ModuleCache.noindex/module.pcm"`,
   `  printf 'log\\n' >"$derived/Logs/Test/run.log"`,
   'done',
+  'mkdir -p "$3/Tuist/.build" "$3/node_modules" "$2/paired-host/Derived/Build/Products"',
+  'echo overlay >"$3/source-change"',
   // A process that still refers to the run's DerivedData.
   'if [[ -n "${FIXTURE_HOLD_PID:-}" ]]; then',
   `  /bin/bash -c 'sleep 25; :' "$2/Derived/hold" </dev/null >/dev/null 2>&1 &`,
@@ -53,7 +55,7 @@ const fixtureExecution = [
 const scripts = [
   "scripts/remote/test.sh",
   "scripts/remote/validate.sh",
-  "scripts/remote/cancel.sh",
+  "scripts/remote/cancel.sh", "scripts/remote/run-cleanup.py",
   "scripts/remote/run-support.sh", "scripts/remote/admission.py",
   "scripts/remote/live-gateway-test-environment.sh",
   "scripts/remote/ios-simulator-run.sh",
@@ -114,7 +116,7 @@ while (args[hostIndex] === "-o" || args[hostIndex] === "-T") {
 if (args[hostIndex] !== ${JSON.stringify(fixtureHost)}) throw new Error("Unexpected SSH host");
 const script = readFileSync(0, "utf8");
 const execution = script.includes('script_path="$4"');
-const phase = execution ? "execute" : script.includes("def cancel(") ? "admission" : script.includes("toastty_allocate_remote_run") ? "allocate" : /^toastty_remove_run_caches [^(]/m.test(script) ? "cache-cleanup" : script.includes("worktree remove") ? "cleanup" : "preflight";
+const phase = execution ? "execute" : script.includes("def cancel(") ? "admission" : script.includes("toastty_allocate_remote_run") ? "allocate" : script.includes("-I - finish ") ? "cleanup" : "preflight";
 appendFileSync(process.env.FIXTURE_TRANSPORT_LOG, phase + "\\n");
 if (execution && process.env.FIXTURE_SSH_PID) require("node:fs").writeFileSync(process.env.FIXTURE_SSH_PID, String(process.pid));
 const fixtureExecution = ${JSON.stringify(fixtureExecution)};
@@ -123,20 +125,8 @@ const command = args.slice(hostIndex + 1);
 if (command[0] === "/bin/bash") command.splice(1, 0, "--noprofile");
 else if (!command[0].startsWith("/usr/bin/python3 - ")) throw new Error("Unexpected remote shell");
 const toolPath = "export PATH=" + ${JSON.stringify(`${dirname(realGit)}:/usr/bin:/bin:/usr/sbin:/sbin`)} + "\\n";
-const failRemoval = phase === "cleanup" && process.env.FIXTURE_FAIL_WORKTREE_REMOVAL === "1";
-const removalFailure = failRemoval ? [
-  'git() {',
-  '  local previous="" arg',
-  '  for arg in "$@"; do',
-  '    if [[ "$previous" == worktree && "$arg" == remove ]]; then',
-  '      printf "fixture: Git worktree removal failed\\\\n" >&2',
-  '      return 73',
-  '    fi',
-  '    previous="$arg"',
-  '  done',
-  '  command git "$@"',
-  '}',
-].join("\\n") + "\\n" : "";
+const failRemoval = phase === "cleanup" && process.env.FIXTURE_FAIL_WORKTREE_REMOVAL === "1" && script.includes(process.env.TOASTTY_REMOTE_GUI_REPO_ROOT);
+const removalFailure = failRemoval ? 'git -C "' + process.env.TOASTTY_REMOTE_GUI_REPO_ROOT + '" worktree lock "' + process.env.TOASTTY_REMOTE_GUI_ROOT + '/worktrees/explicit-run-label"\\n' : "";
 // With FIXTURE_DETACH, keep the real detach-and-follow launcher and replace
 // only the session it runs.
 const session = /(<<'TOASTTY_REMOTE_SESSION'\\n)[\\s\\S]*?(\\nTOASTTY_REMOTE_SESSION\\n)/;
@@ -209,8 +199,8 @@ process.exit(0);
     child.finished = new Promise((resolve) => child.on("exit", resolve));
     return child;
   }
-  function cancel() {
-    return spawnSync("/bin/bash", [join(repo, "scripts/remote/cancel.sh"), label], { cwd: repo, env, encoding: "utf8", timeout: 60_000 });
+  function cancel(extraEnv = {}) {
+    return spawnSync("/bin/bash", [join(repo, "scripts/remote/cancel.sh"), label], { cwd: repo, env: { ...env, ...extraEnv }, encoding: "utf8", timeout: 60_000 });
   }
   function phases() { return readFileSync(transportLog, "utf8").trim().split("\n"); }
   // Build caches are removed from both DerivedData folders; logs stay.
@@ -219,6 +209,10 @@ process.exit(0);
       .map((path) => join(remoteRun, base, path))).filter((path) => existsSync(path));
   }
   function remoteLogsKept() {
+    for (const path of [join(remoteWorktree, "Tuist/.build"), join(remoteWorktree, "node_modules"), join(remoteRun, "paired-host/Derived/Build/Products")]) {
+      assert.equal(existsSync(path), false, path);
+    }
+    assert.equal(readFileSync(join(remoteWorktree, "source-change"), "utf8").trim(), "overlay");
     return ["Derived", "run/Derived"].every((base) => readFileSync(join(remoteRun, base, "Logs/Test/run.log"), "utf8") === "log\n");
   }
   function metadata() { return JSON.parse(readFileSync(join(localArtifacts, "run-metadata.json"), "utf8")); }
@@ -234,10 +228,10 @@ for (const kind of ["test", "validate"]) {
     assert.ok(existsSync(context.remoteWorktree));
     assert.equal(context.metadata().remoteRemoved, false);
     assert.equal(JSON.parse(readFileSync(join(context.localArtifacts, "result.json"), "utf8")).status, "fail");
-    assert.ok(!context.phases().includes("cleanup"));
-    assert.deepEqual(context.remoteCaches(), []);
-    assert.ok(context.remoteLogsKept());
-    assert.equal(context.metadata().remoteCachesRemoved, true);
+    assert.equal(existsSync(join(context.remoteRun, "evidence.log")), true);
+    assert.equal(context.remoteCaches().length, 4);
+    assert.ok(existsSync(join(context.remoteWorktree, "Tuist/.build")));
+    assert.equal(context.metadata().remoteCachesRemoved, false);
   });
   test(`${kind}.sh retains remote evidence and fails when copying a pass result fails`, (t) => {
     const context = fixture(t, kind);
@@ -250,6 +244,8 @@ for (const kind of ["test", "validate"]) {
     assert.equal(readFileSync(join(context.remoteRun, "evidence.log"), "utf8"), "remote evidence\n");
     assert.equal(git(context.remoteWorktree, "rev-parse", "--is-inside-work-tree"), "true");
     assert.deepEqual(context.phases(), ["preflight", "allocate", "source-sync", "source-sync", "execute", "artifact-copy"]);
+    assert.ok(existsSync(join(context.remoteWorktree, "Tuist/.build")));
+    assert.equal(JSON.parse(readFileSync(join(context.remoteRun, "run-cleanup.json"))).state, "running");
     assert.equal(context.remoteCaches().length, 4, "caches stay while the evidence copy is unverified");
     const metadata = context.metadata();
     assert.equal(metadata.remoteCachesRemoved, false);
@@ -310,13 +306,13 @@ for (const kind of ["test", "validate"]) {
     const result = context.run({ FIXTURE_FAIL_WORKTREE_REMOVAL: "1" });
     assert.equal(result.error, undefined, String(result.error));
     assert.notEqual(result.status, 0, `${result.stdout}\n${result.stderr}`);
-    assert.match(result.stderr, /Git worktree removal failed/);
+    assert.match(result.stderr, /locked/i);
     assert.equal(JSON.parse(readFileSync(join(context.localArtifacts, "result.json"), "utf8")).status, "fail");
     assert.equal(JSON.parse(readFileSync(join(context.remoteRun, "result.json"), "utf8")).status, "pass");
     assert.equal(readFileSync(join(context.remoteRun, "evidence.log"), "utf8"), "remote evidence\n");
     assert.equal(git(context.remoteWorktree, "rev-parse", "--is-inside-work-tree"), "true");
     assert.equal(git(context.remoteRepo, "worktree", "list", "--porcelain").includes(context.remoteWorktree), true);
-    assert.deepEqual(context.phases(), ["preflight", "allocate", "source-sync", "source-sync", "execute", "artifact-copy", "artifact-verify", "cleanup", "cache-cleanup"]);
+    assert.deepEqual(context.phases(), ["preflight", "allocate", "source-sync", "source-sync", "execute", "artifact-copy", "artifact-verify", "cleanup", "cleanup"]);
     assert.deepEqual(context.remoteCaches(), []);
     assert.ok(context.remoteLogsKept());
     assert.equal(context.metadata().status, "fail");
@@ -391,7 +387,7 @@ for (const [mode, rawResult] of [["malformed", '{"status":'], ["partial", '{"sta
     assert.equal(readFileSync(join(context.remoteRun, "result.json"), "utf8"), rawResult);
     assert.equal(readFileSync(join(context.remoteRun, "evidence.log"), "utf8"), "remote evidence\n");
     assert.equal(git(context.remoteWorktree, "rev-parse", "--is-inside-work-tree"), "true");
-    assert.deepEqual(context.phases(), ["preflight", "allocate", "source-sync", "source-sync", "execute", "artifact-copy", "artifact-verify", "cache-cleanup"]);
+    assert.deepEqual(context.phases(), ["preflight", "allocate", "source-sync", "source-sync", "execute", "artifact-copy", "artifact-verify", "cleanup"]);
     assert.deepEqual(context.remoteCaches(), []);
     assert.ok(context.remoteLogsKept());
     assert.equal(context.metadata().status, "fail");
@@ -410,7 +406,7 @@ test("test.sh cannot authorize remote removal from COMPLETED and a synthesized m
   assert.equal(existsSync(join(context.remoteRun, "result.json")), false);
   assert.equal(readFileSync(join(context.remoteRun, "evidence.log"), "utf8"), "remote evidence\n");
   assert.equal(git(context.remoteWorktree, "rev-parse", "--is-inside-work-tree"), "true");
-  assert.deepEqual(context.phases(), ["preflight", "allocate", "source-sync", "source-sync", "execute", "artifact-copy", "artifact-verify", "cache-cleanup"]);
+  assert.deepEqual(context.phases(), ["preflight", "allocate", "source-sync", "source-sync", "execute", "artifact-copy", "artifact-verify", "cleanup"]);
   assert.deepEqual(context.remoteCaches(), []);
   assert.ok(context.remoteLogsKept());
   assert.equal(context.metadata().status, "fail");
@@ -505,7 +501,7 @@ for (const kind of ["test", "validate"]) {
     t.after(() => { try { process.kill(Number(readFileSync(holdPid, "utf8"))); } catch {} });
     const result = context.run({ FIXTURE_RESULT_MODE: kind === "test" ? "missing" : "malformed", FIXTURE_HOLD_PID: holdPid });
     assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /a process still refers to .*\/Derived; its build caches stay/);
+    assert.match(result.stderr, /a process still refers to .*; its build caches stay/);
     assert.equal(context.remoteCaches().length, 4);
     assert.equal(context.metadata().remoteCachesRemoved, false);
   });
@@ -513,12 +509,19 @@ for (const kind of ["test", "validate"]) {
   test(`cancel.sh removes the build caches of a started ${kind} run that no wrapper follows`, { timeout: 90000 }, async (t) => {
     const context = fixture(t, kind);
     const gate = join(context.root, "gate");
-    const first = context.start({ FIXTURE_DETACH: "1", FIXTURE_GATE: gate });
+    const first = context.start({ FIXTURE_DETACH: "1", FIXTURE_GATE: gate }, ["--full-artifacts"]);
     await until(() => existsSync(join(context.remoteRun, "detached.json")) && existsSync(join(context.remoteRun, "run/Derived/Logs/Test/run.log")));
     process.kill(-first.pid, "SIGTERM");
     await first.finished;
+    const failed = context.cancel({ FIXTURE_FAIL_ARTIFACT_COPY: "1" });
+    assert.notEqual(failed.status, 0);
+    assert.match(failed.stderr, /artifact transfer failed after partial copy/);
+    assert.equal(context.remoteCaches().length, 4);
+    assert.ok(existsSync(join(context.remoteWorktree, "node_modules")));
     const result = context.cancel();
     succeeds(result);
+    const copy = result.stdout.match(/collecting evidence in (.+)/)[1];
+    assert.equal(readFileSync(join(copy, "Derived/Build/Products/cache.bin"), "utf8"), "cache\n");
     assert.match(result.stdout, /had started; its evidence stays/);
     assert.match(result.stdout, /removed the build caches of explicit-run-label/);
     assert.deepEqual(context.remoteCaches(), []);
@@ -541,7 +544,7 @@ for (const kind of ["test", "validate"]) {
     assert.equal(context.remoteCaches().length, 4);
   });
 
-  test(`a cancelled ${kind} run's following wrapper still copies its evidence while cancel.sh removes the caches`, { timeout: 90000 }, async (t) => {
+  test(`a cancelled ${kind} run's following wrapper owns evidence copy and cleanup`, { timeout: 90000 }, async (t) => {
     const context = fixture(t, kind);
     const gate = join(context.root, "gate");
     const wrapper = context.start({ FIXTURE_DETACH: "1", FIXTURE_GATE: gate });
@@ -549,7 +552,7 @@ for (const kind of ["test", "validate"]) {
     await new Promise((r) => setTimeout(r, 500));
     const result = context.cancel();
     succeeds(result);
-    assert.match(result.stdout, /removed the build caches of explicit-run-label/);
+    assert.match(result.stderr, /following wrapper collects/);
     assert.notEqual(await wrapper.finished, 0);
     assert.ok(context.phases().includes("artifact-verify"));
     assert.deepEqual(context.remoteCaches(), []);

@@ -69,14 +69,6 @@ toastty_allocate_remote_run() (
   fi
 )
 
-toastty_remove_remote_run() {
-  local repo="$1" worktree="$2" run_root="$3"
-  # Do not fall back to rm: failed Git removal needs inspection, not a stale registration.
-  git -C "$repo" worktree remove --force "$worktree" || return 1
-  rm -rf "$run_root" || return 1
-  [[ ! -e "$worktree" && ! -L "$worktree" && ! -e "$run_root" && ! -L "$run_root" ]]
-}
-
 toastty_record_infrastructure_failure() {
   local path="$1" message="$2" failure_status="${3:-fail}"
   local temporary="$path.tmp"
@@ -90,16 +82,9 @@ toastty_record_infrastructure_failure() {
   fi
 }
 
-# A run's build caches: the DerivedData folders (Derived and run/Derived)
-# that the evidence copy skips. Logs and result bundles are evidence and stay.
-# These definitions are sent over SSH.
+# Also used by the NoMac evidence archive. Keep the copy and deletion lists identical.
 toastty_run_cache_paths() {
-  local base subtree
-  for base in Derived run/Derived; do
-    for subtree in Build/Intermediates.noindex Build/Products Index.noindex ModuleCache.noindex SourcePackages SDKStatCaches.noindex SDKExplicitPrecompiledModules CompilationCache.noindex; do
-      printf '%s/%s\n' "$base" "$subtree"
-    done
-  done
+  /usr/bin/python3 -I "$(dirname "${BASH_SOURCE[0]}")/run-cleanup.py" paths
 }
 
 # Copies a run's evidence, then checks that the destination matches the source.
@@ -114,7 +99,7 @@ toastty_copy_run_artifacts() {
     done < <(toastty_run_cache_paths)
   fi
   rsync -a ${filters[@]+"${filters[@]}"} -e "$ssh_command" "$source/" "$destination/" || return 1
-  differences="$(rsync -a --omit-dir-times --dry-run --itemize-changes ${filters[@]+"${filters[@]}"} \
+  differences="$(rsync -a --checksum --omit-dir-times --dry-run --itemize-changes ${filters[@]+"${filters[@]}"} \
     -e "$ssh_command" "$source/" "$destination/")" || return 1
   if [[ -n "$differences" ]]; then
     printf 'error: copied evidence differs from the remote run:\n%s\n' "$differences" >&2
@@ -173,57 +158,40 @@ toastty_wait_run_paths_idle() {
   return 0
 }
 
-# Removes the build caches of one run on the host that holds it. Call it only
-# for a run whose evidence was copied and verified, or that nobody copies.
-# The run must have ended, and no process may refer to its DerivedData or
-# runtime home. Everything else in the run folder stays.
-toastty_remove_run_caches() {
-  local run_root="$1" base path
-  [[ "$run_root" == /* && -d "$run_root" && ! -L "$run_root" ]] || {
-    printf 'error: not a run folder: %s\n' "$run_root" >&2
-    return 1
-  }
-  if [[ -e "$run_root/detached.json" && ! -e "$run_root/detached-exit.json" ]]; then
-    printf 'error: the run has not ended; its build caches stay: %s\n' "$run_root" >&2
-    return 1
-  fi
-  for base in Derived run/Derived; do
-    [[ -e "$run_root/$base" || -L "$run_root/$base" ]] || continue
-    if [[ -L "$run_root/$base" || ! -d "$run_root/$base" || -L "$(dirname "$run_root/$base")" ]]; then
-      printf 'error: unexpected DerivedData entry; its build caches stay: %s\n' "$run_root/$base" >&2
-      return 1
-    fi
-    if ! toastty_wait_run_paths_idle "$run_root/$base" "$(dirname "$run_root/$base")/runtime-home" 15; then
-      printf 'error: a process still refers to %s; its build caches stay\n' "$run_root/$base" >&2
-      return 1
-    fi
-  done
-  while IFS= read -r path; do
-    # Only real folders: the evidence copy keeps any link at these paths.
-    [[ -d "$run_root/$path" && ! -L "$run_root/$path" ]] || continue
-    # Never follow a link out of the run folder.
-    [[ ! -L "$(dirname "$run_root/$path")" ]] || return 1
-    rm -rf -- "$run_root/$path" || return 1
-  done < <(toastty_run_cache_paths)
-}
-
-# The run's options that keep its build caches, for cancel.sh. Printed as a
-# remote command that runs after allocation.
+# Use the current controller even if the remote checkout is older. Write
+# ownership before syncing source or queueing, including for Computer Use.
 toastty_emit_cache_policy() {
   printf 'printf %%s %q >"$REMOTE_RUN_ROOT/cache-policy.json"\n' \
     "$(jq -cn --argjson full "$FULL_ARTIFACTS" --argjson keep "$KEEP_REMOTE" \
       '{fullArtifacts: ($full == 1), keepRemote: ($keep == 1)}')"
+  printf "/usr/bin/python3 -I - start \"\$REMOTE_RUN_ROOT\" %q <<'RUN_CLEANUP_PY'\n" "$KEEP_REMOTE"
+  cat "$ROOT_DIR/scripts/remote/run-cleanup.py"
+  echo RUN_CLEANUP_PY
 }
 
-# Sends toastty_remove_run_caches to the remote host for this wrapper's run.
+# Called only after a verified copy. Match the copied run ID even if the label
+# was reused before this SSH request arrived.
+toastty_finish_remote_run() {
+  local run="$1" copy="$2" repo="${3:-}" token
+  [[ -f "$copy/run-cleanup.json" && ! -L "$copy/run-cleanup.json" ]] || return 1
+  # A copy taken before completion cannot authorize a later deletion.
+  if [[ -e "$copy/detached.json" ]]; then
+    [[ -f "$copy/detached-exit.json" && ! -L "$copy/detached-exit.json" ]] || return 1
+  else
+    jq -e '.state == "finished"' "$copy/admission.json" >/dev/null || return 1
+  fi
+  token="$(jq -er '.runID | select(type == "string" and test("^[0-9a-f]{32}$"))' "$copy/run-cleanup.json")" || return 1
+  ssh -T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 "$REMOTE_HOST" /bin/bash -l -s <<EOF
+set -euo pipefail
+/usr/bin/python3 -I - finish $(printf '%q ' "$run" "$token" "$repo") <<'RUN_CLEANUP_PY'
+$(cat "$ROOT_DIR/scripts/remote/run-cleanup.py")
+RUN_CLEANUP_PY
+EOF
+}
+
 toastty_remove_remote_run_caches() {
   log "Removing the remote run's build caches"
-  if ssh -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 "$REMOTE_HOST" /bin/bash -l -s <<EOF
-set -euo pipefail
-$(declare -f toastty_run_cache_paths toastty_run_paths_have_live_process toastty_wait_run_paths_idle toastty_remove_run_caches)
-toastty_remove_run_caches $(printf '%q' "$1")
-EOF
-  then
+  if toastty_finish_remote_run "$1" "$2"; then
     TOASTTY_METADATA_REMOTE_CACHES_REMOVED=true
   else
     warn "Could not remove the remote run's build caches: $1"

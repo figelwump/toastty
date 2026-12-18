@@ -486,7 +486,8 @@ write_remote_run_ownership() {
     --arg ownerStartedAt "$(LC_ALL=C TZ=UTC ps -o lstart= -p "$owner_pid" | awk '{$1=$1; print}')" \
     --arg createdAt "$(timestamp_utc)" '
       {
-        schemaVersion: 1,
+        # Older scheduled cleaners delete v1 folders without a copy receipt.
+        schemaVersion: 2,
         ownership: "toastty-remote-test",
         runLabel: $runLabel,
         remoteRunRoot: $remoteRunRoot,
@@ -1099,19 +1100,13 @@ $(toastty_emit_cache_policy)
   toastty_run_phase cleanup
   if [[ "$KEEP_REMOTE" != "1" && "$cleanup_confirmed" == "1" && "$copy_succeeded" == "1" ]]; then
     log "Cleaning up remote worktree"
-    if remote_shell "
-REMOTE_REPO_ROOT=$(escape_sh "$REMOTE_REPO_ROOT")
-REMOTE_WORKTREE_DIR=$(escape_sh "$remote_worktree_dir")
-REMOTE_RUN_ROOT=$(escape_sh "$remote_run_root")
-$(declare -f toastty_remove_remote_run)
-toastty_remove_remote_run \"\$REMOTE_REPO_ROOT\" \"\$REMOTE_WORKTREE_DIR\" \"\$REMOTE_RUN_ROOT\"
-"; then
+    if toastty_finish_remote_run "$remote_run_root" "$LOCAL_ARTIFACTS_DIR" "$REMOTE_REPO_ROOT"; then
       TOASTTY_METADATA_REMOTE_REMOVED=true
     else
       local removal_status=$?
       warn "Remote directory cleanup failed; inspect retained paths: $remote_run_root"
       # 255 is an SSH failure: the run may be gone and its label reused.
-      [[ "$removal_status" == 255 ]] || toastty_remove_remote_run_caches "$remote_run_root" || true
+      [[ "$removal_status" == 255 ]] || toastty_remove_remote_run_caches "$remote_run_root" "$LOCAL_ARTIFACTS_DIR" || true
       remote_test_exit_code=1
       toastty_record_infrastructure_failure "$LOCAL_ARTIFACTS_DIR/result.json" "Remote directory cleanup failed; inspect retained paths" fail
     fi
@@ -1120,7 +1115,7 @@ toastty_remove_remote_run \"\$REMOTE_REPO_ROOT\" \"\$REMOTE_WORKTREE_DIR\" \"\$R
     # The session's own end markers, or the detached keeper's exit record.
     if [[ "$copy_succeeded" == 1 ]] && [[ -e "$LOCAL_ARTIFACTS_DIR/COMPLETED" || -e "$LOCAL_ARTIFACTS_DIR/INTERRUPTED" \
       || -e "$LOCAL_ARTIFACTS_DIR/CLEANUP_FAILED" || -e "$LOCAL_ARTIFACTS_DIR/detached-exit.json" ]]; then
-      toastty_remove_remote_run_caches "$remote_run_root" || true
+      toastty_remove_remote_run_caches "$remote_run_root" "$LOCAL_ARTIFACTS_DIR" || true
     fi
   fi
 

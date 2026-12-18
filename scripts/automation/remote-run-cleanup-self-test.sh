@@ -28,36 +28,21 @@ encode_base64() {
 }
 
 write_manifest() {
-  local run_label="$1"
-  local created_at="$2"
-  local owner_pid="${3:-999999}"
-  local owner_started_at="${4:-Mon Jan  1 00:00:00 2024}"
-  local run_dir="$REMOTE_GUI/test-runs/$run_label"
-  local worktree="$REMOTE_GUI/worktrees/$run_label"
-  mkdir -p "$run_dir/runtime-home" "$worktree"
-  jq -n \
-    --arg runLabel "$run_label" \
-    --arg runRoot "$run_dir" \
-    --arg worktree "$worktree" \
-    --arg createdAt "$created_at" \
-    --arg ownerStartedAt "$owner_started_at" \
-    --argjson ownerPID "$owner_pid" '{
-      schemaVersion:1,
-      ownership:"toastty-remote-test",
-      runLabel:$runLabel,
-      remoteRunRoot:$runRoot,
-      remoteWorktreePath:$worktree,
-      derivedDataPath:($runRoot + "/Derived"),
-      runtimeHomePath:($runRoot + "/runtime-home"),
-      platform:"ios",
-      owner:{pid:$ownerPID,pgid:$ownerPID,startedAt:$ownerStartedAt},
-      createdAt:$createdAt
-  }' >"$run_dir/run-ownership.json"
-  : >"$run_dir/STARTED"
-  case "$created_at" in
-    2024-12-20T00:00:00Z) touch -t 202412200000 "$run_dir" ;;
-    2024-12-31T23:30:00Z) touch -t 202412312330 "$run_dir" ;;
-  esac
+  local label="$1" parent="${2:-test-runs}" state="${3:-verified}"
+  local run="$REMOTE_GUI/$parent/$label" worktree="$REMOTE_GUI/worktrees/$label"
+  mkdir -p "$run" "$worktree"
+  /usr/bin/python3 -I "$ROOT_DIR/scripts/remote/run-cleanup.py" start "$run" 0
+  jq --arg state "$state" '.state=$state' "$run/run-cleanup.json" >"$run/tmp"
+  mv "$run/tmp" "$run/run-cleanup.json"
+  echo '{"state":"finished"}' >"$run/admission.json"
+  echo evidence >"$run/evidence.log"
+  if [[ "$parent" == outfit-runs ]]; then
+    mkdir -p "$run/src/node_modules" "$run/src/packages/desktop/out"
+  else
+    mkdir -p "$run/Derived/Build/Products" "$worktree/Tuist/.build"
+    echo overlay >"$worktree/changed.txt"
+  fi
+  TZ=UTC touch -t 202412200000 "$run/run-cleanup.json" "$run"
 }
 
 run_remote_fixture() {
@@ -68,9 +53,9 @@ run_remote_fixture() {
   FAKE_SIMULATOR_ID="$SIMULATOR_ID" \
   FAKE_PROCESS_RUN_PATH="$REMOTE_GUI/test-runs/process-run" \
   FAKE_PROCESS_WORKTREE_PATH="$REMOTE_GUI/worktrees/process-worktree" \
+  FAKE_SWAP_RUN="${FAKE_SWAP_RUN:-}" \
   FAKE_PS_MODE="${FAKE_PS_MODE:-normal}" \
   FAKE_PS_CALL_LOG="$PS_CALL_LOG" \
-  FAKE_FIND_MODE="${FAKE_FIND_MODE:-normal}" \
     /bin/bash "$SCRIPT" \
       --remote-exec \
       "$mode" \
@@ -96,13 +81,6 @@ if [[ "$1" == "-C" && "$3" == "rev-parse" && "$4" == "--show-toplevel" ]]; then
   printf '%s\n' "$FAKE_GIT_TOPLEVEL"
   exit 0
 fi
-if [[ "$1" == "-C" && "$3" == "worktree" && "$4" == "remove" && "$5" == "--force" ]]; then
-  rm -rf -- "$6"
-  exit 0
-fi
-if [[ "$1" == "-C" && "$3" == "worktree" && "$4" == "prune" ]]; then
-  exit 0
-fi
 exit 1
 EOF
 
@@ -120,16 +98,12 @@ if [[ "${1:-}" == -axww ]]; then
       printf 'unparseable process inventory\n'
       exit 0
       ;;
-    fail-recheck|fail-worktree)
+    fail-recheck)
       count=0
       [[ ! -f "$FAKE_PS_CALL_LOG" ]] || count="$(cat "$FAKE_PS_CALL_LOG")"
       count=$((count + 1))
       printf '%s\n' "$count" >"$FAKE_PS_CALL_LOG"
-      if [[ "$FAKE_PS_MODE" == fail-worktree ]]; then
-        (( count <= 1 )) || exit 1
-      else
-        (( count <= 2 )) || exit 1
-      fi
+      (( count <= 1 )) || exit 1
       ;;
   esac
   printf '424241 fixture --private-token=do-not-log %s\n' "$FAKE_PROCESS_RUN_PATH"
@@ -137,13 +111,6 @@ if [[ "${1:-}" == -axww ]]; then
   exit 0
 fi
 exec /bin/ps "$@"
-EOF
-
-cat >"$FAKE_BIN/find" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-/usr/bin/find "$@"
-[[ "$FAKE_FIND_MODE" != fail ]]
 EOF
 
 cat >"$FAKE_BIN/xcrun" <<'EOF'
@@ -163,15 +130,37 @@ if [[ "$2" == list && "$3" == devices && "$4" == --json ]]; then
   exit 0
 fi
 if [[ "$2" == delete && "$3" == "$FAKE_SIMULATOR_ID" ]]; then
+  if [[ -n "${FAKE_SWAP_RUN:-}" ]]; then
+    mv "$FAKE_SWAP_RUN" "$FAKE_SWAP_RUN.old"
+    mkdir -p "$FAKE_SWAP_RUN/Derived/Build/Products"
+    echo unrelated >"$FAKE_SWAP_RUN/Derived/Build/Products/sentinel"
+  fi
   printf '%s\n' "$3" >>"$FAKE_SIMULATOR_DELETE_LOG"
   exit 0
 fi
 exit 1
 EOF
-chmod +x "$FAKE_BIN/git" "$FAKE_BIN/ps" "$FAKE_BIN/find" "$FAKE_BIN/xcrun"
+chmod +x "$FAKE_BIN/git" "$FAKE_BIN/ps" "$FAKE_BIN/xcrun"
 
-write_manifest eligible-simple 2024-12-20T00:00:00Z
-write_manifest eligible-simulator 2024-12-20T00:00:00Z
+ghost="$TEST_ROOT/ghostty-verification/standalone"
+mkdir -p "$ghost/source/.zig-cache" "$ghost/zig-global-cache"
+echo overlay >"$ghost/source/changed.zig"
+/usr/bin/python3 -I "$ROOT_DIR/scripts/remote/run-cleanup.py" start "$ghost" 0
+id="$(jq -r .runID "$ghost/run-cleanup.json")"
+if /usr/bin/python3 -I "$ROOT_DIR/scripts/remote/run-cleanup.py" finish "$ghost" wrong-id 2>/dev/null; then
+  fail_test "accepted stale receipt"
+fi
+[[ -d "$ghost/source/.zig-cache" ]] || fail_test "stale receipt pruned the current run"
+cp "$ghost/run-cleanup.json" "$TEST_ROOT/copy.json"
+cmp "$TEST_ROOT/copy.json" "$ghost/run-cleanup.json"
+/usr/bin/python3 -I "$ROOT_DIR/scripts/remote/run-cleanup.py" finish "$ghost" "$id"
+[[ ! -e "$ghost/source/.zig-cache" && ! -e "$ghost/zig-global-cache" && -f "$ghost/source/changed.zig" ]] || fail_test "wrong Zig cleanup"
+# Replay a partial prune. Never infer ownership from a similarly named folder.
+mkdir "$ghost/zig-global-cache"
+TZ=UTC touch -t 202412200000 "$ghost/run-cleanup.json" "$ghost"
+
+write_manifest eligible-simple
+write_manifest eligible-simulator
 simulator_run="$REMOTE_GUI/test-runs/eligible-simulator"
 jq -n \
   --arg runRoot "$simulator_run" \
@@ -188,104 +177,99 @@ jq -n \
   }' >"$simulator_run/simulator-ownership.json"
 touch -t 202412200000 "$simulator_run"
 
-write_manifest recent 2024-12-31T23:30:00Z
-write_manifest modified 2024-12-20T00:00:00Z
-TZ=UTC touch -t 202412312330 "$REMOTE_GUI/test-runs/modified"
-write_manifest kept 2024-12-20T00:00:00Z
+write_manifest recent
+TZ=UTC touch -t 202412312330 "$REMOTE_GUI/test-runs/recent/run-cleanup.json"
+write_manifest kept
 : >"$REMOTE_GUI/test-runs/kept/.keep"
-
-live_started_at="$(LC_ALL=C TZ=UTC ps -o lstart= -p "$$" | awk '{$1=$1; print}')"
-write_manifest live 2024-12-20T00:00:00Z "$$" "$live_started_at"
-write_manifest process-run 2024-12-20T00:00:00Z
-write_manifest process-worktree 2024-12-20T00:00:00Z
-
-mkdir -p "$REMOTE_GUI/test-runs/malformed" "$REMOTE_GUI/worktrees/malformed"
-printf '{not-json\n' >"$REMOTE_GUI/test-runs/malformed/run-ownership.json"
-mkdir -p "$REMOTE_GUI/test-runs/unowned"
-mkdir -p "$TEST_ROOT/outside"
+write_manifest process-run
+write_manifest process-worktree
+write_manifest gui runs
+write_manifest outfit outfit-runs
+write_manifest active runs running
+write_manifest copy-failed test-runs running
+write_manifest unfinished
+echo '{"state":"running"}' >"$REMOTE_GUI/test-runs/unfinished/admission.json"
+write_manifest detached
+echo '{}' >"$REMOTE_GUI/test-runs/detached/detached.json"
+write_manifest swapped
+mv "$REMOTE_GUI/worktrees/swapped" "$TEST_ROOT/original"
+mkdir -p "$REMOTE_GUI/worktrees/swapped/Tuist/.build"
+mkdir -p "$REMOTE_GUI/test-runs/unowned/Derived/Build/Products" "$TEST_ROOT/outside/Products"
 ln -s "$TEST_ROOT/outside" "$REMOTE_GUI/test-runs/symlink"
+write_manifest escape
+mv "$REMOTE_GUI/test-runs/escape/Derived/Build" "$TEST_ROOT/old"
+ln -s "$TEST_ROOT/outside" "$REMOTE_GUI/test-runs/escape/Derived/Build"
+write_manifest malformed
+echo '{bad' >"$REMOTE_GUI/test-runs/malformed/run-cleanup.json"
 
 dry_output="$(run_remote_fixture dry-run 2>&1)"
-[[ "$dry_output" == *'mode=dry-run eligible=2 deleted=0 retained=6'* ]] || {
-  printf '%s\n' "$dry_output" >&2
-  fail_test "dry-run summary did not preserve retained runs"
-}
-[[ "$dry_output" == *'manual_review=3 delete_failures=0'* ]] \
-  || fail_test "dry-run summary did not report unowned/malformed paths"
-[[ ! -s "$DELETE_LOG" ]] || fail_test "dry run deleted a simulator"
-for reason in keep-marker recent-creation recent-modification live-owner run-process worktree-process; do
-  [[ "$dry_output" == *"retained reason=$reason "* ]] \
-    || fail_test "dry run omitted retained reason: $reason"
-done
-[[ "$dry_output" == *'reason=run-process pid=424241 '* ]] \
-  || fail_test "run process diagnostic omitted matched PID"
-[[ "$dry_output" == *'reason=worktree-process pid=424242 '* ]] \
-  || fail_test "worktree process diagnostic omitted matched PID"
-[[ "$dry_output" != *'do-not-log'* ]] || fail_test "cleanup exposed process command text"
-
+[[ "$dry_output" == *'mode=dry-run eligible=5 deleted=0 retained=8'* && "$dry_output" == *'manual_review=5 delete_failures=0'* ]] \
+  || fail_test "unexpected dry-run: $dry_output"
+[[ "$dry_output" != *'do-not-log'* && ! -s "$DELETE_LOG" && -d "$REMOTE_GUI/worktrees/gui/Tuist/.build" ]] || fail_test "unsafe dry run"
 apply_output="$(run_remote_fixture apply 2>&1)"
-[[ "$apply_output" == *'mode=apply eligible=2 deleted=2 retained=6'* ]] || {
-  printf '%s\n' "$apply_output" >&2
-  fail_test "apply summary did not report exact deletions"
-}
-[[ "$apply_output" == *'manual_review=3 delete_failures=0'* ]] \
-  || fail_test "apply summary changed manual-review accounting"
-[[ ! -e "$REMOTE_GUI/test-runs/eligible-simple" ]] \
-  || fail_test "apply retained an eligible manifest-owned run"
-[[ ! -e "$REMOTE_GUI/test-runs/eligible-simulator" ]] \
-  || fail_test "apply retained an eligible simulator-owned run"
-[[ "$(cat "$DELETE_LOG")" == "$SIMULATOR_ID" ]] \
-  || fail_test "apply did not delete exactly the manifest-owned shutdown simulator"
-for retained in recent modified kept live process-run process-worktree malformed unowned symlink; do
-  [[ -e "$REMOTE_GUI/test-runs/$retained" || -L "$REMOTE_GUI/test-runs/$retained" ]] \
-    || fail_test "apply removed protected path: $retained"
+[[ "$apply_output" == *'mode=apply eligible=5 deleted=5 retained=8'* && "$apply_output" == *'manual_review=5 delete_failures=0'* ]] \
+  || fail_test "unexpected apply: $apply_output"
+[[ ! -e "$ghost/zig-global-cache" ]] || fail_test "missed Zig cleanup retry"
+[[ "$(cat "$DELETE_LOG")" == "$SIMULATOR_ID" ]] || fail_test "wrong simulator deletion"
+for folder in test-runs/eligible-simple test-runs/eligible-simulator runs/gui; do
+  tree="$REMOTE_GUI/worktrees/${folder#*/}"
+  [[ ! -e "$tree/Tuist/.build" && ! -e "$REMOTE_GUI/$folder/Derived/Build/Products" \
+    && -f "$tree/changed.txt" && -f "$REMOTE_GUI/$folder/evidence.log" ]] || fail_test "wrong cleanup: $folder"
 done
+[[ ! -e "$REMOTE_GUI/outfit-runs/outfit/src/node_modules" && ! -e "$REMOTE_GUI/outfit-runs/outfit/src/packages/desktop/out" && -f "$REMOTE_GUI/outfit-runs/outfit/evidence.log" ]] || fail_test "wrong Outfit cleanup"
+for label in recent kept process-run process-worktree active copy-failed unfinished detached swapped escape malformed; do
+  [[ -d "$REMOTE_GUI/worktrees/$label/Tuist/.build" ]] || fail_test "removed protected cache: $label"
+done
+[[ -d "$TEST_ROOT/outside/Products" && -d "$REMOTE_GUI/test-runs/unowned/Derived/Build/Products" ]] || fail_test "unowned deletion"
 
-write_manifest inventory-failure 2024-12-20T00:00:00Z
+# Two runs overlap a sweep. One still owns the lock and the other has a
+# background process whose only reference to the run is its working directory.
+write_manifest locked
+write_manifest cwd
+PATH="$FAKE_BIN:$PATH" FAKE_GIT_TOPLEVEL="$REMOTE_REPO" FAKE_SIMULATOR_DELETE_LOG="$DELETE_LOG" \
+FAKE_SIMULATOR_ID="$SIMULATOR_ID" FAKE_PS_MODE=normal FAKE_PROCESS_RUN_PATH="$REMOTE_GUI/test-runs/process-run" \
+FAKE_PROCESS_WORKTREE_PATH="$REMOTE_GUI/worktrees/process-worktree" \
+/usr/bin/python3 -I - "$REMOTE_GUI" "$SCRIPT" "$(encode_base64 "$REMOTE_REPO")" "$(encode_base64 "$REMOTE_GUI")" "$NOW_EPOCH" <<'PYTHON'
+import fcntl, os, subprocess, sys
+from pathlib import Path
+root, script, repo, gui, now = sys.argv[1:]
+runs = Path(root) / "test-runs"
+fd = os.open(runs / "locked", os.O_RDONLY)
+fcntl.flock(fd, fcntl.LOCK_EX)
+# Hold the other run's cwd while we inspect the same root.
+os.chdir(runs / "cwd")
+for mode in ["dry-run", "apply"]:
+    result = subprocess.run(["/bin/bash", script, "--remote-exec", mode, now, "24", "10", repo, gui,
+                             "cleanup-remote-runs.sh"], capture_output=True, text=True)
+    # This fixture's remote repository uses the same fake tools as the shell.
+    if result.returncode:
+        sys.exit(result.stderr)
+    if "open file in " not in result.stdout:
+        sys.exit("working directory was not detected")
+    for label in ("locked", "cwd"):
+        if not (runs / label / "Derived/Build/Products").exists():
+            sys.exit("removed a live run")
+PYTHON
+
+# Swap after the last inventory, between deleting the clone and its caches.
+: >"$DELETE_LOG"
+mkdir -p "$simulator_run/Derived/Build/Products"
+if swap_output="$(FAKE_SWAP_RUN="$simulator_run" run_remote_fixture apply 2>&1)"; then
+  fail_test "accepted a replaced run"
+fi
+[[ "$swap_output" == *'directory-identity-changed'* && -f "$simulator_run/Derived/Build/Products/sentinel" ]] \
+  || fail_test "removed a replacement after the last inventory: $swap_output"
+
+# Isolate one candidate to fail the apply-time process inventory.
+REMOTE_GUI="$TEST_ROOT/recheck"
+mkdir -p "$REMOTE_GUI/test-runs" "$REMOTE_GUI/worktrees"
+write_manifest inventory-failure
 for inventory_mode in fail empty unparseable; do
   failure_output="$(FAKE_PS_MODE="$inventory_mode" run_remote_fixture apply 2>&1)"
-  [[ "$failure_output" == *'mode=apply eligible=0 deleted=0 retained=4'* \
-    && "$failure_output" == *'manual_review=6 delete_failures=0'* ]] \
-    || fail_test "process inventory mode=$inventory_mode was not classified as manual review"
-  [[ "$failure_output" == *'reason=process-inventory-failed '* ]] \
-    || fail_test "process inventory mode=$inventory_mode diagnostic was missing"
-  [[ "$failure_output" != *'do-not-log'* ]] || fail_test "cleanup exposed process inventory error text"
-  [[ -d "$REMOTE_GUI/test-runs/inventory-failure" \
-    && -d "$REMOTE_GUI/worktrees/inventory-failure" ]] \
-    || fail_test "process inventory mode=$inventory_mode allowed deletion"
+  [[ "$failure_output" == *'process-inventory-failed'* && "$failure_output" != *'do-not-log'* ]] || fail_test "unsafe process inventory"
 done
-
-# Isolate one candidate so the third inventory request is its apply recheck.
-rm -rf "$REMOTE_GUI/test-runs" "$REMOTE_GUI/worktrees"
-mkdir -p "$REMOTE_GUI/test-runs" "$REMOTE_GUI/worktrees"
-write_manifest recheck-failure 2024-12-20T00:00:00Z
-worktree_output="$(FAKE_PS_MODE=fail-worktree run_remote_fixture apply 2>&1)"
-[[ "$worktree_output" == *'mode=apply eligible=0 deleted=0 retained=0'* \
-  && "$worktree_output" == *'manual_review=1 delete_failures=0'* \
-  && "$worktree_output" == *'reason=process-inventory-failed '* ]] \
-  || fail_test "failed worktree process inventory was not classified as manual review"
-[[ -d "$REMOTE_GUI/test-runs/recheck-failure" \
-  && -d "$REMOTE_GUI/worktrees/recheck-failure" ]] \
-  || fail_test "failed worktree process inventory allowed deletion"
-rm -f "$PS_CALL_LOG"
 if recheck_output="$(FAKE_PS_MODE=fail-recheck run_remote_fixture apply 2>&1)"; then
   fail_test "failed apply inventory recheck returned success"
 fi
-[[ "$recheck_output" == *'mode=apply eligible=1 deleted=0 retained=0'* \
-  && "$recheck_output" == *'delete_failures=1'* \
-  && "$recheck_output" == *'reason=process-inventory-failed '* ]] \
-  || fail_test "failed apply inventory recheck was not visible"
-[[ -d "$REMOTE_GUI/test-runs/recheck-failure" \
-  && -d "$REMOTE_GUI/worktrees/recheck-failure" ]] \
-  || fail_test "failed apply inventory recheck allowed deletion"
-
-if enumeration_output="$(FAKE_FIND_MODE=fail run_remote_fixture apply 2>&1)"; then
-  fail_test "failed candidate enumeration returned success"
-fi
-[[ "$enumeration_output" == *'could not enumerate remote test runs; no candidates were deleted'* ]] \
-  || fail_test "failed candidate enumeration diagnostic was missing"
-[[ -d "$REMOTE_GUI/test-runs/recheck-failure" \
-  && -d "$REMOTE_GUI/worktrees/recheck-failure" ]] \
-  || fail_test "failed candidate enumeration allowed deletion"
-
+[[ "$recheck_output" == *'delete_failures=1'* && -d "$REMOTE_GUI/worktrees/inventory-failure/Tuist/.build" ]] || fail_test "unsafe recheck"
 printf 'ok: remote run cleanup self-test passed\n'

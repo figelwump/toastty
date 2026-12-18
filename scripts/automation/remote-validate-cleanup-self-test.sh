@@ -39,8 +39,7 @@ mkdir -p \
   "$TEST_ROOT/tmp"
 
 cp "$ROOT_DIR/scripts/automation/runtime-ownership.sh" "$FIXTURE_ROOT/scripts/automation/runtime-ownership.sh"
-cp "$ROOT_DIR/scripts/remote/validate.sh" "$FIXTURE_ROOT/scripts/remote/validate.sh"
-cp "$ROOT_DIR/scripts/remote/run-support.sh" "$FIXTURE_ROOT/scripts/remote/run-support.sh"
+cp "$ROOT_DIR/scripts/remote/"{validate.sh,run-support.sh,ios-simulator-run.sh,run-cleanup.py} "$FIXTURE_ROOT/scripts/remote/"
 
 cat >"$FIXTURE_ROOT/scripts/dev/bootstrap-worktree.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -123,6 +122,7 @@ run_case() {
   local elapsed_seconds
 
   validation_command_b64="$(printf 'true' | base64 | tr -d '\n')"
+  mkdir "$remote_run_root"
   started_at="$(date +%s)"
   (
     cd "$FIXTURE_ROOT"
@@ -130,6 +130,7 @@ run_case() {
     TMPDIR="$TEST_ROOT/tmp" \
     FAKE_RECORDED_PID="$recorded_pid" \
     FAKE_IGNORE_TERM="$ignore_term" \
+    TOASTTY_REMOTE_ADMISSION_MARKER="$remote_run_root/desktop-active" \
     TOASTTY_REMOTE_VALIDATE_RUN_LABEL="$run_label" \
     TOASTTY_REMOTE_VALIDATE_REMOTE_RUN_ROOT="$remote_run_root" \
     TOASTTY_REMOTE_VALIDATE_REMOTE_WORKTREE_DIR="$FIXTURE_ROOT" \
@@ -173,6 +174,10 @@ run_case() {
     exit 1
   fi
 
+  if [[ -e "$remote_run_root/desktop-active" ]]; then
+    echo "error: ${case_name} did not release its desktop" >&2
+    exit 1
+  fi
   if [[ -e "$socket_path" ]]; then
     echo "error: ${case_name} left its socket behind" >&2
     exit 1

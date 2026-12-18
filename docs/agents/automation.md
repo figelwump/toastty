@@ -52,11 +52,12 @@ reattached. A run whose source or options differ starts as a new run. A run
 that waits for a slot with nobody following it for 15 minutes gives up without
 starting. Stop a detached run on purpose with
 `sv exec -- scripts/remote/cancel.sh <run-label>`; its own cleanup still runs.
-A cancelled run that had started keeps its evidence on the remote host.
-`cancel.sh` removes its build caches unless the run used `--full-artifacts` or
-`--keep-remote`; then a wrapper that follows the run removes them after it
-copies the evidence. A reattach needs the same `--full-artifacts` and
-`--keep-remote` options as the run.
+A started run keeps its remote evidence. The following wrapper copies and
+checks it. Without a follower, `scripts/remote/cancel.sh` collects the same
+evidence under `artifacts/remote-cancel/`, including products when requested
+with `--full-artifacts`. Repeat the cancel command if the follower disconnects
+before collection. An explicit `--keep-remote` protects the remote files.
+A reattach needs the same `--full-artifacts` and `--keep-remote` options as the run.
 Runs with `--live-gateway` stay attached to SSH, because their session holds
 the gateway credential and is never written to disk.
 
@@ -119,8 +120,8 @@ The remote root can live on an external SSD through the existing
 then follow that root. Moving an existing root requires a separate migration:
 wait for active work to finish, preserve ownership/evidence, update the configured
 root and cleanup service together, and validate before removing the old copy.
-The scheduled cleaner handles manifest-owned `test-runs` and legacy simulator
-cleanup; it does not clear arbitrary `runs`, orphan worktrees, Xcode DerivedData,
+The scheduled cleaner handles owned run caches and legacy simulator
+cleanup. It leaves arbitrary runs, orphan worktrees, shared Xcode DerivedData,
 ordinary simulator devices or installed runtimes. Review those categories before
 any deletion. More storage does not add CPU/RAM or independent GUI desktops.
 
@@ -156,8 +157,8 @@ honor this reservation and can still replace explicit labels.
 
 By default, artifact transfers keep result bundles, build logs, screenshots,
 recordings, runtime metadata, and other evidence. They omit known build product,
-intermediate, dependency, and compiler cache directories under `Derived/` and
-`run/Derived/`. Use `--full-artifacts` at the start of a run to also copy those
+intermediate, dependency, and compiler cache directories under `Derived/`,
+`paired-host/Derived/` and `run/Derived/`. Use `--full-artifacts` at the start of a run to also copy those
 directories, including app binaries and dSYMs. This option controls the local
 copy; `--keep-remote` separately retains the remote files. After each copy, the
 wrapper compares the destination with the remote run and fails the copy if any
@@ -165,14 +166,17 @@ copied file differs. A failed evidence copy makes the wrapper fail and retains
 the remote run, build caches included, for inspection. Early Computer Use exits
 also retain remote evidence.
 
-When the wrapper retains a remote run after a verified copy, for example after
-an unconfirmed run cleanup or a failed Git worktree removal, it removes that
-run's build caches: the directories that the evidence copy omits. It removes
-them only when the remote session recorded its end and no process refers to the run's `Derived/`,
-`run/Derived/` or runtime home; otherwise the caches stay and the wrapper
-prints a warning. The evidence, the worktree and simulators stay. With
-`--keep-remote` nothing is removed. `run-metadata.json` records the outcome as
-`remoteCachesRemoved`. No historical artifacts are removed by these options.
+On the mini the wrapper records ownership at allocation, before source sync
+or admission. After the session ends and the checksum comparison passes,
+it acknowledges that exact run under a directory lock. Successful collection
+and confirmed cleanup still allow the wrapper to remove its disposable Git
+worktree and run. If the worktree cannot be removed or the result is invalid,
+the wrapper prunes only known build products, Tuist and package caches, and
+copied Ghostty frameworks. It leaves source overlays, receipts, logs, result
+bundles and links to shared frameworks in place. Active processes, an unreleased
+desktop or an incomplete transfer prevent removal. An explicit
+`--keep-remote` protects the files. The local `run-metadata.json` reports
+`remoteCachesRemoved`.
 
 Each allocated local run writes `run-metadata.json` next to `result.json`. It
 records the local source commit, scope, dirty state, selected check family,
@@ -184,7 +188,8 @@ are zero; test attempt counts remain unknown and must be read from `.xcresult`.
 For `head` and `ref`, the resolved commit is also used for the Git archive.
 `working-tree` transfers are mutable and are not a pinned snapshot of dirty
 files. Ignored dependencies such as Ghostty remain outside the source commit.
-The existing result and ownership schemas remain unchanged.
+The test process manifest now uses version 2 so an older scheduled job cannot
+delete the run on age alone.
 Missing or invalid results cannot authorize remote removal. Invalid result
 bytes are retained as `result.remote.json` when available. A failed Git
 worktree removal stops cleanup and fails the wrapper; it does not fall back to
@@ -1633,7 +1638,35 @@ sv exec -- ./scripts/remote/cleanup-simulator-app.sh --dry-run
 sv exec -- ./scripts/remote/cleanup-simulator-app.sh --apply
 ```
 
-`cleanup-remote-runs.sh` requires exact root-child paths, immutable ownership, an expired retention window, no matching live owner or path-scoped process, and no `.keep` marker. It removes paired worktrees through `git worktree remove`, caps each apply to ten runs, and treats unowned, malformed, symlinked, live, or booted-simulator cases as retained/manual review. The simulator cleaner remains the legacy cleanup path for old `Plate Remote remote-test-*` and `Plate Remote remote-validate-*` devices.
+The scheduled run pass in `scripts/remote/cleanup-remote-runs.sh` retries
+cache removal for verified runs after 24 hours. The manual cap is ten runs.
+It never removes a worktree or a run folder. A separate simulator receipt
+allows removal of that run's exact shutdown clone. Unrecognized folders count
+toward `manual_review` and `manual_review_bytes`. Never infer ownership from age.
+
+Each producer writes a regular `run-cleanup.json` atomically. Version 1 has
+`schemaVersion`, `owner`, `runLabel`, `runID` (32 lowercase hex digits),
+`remoteRunRoot` (physical path), `device` and `inode` (directory identity),
+and `state`. Toastty also binds `worktreeDevice` and `worktreeInode`. Only
+`verified` authorizes cleanup. Keep the state at `running` until completion
+and verified transfer. Use `kept` or a `.keep` marker for explicit retention.
+Hold an exclusive flock on the run directory during acknowledgement and
+cleanup. The cleaner derives cache paths from the parent and owner.
+
+| Parent | Owner | Rebuildable files |
+| --- | --- | --- |
+| `test-runs/` | `toastty-test` | DerivedData caches and paired worktree dependencies |
+| `runs/` | `toastty-gui` | Same, including paired host and Computer Use builds |
+| `outfit-runs/` | `outfit` | `src/node_modules` and `src/packages/desktop/out` |
+| `../ghostty-verification/` | `ghostty` | `source/.zig-cache` and `zig-global-cache` |
+
+For a standalone Ghostty verification on the mini, use
+`/usr/bin/python3 -I scripts/remote/run-cleanup.py start "$run" 0` in the
+Toastty checkout on the host for a newly allocated run only. After the build
+exits and the evidence copy is verified, use
+`/usr/bin/python3 -I scripts/remote/run-cleanup.py finish "$run" "$run_id"`
+with the ID from the copied record. This prunes only those two Zig caches.
+Do not register historical folders.
 
 Run `cleanup-simulator-app.sh` last to close stale Simulator.app window shells
 that can survive after their CoreSimulator devices shut down or are deleted.
@@ -1774,8 +1807,8 @@ project to run a preview before applying the same policy:
 ```
 
 The dedicated remote validation Mac also needs three separate cleanup passes.
-`scripts/remote/cleanup-remote-runs.sh` removes expired manifest-owned test
-runs and their exact shutdown simulator clones. Then
+`scripts/remote/cleanup-remote-runs.sh` prunes verified run caches and
+removes their exact shutdown simulator clones. Then
 `scripts/remote/cleanup-simulators.sh` targets only the legacy
 `Plate Remote remote-test-*` and `Plate Remote remote-validate-*` devices
 created by earlier automation.
@@ -1810,11 +1843,11 @@ sv exec -- ./scripts/remote/cleanup-simulator-app.sh --apply
 Use the host service when remote cleanup must continue without the local computer
 or Codex App. It runs the three existing remote cleaners every four hours, each
 with a dry-run before apply. A failed preview skips that group's apply; the other
-groups continue. Run retention stays at 24 hours, with a cap of 30 test runs per
+groups continue. Run retention stays at 24 hours, with a cap of 30 runs per
 execution. Active processes, `.keep` markers, invalid ownership and booted
 simulators remain protected. Failed process inventories stop run deletion.
 
-Install only after reviewing, testing and committing the four service source
+Install only after reviewing, testing and committing the five service source
 files. From that commit's checkout, these commands target the existing configured
 remote Mac through the repository's `.secrets` manifest:
 
