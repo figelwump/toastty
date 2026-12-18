@@ -160,7 +160,10 @@ def check_processes(run, data):
 
     # A command can use a relative path or just hold an open file. Include
     # working directories and executable images, excluding our directory lock.
-    files = subprocess.run(["/usr/sbin/lsof", "-w", "-a", "-u", str(os.getuid()), "-Fpn"],
+    # Use system directories because this check authorizes deletion.
+    lsof = shutil.which("lsof", path="/usr/sbin:/usr/bin")
+    require(lsof is not None, "open-file-inventory-unavailable: lsof not found")
+    files = subprocess.run([lsof, "-w", "-a", "-u", str(os.getuid()), "-Fpn"],
                            capture_output=True, text=True, errors="replace", timeout=15)
     require(files.returncode == 0 and not files.stderr and files.stdout.startswith("p"),
             "open-file-inventory-failed")
