@@ -63,7 +63,7 @@ struct ToasttyTaskListRow: View {
 
     var body: some View {
         Group {
-            if let taskSpaceID = task.taskSpaceWorkspaceID, let subspace = controller.snapshot.subspaceRow(id: taskSpaceID) {
+            if let taskSpaceID = task.taskSpaceWorkspaceID, let subspace = controller.listSnapshot.subspaceRow(id: taskSpaceID) {
                 ToasttySubspaceRow(
                     row: subspace,
                     parentTitle: task.projectTitle ?? "",

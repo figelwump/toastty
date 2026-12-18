@@ -228,7 +228,6 @@ struct ToasttyMobileRootView: View {
             AppIconBadgeSync(sessionController: sessionController, controller: appIconBadgeController)
         }
         .onReceive(sessionController.coordinatorPreview.macHistoryUpdates) { _ in updateCoordinatorPreview() }
-        .onChange(of: previewInputs, initial: true) { _, _ in updateCoordinatorPreview() }
         .onChange(of: coordinatorRootIsVisible) { wasVisible, visible in
             if wasVisible && !visible { forgetCoordinatorVisit() }
         }
@@ -288,10 +287,13 @@ struct ToasttyMobileRootView: View {
         .onChange(of: sessionController.homeController.isShowingNewSessionForm) { _, isShowing in
             if isShowing { forgetCoordinatorVisit() } else { routePendingDeepLinkIfAvailable() }
         }
-        .onChange(of: sessionController.homeController.snapshot) { _, newSnapshot in
-            pruneComposerState(to: newSnapshot)
-            routePendingDeepLinkIfAvailable()
-        }
+        .modifier(SessionUpdates(
+            home: sessionController.homeController,
+            previewInputs: { previewInputs },
+            updatePreview: { updateCoordinatorPreview() },
+            pruneDrafts: { pruneComposerState(to: $0) },
+            routePendingLink: { routePendingDeepLinkIfAvailable() }
+        ))
         .onChange(of: sessionController.homeController.freshness) {
             routePendingDeepLinkIfAvailable()
         }
@@ -367,6 +369,24 @@ struct ToasttyMobileRootView: View {
         let isRoot: Bool
         let explicit: Bool
         let active: Bool
+    }
+
+    /// Keep observing every session update for routing, drafts and preview
+    /// persistence without making the whole navigation tree observe it.
+    private struct SessionUpdates: ViewModifier {
+        let home: HomeScreenController
+        let previewInputs: () -> PreviewInputs?
+        let updatePreview: () -> Void
+        let pruneDrafts: (Set<UUID>) -> Void
+        let routePendingLink: () -> Void
+
+        func body(content: Content) -> some View {
+            let ids = Set(home.snapshot.workspaces.flatMap(\.conversations).map(\.id))
+            content
+                .onChange(of: previewInputs(), initial: true) { _, _ in updatePreview() }
+                .onChange(of: ids) { _, current in pruneDrafts(current) }
+                .onChange(of: home.snapshot) { routePendingLink() }
+        }
     }
 
     private var previewInputs: PreviewInputs? {
@@ -614,7 +634,7 @@ struct ToasttyMobileRootView: View {
                         }
                     }
                     .badge(ToasttyCoordinatorTabPresentation.badge(
-                        sessionController.homeController.snapshot.coordinatorMark,
+                        sessionController.homeController.tabPresentation.coordinatorMark,
                         isOnScreen: tabs.selected == .coordinator
                     ).map { Text($0) })
                 }
@@ -635,18 +655,18 @@ struct ToasttyMobileRootView: View {
     }
 
     private var showsTasksTab: Bool {
-        sessionController.homeController.snapshot.taskBoard != nil
+        sessionController.homeController.tabPresentation.showsTasks
     }
 
     /// The snapshot sets the coordinator's workspace apart only with a task
     /// board, so this tab comes and goes with the tab bar.
     private var showsCoordinatorTab: Bool {
-        sessionController.homeController.snapshot.coordinator != nil
+        sessionController.homeController.tabPresentation.coordinatorMark != nil
     }
 
     /// The coordinator's session while the Coordinator tab shows.
     private var coordinatorConversationID: UUID? {
-        sessionController.homeController.snapshot.coordinatorConversation?.id
+        sessionController.homeController.tabPresentation.coordinatorID
     }
 
     /// The conversation that the screen on top of the tab on screen shows.
@@ -690,9 +710,18 @@ struct ToasttyMobileRootView: View {
         )
     }
 
-    private func navigationStack<Root: View>(_ tab: ToasttyMobileTab, @ViewBuilder root: () -> Root) -> some View {
+    /// TabView builds inactive tabs too. Evaluate each root in its own
+    /// observation scope so its chat cannot invalidate the other tabs.
+    private struct TabRoot<Content: View>: View {
+        let content: () -> Content
+        var body: some View { content() }
+    }
+
+    private func navigationStack<Root: View>(
+        _ tab: ToasttyMobileTab, @ViewBuilder root: @escaping () -> Root
+    ) -> some View {
         NavigationStack(path: Binding(get: { tabs.paths[tab] ?? [] }, set: { tabs.paths[tab] = $0 })) {
-            root()
+            TabRoot(content: root)
                 .navigationDestination(for: ToasttyMobileRoute.self) { route in
                     switch route {
                     case .workspace(let workspaceID):
@@ -1554,8 +1583,10 @@ struct ToasttyMobileRootView: View {
     private func conversationComposer(
         for conversationID: UUID
     ) -> ToasttyComposerPresentation? {
-        guard let conversation = sessionController.homeController.conversation(id: conversationID),
-              let presentation = sessionController.liveController?.composerPresentation(for: conversation) else {
+        guard let live = sessionController.liveController,
+              live.activeConversationController?.conversationID == conversationID,
+              let conversation = sessionController.homeController.conversation(id: conversationID),
+              let presentation = live.composerPresentation(for: conversation) else {
             return fixtureComposer(for: conversationID)
         }
         return presentation
@@ -1918,7 +1949,7 @@ struct ToasttyMobileRootView: View {
                 turn == .working
             } else {
                 conversationID == ToasttyMobileFixture.coordinatorConversationID
-                    && sessionController.homeController.snapshot.coordinatorMark == .working
+                    && sessionController.homeController.tabPresentation.coordinatorMark == .working
             }
         default:
             false
@@ -2384,10 +2415,7 @@ struct ToasttyMobileRootView: View {
         ToasttyDiagnosticLogger.record(event, in: &diagnostics)
     }
 
-    private func pruneComposerState(to snapshot: MobileHomeSnapshot) {
-        let conversationIDs = Set(
-            snapshot.workspaces.flatMap(\.conversations).map(\.id)
-        )
+    private func pruneComposerState(to conversationIDs: Set<UUID>) {
         composerDrafts.update { $0.retainConversations(conversationIDs) }
         if conversationIDs.contains(Self.fixtureOpenPromptConversationID) == false {
             fixtureSendItems.removeAll(keepingCapacity: false)

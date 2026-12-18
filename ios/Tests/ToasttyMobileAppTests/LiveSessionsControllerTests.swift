@@ -1898,6 +1898,16 @@ final class LiveSessionsControllerTests: XCTestCase {
         ))
         XCTAssertNotNil(subject.recentTranscript(for: ids[1]), "A reconnect keeps already-read rows")
 
+        subject.consumeSessionsState(.init(connectionGeneration: 2, snapshot: nil, phase: .awaitingFreshSnapshot))
+        XCTAssertNil(subject.recentTranscript(for: ids[1]), "No list can vouch for this page")
+        var stale = list
+        stale.conversations[1].projectionGeneration += 1
+        subject.consumeSessionsState(.init(connectionGeneration: 2, snapshot: stale, phase: .awaitingFreshSnapshot))
+        XCTAssertNil(subject.recentTranscript(for: ids[1]), "A different journal cannot use this page")
+        XCTAssertNotNil(subject.recentTranscript(for: ids[3]))
+        subject.consumeSessionsState(.init(connectionGeneration: 2, snapshot: list, phase: .live))
+        XCTAssertEqual(subject.recentTranscript(for: ids[1])?.viewport, newViewport)
+
         list.conversations[3].state = .ended
         subject.consumeSessionsState(.init(connectionGeneration: 2, snapshot: list, phase: .live))
         XCTAssertNotNil(subject.recentTranscript(for: ids[3]), "An ended session keeps its confirmed journal")

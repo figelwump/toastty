@@ -315,10 +315,15 @@ final class LiveConversationControllerTests: XCTestCase {
         }
         XCTAssertTrue(message.summary.hasPrefix("Toastty · 1 update · "), message.summary)
 
+        let original = subject.transcriptPresentation.blocks.first
+        subject.consume(state(runID: runID(1), events: subject.events + [event(2)], phase: .live))
+        XCTAssertEqual(subject.transcriptPresentation.blocks.count, 2)
+        XCTAssertTrue(subject.transcriptPresentation.blocks.first === original)
+
         subject.consumeIsCoordinatorChat(false)
-        XCTAssertEqual(subject.transcriptPresentation.rows.map(\.content), [
-            .userMessage(text: digest, origin: .remote, deliveryMode: nil),
-        ])
+        XCTAssertEqual(subject.transcriptPresentation.rows.first?.content,
+                       .userMessage(text: digest, origin: .remote, deliveryMode: nil))
+        XCTAssertFalse(subject.transcriptPresentation.blocks.first === original)
     }
 
     func testReadyEntryResolvesAfterTheLastCatchUpPageAndPhaseOnlyCompletion() async {

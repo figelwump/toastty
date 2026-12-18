@@ -70,6 +70,7 @@ struct ToasttyComposerTextView: UIViewRepresentable {
         textView.textDidChange()
         synchronize(textView)
         #if DEBUG
+        ToasttyPerformanceTrace.active?.record(.fieldCreated, field: textView)
         textView.traceTyping(.created)
         #endif
         return textView
@@ -128,6 +129,7 @@ struct ToasttyComposerTextView: UIViewRepresentable {
         coordinator: Coordinator
     ) {
         #if DEBUG
+        ToasttyPerformanceTrace.active?.record(.fieldDismantled, field: textView)
         textView.traceTyping(.dismantled)
         #endif
         coordinator.isActive = false
@@ -324,6 +326,15 @@ struct ToasttyComposerTextView: UIViewRepresentable {
             // The latest state wins: a focus change and its reversal in one
             // update cycle leave the keyboard as it is.
             guard needsFocusChange(textView) else { return }
+            #if DEBUG
+            if let trace = ToasttyPerformanceTrace.active {
+                if textView.isFirstResponder {
+                    trace.record(parent.isEnabled ? .resignForFocus : .resignForDisabledInput, field: textView)
+                } else {
+                    trace.record(.focusRequested, field: textView)
+                }
+            }
+            #endif
             if textView.isFirstResponder {
                 textView.resignFirstResponder()
                 ToasttyComposerTextView.setTakesText(parent.isEnabled || textView.isFirstResponder, on: textView)
@@ -363,6 +374,7 @@ struct ToasttyComposerTextView: UIViewRepresentable {
 
         func textViewDidBeginEditing(_ textView: UITextView) {
             #if DEBUG
+            ToasttyPerformanceTrace.active?.record(.focusBegan, field: textView)
             (textView as? ToasttyComposerUIKitTextView)?.traceTyping(.focusBegan, editRevision: editRevision)
             #endif
             if parent.isFocused == false {
@@ -375,6 +387,7 @@ struct ToasttyComposerTextView: UIViewRepresentable {
 
         func textViewDidEndEditing(_ textView: UITextView) {
             #if DEBUG
+            ToasttyPerformanceTrace.active?.record(.focusEnded, field: textView)
             (textView as? ToasttyComposerUIKitTextView)?.traceTyping(.focusEnded, editRevision: editRevision)
             #endif
             if parent.isFocused {
@@ -476,6 +489,14 @@ final class ToasttyComposerUIKitTextView: UITextView {
     #if DEBUG
     let typingTrace: ToasttyComposerTrace?
     let typingTraceInstanceID: UInt64
+
+    override func resignFirstResponder() -> Bool {
+        let trace = isFirstResponder ? ToasttyPerformanceTrace.active : nil
+        trace?.record(.resignRequested, field: self)
+        let resigned = super.resignFirstResponder()
+        if !resigned { trace?.record(.resignRefused, field: self) }
+        return resigned
+    }
 
     private func configureTypingTraceScreenshotObserver() {
         guard typingTrace != nil else { return }

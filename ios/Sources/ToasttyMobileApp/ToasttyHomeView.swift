@@ -285,7 +285,7 @@ struct ToasttyHomeView: View {
                     ToasttyNotificationErrorBanner(message: notificationError, retry: retryNotifications)
                 }
                 ToasttyConnectionNotice(controller: controller, refresh: refresh)
-                if let board = controller.snapshot.taskBoard {
+                if let board = controller.taskBoard {
                     homeSegmentPicker
                     // Pinned above both segments, so an outage stays first
                     // while the cards scroll.
@@ -319,7 +319,7 @@ struct ToasttyHomeView: View {
     }
 
     private var orderedRowIDs: [AnyHashable] {
-        if controller.snapshot.taskBoard != nil {
+        if controller.listSnapshot.taskBoard != nil {
             switch selectedHomeSegment {
             case .needsYou:
                 return cards.filter(\.listsInNeedsYou).flatMap { card in
@@ -340,7 +340,7 @@ struct ToasttyHomeView: View {
     /// With the Mac's task system, All lists every session in its project's
     /// card; Needs you replaces Active.
     private var selectedWorkspaceSessionFilter: ToasttyWorkspaceSessionFilter {
-        guard controller.snapshot.taskBoard == nil else { return .all }
+        guard controller.listSnapshot.taskBoard == nil else { return .all }
         return ToasttyWorkspaceSessionFilter(rawValue: storedWorkspaceSessionFilter) ?? .defaultFilter
     }
 
@@ -364,11 +364,11 @@ struct ToasttyHomeView: View {
     private var cards: [MobileHomeCard] {
         var hidden: Set<MobileHomeRowKey> = []
         if let filter = spawnerFilter {
-            let rows = controller.snapshot.subspaceRows(of: filter.parentWorkspaceID)
+            let rows = controller.listSnapshot.subspaceRows(of: filter.parentWorkspaceID)
             let shown = Set(ToasttySubspaceGroupPresentation.rows(rows, spawnedBy: filter.conversationID).rows.map(\.id))
             hidden = Set(rows.map(\.id).filter { shown.contains($0) == false }.map(MobileHomeRowKey.workspace))
         }
-        return MobileHomeBuckets.cards(in: controller.snapshot, hiding: hidden)
+        return MobileHomeBuckets.cards(in: controller.listSnapshot, hiding: hidden)
     }
 
     private func isCardCollapsed(_ card: MobileHomeCard) -> Bool {
@@ -399,7 +399,7 @@ struct ToasttyHomeView: View {
 
     @ViewBuilder
     private func workspaceContent(_ proxy: ScrollViewProxy) -> some View {
-        if controller.snapshot.taskBoard != nil {
+        if controller.listSnapshot.taskBoard != nil {
             switch selectedHomeSegment {
             case .all:
                 cardContent(proxy)
@@ -437,7 +437,7 @@ struct ToasttyHomeView: View {
         }
         // The Coordinator tab shows once the coordinator's workspace exists;
         // until then Home says where it starts.
-        if controller.snapshot.coordinator == nil {
+        if controller.listSnapshot.coordinator == nil {
             ToasttyMacHintCard(
                 title: "Coordinator",
                 message: "Not started yet. It starts on your Mac: choose Open Coordinator in the Agent menu.",
@@ -470,7 +470,7 @@ struct ToasttyHomeView: View {
                         .toasttyListRow(vertical: 0)
                     ForEach(section.workspace.conversations) { conversation in
                         let chip = ToasttySpawnerChip.chip(
-                            for: conversation, in: controller.snapshot, filter: selectedWorkspaceSessionFilter
+                            for: conversation, in: controller.listSnapshot, filter: selectedWorkspaceSessionFilter
                         )
                         ToasttySessionRow(
                             conversation: conversation,
@@ -537,7 +537,7 @@ struct ToasttyHomeView: View {
             return
         }
         spawnerFilter = chip
-        let usesCards = controller.snapshot.taskBoard != nil
+        let usesCards = controller.listSnapshot.taskBoard != nil
         var groups = ToasttyCollapsedSubspaceGroups(storedValue: usesCards ? storedCollapsedCards : storedCollapsedGroups)
         groups.set(chip.parentWorkspaceID, collapsed: false)
         if usesCards {
@@ -555,7 +555,7 @@ struct ToasttyHomeView: View {
 
     @ViewBuilder
     private var hiddenSessionsFooter: some View {
-        if let label = selectedWorkspaceSessionFilter.hiddenCounts(in: controller.snapshot).label {
+        if let label = selectedWorkspaceSessionFilter.hiddenCounts(in: controller.listSnapshot).label {
             Text(label)
                 .font(.caption2.monospaced())
                 .foregroundStyle(ToasttyDesignTokens.mutedText)
@@ -567,7 +567,7 @@ struct ToasttyHomeView: View {
     }
 
     private var sections: [ToasttyHomeSection] {
-        selectedWorkspaceSessionFilter.sections(in: controller.snapshot)
+        selectedWorkspaceSessionFilter.sections(in: controller.listSnapshot)
     }
 
     /// A button rather than a navigation link, which a List would dress as a
@@ -636,7 +636,7 @@ struct ToasttyHomeView: View {
     }
 
     private var needsApprovalCount: Int {
-        controller.snapshot.activitySessions.lazy.filter {
+        controller.listSnapshot.activitySessions.lazy.filter {
             $0.state.bucket == .needsApproval
         }.count
     }
@@ -681,7 +681,7 @@ struct ToasttyHomeView: View {
     private var connection: some View {
         ToasttyConnectionPill(
             state: controller.connectionState,
-            hostName: controller.snapshot.hostName
+            hostName: controller.listSnapshot.hostName
         )
     }
 

@@ -206,7 +206,7 @@ struct ToasttySpawnerFilterBar: View {
     let clear: () -> Void
 
     var body: some View {
-        let name = controller.conversation(id: filter.conversationID)
+        let name = controller.listConversation(id: filter.conversationID)
             .map(ToasttySessionRowPresentation.title(for:)) ?? "this session"
         return Button(action: clear) {
             HStack(spacing: 6) {
@@ -419,7 +419,7 @@ struct ToasttySubspaceRow: View {
                 row: row,
                 parentTitle: parentTitle,
                 spawnerTitle: row.workspace.spawningConversationID
-                    .flatMap(controller.conversation(id:))
+                    .flatMap(controller.listConversation(id:))
                     .map(ToasttySessionRowPresentation.title(for:)),
                 freshness: controller.freshness
             )
@@ -437,7 +437,7 @@ struct ToasttySubspaceRow: View {
     }
 
     private var directConversation: MobileConversation? {
-        ToasttySubspaceGroupPresentation.directConversation(for: row, in: controller.snapshot)
+        ToasttySubspaceGroupPresentation.directConversation(for: row, in: controller.listSnapshot)
     }
 
     /// The context menu's Open Task Space still reaches the subspace's

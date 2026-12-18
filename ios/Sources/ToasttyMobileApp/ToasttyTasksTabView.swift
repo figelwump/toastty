@@ -27,7 +27,7 @@ struct ToasttyTasksTabView: View {
     }
 
     var body: some View {
-        let sections = MobileTaskSections.make(controller.snapshot)
+        let sections = MobileTaskSections.make(controller.listSnapshot)
         ScrollViewReader { proxy in
             List {
                 content(sections)

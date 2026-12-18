@@ -18,7 +18,8 @@ enum ToasttyConversationPresentationAdapter {
         hasOlder: Bool = false,
         isLoadingOlder: Bool = false,
         prependAnchorID: ToasttyTranscriptRowID? = nil,
-        coordinatorMessages: CoordinatorChatTranscript.Messages? = nil
+        coordinatorMessages: CoordinatorChatTranscript.Messages? = nil,
+        reusing previous: ToasttyPreparedTranscript? = nil
     ) -> ToasttyConversationPresentationState {
         // An event this version does not know, and a status change, which
         // belongs in the header and the composer, are not rows.
@@ -42,7 +43,8 @@ enum ToasttyConversationPresentationAdapter {
             historyTruncated: historyTruncated,
             hasOlder: hasOlder,
             isLoadingOlder: isLoadingOlder,
-            prependAnchorID: prependAnchorID
+            prependAnchorID: prependAnchorID,
+            reusing: previous
         )
     }
 

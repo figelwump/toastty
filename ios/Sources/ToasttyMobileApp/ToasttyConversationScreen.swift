@@ -4,6 +4,24 @@ import SwiftUI
 import ToasttyMobileDomain
 import UIKit
 
+/// Each selectable text view reads openURL. Keep that action stable across
+/// replies and forward taps to the current task chips and file preview.
+private struct ConversationLinks: ViewModifier {
+    @MainActor
+    private final class Router {
+        var handle: ((URL) -> OpenURLAction.Result)?
+        lazy var action = OpenURLAction { [weak self] url in self?.handle?(url) ?? .discarded }
+    }
+
+    let handle: (URL) -> OpenURLAction.Result
+    @State private var router = Router()
+
+    func body(content: Content) -> some View {
+        router.handle = handle
+        return content.environment(\.openURL, router.action)
+    }
+}
+
 struct ToasttyConversationScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.toasttyPreviewService) private var previewService
@@ -206,6 +224,9 @@ struct ToasttyConversationScreen: View {
                 return true
             },
             ask: { offer, offeredAt in
+#if DEBUG
+                ToasttyPerformanceTrace.active?.record(.replyRequested)
+#endif
                 if replyToMessage(CoordinatorReplyTarget(offer: offer, offeredAt: offeredAt)) { isComposerFocused = true }
             }
         ))
@@ -214,6 +235,9 @@ struct ToasttyConversationScreen: View {
     /// Reply on a message or a card. The field takes the keyboard, as on the
     /// Mac.
     private func reply(_ request: ToasttyMessageReplyRequest) {
+#if DEBUG
+        ToasttyPerformanceTrace.active?.record(.replyRequested)
+#endif
         if replyToMessage(CoordinatorReplyTarget(request)) { isComposerFocused = true }
     }
 
@@ -229,16 +253,27 @@ struct ToasttyConversationScreen: View {
     /// The header shows the connection; see `ToasttyChatConnection`.
     static let sessionTranscriptOptions = ToasttyTranscriptOptions(showsConnectionStatus: false)
 
+    /// A chat can stay mounted under another session or in an inactive tab.
+    /// While another chat is open, draw from the same snapshot as the covered
+    /// lists so unrelated session changes don't rebuild this transcript.
+    /// Actions and sheets still look up the live conversation.
+    private var displayedConversation: MobileConversation? {
+        if controller.selectedConversationID == conversationID {
+            return controller.selectedConversation
+        }
+        return controller.listConversation(id: conversationID)
+    }
+
     var body: some View {
-        let taskChips = ToasttyTaskLinkChips(board: controller.snapshot.taskBoard, finished: controller.finishedTasks)
+        let taskChips = ToasttyTaskLinkChips(board: controller.taskBoard, finished: controller.finishedTasks)
         // The coordinator's chat mentions tasks, as the Mac's does. A task's
         // session keeps its plain field.
         let mentionCandidates = isCoordinatorRoot
             ? CoordinatorMentionCandidate.candidates(
-                from: controller.snapshot.taskBoard, finished: controller.finishedTasks
+                from: controller.taskBoard, finished: controller.finishedTasks
             ) : []
         Group {
-            if let conversation = controller.conversation(id: conversationID) {
+            if let conversation = displayedConversation {
                 let composer = composer ?? Self.lockedComposerFallback(conversation)
                 ToasttyTranscriptView(
                     state: resolvedPresentation,
@@ -272,6 +307,9 @@ struct ToasttyConversationScreen: View {
                     returnViewport: returnViewport,
                     onViewportChange: onTranscriptViewportChange
                 )
+#if DEBUG
+                .modifier(ToasttyPerformanceTraceScroll())
+#endif
                 // Reset the view for a new visit or a rebuilt journal. A
                 // warm visit starts from the saved viewport and keeps this
                 // identity when the live runtime takes over.
@@ -360,7 +398,7 @@ struct ToasttyConversationScreen: View {
                 // task space. The coordinator's chat opens on its critical
                 // tasks instead, as on the Mac, while any task is critical.
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    if isCoordinatorRoot, let criticalTasks = controller.snapshot.taskBoard?.criticalTasks,
+                    if isCoordinatorRoot, let criticalTasks = controller.taskBoard?.criticalTasks,
                        criticalTasks.isEmpty == false {
                         CoordinatorCriticalBar(tasks: criticalTasks, open: { showTask($0) })
                     } else if let task = task(for: conversation) {
@@ -389,7 +427,7 @@ struct ToasttyConversationScreen: View {
             }
         }
         .environment(\.conversationLinkPresenter, taskChips.presenter)
-        .environment(\.openURL, OpenURLAction { url in
+        .modifier(ConversationLinks { url in
             if CoordinatorTaskLink.isToasttyURL(url) {
                 // The text is an agent's: only a task chip opens anything.
                 guard let taskID = taskChips.taskID(for: url) else { return .discarded }
@@ -425,7 +463,7 @@ struct ToasttyConversationScreen: View {
         .toolbarBackground(ToasttyDesignTokens.elevatedSurface, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                if let conversation = controller.conversation(id: conversationID) {
+                if let conversation = displayedConversation {
                     navigationBarHeader(conversation)
                 }
             }
@@ -433,18 +471,13 @@ struct ToasttyConversationScreen: View {
             // only when it has somewhere to go. The coordinator's tab has a
             // … menu in Panels' place, which also lists the panels.
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if isCoordinatorRoot {
-                    coordinatorMenuButton
-                } else {
-                    panelsButton
-                }
-                nextSessionButton
+                NavigationActions(screen: self)
             }
         }
         .sheet(item: $taskDetail) { selection in
             // The task as the Mac lists it now: on the board, or among its
             // finished tasks; else as it was when the sheet opened.
-            if let task = controller.snapshot.taskBoard?.task(id: selection.id)
+            if let task = controller.taskBoard?.task(id: selection.id)
                 ?? controller.finishedTasks.summary(id: selection.id) ?? selection.fallback {
                 ToasttyTaskDetailSheet(
                     task: task,
@@ -472,11 +505,31 @@ struct ToasttyConversationScreen: View {
         .toasttyTaskActionPresenter(controller, onPresentationChange: isCoordinatorRoot ? {
             isShowingTaskAction = $0
         } : nil)
+#if DEBUG
+        .onAppear {
+            ToasttyPerformanceTrace.active?.record(isCoordinatorRoot ? .coordinatorOpened : .sessionOpened)
+        }
+#endif
         .onChange(of: scenePhase) { _, newPhase in
             handleScenePhaseChange(newPhase)
         }
         .onChange(of: coordinatorOverlayIsPresented, initial: true) { _, isPresented in
             if isCoordinatorRoot { onCoordinatorOverlayChanged(isPresented) }
+        }
+    }
+
+    /// Panels and Next follow the whole session list. Keep their updates
+    /// inside the toolbar so they do not recreate the transcript.
+    private struct NavigationActions: View {
+        let screen: ToasttyConversationScreen
+
+        var body: some View {
+            if screen.isCoordinatorRoot {
+                screen.coordinatorMenuButton
+            } else {
+                screen.panelsButton
+            }
+            screen.nextSessionButton
         }
     }
 
@@ -505,7 +558,7 @@ struct ToasttyConversationScreen: View {
     /// task's detail when the phone has no task space to open, as for a Done
     /// or archived task.
     private func showTask(_ taskID: UUID, fallback: RemoteTaskSummary? = nil) {
-        let task = controller.snapshot.taskBoard?.task(id: taskID)
+        let task = controller.taskBoard?.task(id: taskID)
         if let task, let taskSpaceID = controller.snapshot.openableTaskSpaceID(of: task) {
             openTaskSpace(taskSpaceID)
         } else {
@@ -517,7 +570,7 @@ struct ToasttyConversationScreen: View {
 
     /// The task whose task space holds this session.
     private func task(for conversation: MobileConversation) -> RemoteTaskSummary? {
-        controller.snapshot.taskBoard?.task(taskSpaceID: conversation.workspaceID)
+        controller.taskBoard?.task(taskSpaceID: conversation.workspaceID)
     }
 
     private var resolvedPresentation: ToasttyConversationPresentationState {
@@ -690,6 +743,9 @@ struct ToasttyConversationScreen: View {
     }
 
     private func dismissKeyboard() {
+#if DEBUG
+        ToasttyPerformanceTrace.active?.record(.dismissKeyboard)
+#endif
         isComposerFocused = false
         // Also another field's keyboard, such as a question's own words.
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)

@@ -107,7 +107,7 @@ struct ToasttyProjectCards: View {
     private func row(_ entry: MobileHomeBucketEntry, in card: MobileHomeCard) -> some View {
         switch entry.payload {
         case .conversation(let conversation):
-            let chip = ToasttySpawnerChip.chip(for: conversation, in: controller.snapshot, filter: .all)
+            let chip = ToasttySpawnerChip.chip(for: conversation, in: controller.listSnapshot, filter: .all)
             ToasttySessionRow(
                 conversation: conversation,
                 freshness: controller.freshness,

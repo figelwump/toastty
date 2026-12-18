@@ -1098,6 +1098,9 @@ enum ToasttyConversationFixture {
         if waitingCards.count > 0 {
             payloads += coordinatorClosingMessages.map { .assistantMessage(.init(text: $0, phase: .final)) }
         }
+        if responses > 0, ProcessInfo.processInfo.environment["TOASTTY_MOBILE_FIXTURE_INCOMING_NEW_TURN"] == "1" {
+            payloads.append(.userMessage(.init(text: "What changed?", origin: .remote)))
+        }
         payloads += (0..<max(0, responses)).map { index -> ConversationEventPayload in
             .assistantMessage(.init(text: incomingResponseText(index + 1), phase: .final))
         }

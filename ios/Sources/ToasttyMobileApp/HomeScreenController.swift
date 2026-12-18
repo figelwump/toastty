@@ -111,7 +111,43 @@ final class HomeScreenController {
     let runtimeMode: ToasttyMobileRuntimeMode
     /// What the views show: the Mac's snapshot with done changes that are
     /// still on their way to the Mac applied.
-    private(set) var snapshot: MobileHomeSnapshot
+    private(set) var snapshot: MobileHomeSnapshot {
+        didSet {
+            let tabs = TabPresentation(snapshot)
+            if tabPresentation != tabs { tabPresentation = tabs }
+            if taskBoard != snapshot.taskBoard { taskBoard = snapshot.taskBoard }
+            let current = selectedConversationID.flatMap(lookupConversation)
+            if selectedConversation != current { selectedConversation = current }
+#if DEBUG
+            ToasttyPerformanceTrace.active?.record(.sessionListChanged)
+#endif
+        }
+    }
+
+    /// A change to a different session should reach Next and the app badge
+    /// without rebuilding the tab stacks or the open transcript.
+    struct TabPresentation: Equatable {
+        let showsTasks: Bool
+        let coordinatorID: UUID?
+        let coordinatorMark: MobileCoordinatorMark?
+
+        init(_ snapshot: MobileHomeSnapshot) {
+            showsTasks = snapshot.taskBoard != nil
+            coordinatorID = snapshot.coordinatorConversation?.id
+            coordinatorMark = snapshot.coordinatorMark
+        }
+    }
+
+    private(set) var tabPresentation: TabPresentation
+    private(set) var taskBoard: MobileTaskBoard?
+    private(set) var selectedConversation: MobileConversation?
+
+    /// Navigation keeps the covered lists mounted. Hold one value for the
+    /// whole visit, including Next, then show the latest snapshot on return.
+    /// Actions and sheets always use the live snapshot.
+    private var coveredListSnapshot: MobileHomeSnapshot?
+    var listSnapshot: MobileHomeSnapshot { coveredListSnapshot ?? snapshot }
+
     /// The Mac's latest snapshot, without pending done changes.
     private(set) var hostSnapshot: MobileHomeSnapshot
     /// Whether the connected Mac accepts done changes from this device.
@@ -253,6 +289,8 @@ final class HomeScreenController {
     ) {
         self.runtimeMode = runtimeMode
         self.snapshot = snapshot
+        tabPresentation = TabPresentation(snapshot)
+        taskBoard = snapshot.taskBoard
         hostSnapshot = snapshot
         // Fixtures have no Mac to ask, so they apply done and flag changes
         // locally.
@@ -1117,10 +1155,11 @@ final class HomeScreenController {
         let withDone = hostSnapshot.withWorkspaces(hostSnapshot.workspaces.map { workspace in
             pendingSubspaceDone[workspace.id].map { workspace.withDone($0.isDone) } ?? workspace
         })
-        snapshot = Self.removingConversations(
+        let updated = Self.removingConversations(
             closingConversationIDs,
             from: Self.applyingFlags(pendingConversationFlag.mapValues(\.isDone), to: withDone)
         )
+        if snapshot != updated { snapshot = updated }
     }
 
     func workspace(id: UUID) -> MobileWorkspace? {
@@ -1128,7 +1167,20 @@ final class HomeScreenController {
     }
 
     func conversation(id: UUID) -> MobileConversation? {
-        snapshot.workspaces
+        if id == selectedConversationID { return selectedConversation }
+        return lookupConversation(id)
+    }
+
+    func listConversation(id: UUID) -> MobileConversation? {
+        lookupConversation(id, in: listSnapshot)
+    }
+
+    private func lookupConversation(_ id: UUID) -> MobileConversation? {
+        lookupConversation(id, in: snapshot)
+    }
+
+    private func lookupConversation(_ id: UUID, in source: MobileHomeSnapshot) -> MobileConversation? {
+        source.workspaces
             .lazy
             .flatMap(\.conversations)
             .first { $0.id == id }
@@ -1151,10 +1203,6 @@ final class HomeScreenController {
         return [MobileSessionBucket.needsApproval, .error, .ready].flatMap { bucket in
             others.filter { $0.state.bucket == bucket }
         }
-    }
-
-    var selectedConversation: MobileConversation? {
-        selectedConversationID.flatMap(conversation(id:))
     }
 
     var selectedConversationPresentation: SelectedConversationPresentation? {
@@ -1205,7 +1253,13 @@ final class HomeScreenController {
         if let selectedConversationID {
             onConversationClosed(selectedConversationID)
         }
+        if conversationID == nil {
+            coveredListSnapshot = nil
+        } else if selectedConversationID == nil {
+            coveredListSnapshot = snapshot
+        }
         selectedConversationID = conversationID
+        selectedConversation = conversationID.flatMap(lookupConversation)
         if let conversationID {
             onConversationOpened(conversationID)
         }

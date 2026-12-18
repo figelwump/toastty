@@ -218,7 +218,7 @@ public final class ToasttyTranscriptBlock: Identifiable, Equatable, Sendable {
             case .assistantMessage(let text, _):
                 flushTools()
                 if !reuse(row) { appendChunked(row, text: text) }
-            case .userMessage:
+            case .userMessage, .hostMessage:
                 flushTools()
                 if !reuse(row) {
                     blocks.append(ToasttyTranscriptBlock(id: ToasttyTranscriptBlockID(rowID: row.id), content: .row(row)))

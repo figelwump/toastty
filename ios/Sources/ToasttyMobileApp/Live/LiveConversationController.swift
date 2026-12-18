@@ -775,6 +775,9 @@ final class LiveConversationController {
 
         let didChangeLiveText = liveText != state.liveText
         liveText = state.liveText
+#if DEBUG
+        if didChangeLiveText { ToasttyPerformanceTrace.active?.record(.chatLiveText) }
+#endif
         if hasConsumedState, didChangeLiveText, didChangeRuntime == false, didChangeComposerAuthority == false,
            state.hasOlder == hasOlder {
             // Only the text that the agent writes changed. The transcript
@@ -810,6 +813,17 @@ final class LiveConversationController {
             previousProjectionGeneration: previousProjectionGeneration,
             hasConsumedState: hasConsumedState
         ) : .metadataOnly
+#if DEBUG
+        if let trace = ToasttyPerformanceTrace.active {
+            switch change {
+            case .initial: trace.record(.chatInitial)
+            case .append: trace.record(.chatAppend)
+            case .prepend: trace.record(.chatPrepend)
+            case .rebuild: trace.record(.chatRebuild)
+            case .metadataOnly: trace.record(.chatMetadata)
+            }
+        }
+#endif
         // Anchor to the previous visible rows; status events have no transcript row.
         prependAnchorID = change == .prepend ? transcriptPresentation.rows.first?.id : nil
         hasConsumedState = true
@@ -1089,7 +1103,8 @@ final class LiveConversationController {
             coordinatorMessages: isCoordinatorChat
                 ? ToasttyConversationPresentationAdapter.coordinatorMessages(
                     quietDigestKeys: quietDigestKeys, showsAttachedImages: showsCoordinatorAttachedImages)
-                : nil
+                : nil,
+            reusing: transcriptPresentation.preparedTranscript
         )
         updateChatReading()
     }
