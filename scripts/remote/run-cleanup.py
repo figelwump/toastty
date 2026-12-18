@@ -312,7 +312,7 @@ def sweep(root, mode, cutoff, limit):
         if os.path.lexists(parent):
             identity(parent)
             candidates.extend(parent.iterdir())
-    eligible = deleted = retained = manual = failures = reclaimed = total = unknown = 0
+    eligible = deleted = retained = manual = failures = reclaimed = total = 0
     for run in candidates:
         try:
             with locked(run):
@@ -345,15 +345,13 @@ def sweep(root, mode, cutoff, limit):
             retained += 1
             print(f"retained reason={reason} run={run}")
         except (ValueError, OSError, subprocess.SubprocessError) as error:
+            # The service has a bounded preview. Do not recursively size
+            # unidentified trees on every pass before it can apply cleanup.
             manual += 1
-            try:
-                unknown += size([run])
-            except (OSError, ValueError, subprocess.SubprocessError):
-                print(f"could not size {run}", file=sys.stderr)
             print(f"manual review: reason={error} run={run}", file=sys.stderr)
     print(f"[remote-run-cleanup] mode={mode} eligible={eligible} deleted={deleted} retained={retained} "
           f"eligible_bytes={total} reclaimed_bytes={reclaimed} manual_review={manual} "
-          f"delete_failures={failures} manual_review_bytes={unknown}")
+          f"delete_failures={failures}")
     return int(bool(failures))
 
 

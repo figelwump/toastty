@@ -802,12 +802,14 @@ $(toastty_emit_cache_policy)
   local copy_succeeded=1
   log "Copying remote artifacts back"
   mkdir -p "$LOCAL_ARTIFACTS_DIR/remote"
-  if toastty_copy_run_artifacts "$REMOTE_HOST:$remote_run_root" "$LOCAL_ARTIFACTS_DIR/remote" "$FULL_ARTIFACTS"; then
-    :
-  else
+  if ! toastty_copy_run_artifacts "$REMOTE_HOST:$remote_run_root" "$LOCAL_ARTIFACTS_DIR/remote" "$FULL_ARTIFACTS"; then
     remote_validation_exit_code=1
     copy_succeeded=0
     warn "Failed copying remote artifacts back"
+  elif toastty_collect_queued_cancel "$remote_run_root" "$LOCAL_ARTIFACTS_DIR/remote"; then
+    write_result_json "$LOCAL_ARTIFACTS_DIR/result.json" remote remote fail "$SMOKE_TEST" "$started_at" "$(timestamp_utc)" "$remote_run_root" "" \
+      "$TOASTTY_CANCEL_SUMMARY"
+    return 1
   fi
 
   local result_confirmed=0

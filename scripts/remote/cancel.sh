@@ -24,7 +24,7 @@ copy="$(mktemp -d "$ROOT_DIR/artifacts/remote-cancel/$1.XXXXXXXX")"
 echo "[cancel] collecting evidence in $copy"
 toastty_copy_run_artifacts "$REMOTE_HOST:$run" "$copy" "$full"
 jq -e --arg token "$token" '.runID == $token' "$copy/run-cleanup.json" >/dev/null
-if [[ -f "$copy/admission.json" ]] && jq -e '.state == "finished" and (has("startedAt") | not)' "$copy/admission.json" >/dev/null; then
+if toastty_cancelled_before_start "$copy" "$1"; then
   toastty_finish_remote_run "$run" "$copy" "$remote_repo"
   echo "[cancel] $1 never started; removed its remote folders"
 else

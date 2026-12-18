@@ -796,6 +796,8 @@ if [[ "$resource" == desktop && "$test_platform" == macos && "$build_only" != 1 
   admission_resource=compute
   export TOASTTY_REMOTE_DESKTOP_AFTER_BUILD=1
 fi
+# Wait for admission to publish its final report on a detached group cancel.
+if [[ -n "${TOASTTY_DETACHED_DIR:-}" ]]; then trap ':' HUP INT TERM; fi
 /usr/bin/python3 "$remote_run_root/controller/scripts/remote/admission.py" run \
   --root "$(dirname "$(dirname "$remote_run_root")")" --resource "$admission_resource" \
   --label "$run_label" --timeout "$queue_timeout" --report "$remote_run_root/admission.json" \
@@ -1062,6 +1064,10 @@ $(toastty_emit_cache_policy)
     copy_succeeded=0
     remote_test_exit_code=1
     warn "Failed copying remote artifacts back; retaining remote evidence"
+  elif toastty_collect_queued_cancel "$remote_run_root" "$LOCAL_ARTIFACTS_DIR"; then
+    write_result_json "$LOCAL_ARTIFACTS_DIR/result.json" fail "$started_at" "$(timestamp_utc)" "$remote_run_root" \
+      "$TOASTTY_CANCEL_SUMMARY" "$xcodebuild_command_display"
+    return 1
   fi
 
   if jq -es 'length == 1 and (.[0] | .schemaVersion == 2 and (.status == "pass" or .status == "fail" or .status == "setup_error"))' "$LOCAL_ARTIFACTS_DIR/result.json" >/dev/null 2>&1; then

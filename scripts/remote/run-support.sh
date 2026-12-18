@@ -189,6 +189,31 @@ RUN_CLEANUP_PY
 EOF
 }
 
+# Use the same proof for either collector. Only a verified copy of the
+# admission report can distinguish a queued cancel from a missing result.
+toastty_cancelled_before_start() {
+  local copy="$1"
+  [[ -f "$copy/CANCELLED" && ! -L "$copy/CANCELLED" && -f "$copy/admission.json" && ! -L "$copy/admission.json" ]] &&
+    jq -e --arg label "$2" '.label == $label and .state == "finished" and
+      (.queuedAt | type == "number") and (has("startedAt") | not)' "$copy/admission.json" >/dev/null
+}
+
+toastty_collect_queued_cancel() {
+  local run="$1" copy="$2"
+  toastty_cancelled_before_start "$copy" "$RUN_LABEL" || return 1
+  toastty_run_phase cleanup
+  TOASTTY_CANCEL_SUMMARY="The remote run was cancelled before it started"
+  if [[ "$KEEP_REMOTE" == 1 ]]; then
+    TOASTTY_CANCEL_SUMMARY+="; --keep-remote was requested"
+  elif toastty_finish_remote_run "$run" "$copy" "$REMOTE_REPO_ROOT"; then
+    TOASTTY_METADATA_REMOTE_REMOVED=true
+    TOASTTY_CANCEL_SUMMARY+="; its remote folders were removed"
+  else
+    TOASTTY_CANCEL_SUMMARY+="; remote directory cleanup was not confirmed"
+  fi
+  return 0
+}
+
 toastty_remove_remote_run_caches() {
   log "Removing the remote run's build caches"
   if toastty_finish_remote_run "$1" "$2"; then

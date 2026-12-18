@@ -52,8 +52,10 @@ reattached. A run whose source or options differ starts as a new run. A run
 that waits for a slot with nobody following it for 15 minutes gives up without
 starting. Stop a detached run on purpose with
 `sv exec -- scripts/remote/cancel.sh <run-label>`; its own cleanup still runs.
-A started run keeps its remote evidence. The following wrapper copies and
-checks it. Without a follower, `scripts/remote/cancel.sh` collects the same
+A started run keeps its remote evidence. For cancellation in the queue, the
+collector removes the disposable folders only after it verifies the copy and
+confirms admission never started the command. The following wrapper copies and
+checks the evidence. Without a follower, `scripts/remote/cancel.sh` collects the same
 evidence under `artifacts/remote-cancel/`, including products when requested
 with `--full-artifacts`. Repeat the cancel command if the follower disconnects
 before collection. An explicit `--keep-remote` protects the remote files.
@@ -1642,7 +1644,8 @@ The scheduled run pass in `scripts/remote/cleanup-remote-runs.sh` retries
 cache removal for verified runs after 24 hours. The manual cap is ten runs.
 It never removes a worktree or a run folder. A separate simulator receipt
 allows removal of that run's exact shutdown clone. Unrecognized folders count
-toward `manual_review` and `manual_review_bytes`. Never infer ownership from age.
+toward `manual_review`. The timed preview and cleanup skip size scans of
+unidentified trees. Never infer ownership from age.
 
 Each producer writes a regular `run-cleanup.json` atomically. Version 1 has
 `schemaVersion`, `owner`, `runLabel`, `runID` (32 lowercase hex digits),

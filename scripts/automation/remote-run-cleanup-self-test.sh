@@ -140,7 +140,17 @@ if [[ "$2" == delete && "$3" == "$FAKE_SIMULATOR_ID" ]]; then
 fi
 exit 1
 EOF
-chmod +x "$FAKE_BIN/git" "$FAKE_BIN/ps" "$FAKE_BIN/xcrun"
+cat >"$FAKE_BIN/du" <<'EOF'
+#!/usr/bin/env bash
+for path in "$@"; do
+  if [[ "$path" == */test-runs/unowned ]]; then
+    touch "$(dirname "$0")/traversed-unowned"
+    exit 1
+  fi
+done
+exec /usr/bin/du "$@"
+EOF
+chmod +x "$FAKE_BIN/git" "$FAKE_BIN/ps" "$FAKE_BIN/xcrun" "$FAKE_BIN/du"
 
 ghost="$TEST_ROOT/ghostty-verification/standalone"
 mkdir -p "$ghost/source/.zig-cache" "$ghost/zig-global-cache"
@@ -207,6 +217,7 @@ dry_output="$(run_remote_fixture dry-run 2>&1)"
   || fail_test "unexpected dry-run: $dry_output"
 [[ "$dry_output" != *'do-not-log'* && ! -s "$DELETE_LOG" && -d "$REMOTE_GUI/worktrees/gui/Tuist/.build" ]] || fail_test "unsafe dry run"
 apply_output="$(run_remote_fixture apply 2>&1)"
+[[ ! -e "$FAKE_BIN/traversed-unowned" ]] || fail_test "timed sweep traversed an unidentified folder"
 [[ "$apply_output" == *'mode=apply eligible=5 deleted=5 retained=8'* && "$apply_output" == *'manual_review=5 delete_failures=0'* ]] \
   || fail_test "unexpected apply: $apply_output"
 [[ ! -e "$ghost/zig-global-cache" ]] || fail_test "missed Zig cleanup retry"

@@ -130,7 +130,7 @@ const removalFailure = failRemoval ? 'git -C "' + process.env.TOASTTY_REMOTE_GUI
 // With FIXTURE_DETACH, keep the real detach-and-follow launcher and replace
 // only the session it runs.
 const session = /(<<'TOASTTY_REMOTE_SESSION'\\n)[\\s\\S]*?(\\nTOASTTY_REMOTE_SESSION\\n)/;
-const body = !execution ? script : process.env.FIXTURE_DETACH === "1"
+const body = !execution || process.env.FIXTURE_QUEUE === "1" ? script : process.env.FIXTURE_DETACH === "1"
   ? script.replace(session, (_, open, close) => open + fixtureExecution + close)
   : fixtureExecution;
 const result = spawnSync("/bin/bash", ["-c", command.join(" ")], {
@@ -543,6 +543,52 @@ for (const kind of ["test", "validate"]) {
     assert.deepEqual(JSON.parse(readFileSync(join(context.remoteRun, "cache-policy.json"), "utf8")), { fullArtifacts: false, keepRemote: true });
     assert.equal(context.remoteCaches().length, 4);
   });
+
+  for (const failedCopy of [false, true]) {
+    test(`a queued ${kind} cancellation with a follower and ${failedCopy ? "failed" : "verified"} copy`, { timeout: 90000 }, async (t) => {
+      const context = fixture(t, kind);
+      // Occupy both workers so the real session stops inside admission.
+      const root = context.env.TOASTTY_REMOTE_GUI_ROOT;
+      mkdirSync(root);
+      const blockers = [];
+      try {
+        for (const label of ["first", "second"]) {
+          const ready = join(root, label);
+          const worker = spawn("/usr/bin/python3", [join(context.repo, "scripts/remote/admission.py"), "run",
+            "--root", root, "--resource", "compute", "--label", label, "--", "/bin/sh", "-c",
+            'touch "$1" && exec sleep 60', "worker", ready], { env: context.env, stdio: "ignore" });
+          blockers.push(worker);
+          await until(() => existsSync(ready));
+        }
+        const wrapper = context.start({ FIXTURE_QUEUE: "1", FIXTURE_FAIL_ARTIFACT_COPY: failedCopy ? "1" : "0" });
+        const log = join(context.remoteRun, "detached.stderr");
+        await until(() => existsSync(join(context.remoteRun, "follower.lock")) && readFileSync(log, "utf8").includes("waiting for compute"));
+        const cancel = context.cancel();
+        succeeds(cancel);
+        assert.match(cancel.stderr, /following wrapper collects/);
+        assert.notEqual(await wrapper.finished, 0);
+        assert.equal(existsSync(context.remoteRun), failedCopy);
+        assert.equal(existsSync(context.remoteWorktree), failedCopy);
+        if (failedCopy) {
+          assert.ok(existsSync(join(context.remoteRun, "CANCELLED")));
+          const retry = context.cancel();
+          succeeds(retry);
+          assert.match(retry.stdout, /never started/);
+          assert.equal(existsSync(context.remoteWorktree), false);
+        } else {
+          const result = JSON.parse(readFileSync(join(context.localArtifacts, "result.json"), "utf8"));
+          assert.match(result.failureSummary, /cancelled before it started/);
+          assert.equal(context.metadata().remoteRemoved, true);
+          assert.ok(context.phases().includes("artifact-verify"));
+          const copy = kind === "test" ? context.localArtifacts : join(context.localArtifacts, "remote");
+          assert.ok(existsSync(join(copy, "CANCELLED")));
+        }
+      } finally {
+        for (const worker of blockers) worker.kill();
+        await until(() => blockers.every((worker) => worker.exitCode !== null || worker.signalCode));
+      }
+    });
+  }
 
   test(`a cancelled ${kind} run's following wrapper owns evidence copy and cleanup`, { timeout: 90000 }, async (t) => {
     const context = fixture(t, kind);
