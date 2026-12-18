@@ -253,6 +253,17 @@ struct ToasttyConversationScreen: View {
     /// The header shows the connection; see `ToasttyChatConnection`.
     static let sessionTranscriptOptions = ToasttyTranscriptOptions(showsConnectionStatus: false)
 
+    /// A chat can stay mounted under another session or in an inactive tab.
+    /// While another chat is open, draw from the same snapshot as the covered
+    /// lists so unrelated session changes don't rebuild this transcript.
+    /// Actions and sheets still look up the live conversation.
+    private var displayedConversation: MobileConversation? {
+        if controller.selectedConversationID == conversationID {
+            return controller.selectedConversation
+        }
+        return controller.listConversation(id: conversationID)
+    }
+
     var body: some View {
         let taskChips = ToasttyTaskLinkChips(board: controller.taskBoard, finished: controller.finishedTasks)
         // The coordinator's chat mentions tasks, as the Mac's does. A task's
@@ -262,7 +273,7 @@ struct ToasttyConversationScreen: View {
                 from: controller.taskBoard, finished: controller.finishedTasks
             ) : []
         Group {
-            if let conversation = controller.conversation(id: conversationID) {
+            if let conversation = displayedConversation {
                 let composer = composer ?? Self.lockedComposerFallback(conversation)
                 ToasttyTranscriptView(
                     state: resolvedPresentation,
@@ -452,7 +463,7 @@ struct ToasttyConversationScreen: View {
         .toolbarBackground(ToasttyDesignTokens.elevatedSurface, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                if let conversation = controller.conversation(id: conversationID) {
+                if let conversation = displayedConversation {
                     navigationBarHeader(conversation)
                 }
             }
