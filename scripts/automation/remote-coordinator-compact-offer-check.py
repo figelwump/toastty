@@ -22,7 +22,7 @@ check checks what a person meets:
 4. Escape closes the offer, and the coordinator gets the waiting message
    once. No text reached the offer while it showed.
 
-It uses no Claude account and no subscription usage.
+It sends nothing to Claude and uses no subscription usage.
 
 Run on the Mac mini:
   sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \\
@@ -121,7 +121,9 @@ class Run(first.Run):
         super().finish()
 
     def deliveries(self):
-        return sum(1 for entry in self.transcript() if entry['role'] == 'user' and MARKER in entry['text'])
+        """How often the coordinator received the waiting message: as a turn's
+        prompt or, during a turn, as a steer."""
+        return sum(1 for event in self.standin_events('message') if MARKER in event['text'])
 
 
 def run(check, claude, host, record_bytes):

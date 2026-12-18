@@ -1181,7 +1181,9 @@ well, so no setting of the check brings it back. The coordinator is
 therefore `scripts/automation/claude-compact-offer-standin.py`. It reports
 Claude Code's hooks, writes its transcript, and draws the offer with Claude
 Code 2.1.330's words, layout and keys after the turn that asks for
-`COMPACT-TRIGGER`. The run uses no Claude account. It needs the remote Mac's
+`COMPACT-TRIGGER`. The run sends nothing to Claude; as in the other
+coordinator checks, it removes the folder trust that Toastty writes into
+`~/.claude.json` when that file exists. It needs the remote Mac's
 screen unlocked, and takes about three minutes after the build.
 
 It checks that a message sent in the chat waits for the answer in the

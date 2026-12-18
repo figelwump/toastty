@@ -69,7 +69,7 @@ def own_options(arguments):
 
 options, arguments = own_options(sys.argv[1:])
 if arguments[:1] and arguments[0] in ('--version', '-v', 'plugin', 'mcp', 'config'):
-    real = options.get('real-claude') or shutil.which('claude')
+    real = next((path for path in (options.get('real-claude'), shutil.which('claude')) if path and os.path.isfile(path)), None)
     if real:
         os.execv(real, [real, *arguments])
     print('2.1.330 (Claude Code)')
@@ -150,11 +150,13 @@ def size_text(tokens):
 
 class Page:
     """Claude's page: lines already written, then a live part at the
-    bottom (the prompt or the offer) that is drawn again in place."""
+    bottom (the prompt or the offer) that is drawn again in place. Each
+    change of the page is one write, so a reader of the screen never sees
+    the live part half drawn."""
 
     def __init__(self):
         self.live_rows = 0
-        self.live = []
+        self.render = None
 
     def columns(self):
         return max(40, shutil.get_terminal_size((120, 40)).columns)
@@ -163,42 +165,42 @@ class Page:
         sys.stdout.write(text)
         sys.stdout.flush()
 
-    def clear_live(self):
-        if self.live_rows:
-            self.put(f'\r\033[{self.live_rows - 1}A' if self.live_rows > 1 else '\r')
-        self.put('\033[J')
+    def erase_live(self):
+        """The bytes that move to the live part's first row and erase it."""
+        up = f'\033[{self.live_rows - 1}A' if self.live_rows > 1 else ''
         self.live_rows = 0
+        return f'\r{up}\033[J'
+
+    def live_text(self, render):
+        columns = self.columns()
+        lines = [line[:columns - 1] for line in render()]
+        self.render, self.live_rows = render, len(lines)
+        return '\r\n'.join(lines)
+
+    def draw_live(self, render):
+        """Draws the live part from `render()`, over the one before."""
+        self.put(self.erase_live() + self.live_text(render))
 
     def drop_live(self):
         """Takes the live part off the page."""
-        self.clear_live()
-        self.live = []
-
-    def rows_of(self, lines, columns):
-        return sum(max(1, -(-len(line) // columns)) for line in lines)
-
-    def draw_live(self, lines):
-        """Draws the live part again, from its first row."""
-        self.clear_live()
-        columns = self.columns()
-        lines = [line[:columns - 1] for line in lines]
-        self.put('\r\n'.join(lines))
-        self.live, self.live_rows = lines, len(lines)
+        self.put(self.erase_live())
+        self.render = None
 
     def redraw_after_resize(self):
+        if self.render is None:
+            return
         # The terminal may have wrapped the live part again: count its rows
         # at the new width before moving up over it.
-        self.live_rows = self.rows_of(self.live, self.columns())
-        self.draw_live(self.live)
+        columns = self.columns()
+        self.live_rows = sum(max(1, -(-len(line[:columns - 1]) // columns)) for line in self.render())
+        self.draw_live(self.render)
 
     def write_above(self, lines):
         """Writes lines into the conversation, above the live part."""
-        live = self.live
-        self.clear_live()
-        self.put(''.join(line + '\r\n' for line in lines))
-        self.live = []
-        if live:
-            self.draw_live(live)
+        render = self.render
+        text = self.erase_live() + ''.join(line + '\r\n' for line in lines)
+        self.render = None
+        self.put(text + (self.live_text(render) if render else ''))
 
 
 page = Page()
@@ -257,6 +259,14 @@ class Offer:
 events = queue.Queue()
 # Set when the offer closes: text typed into it is not kept for the prompt.
 discard_draft = threading.Event()
+# Set while the offer is on the screen. Each input carries whether it came
+# then: input that came before the offer left the screen went to the offer,
+# also when the main loop handles it after Escape.
+offer_on_screen = threading.Event()
+
+
+def put_input(kind, value=None):
+    events.put((kind, value, offer_on_screen.is_set()))
 ARROWS = {'A': 'up', 'B': 'down', 'C': 'right', 'D': 'left'}
 
 
@@ -278,12 +288,12 @@ def reader():
             discard_draft.clear()
             raw = bytearray()
         if char == '':
-            events.put(('eof', None))
+            put_input('eof')
             return
         if char == '\x1b':
             following = read_byte(0.15)
             if following is None:
-                events.put(('escape', None))
+                put_input('escape')
                 continue
             if following in ('[', 'O'):
                 sequence = ''
@@ -298,20 +308,20 @@ def reader():
                     pasting, pasted = True, len(raw)
                 elif sequence == '201~':
                     pasting = False
-                    events.put(('pasted', bytes(raw[pasted:]).decode('utf-8', 'replace')))
+                    put_input('pasted', bytes(raw[pasted:]).decode('utf-8', 'replace'))
                 elif sequence[-1:] in ARROWS:
                     # Plain, numeric-pad (1;129) and Caps Lock (1;193) arrows alike.
-                    events.put(('key', ARROWS[sequence[-1]]))
+                    put_input('key', ARROWS[sequence[-1]])
                 else:
-                    events.put(('other-key', sequence))
+                    put_input('other-key', sequence)
             continue
         if char in ('\r', '\n') and not pasting:
-            events.put(('return', bytes(raw).decode('utf-8', 'replace')))
+            put_input('return', bytes(raw).decode('utf-8', 'replace'))
             raw = bytearray()
             continue
         raw.extend(char.encode('latin-1'))
         if not pasting:
-            events.put(('typed', char))
+            put_input('typed', char)
 
 
 # MARK: - The session
@@ -325,7 +335,7 @@ def turn(text):
     started = time.time()
     while time.time() - started < 1:
         try:
-            kind, value = events.get(timeout=0.2)
+            kind, value, _ = events.get(timeout=0.2)
         except queue.Empty:
             continue
         if kind == 'return' and value.strip():
@@ -349,17 +359,18 @@ def show_offer():
 
 
 def offer_loop(offer):
-    page.draw_live(offer.lines())
+    page.draw_live(offer.lines)
+    offer_on_screen.set()
     log('offer shown', contextTokens=CONTEXT_TOKENS)
     while True:
-        kind, value = events.get()
+        kind, value, _ = events.get()
         if kind == 'eof':
             sys.exit(0)
         if kind == 'key':
             changed = offer.key(value)
             log('offer key', key=value, changed=changed, choice=offer.choice, size=SIZES[offer.size])
             if changed:
-                page.draw_live(offer.lines())
+                page.draw_live(offer.lines)
         elif kind == 'escape':
             log('offer closed', answer='esc')
             return '  \u23bf  Autocompact unchanged \xb7 /autocompact to change it'
@@ -376,7 +387,7 @@ def offer_loop(offer):
 def main():
     attributes = termios.tcgetattr(sys.stdin.fileno())
     tty.setcbreak(sys.stdin.fileno())
-    signal.signal(signal.SIGWINCH, lambda *_: events.put(('resize', None)))
+    signal.signal(signal.SIGWINCH, lambda *_: put_input('resize', None))
     threading.Thread(target=reader, daemon=True).start()
     sys.stdout.write('\033[?2004h')
     try:
@@ -388,14 +399,16 @@ def main():
                           *(','.join(str(100 + (row * 37 + column * 11) % 900) for column in range(24))
                             for row in range(150)), ''])
         hook('SessionStart')
-        page.draw_live(prompt_lines())
+        page.draw_live(prompt_lines)
         subprocess.run([cli, 'session', 'status', '--session', session, '--kind', 'idle', '--summary', 'Waiting'],
                        capture_output=True)
         while True:
-            kind, value = events.get()
+            kind, value, during_offer = events.get()
             if kind == 'eof':
                 break
-            if kind == 'resize':
+            if during_offer and kind in ('typed', 'pasted', 'return'):
+                log('stray', kind=kind, text=value, afterClose=True)
+            elif kind == 'resize':
                 page.redraw_after_resize()
             elif kind == 'return':
                 message = value.strip()
@@ -409,7 +422,8 @@ def main():
                     line = show_offer()
                     page.drop_live()
                     page.write_above([line, ''])
-                page.draw_live(prompt_lines())
+                    offer_on_screen.clear()
+                page.draw_live(prompt_lines)
     finally:
         termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, attributes)
 
