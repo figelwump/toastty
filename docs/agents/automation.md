@@ -1663,13 +1663,27 @@ cleanup. The cleaner derives cache paths from the parent and owner.
 | `outfit-runs/` | `outfit` | `src/node_modules` and `src/packages/desktop/out` |
 | `../ghostty-verification/` | `ghostty` | `source/.zig-cache` and `zig-global-cache` |
 
-For a standalone Ghostty verification on the mini, use
-`/usr/bin/python3 -I scripts/remote/run-cleanup.py start "$run" 0` in the
-Toastty checkout on the host for a newly allocated run only. After the build
-exits and the evidence copy is verified, use
-`/usr/bin/python3 -I scripts/remote/run-cleanup.py finish "$run" "$run_id"`
-with the ID from the copied record. This prunes only those two Zig caches.
-Do not register historical folders.
+Run standalone Ghostty build and probe scripts on the configured Mac mini
+through the Toastty checkout:
+
+```bash
+sv exec -- scripts/remote/ghostty-run.sh ./verify-ghostty.sh ./artifacts/ghostty-check
+```
+
+The wrapper allocates a new remote folder, registers it with `run-cleanup.py`,
+and runs the Bash script in that folder after admission. Use `./source` for
+the Ghostty checkout and leave the wrapper's `ZIG_LOCAL_CACHE_DIR` and
+`ZIG_GLOBAL_CACHE_DIR` in place. Put logs, frameworks and other evidence outside
+`./source` so the wrapper can copy and verify them. The wrapper captures stdout
+and stderr in `job.log`. Set `TOASTTY_GHOSTTY_RESOURCE=desktop` for jobs that need
+the shared desktop. Scripts must wait for the processes that write evidence.
+
+The local evidence directory must be new. After admission reports that the job
+ended, the wrapper verifies the copy and passes its run ID to the same cleanup
+helper. On successful cleanup, the run folder, source and evidence stay on the
+mini. A missing completion record or failed evidence copy leaves the caches in
+place. Check the cleaner with `sv exec -- scripts/remote/cleanup-remote-runs.sh
+--dry-run`. Historical folders without records stay unidentified.
 
 Run `cleanup-simulator-app.sh` last to close stale Simulator.app window shells
 that can survive after their CoreSimulator devices shut down or are deleted.

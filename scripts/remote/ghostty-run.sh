@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+source "$ROOT_DIR/scripts/remote/run-support.sh"
+
+usage() {
+  cat <<'EOF'
+Usage: sv exec -- scripts/remote/ghostty-run.sh <job.sh> <new-evidence-dir> [job arguments...]
+
+Run a standalone Ghostty job on the configured Mac mini. The script runs
+from a newly owned run folder. Prepare the checkout in ./source, write
+evidence alongside it, and use the runner's Zig cache environment.
+The runner verifies the evidence copy before pruning the two Zig caches.
+Set TOASTTY_GHOSTTY_RESOURCE=desktop for jobs that need the shared desktop.
+EOF
+}
+
+if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then
+  usage
+  exit 0
+fi
+if [[ $# -lt 2 || ! -f "$1" ]]; then
+  usage >&2
+  exit 64
+fi
+
+job="$1"
+evidence="$2"
+shift 2
+[[ "$job" == /* ]] || job="$PWD/$job"
+[[ "$evidence" == /* ]] || evidence="$PWD/$evidence"
+REMOTE_HOST="${TOASTTY_REMOTE_GUI_HOST:?use sv exec to select the Mac mini}"
+remote_repo="${TOASTTY_REMOTE_GUI_REPO_ROOT:-$ROOT_DIR}"
+gui_root="${TOASTTY_REMOTE_GUI_ROOT:-$(dirname "$remote_repo")/toastty-remote-gui}"
+resource="${TOASTTY_GHOSTTY_RESOURCE:-compute}"
+if [[ "$gui_root" != /* || ( "$resource" != compute && "$resource" != desktop ) ]]; then
+  printf 'error: expected an absolute validation root and compute or desktop resource\n' >&2
+  exit 64
+fi
+
+toastty_allocate_local_artifacts "$evidence"
+run_label="$(toastty_default_run_label ghostty)"
+ssh_options=(-o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=30 -o ServerAliveCountMax=3)
+
+# Send the helper from this checkout. The Mini's shared checkout can be older.
+remote_run="$({
+  printf 'set -euo pipefail\numask 077\ncd %q\n' "$gui_root"
+  cat <<'EOF'
+parent="$(dirname "$(pwd -P)")/ghostty-verification"
+mkdir -p "$parent"
+[[ -O "$parent" && ! -L "$parent" ]]
+EOF
+  printf 'REMOTE_RUN_ROOT="$parent/"%q\n' "$run_label"
+  declare -f toastty_mkdir_exclusive
+  printf 'toastty_mkdir_exclusive "$REMOTE_RUN_ROOT"\n'
+  toastty_emit_run_ownership 0
+  printf "cat >\"\$REMOTE_RUN_ROOT/admission.py\" <<'TOASTTY_ADMISSION'\n"
+  cat "$ROOT_DIR/scripts/remote/admission.py"
+  printf 'TOASTTY_ADMISSION\nprintf "%%s\\n" "$REMOTE_RUN_ROOT"\n'
+} | ssh -T "${ssh_options[@]}" "$REMOTE_HOST" /bin/bash -s)"
+printf 'Ghostty run on the Mac mini: %s\n' "$remote_run"
+rsync -a -e "ssh ${ssh_options[*]}" -- "$job" "$REMOTE_HOST:$remote_run/job.sh"
+
+status=0
+{
+  printf 'set -euo pipefail\ncd %q\n' "$remote_run"
+  printf 'export ZIG_LOCAL_CACHE_DIR="$PWD/source/.zig-cache" ZIG_GLOBAL_CACHE_DIR="$PWD/zig-global-cache"\n'
+  printf '/usr/bin/python3 -I admission.py run --root %q --label %q --resource %q --timeout %q ' \
+    "$gui_root" "$run_label" "$resource" "${TOASTTY_REMOTE_QUEUE_TIMEOUT_SECONDS:-3600}"
+  printf -- '--runtime-timeout %q ' "${TOASTTY_REMOTE_TEST_TIMEOUT_SECONDS:-3600}"
+  printf '%s' '--report "$PWD/admission.json" -- /bin/bash ./job.sh '
+  for argument in "$@"; do
+    printf '%q ' "$argument"
+  done
+  printf '2>&1 | tee job.log\n'
+} | ssh -T "${ssh_options[@]}" "$REMOTE_HOST" /bin/bash -s || status=$?
+
+if ! toastty_copy_run_artifacts "$REMOTE_HOST:$remote_run" "$evidence" 1 \
+    --exclude '/source/' --exclude '/zig-global-cache/'; then
+  printf 'error: could not verify the evidence copy for %s\n' "$remote_run" >&2
+  exit 1
+fi
+
+if ! toastty_finish_remote_run "$remote_run" "$evidence"; then
+  printf 'error: Ghostty cache cleanup was not confirmed for %s\n' "$remote_run" >&2
+  [[ "$status" != 0 ]] || status=1
+fi
+exit "$status"

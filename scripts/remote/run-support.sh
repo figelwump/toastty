@@ -91,7 +91,8 @@ toastty_run_cache_paths() {
 # The second pass lists any file that differs; it ignores folder times only.
 toastty_copy_run_artifacts() {
   local source="$1" destination="$2" full="$3"
-  local filters=() path differences
+  shift 3
+  local filters=("$@") path differences
   local ssh_command='ssh -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=30 -o ServerAliveCountMax=3'
   if [[ "$full" != 1 ]]; then
     while IFS= read -r path; do
@@ -164,7 +165,11 @@ toastty_emit_cache_policy() {
   printf 'printf %%s %q >"$REMOTE_RUN_ROOT/cache-policy.json"\n' \
     "$(jq -cn --argjson full "$FULL_ARTIFACTS" --argjson keep "$KEEP_REMOTE" \
       '{fullArtifacts: ($full == 1), keepRemote: ($keep == 1)}')"
-  printf "/usr/bin/python3 -I - start \"\$REMOTE_RUN_ROOT\" %q <<'RUN_CLEANUP_PY'\n" "$KEEP_REMOTE"
+  toastty_emit_run_ownership "$KEEP_REMOTE"
+}
+
+toastty_emit_run_ownership() {
+  printf "/usr/bin/python3 -I - start \"\$REMOTE_RUN_ROOT\" %q <<'RUN_CLEANUP_PY'\n" "$1"
   cat "$ROOT_DIR/scripts/remote/run-cleanup.py"
   echo RUN_CLEANUP_PY
 }
