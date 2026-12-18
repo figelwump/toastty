@@ -203,6 +203,40 @@ final class ToasttyMobileComposerTypingUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Mention a Task"].exists)
     }
 
+    func testTypingThroughRepliesInALongCoordinatorChat() {
+        let app = launchIncomingFixture(taskSession: false, wakeTurns: 40)
+        app.tabBars.buttons["Coordinator"].tap()
+        assertTheKeyboardStaysWhileTheMacAnswers(in: app, name: "long-coordinator", expectsStableLayout: true)
+    }
+
+    func testANewCoordinatorTurnKeepsTheReaderOnTheSameMessage() throws {
+        // The four opening turns and 28 wakes put the next turn across
+        // the layout boundary. The content offset alone can stay the same
+        // while the paragraph at that offset changes.
+        let app = launchIncomingFixture(taskSession: false, wakeTurns: 28, startsNewTurn: true)
+        app.tabBars.buttons["Coordinator"].tap()
+        let feed = app.scrollViews["toastty-mobile-transcript"].firstMatch
+        XCTAssertTrue(feed.waitForExistence(timeout: 10))
+        let upper = feed.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.29))
+        let lower = feed.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.74))
+        for _ in 0..<2 {
+            upper.press(forDuration: 0.08, thenDragTo: lower, withVelocity: .slow, thenHoldForDuration: 0.25)
+        }
+        let jump = app.buttons["toastty-mobile-transcript-jump-latest"]
+        XCTAssertTrue(jump.waitForExistence(timeout: 5))
+        let viewport = feed.frame.insetBy(dx: 10, dy: 110)
+        let paragraph = try XCTUnwrap(feed.textViews.allElementsBoundByIndex.first {
+            $0.frame.intersects(viewport) && ($0.value as? String)?.hasPrefix("Wake ") == true
+        })
+        let text = try XCTUnwrap(paragraph.value as? String)
+        let y = paragraph.frame.minY
+        deliver("response", in: app)
+        let same = feed.textViews.matching(NSPredicate(format: "value == %@", text)).firstMatch
+        XCTAssertEqual(same.frame.minY, y, accuracy: 2)
+        jump.tap()
+        XCTAssertTrue(waitForTranscriptText("Incoming response 1", in: app))
+    }
+
     /// The same in a task's session, under its task bar.
     func testTheKeyboardStaysWhileAResponseArrivesInATaskSession() {
         let app = launchIncomingFixture(taskSession: true)
@@ -281,12 +315,19 @@ final class ToasttyMobileComposerTypingUITests: XCTestCase {
         return height
     }
 
-    private func launchIncomingFixture(taskSession: Bool) -> XCUIApplication {
+    private func launchIncomingFixture(
+        taskSession: Bool, wakeTurns: Int = 0, startsNewTurn: Bool = false
+    ) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["TOASTTY_MOBILE_USE_FIXTURE"] = "1"
         app.launchEnvironment["TOASTTY_MOBILE_FIXTURE_TASKS"] = "1"
         app.launchEnvironment["TOASTTY_MOBILE_FIXTURE_COORDINATOR"] = "working"
         app.launchEnvironment["TOASTTY_MOBILE_FIXTURE_INCOMING"] = "1"
+        if startsNewTurn { app.launchEnvironment["TOASTTY_MOBILE_FIXTURE_INCOMING_NEW_TURN"] = "1" }
+        if wakeTurns > 0 {
+            app.launchEnvironment["TOASTTY_MOBILE_FIXTURE_COORDINATOR_WAKE_TURNS"] = String(wakeTurns)
+            app.launchEnvironment["TOASTTY_MOBILE_FIXTURE_COORDINATOR_CHAT_READ"] = "unsupported"
+        }
         if taskSession {
             app.launchEnvironment["TOASTTY_MOBILE_FIXTURE_TASK_SESSION_SEND"] = "1"
         } else {

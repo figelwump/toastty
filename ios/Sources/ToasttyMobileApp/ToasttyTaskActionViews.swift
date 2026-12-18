@@ -241,7 +241,7 @@ struct ToasttyCoordinatorMessageCardsModifier: ViewModifier {
     func body(content: Content) -> some View {
         content.toasttyMessageCards(ToasttyMessageCards(
             tasks: Self.tasks(
-                board: controller.snapshot.taskBoard, finished: controller.finishedTasks,
+                board: controller.taskBoard, finished: controller.finishedTasks,
                 leaving: controller.tasksLeavingBoard,
                 startedMerges: Set(controller.startedMerges.keys)
             ),
@@ -281,7 +281,7 @@ struct ToasttyCoordinatorMessageCardsModifier: ViewModifier {
     @MainActor
     static func currentTask(_ id: UUID, controller: HomeScreenController) -> RemoteTaskSummary? {
         tasks(
-            board: controller.snapshot.taskBoard, finished: controller.finishedTasks,
+            board: controller.taskBoard, finished: controller.finishedTasks,
             leaving: controller.tasksLeavingBoard, startedMerges: Set(controller.startedMerges.keys)
         )[id]
     }

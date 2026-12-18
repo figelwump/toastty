@@ -69,6 +69,9 @@ public struct ToasttyTranscriptView: View {
     @State private var measuredBoundaryID: ToasttyTranscriptRowID?
     @State private var isVisible = false
     @State private var followsLiveEdge = true
+    #if os(iOS)
+    @State private var displayedLayout: TranscriptLayout?
+    #endif
     @State private var visibleBlockIDs: [ToasttyTranscriptBlockID] = []
     @State private var entryScrollPosition: TranscriptEntryScrollPosition
     @State private var isOpeningAtSavedLiveEdge: Bool
@@ -165,7 +168,7 @@ public struct ToasttyTranscriptView: View {
         _isOpeningAtSavedLiveEdge = State(initialValue: opensAtSavedLiveEdge)
         _handoffTarget = State(initialValue: target)
         _usesHandoffScrollPosition = State(initialValue: restoresReading)
-        let initialOffset = state.blocks.count <= Self.eagerLayoutBlockLimit ? returnOffset : nil
+        let initialOffset = Self.preferredLayout(for: state) == .eager ? returnOffset : nil
         _handoffScrollPosition = State(initialValue: initialOffset.map { ScrollPosition(y: $0) } ?? target.map {
             ScrollPosition(id: ToasttyConversationScrollTarget.transcript($0.firstBlockID), anchor: .top)
         } ?? returnOffset.map { ScrollPosition(y: $0) } ?? ScrollPosition())
@@ -208,7 +211,7 @@ public struct ToasttyTranscriptView: View {
                     // stays for huge lists, where chunked messages keep cell
                     // sizes in the regime its estimation handles well.
                     Group {
-                        if state.blocks.count <= Self.eagerLayoutBlockLimit {
+                        if transcriptLayout == .eager {
                             VStack(alignment: .leading, spacing: Self.transcriptStackSpacing) {
                                 transcriptStackContent
                             }
@@ -406,6 +409,11 @@ public struct ToasttyTranscriptView: View {
                     #endif
                     scrollCoordinator.requestSend(request)
                 }
+                #if os(iOS)
+                .onChange(of: state.blocks.isEmpty ? nil : transcriptLayout, initial: true) { _, layout in
+                    displayedLayout = layout
+                }
+                #endif
                 .onChange(of: scrollChangeKey, initial: true) { old, new in
                     reconcileScrollChange(contentChanged: old.content != new.content)
                 }
@@ -615,8 +623,30 @@ public struct ToasttyTranscriptView: View {
         }
     }
 
-    /// Above this block count the transcript falls back to lazy layout.
-    private static let eagerLayoutBlockLimit = 150
+    private enum TranscriptLayout { case eager, lazy }
+
+    private var transcriptLayout: TranscriptLayout {
+        #if os(iOS)
+        // Switching stacks changes the estimated heights above the reader.
+        // An append has no anchor to compensate for that shift. Keep the
+        // displayed stack until we follow the end or reposition explicitly.
+        if let displayedLayout, !followsLiveEdge, !scrollCoordinator.ownsLiveEdge,
+           state.revision == .appended || state.revision == .metadataOnly {
+            return displayedLayout
+        }
+        #endif
+        return Self.preferredLayout(for: state)
+    }
+
+    /// A phone can have dozens of turns before the block limit. Laying
+    /// those out on every reply stalls typing. Count turns separately so a
+    /// few tall answers still get exact heights and a stable return offset.
+    private static func preferredLayout(for state: ToasttyConversationPresentationState) -> TranscriptLayout {
+        #if os(iOS)
+        if state.turns.count > 32 { return .lazy }
+        #endif
+        return state.blocks.count > 150 ? .lazy : .eager
+    }
     private static let transcriptStackSpacing = ToasttyTranscriptMetrics.stackSpacing
     private static let responseEntryContextHeight: CGFloat = 32
 
@@ -731,7 +761,7 @@ public struct ToasttyTranscriptView: View {
 
     @ViewBuilder
     private func entryMeasurement(for target: ToasttyConversationScrollTarget) -> some View {
-        if state.blocks.count > Self.eagerLayoutBlockLimit {
+        if transcriptLayout == .lazy {
             Color.clear
                 .onGeometryChange(for: Bool.self) { geometry in
                     geometry.size.width > 0
@@ -751,7 +781,7 @@ public struct ToasttyTranscriptView: View {
         }
         let response = ToasttyConversationScrollTarget.transcript(blockID)
         let context = responseEntryContext(for: blockID, items: displayItems)
-        let needsMeasurement = state.blocks.count > Self.eagerLayoutBlockLimit
+        let needsMeasurement = transcriptLayout == .lazy
         return TranscriptScrollTaskKey(
             command: command,
             response: response,
@@ -1019,15 +1049,6 @@ public struct ToasttyTranscriptView: View {
         }
     }
 
-    /// The row is a host message whose line opens its turn: a line that
-    /// folds the whole turn, or any host's line where the running work
-    /// folds. Its disclosure is the turn's fold, so one line opens the
-    /// message and the work, and the answer of a turn that folds whole.
-    private func opensTurn(_ row: ToasttyTranscriptRow) -> Bool {
-        guard case .hostMessage(let message) = row.content else { return false }
-        return message.foldsTurn || (options.foldsRunningWork && message.isToasttyLine)
-    }
-
     @ViewBuilder
     private func blockView(
         _ block: ToasttyTranscriptBlock,
@@ -1038,29 +1059,30 @@ public struct ToasttyTranscriptView: View {
         case .row(let row) where row.isMessage:
             TranscriptMessageBlock(block: block, row: row, isDemoted: demoted).equatable()
         case .row(let row):
-            ToasttyTranscriptRowView(
-                row: row,
-                isDemoted: demoted,
-                subagentIsExpanded: opensTurn(row)
-                    ? turnFold.isExpanded(row.id)
-                    : expandedSubagentIDs.contains(row.id),
-                toggleSubagentExpansion: {
-                    if opensTurn(row) {
-                        withAnimation(reducesMotion ? nil : .easeInOut(duration: 0.22)) {
-                            turnFold.toggle(row.id)
-                        }
-                    } else {
-                        toggle(row.id, in: &expandedSubagentIDs)
-                    }
-                },
-                // Only a line that opens its turn stands in for the turn's
-                // work strip; a sender's line leaves the indicator to it.
-                lineWorkingIndicator: opensTurn(row) && workingLine == .turn(row.id) ? workingIndicator : nil,
-                interactionAnswerStates: interactionAnswerStates,
-                editInteractionAnswer: editInteractionAnswer,
-                submitInteractionAnswer: submitInteractionAnswer,
-                interactionAnswerFeedback: interactionAnswerFeedback
-            )
+            if case .hostMessage(let message) = row.content {
+                // A line that folds the turn also stands in for its work
+                // strip. A sender's line expands only its own message.
+                let opensTurn = message.foldsTurn || (options.foldsRunningWork && message.isToasttyLine)
+                TranscriptHostBlock(
+                    block: block, row: row, isDemoted: demoted, opensTurn: opensTurn,
+                    isExpanded: opensTurn ? turnFold.isExpanded(row.id) : expandedSubagentIDs.contains(row.id),
+                    workingIndicator: opensTurn && workingLine == .turn(row.id) ? workingIndicator : nil,
+                    turnFold: $turnFold, expandedIDs: $expandedSubagentIDs
+                ).equatable()
+            } else {
+                ToasttyTranscriptRowView(
+                    row: row,
+                    isDemoted: demoted,
+                    subagentIsExpanded: expandedSubagentIDs.contains(row.id),
+                    toggleSubagentExpansion: {
+                        toggleDisclosure(row.id, in: &expandedSubagentIDs, reducesMotion: reducesMotion)
+                    },
+                    interactionAnswerStates: interactionAnswerStates,
+                    editInteractionAnswer: editInteractionAnswer,
+                    submitInteractionAnswer: submitInteractionAnswer,
+                    interactionAnswerFeedback: interactionAnswerFeedback
+                )
+            }
         case .messageChunk(let chunk):
             TranscriptMessageBlock(block: block, row: chunk.row, chunk: chunk, isDemoted: demoted).equatable()
         case .toolBatch(let rows):
@@ -1439,18 +1461,13 @@ public struct ToasttyTranscriptView: View {
             canAcknowledgeRead: canAcknowledgeRead && handoffTarget == nil
         )
     }
+}
 
-    private func toggle(
-        _ id: ToasttyTranscriptRowID,
-        in values: inout Set<ToasttyTranscriptRowID>
-    ) {
-        withAnimation(reducesMotion ? nil : .easeInOut(duration: 0.2)) {
-            if values.contains(id) {
-                values.remove(id)
-            } else {
-                values.insert(id)
-            }
-        }
+private func toggleDisclosure(
+    _ id: ToasttyTranscriptRowID, in values: inout Set<ToasttyTranscriptRowID>, reducesMotion: Bool
+) {
+    withAnimation(reducesMotion ? nil : .easeInOut(duration: 0.2)) {
+        if !values.insert(id).inserted { values.remove(id) }
     }
 }
 
@@ -2977,6 +2994,41 @@ private struct TranscriptMessageBlock: View, Equatable {
     var body: some View {
         ToasttyTranscriptRowView(row: row, chunk: chunk, isDemoted: isDemoted,
                                  subagentIsExpanded: false, toggleSubagentExpansion: {})
+    }
+}
+
+/// Host lines have no interaction form. Only their own disclosure and
+/// working state can change independently of their immutable block. Both
+/// bindings target the enclosing transcript's state for its whole lifetime.
+private struct TranscriptHostBlock: View, Equatable {
+    let block: ToasttyTranscriptBlock
+    let row: ToasttyTranscriptRow
+    let isDemoted: Bool
+    let opensTurn: Bool
+    let isExpanded: Bool
+    let workingIndicator: ToasttyTranscriptWorkingIndicator?
+    @Binding var turnFold: ToasttyTurnFoldState
+    @Binding var expandedIDs: Set<ToasttyTranscriptRowID>
+    @Environment(\.accessibilityReduceMotion) private var reducesMotion
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.block === rhs.block && lhs.isDemoted == rhs.isDemoted
+            && lhs.opensTurn == rhs.opensTurn && lhs.isExpanded == rhs.isExpanded
+            && lhs.workingIndicator == rhs.workingIndicator
+    }
+
+    var body: some View {
+        ToasttyTranscriptRowView(
+            row: row, isDemoted: isDemoted, subagentIsExpanded: isExpanded,
+            toggleSubagentExpansion: {
+                if opensTurn {
+                    withAnimation(reducesMotion ? nil : .easeInOut(duration: 0.22)) { turnFold.toggle(row.id) }
+                } else {
+                    toggleDisclosure(row.id, in: &expandedIDs, reducesMotion: reducesMotion)
+                }
+            },
+            lineWorkingIndicator: workingIndicator
+        )
     }
 }
 

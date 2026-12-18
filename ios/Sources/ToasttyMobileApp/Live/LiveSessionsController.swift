@@ -433,6 +433,9 @@ final class LiveSessionsController {
         let presentation: ToasttyConversationPresentationState
         let viewport: ToasttyTranscriptViewport?
         let newMessages: ToasttyNewMessagesMarker?
+        // A stale or missing session list can hide a saved page temporarily.
+        // Only a live list can confirm that the page must be discarded.
+        var isAvailable = true
 
         func matches(_ snapshot: CompatibleSessionListSnapshot) -> Bool {
             history.cursor.projectionRunID == snapshot.projectionRunID
@@ -445,9 +448,8 @@ final class LiveSessionsController {
 
     func recentTranscript(for conversationID: UUID) -> RecentTranscript? {
         guard deviceScopes.contains(.read),
-              let snapshot = sessionsState.snapshot,
               let recent = recentTranscripts.first(where: { $0.history.conversationID.rawValue == conversationID }),
-              recent.matches(snapshot) else { return nil }
+              recent.isAvailable else { return nil }
         if let chat = activeConversationController, chat.conversationID == conversationID {
             guard !chat.hasRequestedResnapshot, chat.resnapshotCount == 0,
                   chat.projectionRunID == nil || chat.projectionRunID == recent.history.cursor.projectionRunID,
@@ -1160,10 +1162,17 @@ final class LiveSessionsController {
 
     func consumeSessionsState(_ state: SessionsRuntime.State) {
         sessionsState = state
-        if let snapshot = state.snapshot {
-            if state.phase == .live {
-                recentTranscripts.removeAll { !$0.matches(snapshot) }
+        // The open chat reads its saved viewport. Keep that read independent
+        // of unrelated session changes, even on a warm return to this chat.
+        for index in recentTranscripts.indices.reversed() {
+            let matches = state.snapshot.map(recentTranscripts[index].matches) ?? false
+            if !matches, state.phase == .live, state.snapshot != nil {
+                recentTranscripts.remove(at: index)
+            } else if recentTranscripts[index].isAvailable != matches {
+                recentTranscripts[index].isAvailable = matches
             }
+        }
+        if let snapshot = state.snapshot {
             projectionRunID = snapshot.projectionRunID.rawValue.uuidString
             projectionGeneration = snapshot.conversations
                 .map(\.projectionGeneration)

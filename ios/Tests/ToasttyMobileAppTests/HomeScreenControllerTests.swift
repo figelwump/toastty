@@ -1011,6 +1011,9 @@ final class HomeScreenControllerTests: XCTestCase {
         XCTAssertEqual(controller.selectedConversation?.title, "Updated live title")
         XCTAssertEqual(controller.selectedConversation?.state, MobileSessionStatus.working)
         XCTAssertNil(controller.removedSelectionMessage)
+
+        controller.dismissConversation()
+        XCTAssertEqual(controller.listSnapshot.workspaces, [workspace])
     }
 
     func testRemovingSelectedConversationDismissesAndExplains() throws {
@@ -1030,6 +1033,7 @@ final class HomeScreenControllerTests: XCTestCase {
 
         XCTAssertNil(controller.selectedConversationID)
         XCTAssertNil(controller.selectedConversation)
+        XCTAssertTrue(controller.listSnapshot.workspaces.isEmpty)
         XCTAssertEqual(
             controller.removedSelectionMessage,
             "\(original.title) is no longer available on your Mac."

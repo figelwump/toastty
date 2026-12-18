@@ -129,6 +129,8 @@ struct ToasttySettingsView: View {
             #if DEBUG
             if let trace = ToasttyComposerTrace.shared {
                 ToasttyComposerTraceExport(trace: trace)
+            } else {
+                ToasttyPerformanceTraceControls()
             }
             #endif
             settingsRow(

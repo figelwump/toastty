@@ -43,6 +43,34 @@ final class ToasttyMobileComposerTraceUITests: XCTestCase {
         XCTAssertFalse(app.buttons["toastty-mobile-save-typing-trace"].exists)
     }
 
+    #if DEBUG
+    func testPerformanceTraceStartsStopsAndExportsOnlyOnRequest() {
+        let app = launchFixture(traceEnabled: false)
+        let start = app.buttons["toastty-mobile-start-performance-trace"]
+        let stop = app.buttons["toastty-mobile-stop-performance-trace"]
+        let export = app.buttons["toastty-mobile-save-performance-trace"]
+        openSettings(app, control: start)
+        XCTAssertFalse(export.exists)
+        start.tap()
+        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        app.buttons["toastty-mobile-settings-done"].tap()
+        openSettings(app, control: stop)
+        stop.tap()
+        XCTAssertTrue(export.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Save"].exists)
+        export.tap()
+        let save = app.buttons["Save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 10))
+        save.tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 10))
+        XCTAssertFalse(app.alerts["Could not save performance trace"].exists)
+        XCTAssertTrue(export.waitForExistence(timeout: 5))
+        app.buttons["toastty-mobile-discard-performance-trace"].tap()
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        XCTAssertFalse(export.exists)
+    }
+    #endif
+
     private func launchFixture(traceEnabled: Bool) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["TOASTTY_MOBILE_USE_FIXTURE"] = "1"
@@ -53,11 +81,11 @@ final class ToasttyMobileComposerTraceUITests: XCTestCase {
         return app
     }
 
-    private func openSettings(_ app: XCUIApplication) {
+    private func openSettings(_ app: XCUIApplication, control: XCUIElement? = nil) {
         let settings = app.buttons["toastty-mobile-settings-button"]
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
         settings.tap()
-        let export = app.buttons["toastty-mobile-save-typing-trace"]
+        let export = control ?? app.buttons["toastty-mobile-save-typing-trace"]
         let list = app.descendants(matching: .any)["toastty-mobile-settings"]
         for _ in 0..<5 where !export.isHittable { list.swipeUp() }
     }
