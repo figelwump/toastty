@@ -1,50 +1,51 @@
 #!/usr/bin/env python3
-"""Live check: Claude Code's real "We recommend compacting earlier" offer in
-the coordinator's terminal, answered with the keyboard after Show Terminal.
+"""Live check: Claude Code's "We recommend compacting earlier" offer in the
+coordinator's terminal, answered with the keyboard after Show Terminal.
 
 Claude Code shows the offer in its terminal only, and the chat cannot answer
-it. The check makes the real CLI show it: a first turn, then synthetic text
-added to that turn's transcript, a relaunch that resumes it, and one more
-real turn. Then it checks what a person meets:
+it. Real Claude Code no longer shows it to the validation account: it is a
+server experiment that the server turned off, and since Claude Code 2.1.334
+the default window of 1M models is not above the offer's default. No setting
+of a check brings it back. So the coordinator here is
+`claude-compact-offer-standin.py`: it reports Claude Code's hooks, writes its
+transcript, and draws the offer with the words, the layout and the keys of
+Claude Code 2.1.330, after the turn that asks for COMPACT-TRIGGER. Then the
+check checks what a person meets:
 
 1. A message sent in the chat waits, and the chat says that the coordinator
    waits for an answer in the terminal.
 2. Show Terminal, in the full view's chat or in the dock (`--host dock`),
    gives the terminal the keyboard: one second later an arrow key moves the
    offer's choice. Arrow keys go as a keyboard sends them.
-3. The wheel moves Claude's page up and the offer out of it. The message
-   still waits: typed now, it would go into the offer.
-4. Escape closes the offer, and Claude gets the waiting message once.
+3. The wheel moves the terminal's view up and the offer out of it. The
+   message still waits: typed now, it would go into the offer.
+4. Escape closes the offer, and the coordinator gets the waiting message
+   once. No text reached the offer while it showed.
 
-It uses the Claude account of the Mac that runs it. Escape leaves a count in
-that account's `~/.claude.json`; the check puts the offer's record back as it
-was. Each run costs two real turns, the second with about 230k input tokens.
+It uses no Claude account and no subscription usage.
 
 Run on the Mac mini:
   sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \\
     --validation-command 'python3 scripts/automation/remote-coordinator-compact-offer-check.py --gui-session'
 
-`--record-bytes` puts `pty-recorder.py` between the terminal and Claude and
-keeps every byte that Claude receives, with its time, beside the evidence.
+`--record-bytes` puts `pty-recorder.py` between the terminal and the
+stand-in, and keeps every byte that it receives, with its time, beside the
+evidence.
 """
 import importlib.util
 import json
-import os
 from pathlib import Path
-from random import Random
 import shlex
-import shutil
-import subprocess
 import sys
-import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
 NAME = 'remote-coordinator-compact-offer-check'
 TITLE = 'We recommend compacting earlier'
 SCROLLED = 'Jump to bottom'
-MODEL = 'claude-fable-5-2'
+TRIGGER = 'COMPACT-TRIGGER'
 MARKER = 'COMPACT-QUEUE-DELIVERED'
+STANDIN = HERE / 'claude-compact-offer-standin.py'
 
 
 def load(name, file):
@@ -58,48 +59,6 @@ first = load('coordinator_first_run_check', 'remote-coordinator-first-run-check.
 require, wait_for = first.require, first.wait_for
 
 
-def offer_record():
-    """The offer's record for the model in the account's config file."""
-    offers = first.read_config().get('autoCompactOffer', {})
-    return {key: entries[MODEL] for key, entries in offers.items() if MODEL in entries}
-
-
-def restore_offer_record(before):
-    """Takes this run's own change out of the offer's record: Claude Code
-    notes when it first offered, and counts the Escape. A record that
-    changed in any other way belongs to another session, and stays."""
-    with first.claude_config_lock():
-        config = first.read_config()
-        restored, left = [], []
-        for key, entries in list(config.get('autoCompactOffer', {}).items()):
-            record, earlier = entries.get(MODEL), before.get(key)
-            if record is None or record == earlier:
-                continue
-            # Without the time of the first offer, this run leaves the record
-            # as it was, or with one more Escape.
-            def rest(entry):
-                return {name: value for name, value in entry.items() if name != 'eligibleLoggedAt'}
-            earlier_rest = rest(earlier or {})
-            if rest(record) not in (earlier_rest, dict(earlier_rest, escCount=earlier_rest.get('escCount', 0) + 1)):
-                left.append(key)
-                continue
-            if earlier is None:
-                del entries[MODEL]
-            else:
-                entries[MODEL] = earlier
-            restored.append(key)
-        if restored:
-            with tempfile.NamedTemporaryFile(mode='w', dir=first.CLAUDE_CONFIG.parent, delete=False) as file:
-                json.dump(config, file, ensure_ascii=False, indent=2)
-                swap = Path(file.name)
-            try:
-                shutil.copymode(first.CLAUDE_CONFIG, swap)
-                os.replace(swap, first.CLAUDE_CONFIG)
-            finally:
-                swap.unlink(missing_ok=True)
-        return dict(restored=len(restored), changedByAnotherSession=len(left))
-
-
 class Run(first.Run):
     def __init__(self, check, claude, record_bytes):
         super().__init__(check, 'offer', claude, asks_start_offer=False)
@@ -108,19 +67,18 @@ class Run(first.Run):
         self.environment['TOASTTY_LOG_LEVEL'] = 'debug'
         self.bytes_log = check.artifacts / f'{NAME}-bytes-to-claude.jsonl'
         self.bytes_log.unlink(missing_ok=True)
-        executable = claude
+        # Toastty takes a profile whose command is named `claude`.
+        command = [sys.executable, str(STANDIN), '--transcript-dir', str(self.project), '--offer-after', TRIGGER,
+                   '--real-claude', claude]
         if record_bytes:
-            # Toastty takes a profile whose command is named `claude`.
-            shim = self.user_home / 'recorder-bin/claude'
-            shim.parent.mkdir()
-            shim.write_text('#!/bin/sh\nexec /usr/bin/python3 {} {} {} "$@"\n'.format(
-                *map(shlex.quote, (str(HERE / 'pty-recorder.py'), str(self.bytes_log), claude))))
-            shim.chmod(0o755)
-            executable = str(shim)
-        argv = [executable, '--setting-sources', 'user', '--tools', 'Bash', '--strict-mcp-config']
+            command = [sys.executable, str(HERE / 'pty-recorder.py'), str(self.bytes_log), *command]
+        shim = self.user_home / 'standin-bin/claude'
+        shim.parent.mkdir()
+        shim.write_text(f'#!/bin/sh\nexec {shlex.join(command)} "$@"\n')
+        shim.chmod(0o755)
         (self.user_home / '.toastty/agents.toml').write_text(
-            f'[claude]\ndisplayName = "Claude Code"\nargv = {json.dumps(argv)}\n')
-        (self.user_home / '.toastty/tasks.toml').write_text(f'[coordinator]\nagent = "claude"\nmodel = "{MODEL}"\n')
+            f'[claude]\ndisplayName = "Claude Code"\nargv = {json.dumps([str(shim)])}\n')
+        (self.user_home / '.toastty/tasks.toml').write_text('[coordinator]\nagent = "claude"\n')
 
     def offer(self, screen=None):
         """The offer's two choices as the terminal shows them, or ''."""
@@ -134,21 +92,11 @@ class Run(first.Run):
         records = [json.loads(line) for line in self.bytes_log.read_text().splitlines() if line.strip()]
         return [record['bytes'] for record in records if record['at'] >= moment]
 
-    def lengthen_transcript(self):
-        """Adds text to the first turn, so that the next turn is long enough for the offer."""
-        paths = list(self.project.glob('*.jsonl'))
-        require(len(paths) == 1, f'Expected one transcript, got {len(paths)}')
-        rows = [json.loads(line) for line in paths[0].read_text().splitlines()]
-        message = next(row['message'] for row in rows if row.get('type') == 'user')
-        numbers = Random(49241)
-        text = 'Synthetic numbers for the compact-offer check. Do not process this list.\n' + '\n'.join(
-            ','.join(str(numbers.randint(100, 999)) for _ in range(100)) for _ in range(1110))
-        if isinstance(message['content'], str):
-            message['content'] += '\n' + text
-        else:
-            message['content'].append({'type': 'text', 'text': text})
-        paths[0].write_text(''.join(json.dumps(row, ensure_ascii=False) + '\n' for row in rows))
-        self.check.step('Lengthened the transcript', chars=len(text))
+    def standin_events(self, event=None):
+        """What the stand-in recorded: messages, the offer's keys, stray input."""
+        path = self.project / 'standin-events.ndjson'
+        records = [json.loads(line) for line in path.read_text().splitlines() if line.strip()] if path.is_file() else []
+        return [record for record in records if event is None or record['event'] == event]
 
     def press(self, key, settle=0.7):
         """One key press: whether the offer changed, and what Claude received."""
@@ -166,6 +114,12 @@ class Run(first.Run):
         x, y, width, height = map(int, self.ui.run('window-frame')[1].split())
         return str(int(x + width * 0.62)), str(int(y + height * 0.5))
 
+    def finish(self):
+        log = self.project / 'standin-events.ndjson'
+        if log.is_file():
+            (self.check.artifacts / f'{NAME}-standin-events.ndjson').write_bytes(log.read_bytes())
+        super().finish()
+
     def deliveries(self):
         return sum(1 for entry in self.transcript() if entry['role'] == 'user' and MARKER in entry['text'])
 
@@ -180,17 +134,10 @@ def run(check, claude, host, record_bytes):
         current.ui.send('Reply with exactly: COMPACT-SEED')
         current.wait_for_reply('COMPACT-SEED', timeout=90)
         wait_for('Claude done with the first turn', current.at_prompt, timeout=20)
-        time.sleep(2)
-        current.instance.kill()
-        time.sleep(2)
-        current.lengthen_transcript()
-        current.launch()
-        current.ui.run('activate')
-        wait_for('Claude resumed at its prompt', current.at_prompt, timeout=60)
         wait_for('the chat composer', lambda: current.ui.exists('coordinator.chat.composer'), timeout=30)
-        current.ui.send('Ignore the previous synthetic numbers. Reply with just: COMPACT-TRIGGER')
-        current.wait_for_reply('COMPACT-TRIGGER', timeout=160)
-        wait_for("Claude Code's real compact offer", lambda: TITLE in current.screen(), timeout=35)
+        current.ui.send(f'Ignore the previous synthetic numbers. Reply with just: {TRIGGER}')
+        current.wait_for_reply(TRIGGER, timeout=90)
+        wait_for("Claude Code's compact offer", lambda: TITLE in current.screen(), timeout=35)
         check.step('The offer shows', offer=current.offer())
 
         # 1. A message waits, and the chat says why.
@@ -250,6 +197,12 @@ def run(check, claude, host, record_bytes):
         current.wait_for_reply(MARKER, timeout=90)
         require(current.deliveries() == 1, f'Claude got the waiting message {current.deliveries()} times')
         require(current.status()['queuedCount'] == 0, 'A message still waits')
+        stray = current.standin_events('stray')
+        check.step('What reached the offer', keys=[(e['key'], e['changed']) for e in current.standin_events('offer key')],
+                   closed=current.standin_events('offer closed'), stray=stray)
+        require(not stray, f'Text reached the offer while it showed: {stray}')
+        require([e.get('answer') for e in current.standin_events('offer closed')] == ['esc'],
+                f"The offer did not close once with Escape: {current.standin_events('offer closed')}")
         check.step('Claude got the waiting message once', notice=current.ui.texts('coordinator.chat.notice'))
         current.capture('message-delivered')
     except Exception:
@@ -273,9 +226,8 @@ def main():
     claude = str(Path.home() / '.local/bin/claude')
     check = first.Check()
     check.prefix = NAME
-    before = offer_record()
     try:
-        check.step('Target', cli=subprocess.check_output([claude, '--version'], text=True).strip(),
+        check.step('Target', coordinator='claude-compact-offer-standin.py (Claude Code 2.1.330 offer)',
                    app=str(check.bundle), host=host)
         run(check, claude, host, '--record-bytes' in arguments)
         check.evidence['status'] = 'passed'
@@ -284,7 +236,6 @@ def main():
         raise
     finally:
         first.remove_projects(check.own_folders)
-        check.step("The offer's record", **restore_offer_record(before))
         check.finish()
     print(f'[{NAME}] passed', flush=True)
 

@@ -416,12 +416,12 @@ installed Toastty is not touched. The stages:
 | `update` | The previous release saves a layout with two workspaces. The candidate replaces the app at the same path, restores the layout, and shows the What's New sheet over it. **Start Coordinator** opens the coordinator, and the first message gets its answer. |
 | `sessions` | The previous release saves a coordinator conversation and two task agents, and quits from its menu. The candidate replaces it. Each new shell takes three seconds to its first prompt. The coordinator answers in its saved conversation, and each task agent starts once, with its saved conversation. |
 | `restart` | The coordinator's agent ends and a chat message waits. **Restart Coordinator** in the chat's notice starts a new agent, which gets the message once. |
-| `compact` | Claude Code's real "We recommend compacting earlier" offer: **Show Terminal**, arrow keys, the scroll wheel, Escape, and the waiting message delivered once. |
+| `compact` | Claude Code's "We recommend compacting earlier" offer: **Show Terminal**, arrow keys, the scroll wheel, Escape, and the waiting message delivered once, with no text typed into the offer. Real Claude Code no longer shows this offer, so a stand-in draws Claude Code 2.1.330's offer (`scripts/automation/claude-compact-offer-standin.py`). |
 
-The coordinator is the real Claude CLI with the mini's Claude account; a
-task's agent is a script that records each start. A run takes about four
-minutes after the queue, and uses about eight short Claude turns plus one turn
-with about 230k input tokens. The receipt,
+In the other stages the coordinator is the real Claude CLI with the mini's
+Claude account; a task's agent is a script that records each start. A run
+takes about four minutes after the queue, and uses about eight short Claude
+turns. The receipt,
 `artifacts/release/<version>-<build>/candidate-check/remote/result.json`,
 records each stage, the mini's macOS version, the Claude CLI version, and the
 SHA-256 of both DMGs.

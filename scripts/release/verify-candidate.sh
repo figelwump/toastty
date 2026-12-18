@@ -12,7 +12,7 @@ Usage: sv exec -- $0 <candidate.dmg> <source-commit> <previous-release-tag> <new
 Checks the candidate DMG on the Toastty validation Mac as a user meets it:
 a clean first launch, then an update over the state of the previous release,
 a relaunch with a coordinator and task agents to resume, Restart Coordinator
-with a waiting message, and Claude Code's compact offer.
+with a waiting message, and Claude Code's compact offer (drawn by a stand-in).
 
 The previous release's DMG comes from its GitHub release. Set
 TOASTTY_PREVIOUS_DMG to a local DMG of that release to skip the download.
