@@ -143,9 +143,13 @@ extension TaskCoordinator {
     /// merge prompt, or the pull request script took a direct merge. It can
     /// be long after the call, and it never runs for a merge that is
     /// refused, cancelled or not delivered, or whose agent does not start.
+    ///
+    /// Returns what the merge prompt waits for after the first try, `nil`
+    /// once the agent has it, or for a merge that Toastty makes itself.
+    @discardableResult
     func requestMerge(
         taskID: UUID, route requestedRoute: TaskMergeRoute? = nil, onStart: @escaping @MainActor () -> Void = {}
-    ) throws {
+    ) throws -> TaskMergePromptWait? {
         guard let record = records.record(id: taskID) else {
             throw TaskError("No task has ID \(taskID.uuidString).")
         }
@@ -164,7 +168,7 @@ extension TaskCoordinator {
                 case .stopped, .replaced: break
                 }
             }
-            return
+            return nil
         }
         let mergeSkill = workspaceConfig?.mergeSkill ?? config?.defaults.mergeSkill
         let mergePrompt = workspaceConfig?.mergePrompt ?? config?.defaults.mergePrompt
@@ -179,27 +183,48 @@ extension TaskCoordinator {
         )
         let requestedAt = now()
         try saveMergeState(taskID: taskID) {
-            $0.mergeRequestedAt = requestedAt
-            $0.mergeCancelledAt = nil
-            $0.mergeFailure = nil
+            // A new Merge takes the place of a merge prompt that still waits.
+            $0.apply(.dropped)
+            $0.apply(.requested(at: requestedAt, hold: nil, typedAt: nil))
         }
         mergeDeliveryTasks.removeValue(forKey: taskID)?.cancel()
+        mergeDraftReleases[taskID] = nil
+        let delivery = MergePromptDelivery(
+            prompt: prompt, taskID: taskID, target: target, requestedAt: requestedAt, onStart: onStart
+        )
         do {
-            try deliverMergePrompt(prompt, taskID: taskID, target: target, requestedAt: requestedAt, onStart: onStart)
+            try startMergePromptDelivery(delivery)
         } catch {
-            try? saveMergeState(taskID: taskID) { $0.mergeRequestedAt = nil }
+            try? saveMergeState(taskID: taskID) { $0.apply(.dropped) }
+            refreshMergePromptDraftNotices()
             throw error
         }
+        let wait = records.record(id: taskID)?.mergePromptWait
         ToasttyLog.info("Asked a task's agent to merge", category: .tasks, metadata: [
             "task_id": taskID.uuidString,
             "pull_request": String(target.pullRequest.number),
+            "waits_for": wait.map { $0.hold?.rawValue ?? "unknown" } ?? "none",
         ])
+        return wait
     }
 
     /// The user asked for the merge, and no agent checks it yet: Toastty
     /// starts the task's agent, or waits for its prompt.
     func isMergeStarting(taskID: UUID) -> Bool {
-        mergeDeliveryTasks[taskID] != nil && records.record(id: taskID)?.mergeRequestedAt != nil
+        records.record(id: taskID)?.mergePromptWait != nil
+    }
+
+    /// The user's word that the agent's prompt is empty, for the merge
+    /// prompt of the Merge at `requestedAt` that waits because a person
+    /// typed there at `typedAt`. Toastty then
+    /// types the merge prompt at the agent's next check, within a second.
+    /// `false` when the merge no longer waits for that typing: the user
+    /// typed again, or the wait ended.
+    func sendMergePromptAnyway(taskID: UUID, requestedAt: Date, typedAt: Date?) -> Bool {
+        guard let typedAt, let wait = records.record(id: taskID)?.mergePromptWait, wait.since == requestedAt,
+              wait.hold == .possibleDraft, wait.typedAt == typedAt, mergeDeliveryTasks[taskID] != nil else { return false }
+        mergeDraftReleases[taskID] = typedAt
+        return true
     }
 
     /// Stops a merge the user accepted: the agent's check, or Toastty's
@@ -227,11 +252,18 @@ extension TaskCoordinator {
         case .awaitingChecks?, .failed?, nil:
             break
         }
-        mergeDeliveryTasks.removeValue(forKey: taskID)?.cancel()
+        let cancelledAt = now()
         try saveMergeState(taskID: taskID) {
-            $0.mergeRequestedAt = nil
-            $0.mergeCancelledAt = self.now()
+            // A merge prompt that waits ends as cancelled; a merge that the
+            // agent checks, or that waits for GitHub, is cancelled the same.
+            if $0.apply(.cancelled(at: cancelledAt)) == false {
+                $0.mergeRequestedAt = nil
+                $0.mergeCancelledAt = cancelledAt
+            }
         }
+        mergeDeliveryTasks.removeValue(forKey: taskID)?.cancel()
+        mergeDraftReleases[taskID] = nil
+        refreshMergePromptDraftNotices()
         // Before the done mark clears, so the wait does not end as a merge
         // that stopped.
         if let taskSpaceID {
@@ -855,16 +887,21 @@ extension TaskCoordinator {
                 throw TaskError("\(record.title) has merged.")
             }
         }
-        mergeDeliveryTasks.removeValue(forKey: record.id)?.cancel()
         // A merge that Toastty starts ends a wait, such as one for another
         // pull request to merge first: what the task shows next is this
-        // merge, or why it stopped.
+        // merge, or why it stopped. A merge prompt that still waits for the
+        // agent is not needed any more.
+        let startedAt = now()
         try saveMergeState(taskID: record.id) {
-            $0.mergeRequestedAt = $0.mergeRequestedAt ?? self.now()
+            $0.apply(.dropped)
+            $0.mergeRequestedAt = $0.mergeRequestedAt ?? startedAt
             $0.mergeCancelledAt = nil
             $0.mergeFailure = nil
             $0.waiting = nil
         }
+        mergeDeliveryTasks.removeValue(forKey: record.id)?.cancel()
+        mergeDraftReleases[record.id] = nil
+        refreshMergePromptDraftNotices()
         guard let answer = merges.merge(
             workspaceID: target.taskSpaceID,
             pullRequest: target.pullRequest,
@@ -937,62 +974,169 @@ extension TaskCoordinator {
         }
     }
 
+    /// One Merge's prompt on its way to the task's agent.
+    struct MergePromptDelivery {
+        var prompt: MergePrompt
+        var taskID: UUID
+        var target: MergeTarget
+        /// When the user asked: `TaskMergePromptWait.since` of this request.
+        var requestedAt: Date
+        var onStart: @MainActor () -> Void
+    }
+
     /// Sends the merge prompt when the task's agent has an open prompt, or
-    /// starts an agent for it when none runs.
-    private func deliverMergePrompt(
-        _ prompt: MergePrompt, taskID: UUID, target: MergeTarget, requestedAt: Date, onStart: @escaping @MainActor () -> Void
-    ) throws {
-        guard let record = records.record(id: taskID) else { return }
-        if let session = liveAgentSession(of: record) {
-            if let turnEnd = automaticPromptTurnEnd(for: session) {
-                try submitTaskMessage(
-                    prompt.text(for: session, launcher: launcher), to: session, for: record, automaticPromptTurnEnd: turnEnd
-                )
-                onStart()
-                return
-            }
-            let timeout = mergePromptTurnTimeout
-            mergeDeliveryTasks[taskID] = Task { [weak self] in
-                let clock = ContinuousClock()
-                let deadline = clock.now.advanced(by: timeout)
-                while Task.isCancelled == false, clock.now < deadline {
-                    try? await Task.sleep(until: min(deadline, clock.now.advanced(by: .seconds(1))), clock: clock)
-                    guard Task.isCancelled == false, let self else { return }
-                    guard let record = self.records.record(id: taskID), record.mergeRequestedAt == requestedAt else {
-                        self.mergeDeliveryTasks[taskID] = nil
-                        return
-                    }
-                    guard clock.now < deadline, let current = self.liveAgentSession(of: record) else { break }
-                    guard let turnEnd = self.automaticPromptTurnEnd(for: current) else { continue }
-                    self.mergeDeliveryTasks[taskID] = nil
-                    do {
-                        // The request starts when the agent can read it, so
-                        // its earlier statuses do not count as a reply.
-                        try self.saveMergeState(taskID: taskID) { $0.mergeRequestedAt = self.now() }
-                        try self.submitTaskMessage(
-                            prompt.text(for: current, launcher: self.launcher),
-                            to: current, for: record, automaticPromptTurnEnd: turnEnd
-                        )
-                        onStart()
-                    } catch {
-                        self.mergePromptFailed(taskID: taskID, reason: error.localizedDescription)
-                    }
-                    return
-                }
-                guard Task.isCancelled == false else { return }
-                self?.mergeDeliveryTasks[taskID] = nil
-                self?.mergePromptFailed(taskID: taskID, reason: "the agent did not have an open prompt")
-            }
+    /// starts an agent for it when none runs. Throws when the first try to
+    /// type it failed, so the caller can say why at once. Otherwise the
+    /// prompt waits, with its reason in `mergePromptWait`, until the agent
+    /// takes it, the user cancels, or `mergePromptTurnTimeout` passes,
+    /// which records why in `mergeFailure`.
+    private func startMergePromptDelivery(_ delivery: MergePromptDelivery) throws {
+        guard let record = records.record(id: delivery.taskID) else { return }
+        guard liveAgentSession(of: record) != nil else {
+            try launchMergeAgent(delivery, record: record)
             return
         }
-        try launchMergeAgent(prompt: prompt, record: record, target: target, requestedAt: requestedAt, onStart: onStart)
+        switch attemptMergePrompt(delivery) {
+        case .finished: return
+        case .failed(let error): throw error
+        case .waiting: break
+        }
+        let timeout = mergePromptTurnTimeout
+        let taskID = delivery.taskID
+        setMergeDelivery(for: delivery, Task { [weak self] in
+            let clock = ContinuousClock()
+            let deadline = clock.now.advanced(by: timeout)
+            while Task.isCancelled == false, clock.now < deadline {
+                try? await Task.sleep(until: min(deadline, clock.now.advanced(by: .seconds(1))), clock: clock)
+                guard Task.isCancelled == false, let self else { return }
+                switch self.attemptMergePrompt(delivery) {
+                case .waiting:
+                    continue
+                case .finished:
+                    self.endMergeDelivery(delivery)
+                    return
+                case .failed(let error):
+                    self.endMergeDelivery(delivery)
+                    self.mergePromptNotDelivered(delivery, reason: error.localizedDescription)
+                    return
+                }
+            }
+            guard Task.isCancelled == false, let self else { return }
+            self.endMergeDelivery(delivery)
+            let hold = self.records.record(id: taskID)?.mergePromptWait
+            self.mergePromptNotDelivered(delivery, reason: Self.mergePromptTimeoutReason(hold, timeout: timeout))
+        })
+    }
+
+    /// Keeps the task that delivers `delivery`'s prompt, so Cancel Merge
+    /// and a new Merge can stop it.
+    private func setMergeDelivery(for delivery: MergePromptDelivery, _ task: Task<Void, Never>) {
+        mergeDeliveryTasks[delivery.taskID] = task
+        mergeDeliveryRequestTimes[delivery.taskID] = delivery.requestedAt
+    }
+
+    /// Forgets the task that delivered `delivery`'s prompt, unless a newer
+    /// Merge's task took its place.
+    private func endMergeDelivery(_ delivery: MergePromptDelivery) {
+        guard mergeDeliveryRequestTimes[delivery.taskID] == delivery.requestedAt else { return }
+        mergeDeliveryTasks[delivery.taskID] = nil
+        mergeDeliveryRequestTimes[delivery.taskID] = nil
+    }
+
+    private enum MergePromptAttempt {
+        /// The prompt still waits; `mergePromptWait` says why.
+        case waiting
+        /// The agent has the prompt, or this request ended.
+        case finished
+        /// Typing the prompt failed.
+        case failed(any Error)
+    }
+
+    /// One try to type the merge prompt at the agent's open prompt.
+    private func attemptMergePrompt(_ delivery: MergePromptDelivery) -> MergePromptAttempt {
+        let taskID = delivery.taskID
+        guard let record = records.record(id: taskID),
+              record.mergePromptWait?.since == delivery.requestedAt else {
+            // Another change ended this wait, such as a new pull request link.
+            refreshMergePromptDraftNotices()
+            return .finished
+        }
+        guard let session = liveAgentSession(of: record) else {
+            mergePromptNotDelivered(
+                delivery, reason: "the task's agent stopped before it got the merge prompt. Press Merge again to start it"
+            )
+            return .finished
+        }
+        // A turn that an error ended leaves the agent at its prompt too.
+        var availability = automaticPromptAvailability(for: session, rest: .reportedOrStopped)
+        if case .held(.possibleDraft, let typedAt) = availability, let confirmed = mergeDraftReleases[taskID] {
+            if confirmed == typedAt {
+                availability = automaticPromptAvailability(
+                    for: session, rest: .reportedOrStopped, confirmedEmptyDraft: true
+                )
+            } else {
+                // The user typed again after saying the prompt was empty.
+                mergeDraftReleases[taskID] = nil
+            }
+        }
+        switch availability {
+        case .held(let hold, let typedAt):
+            if record.mergePromptWait?.hold != hold || record.mergePromptWait?.typedAt != typedAt {
+                records.update(id: taskID) { $0.apply(.held(hold, typedAt: typedAt)) }
+            }
+            refreshMergePromptDraftNotices()
+            return .waiting
+        case .open(let turnEnd):
+            mergeDraftReleases[taskID] = nil
+            do {
+                try submitTaskMessage(
+                    delivery.prompt.text(for: session, launcher: launcher), to: session, for: record,
+                    automaticPromptTurnEnd: turnEnd
+                )
+            } catch {
+                return .failed(error)
+            }
+            records.update(id: taskID) { $0.apply(.delivered(at: self.now())) }
+            refreshMergePromptDraftNotices()
+            delivery.onStart()
+            return .finished
+        }
+    }
+
+    /// Why a merge prompt that waited until `timeout` stopped.
+    static func mergePromptTimeoutReason(_ wait: TaskMergePromptWait?, timeout: Duration) -> String {
+        let hold = wait.map(TaskBoardPresentation.mergePromptHoldPhrase) ?? "the agent's prompt was not free"
+        return "the merge prompt waited \(spanPhrase(timeout)) and never reached the agent: \(hold)"
+    }
+
+    /// Why a merge stopped whose new agent did not begin within `timeout`.
+    static func mergeAgentStartTimeoutReason(timeout: Duration) -> String {
+        "the agent that Toastty started for the merge did not begin it in \(spanPhrase(timeout)). "
+            + "It may wait for a login or a folder-trust answer in its terminal"
+    }
+
+    private static func spanPhrase(_ duration: Duration) -> String {
+        let seconds = Int(duration.components.seconds)
+        return seconds >= 120 ? "\(seconds / 60) minutes" : "\(seconds) seconds"
+    }
+
+    /// The panels whose agent's merge prompt waits for typing that can
+    /// still be at the prompt, for the terminal's banner.
+    func refreshMergePromptDraftNotices() {
+        var notices: [UUID: TaskMergePromptDraftNotice] = [:]
+        for record in records.records {
+            guard let wait = record.mergePromptWait, wait.hold == .possibleDraft,
+                  let session = liveAgentSession(of: record) else { continue }
+            notices[session.panelID] = TaskMergePromptDraftNotice(
+                taskID: record.id, requestedAt: wait.since, typedAt: wait.typedAt
+            )
+        }
+        if mergePromptDraftNotices != notices { mergePromptDraftNotices = notices }
     }
 
     /// Starts the task's agent in a new terminal tab in its checkout, with
     /// the merge prompt as its first message.
-    private func launchMergeAgent(
-        prompt: MergePrompt, record: TaskRecord, target: MergeTarget, requestedAt: Date, onStart: @escaping @MainActor () -> Void
-    ) throws {
+    private func launchMergeAgent(_ delivery: MergePromptDelivery, record: TaskRecord) throws {
         guard let launcher else {
             throw TaskError("The agent launcher is not available.")
         }
@@ -1002,14 +1146,19 @@ extension TaskCoordinator {
         }
         let model = record.resolved?.agent == profileID ? record.resolved?.model : config?.defaults.model
         let effort = record.resolved?.agent == profileID ? record.resolved?.effort : config?.defaults.effort
+        let target = delivery.target
         guard let panelID = reusablePanel(in: target.taskSpaceID, preferred: UUID(), directory: target.repoPath) else {
             throw TaskError("Toastty could not open a terminal in the task space.")
         }
         let taskID = record.id
-        mergeDeliveryTasks[taskID] = Task { [weak self] in
+        let requestedAt = delivery.requestedAt
+        let prompt = delivery.prompt
+        records.update(id: taskID) { $0.apply(.held(.agentStarting, typedAt: nil)) }
+        setMergeDelivery(for: delivery, Task { [weak self] in
             guard let self else { return }
+            let launch: AgentLaunchResult
             do {
-                let launch = try await Self.launchWhenTerminalIsReady(timeout: self.terminalReadinessTimeout) {
+                launch = try await Self.launchWhenTerminalIsReady(timeout: self.terminalReadinessTimeout) {
                     try await launcher.launchTask(
                         profileID: profileID,
                         workspaceID: target.taskSpaceID,
@@ -1026,45 +1175,66 @@ extension TaskCoordinator {
                         // that time stops it before the prompt is typed.
                         beforeDispatch: { [weak self] in
                             guard Task.isCancelled == false,
-                                  self?.records.record(id: taskID)?.mergeRequestedAt == requestedAt else {
+                                  self?.records.record(id: taskID)?.mergePromptWait?.since == requestedAt else {
                                 throw CancellationError()
                             }
                         }
                     )
                 }
-                self.mergeDeliveryTasks[taskID] = nil
-                self.runWhenAgentStarts(sessionID: launch.sessionID, taskID: taskID, requestedAt: requestedAt, onStart)
             } catch {
-                self.mergeDeliveryTasks[taskID] = nil
                 if error is CancellationError { return }
-                self.mergePromptFailed(taskID: taskID, reason: Self.launchFailureReason(for: error))
+                self.endMergeDelivery(delivery)
+                self.mergePromptNotDelivered(delivery, reason: Self.launchFailureReason(for: error))
+                return
             }
-        }
+            await self.waitForMergeAgentStart(sessionID: launch.sessionID, delivery: delivery)
+        })
     }
 
-    /// The launch only typed the agent's command. The agent has the merge
-    /// prompt once it reports its conversation; it can also exit first, or
-    /// wait for a login or a folder-trust answer.
-    private func runWhenAgentStarts(
-        sessionID: String, taskID: UUID, requestedAt: Date, _ onStart: @escaping @MainActor () -> Void
-    ) {
-        let interval = timing.pollInterval
+    /// The launch only typed the agent's command, with the merge prompt as
+    /// its first message. The agent has the prompt once it reports its
+    /// conversation; it can also exit first, or wait for a login or a
+    /// folder-trust answer, and then the merge stops with that reason.
+    private func waitForMergeAgentStart(sessionID: String, delivery: MergePromptDelivery) async {
+        let taskID = delivery.taskID
         let deadline = ContinuousClock.now.advanced(by: mergePromptTurnTimeout)
-        Task { [weak self] in
-            while ContinuousClock.now < deadline,
-                  let self, self.records.record(id: taskID)?.mergeRequestedAt == requestedAt,
-                  let session = self.sessions?.session(sessionID), session.isActive {
-                if session.nativeConversationID != nil { return onStart() }
-                try? await Task.sleep(for: interval)
+        while Task.isCancelled == false, records.record(id: taskID)?.mergePromptWait?.since == delivery.requestedAt {
+            guard let session = sessions?.session(sessionID), session.isActive else {
+                endMergeDelivery(delivery)
+                mergePromptNotDelivered(
+                    delivery, reason: "the agent that Toastty started for the merge exited before it began. Press Merge again"
+                )
+                return
             }
+            if session.nativeConversationID != nil {
+                endMergeDelivery(delivery)
+                records.update(id: taskID) { $0.apply(.delivered(at: self.now())) }
+                refreshMergePromptDraftNotices()
+                delivery.onStart()
+                return
+            }
+            guard ContinuousClock.now < deadline else {
+                endMergeDelivery(delivery)
+                mergePromptNotDelivered(delivery, reason: Self.mergeAgentStartTimeoutReason(timeout: mergePromptTurnTimeout))
+                return
+            }
+            try? await Task.sleep(for: timing.pollInterval)
         }
+        endMergeDelivery(delivery)
     }
 
-    /// The prompt never reached an agent, so nothing checks the merge.
-    private func mergePromptFailed(taskID: UUID, reason: String) {
-        records.update(id: taskID) { $0.mergeRequestedAt = nil }
+    /// The prompt never reached an agent, so nothing checks the merge: the
+    /// task records why, and shows it.
+    private func mergePromptNotDelivered(_ delivery: MergePromptDelivery, reason: String) {
+        let at = now()
+        records.update(id: delivery.taskID) {
+            guard $0.mergePromptWait?.since == delivery.requestedAt else { return }
+            $0.apply(.notDelivered(at: at, reason: reason))
+        }
+        mergeDraftReleases[delivery.taskID] = nil
+        refreshMergePromptDraftNotices()
         ToasttyLog.warning("A task's merge prompt was not delivered", category: .tasks, metadata: [
-            "task_id": taskID.uuidString,
+            "task_id": delivery.taskID.uuidString,
             "reason": reason,
         ])
     }

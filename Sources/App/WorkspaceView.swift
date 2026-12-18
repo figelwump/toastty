@@ -4157,6 +4157,7 @@ struct PanelCardView: View {
                     if isWorkspaceSelected, isTabSelected,
                        store.state.workspacesByID[workspaceID]?.taskID != nil,
                        let coordinator = sessionRuntimeStore.taskCoordinator {
+                        TaskMergePromptDraftBanner(panelID: panelID, coordinator: coordinator)
                         TaskQueuedDraftBanner(panelID: panelID, coordinator: coordinator)
                     }
                     // The coordinator's chat covers its terminal, which
@@ -5208,6 +5209,77 @@ struct PanelCardView: View {
         isHovered = nextHoverState
         if nextHoverState == false {
             isCloseButtonHovered = false
+        }
+    }
+}
+
+/// A merge prompt that waits because a person typed in this agent's
+/// terminal: the user can say the prompt is empty, or cancel the merge.
+private struct TaskMergePromptDraftBanner: View {
+    let panelID: UUID
+    @ObservedObject var coordinator: TaskCoordinator
+    @State private var confirmation: TaskMergePromptDraftNotice?
+    @State private var confirmsSend = false
+    @State private var problem: String?
+
+    var body: some View {
+        if let notice = coordinator.mergePromptDraftNotices[panelID] {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Merge waiting for the prompt")
+                        .fontWeight(.semibold)
+                        .foregroundStyle(ToastyTheme.primaryText)
+                    Text(problem ?? "There may still be a draft in this terminal.")
+                        .foregroundStyle(ToastyTheme.inactiveText)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button("Send Anyway") {
+                    problem = nil
+                    confirmation = notice
+                    confirmsSend = true
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .fixedSize()
+                .accessibilityIdentifier("task.merge-draft.send-anyway")
+
+                Button("Cancel Merge") {
+                    problem = nil
+                    // Only the merge this banner is about.
+                    guard coordinator.records.record(id: notice.taskID)?.mergePromptWait?.since == notice.requestedAt else {
+                        return
+                    }
+                    do {
+                        try coordinator.cancelMerge(taskID: notice.taskID)
+                    } catch let error as TaskError {
+                        problem = error.message
+                    } catch {
+                        problem = error.localizedDescription
+                    }
+                }
+                .controlSize(.small)
+                .fixedSize()
+                .accessibilityIdentifier("task.merge-draft.cancel")
+            }
+            .font(.callout)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(ToastyTheme.sidebarTaskReviewMark.opacity(0.14))
+            .onDisappear { problem = nil }
+            .alert("Is the terminal prompt empty?", isPresented: $confirmsSend, presenting: confirmation) { notice in
+                Button("Cancel", role: .cancel) {}
+                Button("Send Merge Prompt") {
+                    if coordinator.sendMergePromptAnyway(
+                        taskID: notice.taskID, requestedAt: notice.requestedAt, typedAt: notice.typedAt
+                    ) == false {
+                        problem = "The prompt changed. Check it and try again."
+                    }
+                }
+            } message: { _ in
+                Text("Toastty types the merge prompt at the agent's prompt and presses Return.")
+            }
         }
     }
 }

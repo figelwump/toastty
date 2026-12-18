@@ -625,6 +625,58 @@ class WorkspacePullRequestTests(unittest.TestCase):
         self.assertIn("not the worktree of PR #1", result["detail"])
         self.assertEqual(self.actions(), [])
 
+    def test_merge_accepts_the_task_worktree_on_a_local_branch_with_another_name(self):
+        """A task made to finish an existing PR gets a worktree on its own local
+        branch that pushes to the PR's branch. The task record names that worktree."""
+        self.task(1, state="OPEN")
+        path = self.root / "task-1"
+        self.git("branch", "-m", "task-checkout", cwd=path)
+        head = self.prs[0]["headRefOid"]
+        # Without the record, no worktree is on the PR's branch.
+        refused = self.run_script("merge", 1)
+        self.assertEqual(refused["status"], "refused", refused)
+        self.assertIn("no worktree has the PR's branch", refused["detail"])
+        result = self.run_script("merge", 1, worktree=path, worktree_branch="task-checkout", expect_head=head)
+        self.assertEqual(result["status"], "merged", result)
+        self.assertEqual(self.actions(), [self.merge_call(1, head)])
+        # Later the agent moved the worktree onto a local branch named as the PR's.
+        self.prs[0]["state"] = "OPEN"
+        self.git("checkout", "-q", "-b", "task-1", cwd=path)
+        self.assertEqual(self.run_script("merge", 1, worktree=path, worktree_branch="task-checkout")["status"],
+                         "merged")
+
+    def test_merge_with_the_task_worktree_keeps_the_checkout_checks(self):
+        self.task(1, state="OPEN")
+        path = self.root / "task-1"
+        self.git("branch", "-m", "task-checkout", cwd=path)
+        (path / "file.txt").write_text("not committed\n")
+        result = self.run_script("merge", 1, worktree=path, worktree_branch="task-checkout")
+        self.assertEqual(result["status"], "refused", result)
+        self.assertIn("uncommitted changes", result["detail"])
+        self.git("checkout", "-q", "--", "file.txt", cwd=path)
+        self.git("checkout", "-q", "-b", "elsewhere", cwd=path)
+        result = self.run_script("merge", 1, worktree=path, worktree_branch="task-checkout")
+        self.assertEqual(result["status"], "refused", result)
+        self.assertIn("no longer on the recorded branch", result["detail"])
+        _, other = self.task(2, state="OPEN")
+        result = self.run_script("merge", 1, repo=other, worktree=path, worktree_branch="elsewhere")
+        self.assertEqual(result["status"], "refused", result)
+        self.assertIn("not the worktree of PR #1", result["detail"])
+        # Another checkout at the same commit cannot merge a PR whose branch
+        # has its own worktree.
+        self.git("checkout", "-q", "-B", "task-1", cwd=path)
+        copy = self.root / "copy"
+        self.git("worktree", "add", "-q", "-b", "copy", str(copy), "task-1")
+        result = self.run_script("merge", 1, repo=copy, worktree=copy, worktree_branch="copy")
+        self.assertEqual(result["status"], "refused", result)
+        self.assertIn("not the worktree of PR #1", result["detail"])
+        self.git("checkout", "-q", "task-checkout", cwd=path)
+        missing = self.root / "gone"
+        result = self.run_script("merge", 1, worktree=missing, worktree_branch="task-checkout")
+        self.assertEqual(result["status"], "refused", result)
+        self.assertIn("is missing", result["detail"])
+        self.assertEqual(self.actions(), [])
+
     def test_merge_refuses_when_git_cannot_read_the_worktree_status(self):
         _, path = self.task(1, state="OPEN")
         index = self.repo / ".git" / "worktrees" / "task-1" / "index"

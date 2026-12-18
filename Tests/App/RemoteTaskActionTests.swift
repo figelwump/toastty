@@ -251,6 +251,25 @@ struct RemoteTaskActionTests {
         // The coordinator fixture registers the agent's session with the
         // session runtime, so the board sees it work on the merge.
         let fixture = try TaskCoordinatorTests.Fixture()
+        // The coordinator finds the task's agent through the live sessions,
+        // as in the app.
+        fixture.coordinator.sessions = LiveTaskSessions(
+            sessionRuntimeStore: fixture.sessionRuntimeStore,
+            closeController: SessionCloseController(
+                store: fixture.store,
+                sessionRuntimeStore: fixture.sessionRuntimeStore,
+                focusedPanelCommandController: FocusedPanelCommandController(
+                    store: fixture.store,
+                    runtimeRegistry: TerminalRuntimeRegistry(),
+                    slotFocusRestoreCoordinator: SlotFocusRestoreCoordinator()
+                ),
+                terminalCloseAssessment: { _ in nil },
+                localDocumentCloseConfirmationState: { _ in nil },
+                shouldBypassConfirmation: true
+            ),
+            exitController: nil,
+            sendText: { _, _ in true }
+        )
         let harness = Harness(coordinator: fixture.coordinator, store: fixture.store, sessionRuntimeStore: fixture.sessionRuntimeStore)
         let created = try await fixture.coordinator.create(TaskCreateRequest(
             text: "The unread dot stays on",
@@ -284,10 +303,12 @@ struct RemoteTaskActionTests {
         // The same ID for another action is refused, not run.
         #expect(await harness.perform(.cancelMerge, task.id, id: "merge-1") == .rejected(reason: .invalidRequest, message: nil))
 
-        // A second tap from a stale snapshot: while the agent checks, the
-        // Mac offers only Cancel Merge.
+        // A second tap from a stale snapshot: while the merge prompt waits
+        // for the agent, which has not reported an open prompt, the Mac
+        // offers only Cancel Merge.
         let current = try #require(harness.current(task.id))
-        #expect(current.item.merge == .checking)
+        #expect(current.item.merge == .waitingForPrompt)
+        #expect(current.summary.statusLine.hasPrefix("Merge waits: "), "\(current.summary.statusLine)")
         #expect(current.summary.mergeControl?.kind == .merging)
         #expect(current.summary.mergeControl?.menu.map(\.action) == [.cancelMerge])
         let stale = await harness.perform(.merge, task.id, id: "merge-2", pullRequest: 7)

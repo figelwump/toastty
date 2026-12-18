@@ -198,7 +198,8 @@ struct WorkspaceMergeController {
                       let taskID = store?.state.workspacesByID[workspaceID]?.taskID,
                       coordinator.records.record(id: taskID) != nil else { return nil }
                 do {
-                    try coordinator.requestMerge(taskID: taskID, route: route, onStart: onTaskMergeStart)
+                    let wait = try coordinator.requestMerge(taskID: taskID, route: route, onStart: onTaskMergeStart)
+                    TaskActions.askAboutMergePromptDraft(wait, taskID: taskID, coordinator: coordinator)
                     return .success(())
                 } catch let error as TaskError {
                     return .failure(error)

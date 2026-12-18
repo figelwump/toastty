@@ -49,6 +49,7 @@ extension TaskCoordinator {
     }
 
     private static func resetReleaseMerge(_ record: inout TaskRecord) {
+        record.apply(.dropped)
         record.mergedAt = nil
         record.mergeCommit = nil
         record.mergeTarget = nil

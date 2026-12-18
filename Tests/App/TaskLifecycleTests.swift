@@ -221,12 +221,16 @@ struct TaskLifecycleTests {
         #expect(fixture.coordinator.isMergeStarting(taskID: task.id))
 
         await fixture.waitUntil("an agent starts") { fixture.launcher.calls.count == 2 }
-        await fixture.waitUntil("the start ends") { fixture.coordinator.isMergeStarting(taskID: task.id) == false }
-        // The merge starts once the agent reports its conversation.
+        // The merge starts once the agent reports its conversation; until
+        // then its prompt waits for the agent.
         try await Task.sleep(for: .milliseconds(100))
         #expect(starts == 0)
+        #expect(fixture.coordinator.isMergeStarting(taskID: task.id))
+        #expect(fixture.record(task.id)?.mergePromptWait?.hold == .agentStarting)
         fixture.sessions.confirm("launched-2")
         await fixture.waitUntil("the merge starts") { starts == 1 }
+        #expect(fixture.coordinator.isMergeStarting(taskID: task.id) == false)
+        #expect(fixture.record(task.id)?.mergeFailure == nil)
         let launch = fixture.launcher.calls[1]
         // The task's own agent, not the default one.
         #expect(launch.profileID == "claude")
@@ -237,6 +241,26 @@ struct TaskLifecycleTests {
         // A launch without its skills gets the skill's file.
         let skillFile = try #require(ToasttyAgentPluginBundle.skillFiles()[TaskPrompt.defaultMergeSkill])
         #expect(launch.promptWithoutSkills?.contains("The toastty-task-merge skill's instructions are in \(skillFile)") == true)
+    }
+
+    /// An agent that Toastty starts for the merge and that exits before it
+    /// begins ends the wait with that reason.
+    @Test func aMergeAgentThatExitsBeforeItBeginsStopsTheMerge() async throws {
+        let fixture = try Fixture()
+        fixture.config.defaults = TasksConfig.Defaults(agent: "codex")
+        let task = try await taskInWorktree(fixture)
+        fixture.sessions.stop(try #require(task.operation.agentLaunch?.sessionID))
+        fixture.launcher.confirmsConversation = false
+        var starts = 0
+        try fixture.coordinator.requestMerge(taskID: task.id) { starts += 1 }
+        await fixture.waitUntil("an agent starts") { fixture.launcher.calls.count == 2 }
+        fixture.sessions.stop("launched-2")
+        await fixture.waitUntil("the merge stops") { fixture.record(task.id)?.mergeFailure != nil }
+        let failure = try #require(fixture.record(task.id)?.mergeFailure)
+        #expect(failure.cause == .notDelivered)
+        #expect(failure.reason.hasPrefix("the agent that Toastty started for the merge exited before it began"))
+        #expect(fixture.coordinator.isMergeStarting(taskID: task.id) == false)
+        #expect(starts == 0)
     }
 
     /// The task's agent runs but did not get its skills at launch.

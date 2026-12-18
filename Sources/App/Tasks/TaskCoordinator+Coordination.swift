@@ -644,16 +644,48 @@ extension TaskCoordinator {
         rest: TaskPromptRest = .reported,
         confirmedEmptyDraft: Bool = false
     ) -> Date? {
-        guard let sessions, rest.holds(for: session.status?.kind), sessions.canUsePrompt(in: session),
-              !recoveringFableTaskPanels.values.contains(session.panelID) else { return nil }
-        if let occupant = promptOccupant(of: session), occupant != .typedText || !confirmedEmptyDraft {
-            return nil
-        }
-        if yieldsToSteer, hasWaitingSteerMessage(for: session) { return nil }
-        let turnEnd = session.lastTurnEndedAt ?? .distantPast
-        if let steeredAt = sessions.lastSteerTypedAt(panelID: session.panelID), steeredAt > turnEnd { return nil }
-        if let previous = automaticPromptDeliveryTurnEnds[session.sessionID], turnEnd <= previous { return nil }
+        let availability = automaticPromptAvailability(
+            for: session, yieldsToSteer: yieldsToSteer, rest: rest, confirmedEmptyDraft: confirmedEmptyDraft
+        )
+        guard case .open(let turnEnd) = availability else { return nil }
         return turnEnd
+    }
+
+    /// `automaticPromptTurnEnd`, with what holds the prompt when it is
+    /// not open.
+    func automaticPromptAvailability(
+        for session: TaskSessionInfo,
+        yieldsToSteer: Bool = true,
+        rest: TaskPromptRest = .reported,
+        confirmedEmptyDraft: Bool = false
+    ) -> TaskPromptAvailability {
+        guard let sessions else { return .held(.agentStarting) }
+        guard rest.holds(for: session.status?.kind) else {
+            switch session.status?.kind {
+            case .working?: return .held(.agentWorking)
+            case .needsApproval?: return .held(.agentAsks)
+            case .idle?, .ready?, .error?, nil: return .held(.agentStarting)
+            }
+        }
+        guard sessions.canUsePrompt(in: session), !recoveringFableTaskPanels.values.contains(session.panelID) else {
+            return .held(.agentStarting)
+        }
+        if let occupant = promptOccupant(of: session), occupant != .typedText || !confirmedEmptyDraft {
+            switch occupant {
+            case .interaction: return .held(.agentAsks)
+            case .unconfirmedMessage: return .held(.otherMessage)
+            case .typedText: return .held(.possibleDraft, typedAt: sessions.lastPromptInputAt(panelID: session.panelID))
+            }
+        }
+        if yieldsToSteer, hasWaitingSteerMessage(for: session) { return .held(.otherMessage) }
+        let turnEnd = session.lastTurnEndedAt ?? .distantPast
+        if let steeredAt = sessions.lastSteerTypedAt(panelID: session.panelID), steeredAt > turnEnd {
+            return .held(.otherMessage)
+        }
+        if let previous = automaticPromptDeliveryTurnEnds[session.sessionID], turnEnd <= previous {
+            return .held(.otherMessage)
+        }
+        return .open(turnEnd: turnEnd)
     }
 
     /// Whether a `task send` message waits for the session's prompt: the

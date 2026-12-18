@@ -284,7 +284,7 @@ enum RemoteTaskBoardProjection {
         if item.allowsPullRequestActions, let presentation = WorkspaceMergePresentation.make(
             workspace: workspace,
             request: context.mergeRequest(workspaceID),
-            isCheckingMerge: item.merge == .checking,
+            isCheckingMerge: item.merge == .checking || item.merge == .waitingForPrompt,
             isTaskMerged: record.mergedAt != nil,
             pullRequestState: item.pullRequestState
         ) {

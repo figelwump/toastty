@@ -82,6 +82,7 @@ final class WorkspaceTaskControl {
 
         let pr = result.link.map { " PR #\($0.number)" } ?? ""
         switch item.merge {
+        case .waitingForPrompt?: result.progress = "Merge Waits\(pr)…"
         case .checking?, .merging?: result.progress = "Merging\(pr)…"
         case .waitingForChecks?: result.progress = "Waiting for Checks\(pr)…"
         case .cleaningUp?: result.progress = "Cleaning Up\(pr)…"

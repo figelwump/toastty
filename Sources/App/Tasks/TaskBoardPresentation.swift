@@ -129,6 +129,8 @@ enum TaskBoardPresentation {
             }
         case .running:
             switch item.merge {
+            case .waitingForPrompt?:
+                return item.record?.mergePromptWait.map { "Merge waits: \(mergePromptHoldPhrase($0))" } ?? "Merging…"
             case .checking?, .merging?: return "Merging…"
             case .waitingForChecks?: return "Waiting for checks"
             case .cleaningUp?: return "Cleaning up…"
@@ -222,6 +224,24 @@ enum TaskBoardPresentation {
     }
 
     /// When a wait's wake comes, for the detail pane: "on Dec 1 at 9:00 AM".
+    /// What a merge prompt waits for, in words that start lowercase, for
+    /// "Merge waits: …" and for the reason when it never got to the agent.
+    static func mergePromptHoldPhrase(_ wait: TaskMergePromptWait) -> String {
+        switch wait.hold {
+        case nil, .agentStarting?:
+            return "the agent has not opened its prompt"
+        case .agentWorking?:
+            return "the agent is working on a turn"
+        case .agentAsks?:
+            return "the agent is asking something in its terminal"
+        case .possibleDraft?:
+            let time = wait.typedAt.map { " at \($0.formatted(date: .omitted, time: .shortened))" } ?? ""
+            return "you typed in the agent's terminal\(time), and that text can still be at its prompt"
+        case .otherMessage?:
+            return "another message goes to the agent first"
+        }
+    }
+
     static func wakeDetailPhrase(_ date: Date, now: Date) -> String {
         let time = date.formatted(date: .omitted, time: .shortened)
         if Calendar.current.isDate(date, inSameDayAs: now) { return "today at \(time)" }
@@ -374,7 +394,7 @@ enum TaskBoardPresentation {
             return [.cleanUp, .keepAsIs]
         }
         switch item.merge {
-        case .checking?, .waitingForChecks?:
+        case .waitingForPrompt?, .checking?, .waitingForChecks?:
             return [.cancelMerge]
         case .merging?, .cleaningUp?:
             return []

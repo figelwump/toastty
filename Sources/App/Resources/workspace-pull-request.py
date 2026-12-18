@@ -17,7 +17,10 @@ ACTION is one of:
             does not hold the merge; the "merged" detail names it.
             Without --head, the accepted commit is the clicked checkout's HEAD,
             read first; the checkout must be the PR's worktree, clean at that
-            commit, and the PR head must be that commit. With --head, the PR head
+            commit, and the PR head must be that commit. The PR's worktree is
+            the one on the PR's branch. When no worktree is on it, --worktree
+            and --worktree-branch from the task record name it: the task's
+            worktree on a local branch with another name. With --head, the PR head
             must still be that commit, its base must match --base, the clicked
             checkout must still be at that commit (uncommitted changes do not
             count), and the workspace must still be marked
@@ -854,9 +857,13 @@ def load(options: argparse.Namespace) -> Context:
         raise Refusal("the detached primary checkout cannot be cleaned up")
     worktree = next((w for w in worktrees if w.branch == pr["headRefName"]), None)
     worktree_branch, recorded_task_branch = options.worktree_branch, None
-    if expected_path is not None:
+    # A merge takes the task's recorded worktree only when no worktree is on
+    # the PR's branch: one that is stays the PR's worktree, so another task
+    # at the same commit cannot merge it.
+    if expected_path is not None and not (options.action == "merge" and worktree is not None):
         if expected_path == repo:
-            raise Refusal("the primary checkout cannot be cleaned up")
+            raise Refusal("the primary checkout cannot be cleaned up" if options.action == "clean-up"
+                          else "the task's recorded worktree is the primary checkout")
         if os.path.islink(options.worktree):
             raise Refusal("the recorded worktree path is a symbolic link; it was kept")
         worktree = next((w for w in worktrees if w.path == expected_path), None)
@@ -874,6 +881,8 @@ def load(options: argparse.Namespace) -> Context:
                 raise Refusal("the worktree is no longer on the recorded branch or the PR's branch")
         elif os.path.lexists(options.worktree):
             raise Refusal("the recorded worktree path exists but is not registered in this repository; it was kept")
+        elif options.action == "merge":
+            raise Refusal(f"the task's worktree {options.worktree} is missing")
     elif options.action == "clean-up" and pr["state"] == "MERGED":
         detached = next((w for w in worktrees if w.branch is None and w.path != repo
                          and w.path == checkout), None)
@@ -909,7 +918,8 @@ def main() -> None:
                         help="with merge: let failing checks that GitHub does not require through")
     parser.add_argument("--release-preparation", action="store_true",
                         help="with merge: check release acceptance in place of a workspace Done mark")
-    parser.add_argument("--worktree", help="with clean-up: the worktree path from the task record")
+    parser.add_argument("--worktree", help="with clean-up, or a merge without --head: the worktree path from "
+                        "the task record")
     parser.add_argument("--worktree-branch", help="with --worktree: the branch from the task record")
     parser.add_argument("--expect-absent-worktree", action="store_true",
                         help="with clean-up: close only the workspace, and refuse if a worktree still exists")
@@ -925,8 +935,10 @@ def main() -> None:
     if options.allow_failing_checks and options.action != "merge":
         parser.error("--allow-failing-checks is only for merge")
     if (options.worktree is not None or options.worktree_branch is not None) and (
-            options.action != "clean-up" or not options.worktree or not options.worktree_branch):
-        parser.error("--worktree and --worktree-branch are only valid together with clean-up")
+            not (options.action == "clean-up" or (options.action == "merge" and not options.head))
+            or not options.worktree or not options.worktree_branch):
+        parser.error("--worktree and --worktree-branch are only valid together, with clean-up or a merge "
+                     "without --head")
     if options.expect_absent_worktree and options.action != "clean-up":
         parser.error("--expect-absent-worktree is only for clean-up")
     if options.expect_absent_worktree and options.worktree is not None:
