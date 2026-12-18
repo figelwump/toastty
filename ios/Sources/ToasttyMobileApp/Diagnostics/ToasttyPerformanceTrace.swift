@@ -21,6 +21,8 @@ final class ToasttyPerformanceTrace: NSObject, ObservableObject {
     enum Event: String, Encodable {
         case frame, scrollGeometry, tracking, interacting, decelerating, animating, idle
         case sessionListChanged, chatAppend, chatRebuild, chatPrepend, chatInitial, chatLiveText, chatMetadata
+        case sessionUpdateBegan, sessionUpdateEnded, connectionUpdateBegan, connectionUpdateEnded
+        case attentionListBegan, attentionListEnded, chatMetadataRebuilt, chatBody
         case coordinatorOpened, sessionOpened, replyRequested, dismissKeyboard
         case fieldCreated, fieldDismantled, focusBegan, focusEnded, focusRequested
         case resignForFocus, resignForDisabledInput, resignRequested, resignRefused

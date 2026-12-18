@@ -820,7 +820,7 @@ final class LiveConversationController {
             case .append: trace.record(.chatAppend)
             case .prepend: trace.record(.chatPrepend)
             case .rebuild: trace.record(.chatRebuild)
-            case .metadataOnly: trace.record(.chatMetadata)
+            case .metadataOnly: trace.record(contentChanged ? .chatMetadataRebuilt : .chatMetadata)
             }
         }
 #endif

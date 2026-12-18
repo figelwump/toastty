@@ -778,6 +778,12 @@ public struct MobileHomeSnapshot: Equatable, Sendable {
         }.flatMap { parentID, _ in workspaces.first { $0.id == parentID } }
     }
 
+    /// Next skips ready sessions in done subspaces, including rows
+    /// hidden from the project list after their task finished.
+    public var doneSubspaceIDs: Set<UUID> {
+        Set(subspaceRowsByParentID.values.joined().compactMap { $0.status == .done ? $0.id : nil })
+    }
+
     public func subspaceRow(id workspaceID: UUID) -> MobileSubspaceRow? {
         subspaceRowsByParentID.values.lazy.joined().first { $0.id == workspaceID }
     }

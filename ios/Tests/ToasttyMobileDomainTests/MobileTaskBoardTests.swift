@@ -463,6 +463,7 @@ final class MobileTaskBoardTests: XCTestCase {
         XCTAssertEqual(Set(withBoard.subspaceRows(of: parentID).map(\.id)), [busyDone.id, open.id])
         // The row stays reachable by ID, for a Status row or a detail card.
         XCTAssertEqual(withBoard.subspaceRow(id: quietDone.id)?.status, .done)
+        XCTAssertEqual(withBoard.doneSubspaceIDs, [quietDone.id])
         // Without the task system, nothing leaves the list.
         let withoutBoard = MobileHomeSnapshot(hostName: "Mac", workspaces: workspaces)
         XCTAssertEqual(withoutBoard.subspaceRows(of: parentID).count, 4)
