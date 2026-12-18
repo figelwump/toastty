@@ -333,10 +333,15 @@ def stop(child: subprocess.Popen) -> None:
 
 
 def execute(args, root: Path, state: Path) -> int:
-    marker = contained(root, args.release_marker)
-    report = contained(root, args.report)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", args.label):
         raise ValueError("invalid run label")
+    marker = contained(root, args.release_marker)
+    report = Path(args.report).resolve() if args.report else None
+    # Standalone Ghostty runs share the Mini's workers, but the cleaner keeps
+    # their evidence in a sibling tree with a separate ownership policy.
+    ghostty_report = root.parent / "ghostty-verification" / args.label / "admission.json"
+    if report != ghostty_report:
+        report = contained(root, args.report)
     for value in (args.timeout, args.runtime_timeout, args.orphan_timeout):
         if not math.isfinite(value) or value < 0:
             raise ValueError("timeouts must be finite, nonnegative seconds")
