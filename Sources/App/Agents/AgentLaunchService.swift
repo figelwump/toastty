@@ -80,6 +80,9 @@ enum AgentLaunchError: LocalizedError, Equatable {
     case initialPromptUnsupported(profileID: String)
     case invalidInitialPrompt(message: String)
     case invalidInitialCommands(message: String)
+    /// Codex did not make the copy that a Codex fork starts from
+    /// (`CodexConversationCopy`). `message` is Codex's own reason.
+    case codexConversationCopyFailed(message: String)
 
     var errorDescription: String? {
         switch self {
@@ -137,6 +140,8 @@ enum AgentLaunchError: LocalizedError, Equatable {
             return "Agent launch initialPrompt is invalid: \(message)"
         case .invalidInitialCommands(let message):
             return "Agent launch initialCommands is invalid: \(message)"
+        case .codexConversationCopyFailed(let message):
+            return "Codex could not copy the conversation into the new folder: \(message)"
         }
     }
 }
@@ -182,6 +187,8 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
     /// The environment managed agents launch into, plus the shim directory to skip
     /// when resolving what a profile's command actually runs.
     private let managedAgentResolutionContextProvider: @Sendable () -> ManagedAgentResolutionContext
+    /// Runs the copy that a Codex fork starts from (`CodexConversationCopy`).
+    private let commandRunner: any TaskCommandRunning
     /// App-scoped skills managers. Production creates exactly one of each in
     /// `ToasttyApp` and injects them here; the skills-management sheet must use
     /// these same instances so Repair/Uninstall act on the state the launch
@@ -214,9 +221,11 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         managedAgentResolutionContextProvider: @escaping @Sendable () -> ManagedAgentResolutionContext = {
             ManagedAgentResolutionContext(environment: ProcessInfo.processInfo.environment, shimDirectoryPaths: [])
         },
-        managedAgentLaunchArtifactStore: ManagedAgentLaunchArtifactStore? = nil
+        managedAgentLaunchArtifactStore: ManagedAgentLaunchArtifactStore? = nil,
+        commandRunner: any TaskCommandRunning = TaskLiveCommandRunner()
     ) {
         self.store = store
+        self.commandRunner = commandRunner
         self.sessionRuntimeStore = sessionRuntimeStore
         self.terminalCommandRouter = terminalCommandRouter
         self.agentCatalogProvider = agentCatalogProvider
@@ -313,6 +322,13 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
             parentSessionID: parentSessionID,
             focusPolicy: focusPolicy
         )
+        // A Codex fork starts from a copy that a process makes first.
+        if preparation.agent == .codex, preparation.forkRecord != nil {
+            throw AgentLaunchError.invalidLaunchOverride(
+                parameter: "forkFromSessionID",
+                message: "a Codex fork starts only through the asynchronous launch"
+            )
+        }
         let plan = try managedLaunchPlanner.prepareManagedLaunch(
             preparation.request,
             inheritedScopedWorkspaceIDs: inheritedScopedWorkspaceIDs
@@ -343,7 +359,7 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
         settleFirstPromptAfterResume: Bool = false,
         beforeDispatch: (@MainActor () throws -> Void)? = nil
     ) async throws -> AgentLaunchResult {
-        let preparation = try makeLaunchPreparation(
+        var preparation = try makeLaunchPreparation(
             profileID: profileID,
             workspaceID: workspaceID,
             panelID: panelID,
@@ -369,6 +385,9 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
             panelID: preparation.target.panelID,
             terminalCommandRouter: terminalCommandRouter
         )
+        // Before the plan, so that the session's launch starts after the
+        // copy was made: the copy is not the session's conversation.
+        try await copyCodexForkSource(&preparation)
         var plan: ManagedAgentLaunchPlan
         if let resume {
             // Restored preparation registers the new managed session
@@ -879,6 +898,52 @@ final class AgentLaunchService: ManagedAgentLaunchPlanning {
                 isCoordinator: isCoordinator
             )
         )
+    }
+
+    /// A Codex fork starts from a copy of its conversation in the fork's
+    /// own folder (`CodexConversationCopy`). The command keeps its form,
+    /// `codex fork <conversation> -C <folder>`, and names the copy.
+    private func copyCodexForkSource(_ preparation: inout AgentLaunchPreparation) async throws {
+        guard preparation.agent == .codex, let forkRecord = preparation.forkRecord else { return }
+        let argv = preparation.request.argv
+        guard let directory = preparation.explicitCWD,
+              let forkIndex = argv.firstIndex(of: "fork"),
+              argv.indices.contains(forkIndex + 1),
+              argv[forkIndex + 1] == forkRecord.nativeSessionID else {
+            throw AgentLaunchError.invalidLaunchOverride(
+                parameter: "forkFromSessionID",
+                message: "the Codex fork command names no source conversation"
+            )
+        }
+        // The agents' PATH, without Toastty's launcher for agent commands,
+        // unless the launch names its own, as the forked agent then uses it.
+        var environment = managedAgentResolutionContextProvider().environment
+        if let path = codexProcessPathProvider() {
+            environment["PATH"] = path
+        }
+        environment.merge(preparation.request.environment) { _, new in new }
+        let result = await commandRunner.run(CodexConversationCopy.command(
+            launchArgv: argv,
+            conversationID: forkRecord.nativeSessionID,
+            directory: directory,
+            environment: environment
+        ))
+        switch CodexConversationCopy.copiedConversationID(from: result) {
+        case .success(let copyID):
+            ToasttyLog.info("Copied a Codex conversation for a fork", category: .terminal, metadata: [
+                "source_conversation_id": forkRecord.nativeSessionID,
+                "copy_conversation_id": copyID,
+                "cwd": directory,
+            ])
+            preparation.request.argv[forkIndex + 1] = copyID
+        case .failure(let error):
+            ToasttyLog.warning("Codex did not copy a conversation for a fork", category: .terminal, metadata: [
+                "source_conversation_id": forkRecord.nativeSessionID,
+                "cwd": directory,
+                "reason": error.localizedDescription,
+            ])
+            throw error
+        }
     }
 
     private func completeLaunch(

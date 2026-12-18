@@ -4,7 +4,7 @@ import Foundation
 public struct ManagedAgentLaunchRequest: Codable, Equatable, Sendable {
     public let agent: AgentKind
     public let panelID: UUID
-    public let argv: [String]
+    public var argv: [String]
     public let cwd: String?
     public let environment: [String: String]
     public let preflightPolicy: ManagedAgentLaunchPreflightPolicy
@@ -125,7 +125,7 @@ public struct ManagedAgentLaunchPlan: Codable, Equatable, Sendable {
     public let workspaceID: UUID
     public let cwd: String?
     public let repoRoot: String?
-    public let argv: [String]
+    public var argv: [String]
     public let environment: [String: String]
 
     public init(

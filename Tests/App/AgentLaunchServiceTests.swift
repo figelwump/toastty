@@ -7,9 +7,11 @@ import Testing
 @MainActor
 struct AgentLaunchServiceTests {
     @Test
-    func forksLaunchDistinctManagedChildrenAndLeaveSourceHistoryUntouched() throws {
+    func forksLaunchDistinctManagedChildrenAndLeaveSourceHistoryUntouched() async throws {
         for agent in [AgentKind.codex, .claude] {
-            let fixture = try makeLaunchUITestFixture()
+            let copyID = "01a28b68-c035-7e33-a053-86b11702aa2c"
+            let runner = RecordingCommandRunner(stdout: #"{"type":"thread.started","thread_id":"\#(copyID)"}"# + "\n")
+            let fixture = try makeLaunchUITestFixture(commandRunner: runner)
             let root = try makeProjectRoot()
             defer { try? FileManager.default.removeItem(at: root) }
             let transcript = root.appendingPathComponent("source.jsonl")
@@ -26,9 +28,10 @@ struct AgentLaunchServiceTests {
             #expect(fixture.store.send(.updateTerminalPanelResumeRecord(panelID: fixture.panelID, resumeRecord: record)))
             #expect(fixture.store.send(.createWorkspace(windowID: fixture.windowID, title: "Child", activate: true)))
             let childWorkspace = try #require(fixture.store.selectedWorkspace)
-            let result = try fixture.service.launch(
+            let forkFolder = root.appendingPathComponent("Packages/toastty").path
+            let result = try await fixture.service.launchAsync(
                 profileID: agent.rawValue, workspaceID: childWorkspace.id,
-                cwd: root.appendingPathComponent("Packages/toastty").path,
+                cwd: forkFolder,
                 model: "requested-model", reasoningEffort: "high", initialPrompt: "Continue with the task",
                 forkFromSessionID: "source-managed", additionalDirectories: [root.path]
             )
@@ -37,9 +40,25 @@ struct AgentLaunchServiceTests {
             #expect(result.commandLine.contains("--add-dir"))
             #expect(result.commandLine.contains("TOASTTY_SESSION_ID="))
             if agent == .codex {
-                #expect(result.commandLine.contains("fork \(record.nativeSessionID) -C"))
+                // Codex 0.178 and later refuse a fork into another folder,
+                // so the fork starts from a copy made in that folder first.
+                let copy = try #require(runner.commands.first)
+                #expect(runner.commands.count == 1)
+                #expect(copy.executablePath == "/usr/bin/env")
+                #expect(copy.arguments.first == "codex")
+                #expect(Array(copy.arguments.prefix(2)) == ["codex", "exec"])
+                #expect(Array(copy.arguments.suffix(6)) == [
+                    "--skip-git-repo-check", "--json", "-C", forkFolder, "fork", record.nativeSessionID,
+                ])
+                // The copy runs no turn, so the model is not its option.
+                #expect(copy.arguments.contains("--model") == false)
+                #expect(copy.directory == forkFolder)
+                #expect(copy.environment[ToasttyLaunchContextEnvironment.sessionIDKey] == nil)
+                #expect(result.commandLine.contains("fork \(copyID) -C"))
+                #expect(result.commandLine.contains(record.nativeSessionID) == false)
                 #expect(result.commandLine.contains("model_reasoning_effort=\"high\""))
             } else {
+                #expect(runner.commands.isEmpty)
                 #expect(result.commandLine.contains("--resume \(transcript.path) --fork-session --system-prompt-snapshot off"))
                 #expect(result.commandLine.contains("--effort high"))
             }
@@ -48,6 +67,52 @@ struct AgentLaunchServiceTests {
             #expect(fixture.terminalRouter.sentTextByPanelID[fixture.panelID] == nil)
             #expect(try Data(contentsOf: transcript) == history)
         }
+    }
+
+    /// When Codex does not make the copy, nothing reaches the terminal, no
+    /// session starts, and the error carries Codex's own reason.
+    @Test
+    func codexForkStopsWithCodexReasonWhenTheCopyFails() async throws {
+        let runner = RecordingCommandRunner(
+            stdout: "",
+            stderr: "Warning: -c/--config is deprecated\nError: Failed to fork session: no rollout found\n",
+            termination: .exited(1)
+        )
+        let fixture = try makeLaunchUITestFixture(commandRunner: runner)
+        let root = try makeProjectRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transcript = root.appendingPathComponent("source.jsonl")
+        try Data("history\n".utf8).write(to: transcript)
+        let record = ManagedAgentResumeRecord(agent: .codex, nativeSessionID: UUID().uuidString, sessionFilePath: transcript.path, cwd: root.path, capturedAt: Date())
+        fixture.sessionRuntimeStore.startSession(
+            sessionID: "source-managed", agent: .codex, panelID: fixture.panelID,
+            windowID: fixture.windowID, workspaceID: fixture.workspaceID,
+            codexStatusTrackingSource: .externallyReported,
+            cwd: root.path, repoRoot: root.path, at: record.capturedAt
+        )
+        #expect(fixture.sessionRuntimeStore.confirmNativeSessionBinding(managedSessionID: "source-managed", panelID: fixture.panelID, record: record))
+        #expect(fixture.store.send(.updateTerminalPanelResumeRecord(panelID: fixture.panelID, resumeRecord: record)))
+        #expect(fixture.store.send(.createWorkspace(windowID: fixture.windowID, title: "Child", activate: true)))
+        let childWorkspace = try #require(fixture.store.selectedWorkspace)
+
+        await #expect(throws: AgentLaunchError.codexConversationCopyFailed(message: "Error: Failed to fork session: no rollout found")) {
+            try await fixture.service.launchAsync(
+                profileID: "codex", workspaceID: childWorkspace.id, cwd: root.path,
+                initialPrompt: "Continue", forkFromSessionID: "source-managed"
+            )
+        }
+        #expect(runner.commands.count == 1)
+        #expect(fixture.terminalRouter.sentTextByPanelID.isEmpty)
+        #expect(fixture.sessionRuntimeStore.sessionRegistry.sessionsByID.values.filter(\.isActive).map(\.sessionID) == ["source-managed"])
+
+        // The synchronous launch cannot run the copy, and says so.
+        #expect(throws: AgentLaunchError.self) {
+            try fixture.service.launch(
+                profileID: "codex", workspaceID: childWorkspace.id, cwd: root.path,
+                forkFromSessionID: "source-managed"
+            )
+        }
+        #expect(runner.commands.count == 1)
     }
 
     /// A Codex coordinator starts with a larger `project_doc_max_bytes`, so
@@ -160,9 +225,10 @@ struct AgentLaunchServiceTests {
     }
 
     @Test
-    func forksFailClosedForUnconfirmedStaleMissingAndMismatchedSources() throws {
+    func forksFailClosedForUnconfirmedStaleMissingAndMismatchedSources() async throws {
         for failure in ["inactive", "unconfirmed", "stale", "missing-file", "provider", "same-panel", "missing-cwd", "initial-commands"] {
-            let fixture = try makeLaunchUITestFixture()
+            let runner = RecordingCommandRunner(stdout: "")
+            let fixture = try makeLaunchUITestFixture(commandRunner: runner)
             let root = try makeProjectRoot()
             defer { try? FileManager.default.removeItem(at: root) }
             let transcript = root.appendingPathComponent("source.jsonl")
@@ -179,14 +245,16 @@ struct AgentLaunchServiceTests {
             if failure != "same-panel" {
                 #expect(fixture.store.send(.createWorkspace(windowID: fixture.windowID, title: "Child", activate: true)))
             }
-            #expect(throws: (any Error).self) {
-                _ = try fixture.service.launch(
+            await #expect(throws: (any Error).self) {
+                _ = try await fixture.service.launchAsync(
                     profileID: failure == "provider" ? "claude" : "codex",
                     cwd: failure == "missing-cwd" ? nil : root.path,
                     initialCommands: failure == "initial-commands" ? ["cd /tmp"] : [],
                     forkFromSessionID: "source"
                 )
             }
+            // A source that fails these checks is never copied.
+            #expect(runner.commands.isEmpty)
             #expect(fixture.terminalRouter.sentTextByPanelID.isEmpty)
             #expect(fixture.sessionRuntimeStore.sessionRegistry.sessionsByID.count == (failure == "inactive" ? 0 : 1))
         }
@@ -1826,7 +1894,9 @@ struct AgentLaunchServiceTests {
         )
     }
 
-    private func makeLaunchUITestFixture() throws -> (
+    private func makeLaunchUITestFixture(
+        commandRunner: any TaskCommandRunning = RecordingCommandRunner(stdout: "")
+    ) throws -> (
         store: AppStore,
         sessionRuntimeStore: SessionRuntimeStore,
         terminalRouter: TestTerminalCommandRouter,
@@ -1865,7 +1935,8 @@ struct AgentLaunchServiceTests {
             ),
             cliExecutablePathProvider: { "/bin/sh" },
             socketPathProvider: { "/tmp/toastty-tests.sock" },
-            codexStatusTrackingSourceProvider: { .sessionLogFallback(reason: "test") }
+            codexStatusTrackingSourceProvider: { .sessionLogFallback(reason: "test") },
+            commandRunner: commandRunner
         )
 
         return (store, sessionRuntimeStore, terminalRouter, service, windowID, workspaceID, panelID)
@@ -1873,6 +1944,24 @@ struct AgentLaunchServiceTests {
 
     private func makeExecutableFile(at url: URL) throws {
         try makeFile(at: url, executable: true)
+}
+
+/// Answers each command with the same result, and keeps the commands.
+private final class RecordingCommandRunner: TaskCommandRunning, @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [TaskCommand] = []
+    private let result: TaskCommandResult
+
+    init(stdout: String, stderr: String = "", termination: TaskCommandResult.Termination = .exited(0)) {
+        result = TaskCommandResult(termination: termination, stdout: Data(stdout.utf8), stderr: Data(stderr.utf8))
+    }
+
+    var commands: [TaskCommand] { lock.withLock { recorded } }
+
+    func run(_ command: TaskCommand) async -> TaskCommandResult {
+        lock.withLock { recorded.append(command) }
+        return result
+    }
 }
 
 @MainActor
