@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # Stops one detached remote run on purpose. The run's own cleanup still runs.
-# A run that never left the queue has no evidence: its remote worktree and run
-# folder are removed. A run that had started keeps its evidence on the remote
-# host for inspection. Its build caches are removed unless the run copies them
-# (--full-artifacts) or keeps them (--keep-remote). The same command run again
-# starts a new run.
+# A started run keeps its remote evidence. Collect a verified copy even
+# when the original follower is gone. Never sweep both namespaces by label.
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 source "$ROOT_DIR/scripts/remote/run-support.sh"
 [[ $# -eq 1 && "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || { echo 'usage: scripts/remote/cancel.sh <run-label>' >&2; exit 64; }
@@ -13,35 +10,25 @@ source "$ROOT_DIR/scripts/remote/run-support.sh"
 remote_repo="${TOASTTY_REMOTE_GUI_REPO_ROOT:-$ROOT_DIR}"
 remote_root="${TOASTTY_REMOTE_GUI_ROOT:-$(dirname "$remote_repo")/toastty-remote-gui}"
 ssh_options=(-T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=30 -o ServerAliveCountMax=3)
-printf -v remote_command '%q ' /usr/bin/python3 - cancel --root "$remote_root" --label "$1"
-ssh "${ssh_options[@]}" "$TOASTTY_REMOTE_GUI_HOST" "$remote_command" <"$ROOT_DIR/scripts/remote/admission.py"
-ssh "${ssh_options[@]}" "$TOASTTY_REMOTE_GUI_HOST" /bin/bash -l -s -- "$remote_repo" "$remote_root" "$1" <<EOF
-set -euo pipefail
-$(declare -f toastty_remove_remote_run toastty_run_cache_paths toastty_run_paths_have_live_process toastty_wait_run_paths_idle toastty_remove_run_caches)
-repo="\$1" root="\$2" label="\$3"
-for parent in test-runs runs; do
-  run_root="\$root/\$parent/\$label"
-  [[ -f "\$run_root/detached.json" ]] || continue
-  for _ in \$(seq 1 120); do
-    [[ ! -e "\$run_root/detached-exit.json" ]] || break
-    sleep 1
-  done
-  if [[ ! -e "\$run_root/detached-exit.json" ]]; then
-    printf '[cancel] %s has not ended yet; its folders stay: %s\n' "\$label" "\$run_root" >&2
-    exit 1
-  fi
-  if [[ -f "\$run_root/admission.json" ]] && ! jq -e 'has("startedAt")' "\$run_root/admission.json" >/dev/null; then
-    toastty_remove_remote_run "\$repo" "\$root/worktrees/\$label" "\$run_root"
-    printf '[cancel] %s never started; removed its remote folders\n' "\$label"
-  else
-    printf '[cancel] %s had started; its evidence stays: %s\n' "\$label" "\$run_root"
-    # The evidence copy omits these caches, so a wrapper that still follows
-    # the run loses nothing.
-    if [[ -f "\$run_root/CANCELLED" && -f "\$run_root/cache-policy.json" ]] \
-      && jq -e '.fullArtifacts == false and .keepRemote == false' "\$run_root/cache-policy.json" >/dev/null; then
-      toastty_remove_run_caches "\$run_root"
-      printf '[cancel] removed the build caches of %s\n' "\$label"
-    fi
-  fi
-done
-EOF
+REMOTE_HOST="$TOASTTY_REMOTE_GUI_HOST"
+printf -v remote_command '%q ' /usr/bin/python3 - cancel --collect --root "$remote_root" --label "$1"
+target="$(ssh "${ssh_options[@]}" "$REMOTE_HOST" "$remote_command" <"$ROOT_DIR/scripts/remote/admission.py")"
+[[ -n "$target" ]] || exit 0
+parent="$(jq -er '.parent' <<<"$target")"
+token="$(jq -er '.runID' <<<"$target")"
+full="$(jq -er '.full | if . == true then 1 elif . == false then 0 else error("invalid copy policy") end' <<<"$target")"
+[[ "$parent" == runs || "$parent" == test-runs ]] && [[ "$token" =~ ^[a-f0-9]{32}$ ]] || exit 1
+run="$remote_root/$parent/$1"
+mkdir -p "$ROOT_DIR/artifacts/remote-cancel"
+copy="$(mktemp -d "$ROOT_DIR/artifacts/remote-cancel/$1.XXXXXXXX")"
+echo "[cancel] collecting evidence in $copy"
+toastty_copy_run_artifacts "$REMOTE_HOST:$run" "$copy" "$full"
+jq -e --arg token "$token" '.runID == $token' "$copy/run-cleanup.json" >/dev/null
+if toastty_cancelled_before_start "$copy" "$1"; then
+  toastty_finish_remote_run "$run" "$copy" "$remote_repo"
+  echo "[cancel] $1 never started; removed its remote folders"
+else
+  echo "[cancel] $1 had started; its evidence stays: $run"
+  toastty_finish_remote_run "$run" "$copy"
+  echo "[cancel] removed the build caches of $1"
+fi

@@ -34,7 +34,7 @@ LOG_LIMIT = 1024**2
 PREVIEW_TIMEOUT = 120
 HOST_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
 HOST_PYTHON = "/usr/bin/python3"
-FILES = ("cleanup-service.py", "cleanup-remote-runs.sh", "cleanup-simulators.sh", "cleanup-simulator-app.sh")
+FILES = ("cleanup-service.py", "cleanup-remote-runs.sh", "cleanup-simulators.sh", "cleanup-simulator-app.sh", "run-cleanup.py")
 PREFIXES = ("remote-run-cleanup", "remote-simulator-cleanup", "remote-simulator-app-cleanup")
 
 
@@ -135,14 +135,16 @@ def config_at(root: Path) -> dict:
     return config
 
 
-def bundle_at(version: Path) -> dict:
+def bundle_at(version: Path, *, installed=False) -> dict:
     owned(version, directory=True)
     owned(version / "bundle.json")
     bundle = json.loads((version / "bundle.json").read_text())
-    if (bundle.get("schemaVersion") != 1 or set(bundle.get("sha256", {})) != set(FILES)
+    # Existing four-file installations must remain inspectable and stoppable.
+    files = FILES[:-1] if installed and "run-cleanup.py" not in bundle.get("sha256", {}) else FILES
+    if (bundle.get("schemaVersion") != 1 or set(bundle.get("sha256", {})) != set(files)
             or not re.fullmatch(r"[a-f0-9]{40}", bundle.get("revision", ""))):
         raise ValueError("invalid cleanup bundle manifest")
-    for name in FILES:
+    for name in files:
         owned(version / name)
         if hashlib.sha256((version / name).read_bytes()).hexdigest() != bundle["sha256"][name]:
             raise ValueError(f"cleanup bundle hash mismatch: {name}")
@@ -541,7 +543,7 @@ def main() -> int:
             return 0
         config = config_at(args.root)
         version = service_path(args.root) / "versions" / config["revision"]
-        if bundle_at(version)["revision"] != config["revision"]:
+        if bundle_at(version, installed=True)["revision"] != config["revision"]:
             raise ValueError("configured revision does not match installed bundle")
         os.execv(HOST_PYTHON, [HOST_PYTHON, "-I", str(version / FILES[0]),
                              "--on-host", args.action, "--root", str(args.root)])

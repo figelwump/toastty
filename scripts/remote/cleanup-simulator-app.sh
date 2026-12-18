@@ -181,7 +181,7 @@ evaluate_live_ios_runs() {
         --arg runLabel "$run_label" \
         --arg runRoot "$run_dir" \
         --arg worktree "$worktree" '
-          .schemaVersion == 1
+          (.schemaVersion == 1 or .schemaVersion == 2)
           and .ownership == "toastty-remote-test"
           and .runLabel == $runLabel
           and .remoteRunRoot == $runRoot

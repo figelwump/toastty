@@ -802,12 +802,14 @@ $(toastty_emit_cache_policy)
   local copy_succeeded=1
   log "Copying remote artifacts back"
   mkdir -p "$LOCAL_ARTIFACTS_DIR/remote"
-  if toastty_copy_run_artifacts "$REMOTE_HOST:$remote_run_root" "$LOCAL_ARTIFACTS_DIR/remote" "$FULL_ARTIFACTS"; then
-    :
-  else
+  if ! toastty_copy_run_artifacts "$REMOTE_HOST:$remote_run_root" "$LOCAL_ARTIFACTS_DIR/remote" "$FULL_ARTIFACTS"; then
     remote_validation_exit_code=1
     copy_succeeded=0
     warn "Failed copying remote artifacts back"
+  elif toastty_collect_queued_cancel "$remote_run_root" "$LOCAL_ARTIFACTS_DIR/remote"; then
+    write_result_json "$LOCAL_ARTIFACTS_DIR/result.json" remote remote fail "$SMOKE_TEST" "$started_at" "$(timestamp_utc)" "$remote_run_root" "" \
+      "$TOASTTY_CANCEL_SUMMARY"
+    return 1
   fi
 
   local result_confirmed=0
@@ -843,19 +845,13 @@ $(toastty_emit_cache_policy)
   toastty_run_phase cleanup
   if [[ "$KEEP_REMOTE" != "1" && "$copy_succeeded" == "1" && "$result_confirmed" == 1 && "$cleanup_confirmed" == 1 && -f "$LOCAL_ARTIFACTS_DIR/remote/EXECUTION_FINISHED" ]]; then
     log "Cleaning up remote worktree"
-    if remote_shell "
-REMOTE_REPO_ROOT=$(escape_sh "$REMOTE_REPO_ROOT")
-REMOTE_WORKTREE_DIR=$(escape_sh "$remote_worktree_dir")
-REMOTE_RUN_ROOT=$(escape_sh "$remote_run_root")
-$(declare -f toastty_remove_remote_run)
-toastty_remove_remote_run \"\$REMOTE_REPO_ROOT\" \"\$REMOTE_WORKTREE_DIR\" \"\$REMOTE_RUN_ROOT\"
-"; then
+    if toastty_finish_remote_run "$remote_run_root" "$LOCAL_ARTIFACTS_DIR/remote" "$REMOTE_REPO_ROOT"; then
       TOASTTY_METADATA_REMOTE_REMOVED=true
     else
       local removal_status=$?
       warn "Remote directory cleanup failed; inspect retained paths: $remote_run_root"
       # 255 is an SSH failure: the run may be gone and its label reused.
-      [[ "$removal_status" == 255 ]] || toastty_remove_remote_run_caches "$remote_run_root" || true
+      [[ "$removal_status" == 255 ]] || toastty_remove_remote_run_caches "$remote_run_root" "$LOCAL_ARTIFACTS_DIR/remote" || true
       remote_validation_exit_code=1
       toastty_record_infrastructure_failure "$LOCAL_ARTIFACTS_DIR/result.json" "Remote directory cleanup failed; inspect retained paths" fail
     fi
@@ -863,7 +859,7 @@ toastty_remove_remote_run \"\$REMOTE_REPO_ROOT\" \"\$REMOTE_WORKTREE_DIR\" \"\$R
     warn "Retaining remote evidence: $remote_run_root"
     if [[ "$KEEP_REMOTE" != "1" && "$copy_succeeded" == "1" ]] \
       && [[ -e "$LOCAL_ARTIFACTS_DIR/remote/EXECUTION_FINISHED" || -e "$LOCAL_ARTIFACTS_DIR/remote/detached-exit.json" ]]; then
-      toastty_remove_remote_run_caches "$remote_run_root" || true
+      toastty_remove_remote_run_caches "$remote_run_root" "$LOCAL_ARTIFACTS_DIR/remote" || true
     fi
   fi
 

@@ -486,7 +486,8 @@ write_remote_run_ownership() {
     --arg ownerStartedAt "$(LC_ALL=C TZ=UTC ps -o lstart= -p "$owner_pid" | awk '{$1=$1; print}')" \
     --arg createdAt "$(timestamp_utc)" '
       {
-        schemaVersion: 1,
+        # Older scheduled cleaners delete v1 folders without a copy receipt.
+        schemaVersion: 2,
         ownership: "toastty-remote-test",
         runLabel: $runLabel,
         remoteRunRoot: $remoteRunRoot,
@@ -795,6 +796,8 @@ if [[ "$resource" == desktop && "$test_platform" == macos && "$build_only" != 1 
   admission_resource=compute
   export TOASTTY_REMOTE_DESKTOP_AFTER_BUILD=1
 fi
+# Wait for admission to publish its final report on a detached group cancel.
+if [[ -n "${TOASTTY_DETACHED_DIR:-}" ]]; then trap ':' HUP INT TERM; fi
 /usr/bin/python3 "$remote_run_root/controller/scripts/remote/admission.py" run \
   --root "$(dirname "$(dirname "$remote_run_root")")" --resource "$admission_resource" \
   --label "$run_label" --timeout "$queue_timeout" --report "$remote_run_root/admission.json" \
@@ -1061,6 +1064,10 @@ $(toastty_emit_cache_policy)
     copy_succeeded=0
     remote_test_exit_code=1
     warn "Failed copying remote artifacts back; retaining remote evidence"
+  elif toastty_collect_queued_cancel "$remote_run_root" "$LOCAL_ARTIFACTS_DIR"; then
+    write_result_json "$LOCAL_ARTIFACTS_DIR/result.json" fail "$started_at" "$(timestamp_utc)" "$remote_run_root" \
+      "$TOASTTY_CANCEL_SUMMARY" "$xcodebuild_command_display"
+    return 1
   fi
 
   if jq -es 'length == 1 and (.[0] | .schemaVersion == 2 and (.status == "pass" or .status == "fail" or .status == "setup_error"))' "$LOCAL_ARTIFACTS_DIR/result.json" >/dev/null 2>&1; then
@@ -1099,19 +1106,13 @@ $(toastty_emit_cache_policy)
   toastty_run_phase cleanup
   if [[ "$KEEP_REMOTE" != "1" && "$cleanup_confirmed" == "1" && "$copy_succeeded" == "1" ]]; then
     log "Cleaning up remote worktree"
-    if remote_shell "
-REMOTE_REPO_ROOT=$(escape_sh "$REMOTE_REPO_ROOT")
-REMOTE_WORKTREE_DIR=$(escape_sh "$remote_worktree_dir")
-REMOTE_RUN_ROOT=$(escape_sh "$remote_run_root")
-$(declare -f toastty_remove_remote_run)
-toastty_remove_remote_run \"\$REMOTE_REPO_ROOT\" \"\$REMOTE_WORKTREE_DIR\" \"\$REMOTE_RUN_ROOT\"
-"; then
+    if toastty_finish_remote_run "$remote_run_root" "$LOCAL_ARTIFACTS_DIR" "$REMOTE_REPO_ROOT"; then
       TOASTTY_METADATA_REMOTE_REMOVED=true
     else
       local removal_status=$?
       warn "Remote directory cleanup failed; inspect retained paths: $remote_run_root"
       # 255 is an SSH failure: the run may be gone and its label reused.
-      [[ "$removal_status" == 255 ]] || toastty_remove_remote_run_caches "$remote_run_root" || true
+      [[ "$removal_status" == 255 ]] || toastty_remove_remote_run_caches "$remote_run_root" "$LOCAL_ARTIFACTS_DIR" || true
       remote_test_exit_code=1
       toastty_record_infrastructure_failure "$LOCAL_ARTIFACTS_DIR/result.json" "Remote directory cleanup failed; inspect retained paths" fail
     fi
@@ -1120,7 +1121,7 @@ toastty_remove_remote_run \"\$REMOTE_REPO_ROOT\" \"\$REMOTE_WORKTREE_DIR\" \"\$R
     # The session's own end markers, or the detached keeper's exit record.
     if [[ "$copy_succeeded" == 1 ]] && [[ -e "$LOCAL_ARTIFACTS_DIR/COMPLETED" || -e "$LOCAL_ARTIFACTS_DIR/INTERRUPTED" \
       || -e "$LOCAL_ARTIFACTS_DIR/CLEANUP_FAILED" || -e "$LOCAL_ARTIFACTS_DIR/detached-exit.json" ]]; then
-      toastty_remove_remote_run_caches "$remote_run_root" || true
+      toastty_remove_remote_run_caches "$remote_run_root" "$LOCAL_ARTIFACTS_DIR" || true
     fi
   fi
 

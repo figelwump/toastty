@@ -17,7 +17,7 @@ import unittest
 
 
 SOURCE = Path(__file__).resolve().parents[2] / "scripts/remote/cleanup-service.py"
-FILES = ("cleanup-service.py", "cleanup-remote-runs.sh", "cleanup-simulators.sh", "cleanup-simulator-app.sh")
+FILES = ("cleanup-service.py", "cleanup-remote-runs.sh", "cleanup-simulators.sh", "cleanup-simulator-app.sh", "run-cleanup.py")
 PREFIXES = ("remote-run-cleanup", "remote-simulator-cleanup", "remote-simulator-app-cleanup")
 LABEL = "com.giantthings.toastty.remote-cleanup"
 REVISION = "a" * 40
@@ -165,7 +165,7 @@ class CleanupServiceTests(unittest.TestCase):
         directory.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(SOURCE, directory / FILES[0])
         behaviors = behaviors or {}
-        for index, name in enumerate(FILES[1:]):
+        for index, name in enumerate(FILES[1:4]):
             # Each script receives the real runner's --remote-exec argument list.
             # Record invocation order before running any configured failure/hold.
             body = "#!/bin/bash\nset -eu\nmode=$2\n"
@@ -176,6 +176,7 @@ class CleanupServiceTests(unittest.TestCase):
             body += ('printf "[%s] mode=%%s eligible=4 retained=2 manual_review=0 %s=4 %s=0\\n" "$mode"\n'
                      % (PREFIXES[index], deleted, failures))
             (directory / name).write_text(body)
+        shutil.copyfile(SOURCE.parent / FILES[4], directory / FILES[4])
         for name in FILES:
             (directory / name).chmod(0o600)
         metadata = {"schemaVersion": 1, "revision": REVISION,
