@@ -60,7 +60,9 @@ EOF
   printf 'TOASTTY_ADMISSION\nprintf "%%s\\n" "$REMOTE_RUN_ROOT"\n'
 } | ssh -T "${ssh_options[@]}" "$REMOTE_HOST" /bin/bash -s)"
 printf 'Ghostty run on the Mac mini: %s\n' "$remote_run"
-rsync -a -e "ssh ${ssh_options[*]}" -- "$job" "$REMOTE_HOST:$remote_run/job.sh"
+# macOS openrsync leaves remote path quoting to the remote shell.
+remote_rsync="cd $(printf '%q' "$remote_run") && exec rsync"
+rsync -a -e "ssh ${ssh_options[*]}" --rsync-path="$remote_rsync" -- "$job" "$REMOTE_HOST:./job.sh"
 
 status=0
 {
@@ -76,8 +78,8 @@ status=0
   printf '2>&1 | tee job.log\n'
 } | ssh -T "${ssh_options[@]}" "$REMOTE_HOST" /bin/bash -s || status=$?
 
-if ! toastty_copy_run_artifacts "$REMOTE_HOST:$remote_run" "$evidence" 1 \
-    --exclude '/source/' --exclude '/zig-global-cache/'; then
+if ! toastty_copy_run_artifacts "$REMOTE_HOST:." "$evidence" 1 \
+    --rsync-path="$remote_rsync" --exclude '/source/' --exclude '/zig-global-cache/'; then
   printf 'error: could not verify the evidence copy for %s\n' "$remote_run" >&2
   exit 1
 fi

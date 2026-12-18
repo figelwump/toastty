@@ -92,15 +92,15 @@ toastty_run_cache_paths() {
 toastty_copy_run_artifacts() {
   local source="$1" destination="$2" full="$3"
   shift 3
-  local filters=("$@") path differences
+  local rsync_args=("$@") path differences
   local ssh_command='ssh -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=30 -o ServerAliveCountMax=3'
   if [[ "$full" != 1 ]]; then
     while IFS= read -r path; do
-      filters+=(--exclude "/$path/")
+      rsync_args+=(--exclude "/$path/")
     done < <(toastty_run_cache_paths)
   fi
-  rsync -a ${filters[@]+"${filters[@]}"} -e "$ssh_command" "$source/" "$destination/" || return 1
-  differences="$(rsync -a --checksum --omit-dir-times --dry-run --itemize-changes ${filters[@]+"${filters[@]}"} \
+  rsync -a ${rsync_args[@]+"${rsync_args[@]}"} -e "$ssh_command" "$source/" "$destination/" || return 1
+  differences="$(rsync -a --checksum --omit-dir-times --dry-run --itemize-changes ${rsync_args[@]+"${rsync_args[@]}"} \
     -e "$ssh_command" "$source/" "$destination/")" || return 1
   if [[ -n "$differences" ]]; then
     printf 'error: copied evidence differs from the remote run:\n%s\n' "$differences" >&2
