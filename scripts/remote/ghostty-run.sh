@@ -64,19 +64,27 @@ printf 'Ghostty run on the Mac mini: %s\n' "$remote_run"
 remote_rsync="cd $(printf '%q' "$remote_run") && exec rsync"
 rsync -a -e "ssh ${ssh_options[*]}" --rsync-path="$remote_rsync" -- "$job" "$REMOTE_HOST:./job.sh"
 
-status=0
+transport_status=0
 {
   printf 'set -euo pipefail\ncd %q\n' "$remote_run"
   printf 'export ZIG_LOCAL_CACHE_DIR="$PWD/source/.zig-cache" ZIG_GLOBAL_CACHE_DIR="$PWD/zig-global-cache"\n'
   printf '/usr/bin/python3 -I admission.py run --root %q --label %q --resource %q --timeout %q ' \
     "$gui_root" "$run_label" "$resource" "${TOASTTY_REMOTE_QUEUE_TIMEOUT_SECONDS:-3600}"
   printf -- '--runtime-timeout %q ' "${TOASTTY_REMOTE_TEST_TIMEOUT_SECONDS:-3600}"
-  printf '%s' '--report "$PWD/admission.json" -- /bin/bash ./job.sh '
+  # Keep job output on disk even if SSH closes while admission stops the job.
+  printf -- '--report "$PWD/admission.json" -- /bin/bash -c %q ghostty-job ' \
+    'exec /bin/bash ./job.sh "$@" >job.log 2>&1'
   for argument in "$@"; do
     printf '%q ' "$argument"
   done
-  printf '2>&1 | tee job.log\n'
-} | ssh -T "${ssh_options[@]}" "$REMOTE_HOST" /bin/bash -s || status=$?
+  # The admitted job's exit code belongs in the receipt, separate from SSH.
+  printf '|| test -f admission.json\n'
+} | ssh -T "${ssh_options[@]}" "$REMOTE_HOST" /bin/bash -s || transport_status=$?
+
+if [[ "$transport_status" != 0 ]]; then
+  printf 'error: the SSH command did not confirm completion for %s\n' "$remote_run" >&2
+  exit "$transport_status"
+fi
 
 if ! toastty_copy_run_artifacts "$REMOTE_HOST:." "$evidence" 1 \
     --rsync-path="$remote_rsync" --exclude '/source/' --exclude '/zig-global-cache/'; then
@@ -84,8 +92,17 @@ if ! toastty_copy_run_artifacts "$REMOTE_HOST:." "$evidence" 1 \
   exit 1
 fi
 
+if ! status="$(jq -er 'select(.state == "finished") | .exitCode |
+    select(type == "number" and . == floor and . >= 0 and . <= 255)' "$evidence/admission.json")"; then
+  printf 'error: the copied admission receipt does not confirm completion for %s\n' "$remote_run" >&2
+  exit 1
+fi
+
 if ! toastty_finish_remote_run "$remote_run" "$evidence"; then
   printf 'error: Ghostty cache cleanup was not confirmed for %s\n' "$remote_run" >&2
   [[ "$status" != 0 ]] || status=1
+fi
+if [[ -f "$evidence/job.log" ]]; then
+  cat "$evidence/job.log" || true
 fi
 exit "$status"

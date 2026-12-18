@@ -1674,9 +1674,10 @@ The wrapper allocates a new remote folder, registers it with `run-cleanup.py`,
 and runs the Bash script in that folder after admission. Use `./source` for
 the Ghostty checkout and leave the wrapper's `ZIG_LOCAL_CACHE_DIR` and
 `ZIG_GLOBAL_CACHE_DIR` in place. Put logs, frameworks and other evidence outside
-`./source` so the wrapper can copy and verify them. The wrapper captures stdout
-and stderr in `job.log`. Set `TOASTTY_GHOSTTY_RESOURCE=desktop` for jobs that need
-the shared desktop. Scripts must wait for the processes that write evidence.
+`./source` so the wrapper can copy and verify them. The wrapper shows admission
+progress while the job runs and prints `job.log` after collection. Set
+`TOASTTY_GHOSTTY_RESOURCE=desktop` for jobs that need the shared desktop.
+Scripts must wait for the processes that write evidence.
 
 The local evidence directory must be new. After admission reports that the job
 ended, the wrapper verifies the copy and passes its run ID to the same cleanup
@@ -1684,6 +1685,25 @@ helper. On successful cleanup, the run folder, source and evidence stay on the
 mini. A missing completion record or failed evidence copy leaves the caches in
 place. Check the cleaner with `sv exec -- scripts/remote/cleanup-remote-runs.sh
 --dry-run`. Historical folders without records stay unidentified.
+
+After a disconnect or a failed transfer, retry collection from the Toastty
+checkout once admission has recorded that the job ended. Set `run` to the
+exact Mini path printed by `ghostty-run.sh` and `evidence` to a new absolute
+local directory. The same checksum and ownership checks apply on retry.
+
+```bash
+sv exec -- /bin/bash -s -- "$run" "$evidence" <<'BASH'
+set -euo pipefail
+ROOT_DIR="$(pwd -P)"
+source scripts/remote/run-support.sh
+REMOTE_HOST="${TOASTTY_REMOTE_GUI_HOST:?}"
+toastty_allocate_local_artifacts "$2"
+toastty_copy_run_artifacts "$REMOTE_HOST:." "$2" 1 \
+  --rsync-path="cd $(printf '%q' "$1") && exec rsync" \
+  --exclude '/source/' --exclude '/zig-global-cache/'
+toastty_finish_remote_run "$1" "$2"
+BASH
+```
 
 Run `cleanup-simulator-app.sh` last to close stale Simulator.app window shells
 that can survive after their CoreSimulator devices shut down or are deleted.
