@@ -500,12 +500,16 @@ struct TaskCoordinationTests {
 
         // A refused delivery keeps the message queued. A later poll can't
         // reuse the user's confirmation after a failed attempt.
+        #expect(heldBy(fixture, task) == .possibleDraft)
         fixture.sessions.deliveryResult = .unavailable
         #expect(coordinator.releaseQueuedDraft(current.confirmation))
         #expect(try messages(fixture, to: task).isEmpty)
+        // Back in the queue, it has no reason from before the open prompt.
+        #expect(heldBy(fixture, task) == nil)
         fixture.sessions.deliveryResult = .delivered
         coordinator.evaluateWatches()
         #expect(try messages(fixture, to: task).isEmpty)
+        #expect(heldBy(fixture, task) == .possibleDraft)
         #expect(coordinator.releaseQueuedDraft(current.confirmation))
         coordinator.evaluateWatches()
         #expect(try messages(fixture, to: task) == ["first"])
@@ -1255,6 +1259,12 @@ struct TaskCoordinationTests {
         #expect(third.message.isWaiting && third.position == 2)
         coordinator.evaluateWatches()
         #expect(try messages(fixture, to: task) == ["First"])
+        // Toastty's typing also counts as input at the prompt. The next
+        // message waits for the one that took it, not for a draft.
+        fixture.sessions.userInputAt[panel] = Date()
+        coordinator.evaluateWatches()
+        #expect(fixture.record(task.id)?.waitingMessages.map(\.promptWait?.hold) == [.otherMessage, .otherMessage])
+        fixture.sessions.userInputAt[panel] = nil
 
         func endTurn(_ offset: TimeInterval) {
             fixture.sessions.report(session, .working, at: start.addingTimeInterval(offset - 0.5))
@@ -1314,6 +1324,17 @@ struct TaskCoordinationTests {
         fixture.sessions.report(session, .working, at: start.addingTimeInterval(6.5))
         fixture.sessions.report(session, .ready, at: start.addingTimeInterval(7))
         #expect(mayTypeAtPrompt())
+
+        // The prompt opens between two passes, and a send comes first: the
+        // oldest takes it, and the new one says what it waits for.
+        fixture.sessions.report(session, .working, at: start.addingTimeInterval(8))
+        _ = try coordinator.queueMessage(taskID: task.id, text: "Fourth", from: "a")
+        _ = try coordinator.queueMessage(taskID: task.id, text: "Fifth", from: "a")
+        fixture.sessions.report(session, .ready, at: start.addingTimeInterval(9))
+        let sixth = try coordinator.queueMessage(taskID: task.id, text: "Sixth", from: "a")
+        #expect(try messages(fixture, to: task).last == "Fourth")
+        #expect(sixth.position == 2)
+        #expect(sixth.message.promptWait?.hold == .otherMessage)
     }
 
     /// A merge prompt or a due wake that waits for the same open prompt

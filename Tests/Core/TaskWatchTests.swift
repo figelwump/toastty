@@ -223,6 +223,14 @@ struct TaskWatchTests {
         let newDraft = record.recordMessagePromptHold(.possibleDraft, typedAt: typedLater, nextMessageID: steer.id)
         #expect(newDraft)
         #expect(record.queuedMessages?.last?.promptWait?.typedAt == typedLater)
+        // So is typing after a turn that sent the earlier draft, also when
+        // no other hold came between.
+        let afterTurn = typedLater.addingTimeInterval(20)
+        let nextDraft = record.recordMessagePromptHold(
+            .possibleDraft, typedAt: afterTurn, turnStartedAt: typedLater.addingTimeInterval(10), nextMessageID: steer.id
+        )
+        #expect(nextDraft)
+        #expect(record.queuedMessages?.last?.promptWait?.typedAt == afterTurn)
 
         let data = try JSONEncoder().encode(record)
         let decoded = try JSONDecoder().decode(TaskRecord.self, from: data)

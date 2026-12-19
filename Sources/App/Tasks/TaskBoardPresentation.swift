@@ -119,8 +119,11 @@ enum TaskBoardPresentation {
             case .agentError: return "\(agentName(item)) stopped with an error"
             case .review, .readyForReview:
                 if item.record?.mergeFailure != nil { return "⚠ merge stopped" }
+                // A held message goes first, as on the sidebar row; the
+                // detail pane still says why GitHub could not be read.
+                if let held = heldMessageLine(item) { return held }
                 if attention == .review, let problem = item.pullRequestLookupProblem { return lookupProblemLine(problem) }
-                return heldMessageLine(item) ?? "Ready for your review"
+                return "Ready for your review"
             case .agentFinished: return heldMessageLine(item) ?? finishedTurnLine(item)
             case .cleanupStopped:
                 switch item.record?.cleanup?.kind {

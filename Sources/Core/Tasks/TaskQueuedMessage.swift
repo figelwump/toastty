@@ -110,17 +110,23 @@ extension TaskRecord {
     /// `hold` for `nextMessageID`, the message that Toastty types next, and
     /// `otherMessage` for each message behind it. `typedAt` goes with
     /// `possibleDraft`: when the typing that holds the prompt began. Later
-    /// keys do not move it, so that typing at the prompt does not save the
-    /// record again and again. Changes nothing, and returns `false`, when
-    /// that message is no longer next or nothing changed.
+    /// keys in the same turn, after `turnStartedAt`, do not move it, so that
+    /// typing at the prompt does not save the record again and again.
+    /// Changes nothing, and returns `false`, when that message is no longer
+    /// next or nothing changed.
     @discardableResult
-    public mutating func recordMessagePromptHold(_ hold: TaskPromptHold, typedAt: Date?, nextMessageID: UUID) -> Bool {
+    public mutating func recordMessagePromptHold(
+        _ hold: TaskPromptHold, typedAt: Date?, turnStartedAt: Date? = nil, nextMessageID: UUID
+    ) -> Bool {
         guard let messages = queuedMessages, nextWaitingMessage?.id == nextMessageID else { return false }
         let updated = messages.map { message in
             guard message.isWaiting else { return message }
             var held = message
             if message.id == nextMessageID {
-                let draftSince = message.promptWait?.hold == .possibleDraft ? message.promptWait?.typedAt : nil
+                // A draft from before the latest turn started was sent with it.
+                let draftSince = message.promptWait.flatMap { wait in
+                    wait.hold == .possibleDraft ? wait.typedAt : nil
+                }.flatMap { $0 > (turnStartedAt ?? .distantPast) ? $0 : nil }
                 held.promptWait = TaskPromptWait(
                     since: message.queuedAt, hold: hold, typedAt: hold == .possibleDraft ? draftSince ?? typedAt : nil
                 )

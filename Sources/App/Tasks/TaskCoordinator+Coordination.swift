@@ -671,14 +671,14 @@ extension TaskCoordinator {
         guard sessions.canUsePrompt(in: session), !recoveringFableTaskPanels.values.contains(session.panelID) else {
             return .held(.agentStarting)
         }
-        if let occupant = promptOccupant(of: session), occupant != .typedText || !confirmedEmptyDraft {
-            switch occupant {
-            case .interaction: return .held(.agentAsks)
-            case .unconfirmedMessage: return .held(.otherMessage)
-            case .typedText: return .held(.possibleDraft, typedAt: sessions.lastPromptInputAt(panelID: session.panelID))
-            }
+        let occupant = promptOccupant(of: session)
+        switch occupant {
+        case .interaction?: return .held(.agentAsks)
+        case .unconfirmedMessage?: return .held(.otherMessage)
+        case .typedText?, nil: break
         }
-        if yieldsToSteer, hasWaitingSteerMessage(for: session) { return .held(.otherMessage) }
+        // A message of Toastty's took this prompt. Its typing also counts as
+        // input at the prompt, so this goes before a person's draft.
         let turnEnd = session.lastTurnEndedAt ?? .distantPast
         if let steeredAt = sessions.lastSteerTypedAt(panelID: session.panelID), steeredAt > turnEnd {
             return .held(.otherMessage)
@@ -686,6 +686,10 @@ extension TaskCoordinator {
         if let previous = automaticPromptDeliveryTurnEnds[session.sessionID], turnEnd <= previous {
             return .held(.otherMessage)
         }
+        if occupant == .typedText, !confirmedEmptyDraft {
+            return .held(.possibleDraft, typedAt: sessions.lastPromptInputAt(panelID: session.panelID))
+        }
+        if yieldsToSteer, hasWaitingSteerMessage(for: session) { return .held(.otherMessage) }
         return .open(turnEnd: turnEnd)
     }
 
@@ -1016,10 +1020,16 @@ extension TaskCoordinator {
     /// Saves what holds the prompt for `message` when it goes next and the
     /// hold changed, so that the task's line and `task get` can say why it
     /// waits.
-    private func recordMessagePromptHold(_ hold: TaskPromptHold, typedAt: Date?, of message: TaskQueuedMessage, in record: TaskRecord) {
+    private func recordMessagePromptHold(
+        _ hold: TaskPromptHold, typedAt: Date?, session: TaskSessionInfo?, of message: TaskQueuedMessage, in record: TaskRecord
+    ) {
+        let turnStartedAt = session?.latestTurnStartedAt
+        func apply(_ record: inout TaskRecord) -> Bool {
+            record.recordMessagePromptHold(hold, typedAt: typedAt, turnStartedAt: turnStartedAt, nextMessageID: message.id)
+        }
         var updated = record
-        guard updated.recordMessagePromptHold(hold, typedAt: typedAt, nextMessageID: message.id) else { return }
-        saveOrDefer(taskID: record.id) { $0.recordMessagePromptHold(hold, typedAt: typedAt, nextMessageID: message.id) }
+        guard apply(&updated) else { return }
+        saveOrDefer(taskID: record.id) { _ = apply(&$0) }
     }
 
     /// Types the oldest waiting message of each task whose agent has an
@@ -1084,21 +1094,28 @@ extension TaskCoordinator {
             }
             guard case .open(let turnEnd) = availability, let session else {
                 if case .held(let hold, let typedAt) = availability {
-                    recordMessagePromptHold(hold, typedAt: typedAt, of: message, in: record)
+                    recordMessagePromptHold(hold, typedAt: typedAt, session: session, of: message, in: record)
                 }
                 continue
             }
-            // Marked first, as a wake is, so that a quit between the typing
-            // and the save never types it again.
+            // Typed, the message takes this prompt from the ones behind it.
+            // Back in the queue, it has no hold: the prompt was open.
             func settle(_ outcome: TaskQueuedMessage.Outcome?) {
+                var waiting = message
+                waiting.promptWait = nil
                 saveOrDefer(taskID: record.id) { saved in
                     saved.queuedMessages = saved.queuedMessages?.map { entry in
                         guard entry.id == message.id else { return entry }
-                        return outcome.map(message.settled) ?? message
+                        return outcome.map(message.settled) ?? waiting
+                    }
+                    if outcome != nil, let next = saved.nextWaitingMessage {
+                        saved.recordMessagePromptHold(.otherMessage, typedAt: nil, nextMessageID: next.id)
                     }
                     saved.pruneSettledMessages(now: at)
                 }
             }
+            // Marked first, as a wake is, so that a quit between the typing
+            // and the save never types it again.
             settle(.init(kind: .sentUnconfirmed, at: at, sessionID: session.sessionID))
             let result = deliver(
                 message.text, to: session, taskID: record.id, automaticPromptTurnEnd: turnEnd, fromChild: message.fromChild == true

@@ -194,6 +194,15 @@ struct TaskLifecyclePresentationTests {
         #expect(TaskBoardPresentation.statusLine(item(.done, hold: .agentNotRunning)) == "Done")
         #expect(TaskBoardPresentation.statusLine(item(.running, hold: .possibleDraft, merge: .checking)) == "Merging…")
         #expect(TaskBoardPresentation.statusLine(item(.needsYou(.review), hold: .possibleDraft, mergeFailed: true)) == "⚠ merge stopped")
+        // It goes before a pull request that GitHub could not read, as on the
+        // sidebar row; the detail pane still says why.
+        var unread = item(.needsYou(.review), hold: .possibleDraft)
+        unread.pullRequestLookupProblem = .ghMissing
+        #expect(TaskBoardPresentation.statusLine(unread) == typed)
+        #expect(TaskBoardPresentation.stageDescription(unread).why.hasPrefix("gh is not installed"))
+        unread = item(.needsYou(.review), hold: .agentWorking)
+        unread.pullRequestLookupProblem = .ghMissing
+        #expect(TaskBoardPresentation.statusLine(unread) == "⚠ install gh to check the PR")
     }
 
     @Test func markDoneRequiresLiveAgentsAtAnOpenPrompt() {
