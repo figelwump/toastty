@@ -639,7 +639,7 @@ final class WorkspaceMergeCoordinator {
             "merge",
             workspaceID: workspaceID,
             request: request,
-            extraArguments: expectedHead.map { ["--expect-head", $0] } ?? []
+            extraArguments: (expectedHead.map { ["--expect-head", $0] } ?? []) + recordedWorktreeArguments(workspaceID)
         )
         guard requests[workspaceID] == request else { return .replaced }
         let pullRequest = "PR #\(request.pullRequest.number)"
@@ -1004,6 +1004,18 @@ final class WorkspaceMergeCoordinator {
     }
 
     // MARK: - Cleanup and close
+
+    /// The task's worktree from its record, for the click's merge: the
+    /// script then accepts that worktree also when its local branch has
+    /// another name than the pull request's, as for a task made to finish
+    /// an existing pull request. Empty for a workspace without a task.
+    private func recordedWorktreeArguments(_ workspaceID: UUID) -> [String] {
+        guard let taskID = store?.state.workspacesByID[workspaceID]?.taskID,
+              let record = sessionRuntimeStore?.taskCoordinator?.records.record(id: taskID),
+              record.taskSpaceWorkspaceID == workspaceID,
+              let worktree = record.worktree, worktree.isDetached == false, worktree.branch.isEmpty == false else { return [] }
+        return ["--worktree", worktree.path, "--worktree-branch", worktree.branch]
+    }
 
     /// Resolve from the task record on each attempt. A saved request may
     /// still name a worktree removed since the request stopped or was saved.

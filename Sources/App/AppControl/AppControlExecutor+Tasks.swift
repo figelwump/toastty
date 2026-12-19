@@ -1232,6 +1232,12 @@ extension AppControlExecutor {
                 ])
             }),
             "mergeRequestedAt": date(record.mergeRequestedAt),
+            "mergePromptWait": record.mergePromptWait.map { wait in
+                .object([
+                    "since": date(wait.since), "hold": optional(wait.hold?.rawValue), "typedAt": date(wait.typedAt),
+                    "reason": .string(TaskBoardPresentation.mergePromptHoldPhrase(wait)),
+                ])
+            } ?? .null,
             "mergeCancelledAt": date(record.mergeCancelledAt),
             "mergeFailure": record.mergeFailure.map {
                 .object([

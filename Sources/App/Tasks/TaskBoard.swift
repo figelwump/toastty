@@ -534,6 +534,9 @@ enum TaskBoard {
         case .holdingCleanup?, .failed?: return nil
         case nil: break
         }
+        if record.mergePromptWait != nil, record.mergedAt == nil, pullRequestState?.state != .merged {
+            return .waitingForPrompt
+        }
         guard let requestedAt = record.mergeRequestedAt,
               record.mergedAt == nil,
               pullRequestState?.state != .merged else { return nil }
@@ -1124,6 +1127,7 @@ final class TaskBoardStore: ObservableObject {
                     next.mergedAt = nil
                     next.mergeCommit = nil
                     next.mergeTarget = nil
+                    next.apply(.dropped)
                     next.mergeRequestedAt = nil
                     next.mergeFailure = nil
                 }
@@ -1240,7 +1244,8 @@ extension SessionRuntimeStore {
         guard let board = taskCoordinator?.board,
               let workspace = taskCoordinator?.store.state.workspacesByID[workspaceID],
               workspace.taskID != nil else { return false }
-        return board.item(taskSpace: workspace, statuses: workspaceStatuses(for: workspaceID))?.merge == .checking
+        let merge = board.item(taskSpace: workspace, statuses: workspaceStatuses(for: workspaceID))?.merge
+        return merge == .checking || merge == .waitingForPrompt
     }
 
     /// Whether a task space takes a done mark from its checkbox, on the Mac

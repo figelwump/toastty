@@ -3471,10 +3471,20 @@ merge from the button's arrow menu or with `Option+Shift+M`.
 1. Toastty sends the task's agent `Use the <merge_skill> skill.` when a
    `merge_skill` is set, then `merge_prompt` if one is set, then the pull
    request you accepted. With neither set, the skill is `toastty-task-merge`,
-   which Toastty ships. Toastty waits up to 30 minutes for the agent's prompt
-   to be ready and free of a tracked interaction or draft. With no agent in
-   the task space, Toastty starts the task's agent in a new tab there. The task
-   shows "Merging…".
+   which Toastty ships. Toastty types it only at the agent's open prompt, when
+   no permission prompt, question, other message of Toastty's or typed text
+   can be there. Until then the task shows **Merge waits:** and the reason,
+   such as "the agent is working on a turn" or "you typed in the agent's
+   terminal at 12:44 PM, and that text can still be at its prompt"; `toastty
+   task get` reports `merge` as `waitingForPrompt` and the reason under
+   `mergePromptWait`. Typed text holds the prompt until the agent's next turn
+   starts, so a Merge on the Mac asks at once whether the prompt is empty, and
+   the agent's terminal shows **Send Anyway** and **Cancel Merge** while the
+   merge waits. With no agent in the task space, Toastty starts the task's
+   agent in a new tab there. After 30 minutes, when the agent stops, or when
+   Toastty quits first, the wait ends: the task records why under
+   `mergeFailure` with the cause `notDelivered`, and **Merge** is offered
+   again. Once the agent has the prompt, the task shows "Merging…".
 2. The skill checks what you cannot see at a glance: unresolved review threads,
    merge prerequisites in the description, tasks that must land first, and CI.
    If something blocks, it says why and ends its turn, and the task is back in
@@ -3517,7 +3527,7 @@ merge from the button's arrow menu or with `Option+Shift+M`.
    task's row shows **⚠ merge stopped**, the Tasks view gives the reason, and
    **Merge** is offered again. `toastty task get` reports it as
    `mergeFailure` until a new merge starts, with the `cause` (`refused`,
-   `error` or `acceptanceEnded`), the commit that was to merge (`head`) and
+   `error`, `acceptanceEnded` or `notDelivered`), the commit that was to merge (`head`) and
    its target branch (`base`), and a `task watch --until merged` or
    `--until to-ship` then ends as one that can never fire. The coordinator
    asks one time more for a merge that stopped with the cause `error`, while
@@ -3587,7 +3597,10 @@ branch at the checked commit. This merge leaves the release active and keeps
 its task space, checkout, and branches available for the rest of the release.
 Use **Cancel Merge** to end a wait for checks on a preparation merge.
 When the task's recorded worktree is on another branch than the pull request,
-Toastty can remove that clean checkout after the same wait. It keeps the
+such as a task made to finish an existing pull request whose local branch
+pushes to the pull request's branch, Merge accepts that worktree too: it must
+be the checkout of the task space, clean, and at the pull request's head
+commit. Toastty can remove that clean checkout after the same wait. It keeps the
 pull request's local branch and both branches on GitHub. It removes the
 local task branch only if it can verify that its commits are on origin.
 If the recorded worktree was already removed, Clean Up uses the task's recorded

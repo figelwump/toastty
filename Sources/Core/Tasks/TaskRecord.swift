@@ -127,6 +127,11 @@ public struct TaskRecord: Codable, Equatable, Identifiable, Sendable {
     /// Why Toastty's last merge of the pull request stopped without
     /// merging, such as a refused `--expect-head`. A new merge clears it.
     public var mergeFailure: TaskMergeFailure?
+    /// Set from a Merge that goes through the task's agent until the agent
+    /// has the merge prompt: what the prompt waits for. Change it only
+    /// with `apply(_:)`. Optional so records saved before it existed still
+    /// load.
+    public var mergePromptWait: TaskMergePromptWait?
     /// The steps that closed the task space and removed its worktree after
     /// a merge, an archive, or a release, and why they stopped if they did.
     public var cleanup: TaskCleanup?
@@ -252,6 +257,10 @@ public struct TaskMergeFailure: Codable, Equatable, Sendable {
         /// done mark, a closed workspace, or another pull request in the
         /// workspace.
         case acceptanceEnded
+        /// The merge prompt never reached the task's agent, so no agent
+        /// checked the pull request. A new Merge can work once the reason
+        /// is gone.
+        case notDelivered
     }
 
     public var at: Date
@@ -270,6 +279,102 @@ public struct TaskMergeFailure: Codable, Equatable, Sendable {
         self.cause = cause
         self.head = head
         self.base = base
+    }
+}
+
+/// What keeps the task's agent from taking the merge prompt of a Merge
+/// now. Toastty types the prompt only at an open prompt that holds no
+/// text and no other message.
+public enum TaskPromptHold: String, Codable, Equatable, Sendable {
+    /// The agent starts or resumes, or has not reported its state yet.
+    case agentStarting
+    /// The agent works on a turn.
+    case agentWorking
+    /// The agent shows a permission prompt, a question or a dialog.
+    case agentAsks
+    /// A person typed into the agent's terminal after its latest turn
+    /// started, so that text can still be at the prompt. Only a new turn,
+    /// or the user's word that the prompt is empty, ends this.
+    case possibleDraft
+    /// Another message of Toastty's goes to this prompt first, or a
+    /// message that Toastty typed may still be there without its Return.
+    case otherMessage
+}
+
+/// A merge prompt that waits for the task's agent.
+public struct TaskMergePromptWait: Codable, Equatable, Sendable {
+    /// When the user asked for the merge.
+    public var since: Date
+    /// What the prompt waits for. `nil` while Toastty types it.
+    public var hold: TaskPromptHold?
+    /// With `possibleDraft`: when the person last typed there.
+    public var typedAt: Date?
+
+    public init(since: Date, hold: TaskPromptHold?, typedAt: Date? = nil) {
+        self.since = since
+        self.hold = hold
+        self.typedAt = typedAt
+    }
+}
+
+/// What can happen to the merge prompt of a Merge that goes through the
+/// task's agent. `TaskRecord.apply(_:)` is the one place that changes it.
+///
+/// - `requested`: no prompt waits → waiting (`mergePromptWait` set).
+/// - `held`: waiting → waiting, with a new reason.
+/// - `delivered`: waiting → the agent checks the merge
+///   (`mergeRequestedAt` set, `mergePromptWait` gone).
+/// - `notDelivered`: waiting → stopped, with the reason in
+///   `mergeFailure`.
+/// - `cancelled`: waiting → cancelled by the user.
+/// - `dropped`: waiting → gone without a failure: the task was archived
+///   or released, or its pull request changed.
+public enum TaskMergePromptEvent: Equatable, Sendable {
+    case requested(at: Date, hold: TaskPromptHold?, typedAt: Date?)
+    case held(TaskPromptHold?, typedAt: Date?)
+    case delivered(at: Date)
+    case notDelivered(at: Date, reason: String)
+    case cancelled(at: Date)
+    case dropped
+}
+
+extension TaskRecord {
+    /// Moves the merge prompt's wait as `event` says, with the fields
+    /// that go with it. Returns `false`, changing nothing, for an event
+    /// that the current state does not allow, such as a delivery when no
+    /// prompt waits.
+    @discardableResult
+    public mutating func apply(_ event: TaskMergePromptEvent) -> Bool {
+        switch (mergePromptWait, event) {
+        case (nil, .requested(let at, let hold, let typedAt)):
+            mergePromptWait = TaskMergePromptWait(since: at, hold: hold, typedAt: typedAt)
+            mergeRequestedAt = at
+            mergeCancelledAt = nil
+            mergeFailure = nil
+        case (var wait?, .held(let hold, let typedAt)):
+            wait.hold = hold
+            wait.typedAt = typedAt
+            mergePromptWait = wait
+        case (_?, .delivered(let at)):
+            // The request starts when the agent can read it, so its earlier
+            // statuses do not count as its answer.
+            mergePromptWait = nil
+            mergeRequestedAt = at
+        case (_?, .notDelivered(let at, let reason)):
+            mergePromptWait = nil
+            mergeRequestedAt = nil
+            mergeFailure = TaskMergeFailure(at: at, reason: reason, cause: .notDelivered)
+        case (_?, .cancelled(let at)):
+            mergePromptWait = nil
+            mergeRequestedAt = nil
+            mergeCancelledAt = at
+        case (_?, .dropped):
+            mergePromptWait = nil
+            mergeRequestedAt = nil
+        default:
+            return false
+        }
+        return true
     }
 }
 

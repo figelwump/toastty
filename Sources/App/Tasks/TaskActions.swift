@@ -12,6 +12,46 @@ enum TaskActions {
             .requestMerge(workspaceID: workspaceID, mode: .mergeAndCleanUp, route: .withoutChecks)
     }
 
+    /// Asks at once about a Merge whose prompt waits because a person typed
+    /// in the agent's terminal: send the merge prompt anyway, keep waiting
+    /// for a new turn, or cancel the merge. Nothing to ask for other waits,
+    /// which end by themselves; the task's status line names them.
+    static func askAboutMergePromptDraft(_ wait: TaskMergePromptWait?, taskID: UUID, coordinator: TaskCoordinator) {
+        guard let wait, wait.hold == .possibleDraft else { return }
+        Task { @MainActor in
+            let answer = await ModalDialogQueue.run { () -> Int in
+                let alert = NSAlert()
+                alert.messageText = "Is the agent's prompt empty?"
+                let time = wait.typedAt.map { " at \($0.formatted(date: .omitted, time: .shortened))" } ?? ""
+                alert.informativeText = "You typed in this task's terminal\(time). Toastty types the merge prompt "
+                    + "only at an empty prompt, so the merge waits. If the prompt is empty, send the merge prompt now."
+                alert.addButton(withTitle: "Send Merge Prompt")
+                alert.addButton(withTitle: "Keep Waiting")
+                alert.addButton(withTitle: "Cancel Merge")
+                switch alert.runModal() {
+                case .alertFirstButtonReturn: return 1
+                case .alertThirdButtonReturn: return 3
+                default: return 2
+                }
+            }
+            // The answer is about this Merge only: a newer one asks again.
+            guard coordinator.records.record(id: taskID)?.mergePromptWait?.since == wait.since else { return }
+            switch answer {
+            case 1:
+                if coordinator.sendMergePromptAnyway(taskID: taskID, requestedAt: wait.since, typedAt: wait.typedAt) == false {
+                    WorkspaceMergeCoordinator.presentAlert(
+                        title: "The Merge Still Waits",
+                        message: "The agent's prompt changed. Check it, then use Send Anyway in its terminal."
+                    )
+                }
+            case 3:
+                perform("Unable to Cancel the Merge") { try coordinator.cancelMerge(taskID: taskID) }
+            default:
+                break
+            }
+        }
+    }
+
     /// Retry Clean Up from a task space's header or sidebar menu. A task
     /// space goes through its task, which knows when a retry would stop
     /// again and removes the worktree another way; other workspaces retry
@@ -95,7 +135,8 @@ enum TaskActions {
     ) throws {
         switch action {
         case .merge:
-            try coordinator.requestMerge(taskID: taskID)
+            let wait = try coordinator.requestMerge(taskID: taskID)
+            askAboutMergePromptDraft(wait, taskID: taskID, coordinator: coordinator)
         case .mergeWithoutChecks:
             try coordinator.requestMerge(taskID: taskID, route: .withoutChecks)
         case .cancelMerge:

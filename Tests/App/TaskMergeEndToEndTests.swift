@@ -1575,6 +1575,173 @@ struct TaskMergeEndToEndTests: AutomationSocketServerTestSupport {
         }
     }
 
+    // MARK: - The merge prompt's wait
+
+    /// A task made to finish another branch's pull request has its worktree
+    /// on its own local branch. Merge goes through the agent, and the
+    /// pull request script accepts that worktree from the task record.
+    @Test
+    func aTaskOnAnotherLocalBranchThanItsPullRequestMerges() async throws {
+        try await withScenario(pullRequestBranch: "outfit/tsk-shared") { scenario in
+            scenario.agentAtPrompt()
+            let wait = try scenario.tasks.requestMerge(taskID: scenario.taskID, route: .agent)
+            #expect(wait == nil)
+            #expect(scenario.fakeSessions.delivered.last?.text.hasPrefix("Use the toastty-task-merge skill.") == true)
+            // The merge skill's turn calls task merge.
+            scenario.reportAgent(.working)
+            let merged = try await scenario.tasks.mergeAndAwaitAnswer(
+                taskID: scenario.taskID, expectedHead: scenario.head, caller: scenario.agentCaller
+            )
+            #expect(merged.mergeFailure == nil)
+            await scenario.waitUntil("GitHub merges it") { FileManager.default.fileExists(atPath: scenario.mergedMarker) }
+            scenario.reportAgent(.ready)
+            await scenario.waitUntil("the cleanup finishes") { scenario.record?.cleanup?.finishedAt != nil }
+            #expect(scenario.record?.mergedAt != nil)
+            #expect(scenario.record?.cleanup?.problem == nil)
+            #expect(FileManager.default.fileExists(atPath: scenario.worktree) == false)
+        }
+    }
+
+    /// A person typed in the agent's terminal after its last turn started,
+    /// so text can still be at its prompt. The merge says so at once, on
+    /// the board and in task get, and the user's word that the prompt is
+    /// empty sends the prompt.
+    @Test
+    func aMergePromptHeldByTypingSaysWhyAndCanBeSentAnyway() async throws {
+        try await withScenario { scenario in
+            scenario.agentAtPrompt()
+            let typedAt = Date()
+            scenario.fakeSessions.userInputAt[scenario.taskPanelID] = typedAt
+            let wait = try scenario.tasks.requestMerge(taskID: scenario.taskID, route: .agent)
+            #expect(wait?.hold == .possibleDraft)
+            #expect(wait?.typedAt == typedAt)
+            #expect(scenario.fakeSessions.delivered.isEmpty)
+            #expect(scenario.tasks.isMergeStarting(taskID: scenario.taskID))
+            #expect(scenario.tasks.mergePromptDraftNotices[scenario.taskPanelID]?.taskID == scenario.taskID)
+            let item = try #require(scenario.boardItem)
+            #expect(item.merge == .waitingForPrompt)
+            #expect(TaskBoardPresentation.statusLine(item).hasPrefix("Merge waits: you typed in the agent's terminal at "))
+            #expect(TaskBoardPresentation.detailActions(item) == [.cancelMerge])
+
+            let taskSocketPath = temporarySocketPath()
+            let taskServer = try makeTaskServer(scenario, socketPath: taskSocketPath)
+            defer { withExtendedLifetime(taskServer) {} }
+            try waitForSocket(at: taskSocketPath)
+            scenario.socketPath = taskSocketPath
+            let get = try await scenario.cli(["--json", "task", "get", scenario.taskID.uuidString])
+            #expect(get.status == 0, "\(get.output)")
+            #expect(get.output.contains("\"merge\" : \"waitingForPrompt\""), "\(get.output)")
+            #expect(get.output.contains("\"hold\" : \"possibleDraft\""), "\(get.output)")
+
+            // A confirmation for other typing, or for another Merge, does not count.
+            let requestedAt = try #require(wait?.since)
+            let tasks = scenario.tasks!
+            let taskID = scenario.taskID
+            #expect(tasks.sendMergePromptAnyway(taskID: taskID, requestedAt: requestedAt, typedAt: typedAt.addingTimeInterval(-1)) == false)
+            #expect(tasks.sendMergePromptAnyway(taskID: taskID, requestedAt: requestedAt.addingTimeInterval(-1), typedAt: typedAt) == false)
+            // Typing again after the confirmation keeps the prompt held.
+            #expect(tasks.sendMergePromptAnyway(taskID: taskID, requestedAt: requestedAt, typedAt: typedAt))
+            let typedAgain = typedAt.addingTimeInterval(1)
+            scenario.fakeSessions.userInputAt[scenario.taskPanelID] = typedAgain
+            await scenario.waitUntil("the hold follows the new typing") { scenario.record?.mergePromptWait?.typedAt == typedAgain }
+            try await Task.sleep(for: .milliseconds(1_500))
+            #expect(scenario.fakeSessions.delivered.isEmpty)
+            #expect(tasks.sendMergePromptAnyway(taskID: taskID, requestedAt: requestedAt, typedAt: typedAgain))
+            await scenario.waitUntil("the merge prompt is typed") { scenario.fakeSessions.delivered.isEmpty == false }
+            #expect(scenario.fakeSessions.delivered.last?.text.hasPrefix("Use the toastty-task-merge skill.") == true)
+            #expect(scenario.record?.mergePromptWait == nil)
+            #expect(scenario.record?.mergeRequestedAt != nil)
+            #expect(scenario.tasks.mergePromptDraftNotices.isEmpty)
+            #expect(scenario.tasks.isMergeStarting(taskID: scenario.taskID) == false)
+        }
+    }
+
+    /// A merge pressed while the agent works waits for its turn to end,
+    /// then the agent gets the prompt. Cancel Merge ends a wait.
+    @Test(arguments: [false, true])
+    func aMergePromptWaitsForTheTurnOrEndsWithCancel(cancel: Bool) async throws {
+        try await withScenario { scenario in
+            scenario.agentAtPrompt()
+            scenario.fakeSessions.report("agent", .working)
+            let wait = try scenario.tasks.requestMerge(taskID: scenario.taskID, route: .agent)
+            #expect(wait?.hold == .agentWorking)
+            let item = try #require(scenario.boardItem)
+            #expect(TaskBoardPresentation.statusLine(item) == "Merge waits: the agent is working on a turn")
+            if cancel {
+                try scenario.tasks.cancelMerge(taskID: scenario.taskID)
+                #expect(scenario.record?.mergePromptWait == nil)
+                #expect(scenario.record?.mergeRequestedAt == nil)
+                #expect(scenario.record?.mergeCancelledAt != nil)
+                scenario.fakeSessions.report("agent", .ready)
+                try await Task.sleep(for: .milliseconds(1_500))
+                #expect(scenario.fakeSessions.delivered.isEmpty)
+                #expect(scenario.boardItem?.merge == nil)
+            } else {
+                scenario.fakeSessions.report("agent", .ready)
+                await scenario.waitUntil("the merge prompt is typed") { scenario.fakeSessions.delivered.isEmpty == false }
+                #expect(scenario.record?.mergePromptWait == nil)
+                #expect(scenario.record?.mergeFailure == nil)
+            }
+        }
+    }
+
+    /// A prompt that never reaches the agent ends with its reason, which
+    /// the task shows, rather than a silent return to review.
+    @Test
+    func aMergePromptThatNeverReachesTheAgentStopsWithItsReason() async throws {
+        try await withScenario(mergePromptTurnTimeout: .seconds(2)) { scenario in
+            scenario.agentAtPrompt()
+            scenario.fakeSessions.report("agent", .working)
+            let merged = try scenario.watch(.merged)
+            try scenario.tasks.requestMerge(taskID: scenario.taskID, route: .agent)
+            await scenario.waitUntil("the wait stops") { scenario.record?.mergeFailure != nil }
+            let failure = try #require(scenario.record?.mergeFailure)
+            #expect(failure.cause == .notDelivered)
+            #expect(failure.reason == "the merge prompt waited 2 seconds and never reached the agent: the agent is working on a turn")
+            #expect(scenario.record?.mergePromptWait == nil)
+            #expect(scenario.record?.mergeRequestedAt == nil)
+            #expect(scenario.fakeSessions.delivered.isEmpty)
+            #expect(scenario.boardItem?.merge == nil)
+            // A watch until merged hears that the merge stopped.
+            await scenario.waitUntil("the watch fires") { scenario.fired(merged) }
+
+            // The agent that stops before it gets the prompt ends a new wait at once.
+            try scenario.tasks.requestMerge(taskID: scenario.taskID, route: .agent)
+            #expect(scenario.record?.mergeFailure == nil)
+            scenario.fakeSessions.sessions["agent"]?.isActive = false
+            await scenario.waitUntil("the wait stops") { scenario.record?.mergeFailure != nil }
+            #expect(scenario.record?.mergeFailure?.reason.hasPrefix("the task's agent stopped before it got the merge prompt") == true)
+        }
+    }
+
+    /// A merge prompt that waited when Toastty quit never reached the
+    /// agent: after the relaunch the task says so.
+    @Test
+    func aMergePromptThatWaitedAtQuitStopsAtLaunch() async throws {
+        try await withScenario(persistTaskRecords: true) { scenario in
+            scenario.agentAtPrompt()
+            scenario.fakeSessions.report("agent", .working)
+            try scenario.tasks.requestMerge(taskID: scenario.taskID, route: .agent)
+            #expect(scenario.record?.mergePromptWait != nil)
+
+            let relaunched = TaskCoordinator(
+                records: TaskRecordStore(fileURL: scenario.taskRecordsURL),
+                store: scenario.store,
+                launcher: nil,
+                configLoader: { TasksConfig() },
+                attachmentsDirectoryURL: URL(filePath: scenario.mergedMarker + "-attachments"),
+                hasActiveSession: { _ in false },
+                grantScope: { _, _ in }
+            )
+            let record = try #require(relaunched.records.record(id: scenario.taskID))
+            #expect(record.mergePromptWait == nil)
+            #expect(record.mergeRequestedAt == nil)
+            #expect(record.mergeFailure?.cause == .notDelivered)
+            #expect(record.mergeFailure?.reason.hasPrefix("Toastty quit before the task's agent got the merge prompt") == true)
+            try scenario.tasks.cancelMerge(taskID: scenario.taskID)
+        }
+    }
+
     /// A socket server on the scenario's store whose executor has the task
     /// coordinator, as the app's server has.
     private func makeTaskServer(_ scenario: Scenario, socketPath: String) throws -> AutomationSocketServer {
@@ -1757,6 +1924,21 @@ struct TaskMergeEndToEndTests: AutomationSocketServerTestSupport {
             sessionRuntimeStore.updateStatus(sessionID: "agent", status: SessionStatus(kind: kind, summary: kind.rawValue), at: Date())
         }
 
+        /// The task's agent, as the task coordinator sees it: at an open
+        /// prompt after a turn that ended a minute ago.
+        func agentAtPrompt() {
+            let start = Date().addingTimeInterval(-120)
+            var session = TaskSessionInfo(
+                sessionID: "agent", agent: .claude, panelID: taskPanelID, workspaceID: taskSpaceID,
+                cwd: worktree, isActive: true, isInTurn: false,
+                status: SessionStatus(kind: .ready, summary: "Ready")
+            )
+            session.latestTurnStartedAt = start
+            session.lastTurnEndedAt = start.addingTimeInterval(60)
+            session.statusUpdatedAt = start.addingTimeInterval(60)
+            fakeSessions.sessions["agent"] = session
+        }
+
         /// The user prompts the agent: input reaches its panel, then its
         /// turn starts. Only a turn after new input is new work.
         func promptAgent() {
@@ -1784,6 +1966,7 @@ struct TaskMergeEndToEndTests: AutomationSocketServerTestSupport {
         cleanupHold: TimeInterval = 0, pullRequestBranch: String = "fix/task-7",
         restoredCleanup: WorkspaceMergeRequest.Phase? = nil, persistTaskRecords: Bool = false,
         cleanupRetryDelays: [TimeInterval] = [],
+        mergePromptTurnTimeout: Duration = TaskCoordinator.defaultMergePromptTurnTimeout,
         _ body: (Scenario) async throws -> Void
     ) async throws {
         let root = URL(filePath: NSTemporaryDirectory())
@@ -1963,7 +2146,8 @@ struct TaskMergeEndToEndTests: AutomationSocketServerTestSupport {
             configLoader: { [unowned scenario] in scenario.config },
             attachmentsDirectoryURL: root.appendingPathComponent("attachments"),
             hasActiveSession: { _ in false },
-            grantScope: { _, _ in }
+            grantScope: { _, _ in },
+            mergePromptTurnTimeout: mergePromptTurnTimeout
         )
         scenario.tasks.sessions = scenario.fakeSessions
         scenario.tasks.merges = scenario.merges

@@ -173,6 +173,15 @@ struct TaskLocalPromptDraft: Equatable {
     let epoch: RemoteInputEpoch?
 }
 
+/// A merge prompt that waits because a person typed at the agent's
+/// prompt: the terminal offers to send it anyway, or to cancel the merge.
+struct TaskMergePromptDraftNotice: Equatable {
+    let taskID: UUID
+    /// The Merge it is about: `TaskMergePromptWait.since`.
+    let requestedAt: Date
+    let typedAt: Date?
+}
+
 struct TaskQueuedDraftNotice: Equatable {
     struct Confirmation: Equatable {
         let taskID: UUID
@@ -187,6 +196,16 @@ struct TaskQueuedDraftNotice: Equatable {
 
     let count: Int
     let confirmation: Confirmation
+}
+
+/// Whether a task's agent can take a message of Toastty's at its prompt
+/// now (`TaskCoordinator.automaticPromptAvailability`).
+enum TaskPromptAvailability: Equatable {
+    /// Open: the turn whose end opened the prompt.
+    case open(turnEnd: Date)
+    /// What holds the prompt. `typedAt` goes with `possibleDraft`: when a
+    /// person last typed there.
+    case held(TaskPromptHold, typedAt: Date? = nil)
 }
 
 /// What shows that a task's agent rests at its prompt, for a message that
@@ -458,6 +477,15 @@ final class TaskCoordinator: ObservableObject {
     var closeFinishedTaskSpace: ((_ workspaceID: UUID, _ previousStage: TaskStage?) -> Bool)?
     /// Merge prompts waiting for an agent's input to be ready.
     var mergeDeliveryTasks: [UUID: Task<Void, Never>] = [:]
+    /// By task ID, the typing time of a possible draft that the user said
+    /// is not at the prompt, for the merge prompt that waits on it.
+    var mergeDraftReleases: [UUID: Date] = [:]
+    /// By task ID, the Merge whose prompt `mergeDeliveryTasks` delivers,
+    /// so a stopped delivery does not forget a newer Merge's task.
+    var mergeDeliveryRequestTimes: [UUID: Date] = [:]
+    /// By panel ID, the merge prompts that wait because a person typed in
+    /// that panel's agent terminal, for the terminal's banner.
+    @Published var mergePromptDraftNotices: [UUID: TaskMergePromptDraftNotice] = [:]
     enum FableRecoveryResult {
         case starting
         case confirmed(sessionID: String)
@@ -559,6 +587,15 @@ final class TaskCoordinator: ObservableObject {
             guard case .updateTerminalPanelResumeRecord(let panelID, let resume) = action else { return }
             // Keep the previous binding when a session ends and clears it.
             self?.rememberTaskConversation(panelID: panelID, state: resume == nil ? previous : next)
+        }
+        // A merge prompt that waited when Toastty quit never reached the
+        // agent, and nothing waits for it now: the task says so.
+        let launchedAt = now()
+        records.updateEach { record in
+            guard record.mergePromptWait != nil else { return }
+            record.apply(.notDelivered(
+                at: launchedAt, reason: "Toastty quit before the task's agent got the merge prompt. Press Merge again"
+            ))
         }
     }
 

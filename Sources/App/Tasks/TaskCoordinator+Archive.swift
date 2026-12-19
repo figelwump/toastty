@@ -107,10 +107,12 @@ extension TaskCoordinator {
         let previousStage = board?.items().first { $0.taskID == taskID }?.stage
         try saveMergeState(taskID: taskID) {
             $0.archivedAt = $0.archivedAt ?? self.now()
+            $0.apply(.dropped)
             $0.mergeRequestedAt = nil
             $0.waiting = nil
             $0.productionDown = nil
         }
+        refreshMergePromptDraftNotices()
         startTeardown(taskID: taskID, kind: .archive, options: options, previousStage: previousStage)
         ToasttyLog.info("Archiving a task", category: .tasks, metadata: [
             "task_id": taskID.uuidString,

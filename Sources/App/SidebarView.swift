@@ -5015,6 +5015,9 @@ struct SidebarView: View {
             summary: boardItem.flatMap { item in
                 // The agent's question replaces its last status line.
                 if case .needsYou(.awaitingReply) = item.stage { return TaskBoardPresentation.replyLine(item) }
+                // So does a merge whose prompt waits for the agent: the
+                // row says why.
+                if item.merge == .waitingForPrompt { return TaskBoardPresentation.statusLine(item) }
                 // So does a start that may wait in the terminal: the session
                 // itself only shows that it waits.
                 if case .needsYou(.startWaitsInTerminal) = item.stage { return TaskBoardPresentation.statusLine(item) }

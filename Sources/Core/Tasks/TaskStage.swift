@@ -394,6 +394,9 @@ public enum TaskAgentActivity: Equatable, Sendable {
 
 /// An accepted merge that has not finished.
 public enum TaskMergeActivity: Equatable, Sendable {
+    /// The merge prompt waits for the task's agent: the reason is in
+    /// `TaskRecord.mergePromptWait`.
+    case waitingForPrompt
     /// The agent is checking the pull request with the merge skill.
     case checking
     /// Toastty is merging it.

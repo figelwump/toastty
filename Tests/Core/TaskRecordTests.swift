@@ -354,4 +354,77 @@ struct TaskRecordTests {
             #expect(TaskStartWork.isValidBranchPrefix(invalid) == false, "\(invalid)")
         }
     }
+
+    /// Each state of a Merge's prompt has an exit, and only the waiting
+    /// state takes the events that end it.
+    @Test
+    func aMergePromptWaitMovesOnlyThroughItsTransitions() {
+        let at = Date(timeIntervalSince1970: 1_000)
+        let later = at.addingTimeInterval(9)
+        var record = TaskRecord(createdAt: at, text: "Fix", title: "Fix", slug: "fix", source: .cli)
+        record.mergeFailure = TaskMergeFailure(at: at, reason: "old", cause: .refused)
+        func applying(_ event: TaskMergePromptEvent, to start: TaskRecord) -> (applied: Bool, record: TaskRecord) {
+            var copy = start
+            let applied = copy.apply(event)
+            return (applied, copy)
+        }
+        // Nothing waits, so nothing but a request applies.
+        for event in [TaskMergePromptEvent.held(.agentWorking, typedAt: nil), .delivered(at: at),
+                      .notDelivered(at: at, reason: "x"), .cancelled(at: at), .dropped] {
+            let result = applying(event, to: record)
+            #expect(result.applied == false, "\(event)")
+            #expect(result.record == record)
+        }
+        let requested = applying(.requested(at: at, hold: nil, typedAt: nil), to: record)
+        #expect(requested.applied)
+        #expect(requested.record.mergeRequestedAt == at)
+        #expect(requested.record.mergeFailure == nil)
+        // A second request while one waits is refused; the caller drops the first.
+        #expect(applying(.requested(at: later, hold: nil, typedAt: nil), to: requested.record).applied == false)
+
+        let typedAt = at.addingTimeInterval(-5)
+        let held = applying(.held(.possibleDraft, typedAt: typedAt), to: requested.record)
+        #expect(held.applied)
+        #expect(held.record.mergePromptWait == TaskMergePromptWait(since: at, hold: .possibleDraft, typedAt: typedAt))
+        let waiting = held.record
+
+        let delivered = applying(.delivered(at: later), to: waiting)
+        #expect(delivered.applied)
+        #expect(delivered.record.mergePromptWait == nil)
+        #expect(delivered.record.mergeRequestedAt == later)
+
+        let stopped = applying(.notDelivered(at: later, reason: "the agent is working on a turn"), to: waiting)
+        #expect(stopped.applied)
+        #expect(stopped.record.mergePromptWait == nil)
+        #expect(stopped.record.mergeRequestedAt == nil)
+        #expect(stopped.record.mergeFailure?.cause == .notDelivered)
+        #expect(stopped.record.mergeFailure?.reason == "the agent is working on a turn")
+
+        let cancelled = applying(.cancelled(at: later), to: waiting)
+        #expect(cancelled.applied)
+        #expect(cancelled.record.mergePromptWait == nil)
+        #expect(cancelled.record.mergeRequestedAt == nil)
+        #expect(cancelled.record.mergeCancelledAt == later)
+
+        let dropped = applying(.dropped, to: waiting)
+        #expect(dropped.applied)
+        #expect(dropped.record.mergePromptWait == nil)
+        #expect(dropped.record.mergeRequestedAt == nil)
+        #expect(dropped.record.mergeFailure == nil)
+    }
+
+    @Test
+    func aSavedMergePromptWaitLoadsAndAnOlderRecordHasNone() throws {
+        var record = TaskRecord(createdAt: Date(timeIntervalSince1970: 1_000), text: "Fix", title: "Fix", slug: "fix", source: .cli)
+        record.apply(.requested(at: Date(timeIntervalSince1970: 1_000), hold: .possibleDraft,
+                                typedAt: Date(timeIntervalSince1970: 990)))
+        let data = try JSONEncoder().encode(record)
+        let decoded = try JSONDecoder().decode(TaskRecord.self, from: data)
+        #expect(decoded == record)
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        var object = try #require(json)
+        object["mergePromptWait"] = nil
+        let older = try JSONDecoder().decode(TaskRecord.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(older.mergePromptWait == nil)
+    }
 }
