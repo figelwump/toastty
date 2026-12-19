@@ -24,6 +24,12 @@ struct TaskCoordinationTests {
         return fixture.sessions.delivered.filter { $0.panelID == panel }.map(\.text)
     }
 
+    /// What holds the prompt for the task's next waiting message, as
+    /// `task get` and the task's line report it.
+    private func heldBy(_ fixture: Fixture, _ record: TaskRecord) -> TaskPromptHold? {
+        fixture.record(record.id)?.nextWaitingMessage?.promptWait?.hold
+    }
+
     // MARK: - Send
 
     @Test func checkedApprovalWaitsForAnOpenPromptAndIsOnlyTypedOnce() async throws {
@@ -1175,28 +1181,36 @@ struct TaskCoordinationTests {
 
         let (queued, position) = try coordinator.queueMessage(taskID: task.id, text: "Logs show the crash", from: "the coordinator")
         #expect(queued.isWaiting && position == 1)
+        #expect(queued.promptWait == TaskPromptWait(since: queued.queuedAt, hold: .agentWorking))
         #expect(try messages(fixture, to: task).isEmpty)
 
         fixture.sessions.report(session, .error, at: Date().addingTimeInterval(1))
         coordinator.evaluateWatches()
+        #expect(heldBy(fixture, task) == .agentStopped)
         fixture.sessions.report(session, .working)
         fixture.sessions.report(session, .needsApproval)
         coordinator.evaluateWatches()
+        #expect(heldBy(fixture, task) == .agentAsks)
         // A provider can still show a question while its hooks say ready.
         fixture.sessions.sessionsShowingInteraction.insert(session)
         fixture.sessions.report(session, .ready, at: Date().addingTimeInterval(2))
         coordinator.evaluateWatches()
         #expect(try messages(fixture, to: task).isEmpty)
         #expect(fixture.record(task.id)?.waitingMessages.count == 1)
+        #expect(heldBy(fixture, task) == .agentAsks)
 
         // Text that a person typed during that turn can still be in the
-        // prompt: the message keeps waiting.
+        // prompt: the message keeps waiting, and says since when.
         let panel = try panelID(task)
         fixture.sessions.sessionsShowingInteraction.remove(session)
-        fixture.sessions.userInputAt[panel] = Date()
+        let typedAt = Date()
+        fixture.sessions.userInputAt[panel] = typedAt
         coordinator.evaluateWatches()
         #expect(try messages(fixture, to: task).isEmpty)
         #expect(fixture.record(task.id)?.waitingMessages.count == 1)
+        #expect(fixture.record(task.id)?.nextWaitingMessage?.promptWait == TaskPromptWait(
+            since: queued.queuedAt, hold: .possibleDraft, typedAt: typedAt
+        ))
 
         // The person sends that text, and the turn it starts ends.
         fixture.sessions.report(session, .working, at: Date().addingTimeInterval(3))
@@ -1208,6 +1222,7 @@ struct TaskCoordinationTests {
         #expect(sent.outcome?.kind == .sent)
         #expect(sent.outcome?.sessionID == session)
         #expect(sent.text.isEmpty)
+        #expect(sent.promptWait == nil)
         #expect(sent.from == "the coordinator")
 
         // A queued send to a prompt that holds typed text is saved, not
@@ -1316,12 +1331,14 @@ struct TaskCoordinationTests {
         fixture.sessions.report(session, .ready, at: start.addingTimeInterval(1))
         coordinator.evaluateWatches()
         #expect(try messages(fixture, to: task).isEmpty)
+        #expect(heldBy(fixture, task) == .otherMessage)
         coordinator.mergeDeliveryTasks[task.id] = nil
 
         _ = try coordinator.setWaiting(taskID: task.id, reason: "email replies", wakeAt: Date().addingTimeInterval(3600))
         try coordinator.records.save(id: task.id) { $0.waiting?.wakeAt = Date().addingTimeInterval(-1) }
         coordinator.evaluateWatches()
         #expect(try messages(fixture, to: task).isEmpty)
+        #expect(heldBy(fixture, task) == .otherMessage)
         coordinator.evaluateWakes()
         #expect(try messages(fixture, to: task).count == 1)
         #expect(try messages(fixture, to: task).first?.hasPrefix("[Toastty wake]") == true)
@@ -1349,6 +1366,8 @@ struct TaskCoordinationTests {
         }
 
         fixture.sessions.stop(try sessionID(task))
+        fixture.coordinator.evaluateWatches()
+        #expect(heldBy(fixture, task) == .agentNotRunning)
         fixture.sessions.sessions["restored"] = TaskSessionInfo(
             sessionID: "restored", agent: .claude, panelID: try panelID(task), workspaceID: try #require(task.taskSpaceWorkspaceID),
             cwd: nil, isActive: true, isInTurn: false, nativeConversationID: nil, title: nil
@@ -1360,6 +1379,7 @@ struct TaskCoordinationTests {
         relaunched.evaluateWatches()
         #expect(relaunched.wasInterruptedAtQuit(try #require(fixture.record(task.id))))
         #expect(try messages(fixture, to: task).isEmpty)
+        #expect(heldBy(fixture, task) == .turnCutOff)
 
         // The cut-off turn went on and ended; now the task asks the user.
         try relaunched.records.save(id: task.id) {
@@ -1368,6 +1388,7 @@ struct TaskCoordinationTests {
         }
         relaunched.evaluateWatches()
         #expect(try messages(fixture, to: task).isEmpty)
+        #expect(heldBy(fixture, task) == .taskQuestion)
 
         try relaunched.records.save(id: task.id) { $0.replyRequest = nil }
         // The monitor that reconcileAfterLaunch started picks it up.

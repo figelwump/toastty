@@ -131,7 +131,7 @@ public struct TaskRecord: Codable, Equatable, Identifiable, Sendable {
     /// has the merge prompt: what the prompt waits for. Change it only
     /// with `apply(_:)`. Optional so records saved before it existed still
     /// load.
-    public var mergePromptWait: TaskMergePromptWait?
+    public var mergePromptWait: TaskPromptWait?
     /// The steps that closed the task space and removed its worktree after
     /// a merge, an archive, or a release, and why they stopped if they did.
     public var cleanup: TaskCleanup?
@@ -282,9 +282,9 @@ public struct TaskMergeFailure: Codable, Equatable, Sendable {
     }
 }
 
-/// What keeps the task's agent from taking the merge prompt of a Merge
-/// now. Toastty types the prompt only at an open prompt that holds no
-/// text and no other message.
+/// What keeps a message of Toastty's from the task agent's prompt now:
+/// the merge prompt of a Merge, or a queued message. Toastty types one
+/// only at an open prompt that holds no text and no other message.
 public enum TaskPromptHold: String, Codable, Equatable, Sendable {
     /// The agent starts or resumes, or has not reported its state yet.
     case agentStarting
@@ -299,15 +299,31 @@ public enum TaskPromptHold: String, Codable, Equatable, Sendable {
     /// Another message of Toastty's goes to this prompt first, or a
     /// message that Toastty typed may still be there without its Return.
     case otherMessage
+    /// An error ended the agent's turn. A `--queue` message waits for a
+    /// turn that ends without one.
+    case agentStopped
+    /// No agent runs in the task.
+    case agentNotRunning
+    /// The task's question waits for the user's answer. A `--queue`
+    /// message waits for it.
+    case taskQuestion
+    /// A quit cut off the agent's turn. A `--queue` message waits until
+    /// the agent starts another turn.
+    case turnCutOff
 }
 
-/// A merge prompt that waits for the task's agent.
-public struct TaskMergePromptWait: Codable, Equatable, Sendable {
-    /// When the user asked for the merge.
+/// A message of Toastty's that waits for the task agent's prompt: the
+/// merge prompt of a Merge (`TaskRecord.mergePromptWait`), or a queued
+/// message (`TaskQueuedMessage.promptWait`).
+public struct TaskPromptWait: Codable, Equatable, Sendable {
+    /// When it began to wait: when the user asked for the merge, or when
+    /// the message was queued.
     public var since: Date
     /// What the prompt waits for. `nil` while Toastty types it.
     public var hold: TaskPromptHold?
-    /// With `possibleDraft`: when the person last typed there.
+    /// With `possibleDraft`: when the person typed there. For a merge
+    /// prompt, the last key, which a Send Anyway must match; for a queued
+    /// message, the first key of that hold, so typing saves nothing more.
     public var typedAt: Date?
 
     public init(since: Date, hold: TaskPromptHold?, typedAt: Date? = nil) {
@@ -347,7 +363,7 @@ extension TaskRecord {
     public mutating func apply(_ event: TaskMergePromptEvent) -> Bool {
         switch (mergePromptWait, event) {
         case (nil, .requested(let at, let hold, let typedAt)):
-            mergePromptWait = TaskMergePromptWait(since: at, hold: hold, typedAt: typedAt)
+            mergePromptWait = TaskPromptWait(since: at, hold: hold, typedAt: typedAt)
             mergeRequestedAt = at
             mergeCancelledAt = nil
             mergeFailure = nil

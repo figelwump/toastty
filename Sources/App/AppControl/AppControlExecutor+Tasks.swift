@@ -325,6 +325,7 @@ extension AppControlExecutor {
             result["delivery"] = .string("queued")
             result["delivered"] = .bool(false)
             result["queuePosition"] = position.map(AutomationJSONValue.int) ?? .null
+            result["promptWait"] = message.promptWait.map(promptWaitSnapshot) ?? .null
             result["message"] = .string(
                 "Toastty saved the message and types it at the agent's next open prompt, after its turn ends. Nothing is typed until then. task get lists it under queuedMessages."
             )
@@ -1124,6 +1125,18 @@ extension AppControlExecutor {
         ]
     }
 
+    /// What holds the agent's prompt for a merge prompt or a queued
+    /// message, as `task.get` and `task.send` report it.
+    static func promptWaitSnapshot(_ wait: TaskPromptWait) -> AutomationJSONValue {
+        func date(_ value: Date?) -> AutomationJSONValue {
+            value.map { .string(ISO8601DateFormatter().string(from: $0)) } ?? .null
+        }
+        return .object([
+            "since": date(wait.since), "hold": wait.hold.map { .string($0.rawValue) } ?? .null, "typedAt": date(wait.typedAt),
+            "reason": .string(TaskBoardPresentation.promptHoldPhrase(wait)),
+        ])
+    }
+
     static func taskSnapshot(_ record: TaskRecord, stage: TaskStageSnapshot? = nil) -> [String: AutomationJSONValue] {
         func optional(_ value: String?) -> AutomationJSONValue { value.map(AutomationJSONValue.string) ?? .null }
         func date(_ value: Date?) -> AutomationJSONValue { optional(value.map { ISO8601DateFormatter().string(from: $0) }) }
@@ -1229,15 +1242,11 @@ extension AppControlExecutor {
                     "at": date(message.outcome?.at),
                     "sessionID": optional(message.outcome?.sessionID),
                     "reason": optional(message.outcome?.reason),
+                    "promptWait": message.promptWait.map(promptWaitSnapshot) ?? .null,
                 ])
             }),
             "mergeRequestedAt": date(record.mergeRequestedAt),
-            "mergePromptWait": record.mergePromptWait.map { wait in
-                .object([
-                    "since": date(wait.since), "hold": optional(wait.hold?.rawValue), "typedAt": date(wait.typedAt),
-                    "reason": .string(TaskBoardPresentation.mergePromptHoldPhrase(wait)),
-                ])
-            } ?? .null,
+            "mergePromptWait": record.mergePromptWait.map(promptWaitSnapshot) ?? .null,
             "mergeCancelledAt": date(record.mergeCancelledAt),
             "mergeFailure": record.mergeFailure.map {
                 .object([

@@ -859,6 +859,15 @@ worktree.
   survives a restart of the agent and of Toastty, and goes to the agent that
   works on the task then.
 
+  Toastty records why the next message waits, as it does for a Merge. When
+  the wait does not end by itself, the task's line says so in place of the
+  agent's state: **Message waits:** (or **2 messages wait:**) and the reason,
+  such as "you typed in the agent's terminal at 12:44 PM, and that text can
+  still be at its prompt", "a quit cut off the agent's last turn, and the
+  agent has not started a new one" or "no agent runs in the task". The
+  sidebar row, the Tasks view and the phone show that line. A merge under
+  way, the task's question and a finished task keep their own line.
+
   When a possible Mac draft holds queued messages, the task terminal shows
   how many are waiting. If you have cleared the prompt, choose **Send Anyway**
   and confirm. Toastty checks for a change to the terminal input or agent
@@ -868,7 +877,12 @@ worktree.
   The sender learns what happened from `toastty task get <task-id>`: each
   message under `queuedMessages` has its `messageID`, `from`, `queuedAt`, and
   `state`: `queued`, `sent`, `sentUnconfirmed` or `dropped`, with the time in
-  `at`. Toastty drops the waiting messages, with the reason, when the task
+  `at`. While it waits, `promptWait` says what holds the prompt for it, with
+  the same fields as `mergePromptWait`: `since`, `hold`, `typedAt` and
+  `reason`. `hold` is `agentStarting`, `agentWorking`, `agentAsks`,
+  `possibleDraft`, `agentStopped`, `agentNotRunning`, `taskQuestion`,
+  `turnCutOff`, or `otherMessage` for a message behind the next one. The
+  `queued` result of the send has the same `promptWait`. Toastty drops the waiting messages, with the reason, when the task
   merges, ships, is marked Done, finishes through its child tasks or is
   archived first, and lists a message
   for 24 hours after it leaves the queue. To read the agent's answer, watch

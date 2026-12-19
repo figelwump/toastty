@@ -30,6 +30,11 @@ public struct TaskQueuedMessage: Codable, Equatable, Identifiable, Sendable {
     public var steer: Bool?
     /// `nil` while the message waits.
     public var outcome: Outcome?
+    /// While the message waits: what holds the agent's prompt for it, as
+    /// Toastty last found it (`TaskRecord.recordMessagePromptHold`). `nil`
+    /// before Toastty first looked, and once the message leaves the queue.
+    /// Optional so records saved before it existed still load.
+    public var promptWait: TaskPromptWait?
 
     public struct Outcome: Codable, Equatable, Sendable {
         public enum Kind: String, Codable, Sendable {
@@ -79,6 +84,7 @@ public struct TaskQueuedMessage: Codable, Equatable, Identifiable, Sendable {
         var settled = self
         settled.text = ""
         settled.outcome = outcome
+        settled.promptWait = nil
         return settled
     }
 }
@@ -91,6 +97,41 @@ extension TaskRecord {
     /// first.
     public var waitingMessages: [TaskQueuedMessage] {
         (queuedMessages ?? []).filter(\.isWaiting)
+    }
+
+    /// The waiting message that Toastty types next: the oldest from a
+    /// `task send` without `--queue`, which go first, else the oldest.
+    public var nextWaitingMessage: TaskQueuedMessage? {
+        let waiting = waitingMessages
+        return waiting.first(where: \.isSteer) ?? waiting.first
+    }
+
+    /// Records what holds the agent's prompt for the waiting messages:
+    /// `hold` for `nextMessageID`, the message that Toastty types next, and
+    /// `otherMessage` for each message behind it. `typedAt` goes with
+    /// `possibleDraft`: when the typing that holds the prompt began. Later
+    /// keys do not move it, so that typing at the prompt does not save the
+    /// record again and again. Changes nothing, and returns `false`, when
+    /// that message is no longer next or nothing changed.
+    @discardableResult
+    public mutating func recordMessagePromptHold(_ hold: TaskPromptHold, typedAt: Date?, nextMessageID: UUID) -> Bool {
+        guard let messages = queuedMessages, nextWaitingMessage?.id == nextMessageID else { return false }
+        let updated = messages.map { message in
+            guard message.isWaiting else { return message }
+            var held = message
+            if message.id == nextMessageID {
+                let draftSince = message.promptWait?.hold == .possibleDraft ? message.promptWait?.typedAt : nil
+                held.promptWait = TaskPromptWait(
+                    since: message.queuedAt, hold: hold, typedAt: hold == .possibleDraft ? draftSince ?? typedAt : nil
+                )
+            } else {
+                held.promptWait = TaskPromptWait(since: message.queuedAt, hold: .otherMessage)
+            }
+            return held
+        }
+        guard updated != messages else { return false }
+        queuedMessages = updated
+        return true
     }
 
     /// Drops the waiting messages that `matching` picks, with the reason,

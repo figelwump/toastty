@@ -186,4 +186,57 @@ struct TaskWatchTests {
         let decoded = try JSONDecoder().decode(TaskRecord.self, from: JSONEncoder().encode(record))
         #expect(decoded.queuedMessages == record.queuedMessages)
     }
+
+    /// The message that goes next keeps what holds the prompt for it, and
+    /// each one behind it waits for another message. A `task send` message
+    /// goes before older `--queue` messages. Leaving the queue clears the
+    /// hold, and a record saved before holds existed still loads.
+    @Test
+    func theNextQueuedMessageRecordsWhatHoldsThePrompt() throws {
+        var record = TaskRecord(createdAt: made, text: "t", title: "t", slug: "t", source: .cli)
+        let sent = TaskQueuedMessage(text: "", from: "a", queuedAt: made, outcome: .init(kind: .sent, at: made))
+        let queued = TaskQueuedMessage(text: "Facts", from: "a", queuedAt: made.addingTimeInterval(1))
+        let steer = TaskQueuedMessage(text: "Use 300 ms", from: "the coordinator", queuedAt: made.addingTimeInterval(2), steer: true)
+        record.queuedMessages = [sent, queued, steer]
+        #expect(record.nextWaitingMessage?.id == steer.id)
+
+        // A hold found for a message that no longer goes next changes nothing.
+        let typedAt = made.addingTimeInterval(5)
+        let notNext = record.recordMessagePromptHold(.possibleDraft, typedAt: typedAt, nextMessageID: queued.id)
+        #expect(notNext == false)
+        #expect(record.queuedMessages?.allSatisfy { $0.promptWait == nil } == true)
+
+        let held = record.recordMessagePromptHold(.possibleDraft, typedAt: typedAt, nextMessageID: steer.id)
+        #expect(held)
+        let draft = TaskPromptWait(since: steer.queuedAt, hold: .possibleDraft, typedAt: typedAt)
+        #expect(record.queuedMessages?.map(\.promptWait) == [nil, TaskPromptWait(since: queued.queuedAt, hold: .otherMessage), draft])
+        // More typing keeps the time the hold began, and saves nothing.
+        let typedAgain = record.recordMessagePromptHold(.possibleDraft, typedAt: typedAt.addingTimeInterval(30), nextMessageID: steer.id)
+        #expect(typedAgain == false)
+        #expect(record.queuedMessages?.last?.promptWait == draft)
+        // The time of the typing goes only with a possible draft.
+        let working = record.recordMessagePromptHold(.agentWorking, typedAt: typedAt, nextMessageID: steer.id)
+        #expect(working)
+        #expect(record.queuedMessages?.last?.promptWait == TaskPromptWait(since: steer.queuedAt, hold: .agentWorking))
+        // Typing after that is a new hold with its own time.
+        let typedLater = typedAt.addingTimeInterval(60)
+        let newDraft = record.recordMessagePromptHold(.possibleDraft, typedAt: typedLater, nextMessageID: steer.id)
+        #expect(newDraft)
+        #expect(record.queuedMessages?.last?.promptWait?.typedAt == typedLater)
+
+        let data = try JSONEncoder().encode(record)
+        let decoded = try JSONDecoder().decode(TaskRecord.self, from: data)
+        #expect(decoded == record)
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        var object = try #require(json)
+        var messages = try #require(object["queuedMessages"] as? [[String: Any]])
+        for index in messages.indices { messages[index]["promptWait"] = nil }
+        object["queuedMessages"] = messages
+        let older = try JSONDecoder().decode(TaskRecord.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(older.queuedMessages?.map(\.id) == record.queuedMessages?.map(\.id))
+        #expect(older.queuedMessages?.allSatisfy { $0.promptWait == nil } == true)
+
+        record.dropWaitingMessages(reason: "the task was archived", at: made.addingTimeInterval(10))
+        #expect(record.queuedMessages?.allSatisfy { $0.promptWait == nil } == true)
+    }
 }

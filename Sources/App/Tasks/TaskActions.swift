@@ -16,7 +16,7 @@ enum TaskActions {
     /// in the agent's terminal: send the merge prompt anyway, keep waiting
     /// for a new turn, or cancel the merge. Nothing to ask for other waits,
     /// which end by themselves; the task's status line names them.
-    static func askAboutMergePromptDraft(_ wait: TaskMergePromptWait?, taskID: UUID, coordinator: TaskCoordinator) {
+    static func askAboutMergePromptDraft(_ wait: TaskPromptWait?, taskID: UUID, coordinator: TaskCoordinator) {
         guard let wait, wait.hold == .possibleDraft else { return }
         Task { @MainActor in
             let answer = await ModalDialogQueue.run { () -> Int in

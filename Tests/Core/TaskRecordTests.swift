@@ -385,7 +385,7 @@ struct TaskRecordTests {
         let typedAt = at.addingTimeInterval(-5)
         let held = applying(.held(.possibleDraft, typedAt: typedAt), to: requested.record)
         #expect(held.applied)
-        #expect(held.record.mergePromptWait == TaskMergePromptWait(since: at, hold: .possibleDraft, typedAt: typedAt))
+        #expect(held.record.mergePromptWait == TaskPromptWait(since: at, hold: .possibleDraft, typedAt: typedAt))
         let waiting = held.record
 
         let delivered = applying(.delivered(at: later), to: waiting)

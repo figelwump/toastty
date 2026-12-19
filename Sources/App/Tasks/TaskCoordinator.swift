@@ -177,7 +177,7 @@ struct TaskLocalPromptDraft: Equatable {
 /// prompt: the terminal offers to send it anyway, or to cancel the merge.
 struct TaskMergePromptDraftNotice: Equatable {
     let taskID: UUID
-    /// The Merge it is about: `TaskMergePromptWait.since`.
+    /// The Merge it is about: `TaskPromptWait.since`.
     let requestedAt: Date
     let typedAt: Date?
 }

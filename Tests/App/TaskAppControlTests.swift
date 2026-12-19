@@ -1260,6 +1260,86 @@ struct TaskAppControlTests {
             _ = try await executor.runActionAsync(id: "task.send", args: both, context: context())
         }
     }
+
+    /// The reported case: a person pressed a key in the agent's terminal
+    /// during its turn, so a queued message waits after the turn. The send,
+    /// task.get and the task's line say why, in the words of a waiting
+    /// merge, and the next turn sends it and clears the reason.
+    @Test func aHeldMessageSaysWhyInTaskGetAndOnTheTasksLine() async throws {
+        let fixture = try TaskCoordinatorTests.Fixture()
+        // The coordinator holds its board weakly.
+        let board = TaskBoardStore(
+            coordinator: fixture.coordinator,
+            store: fixture.store,
+            sessionRuntimeStore: fixture.sessionRuntimeStore,
+            pullRequests: PullRequestStateCache(runner: OfflineGitHub()),
+            refreshInterval: nil,
+            releaseCheckInterval: nil
+        )
+        fixture.coordinator.board = board
+        let executor = makeExecutor(fixture, coordinator: fixture.coordinator)
+        let typed = useLiveSessions(fixture)
+        let task = try await fixture.coordinator.create(TaskCreateRequest(text: "mine", workspaceID: fixture.workspaceID, agent: "claude"))
+        await fixture.waitForSetup(task.id)
+        let started = try #require(fixture.record(task.id))
+        let session = try #require(started.operation.agentLaunch?.sessionID)
+        let panel = try #require(started.operation.taskSpace?.panelID)
+        func report(_ kind: SessionStatusKind) {
+            fixture.sessionRuntimeStore.updateStatus(sessionID: session, status: SessionStatus(kind: kind, summary: "\(kind)"), at: Date())
+        }
+        func line() -> String? {
+            board.items().first { $0.id == .task(task.id) }.map { TaskBoardPresentation.statusLine($0) }
+        }
+        func promptWait() throws -> AutomationJSONValue? {
+            let got = try executor.runQuery(id: "task.get", args: ["taskID": .string(task.id.uuidString)])
+            guard case .array(let messages)? = got["queuedMessages"], case .object(let first)? = messages.first else { return nil }
+            return first["promptWait"]
+        }
+        report(.working)
+        let typedBefore = typed.entries.count
+
+        let sent = try executor.runAction(
+            id: "task.send",
+            args: ["taskID": .string(task.id.uuidString), "text": .string("Rebase on main"), "queue": .bool(true)],
+            context: context()
+        )
+        #expect(sent.result?["delivery"] == .string("queued"))
+        guard case .object(let working)? = sent.result?["promptWait"] else {
+            Issue.record("the send says nothing about the wait: \(String(describing: sent.result))")
+            return
+        }
+        #expect(working["hold"] == .string("agentWorking"))
+        #expect(working["reason"] == .string("the agent is working on a turn"))
+        #expect(working["typedAt"] == .null)
+        // A wait that ends with the turn leaves the agent's state on the line.
+        #expect(line()?.hasSuffix(" · working") == true, "\(String(describing: line()))")
+
+        // A key during the turn: the text can still be at the prompt.
+        fixture.sessionRuntimeStore.noteUserInput(panelID: panel)
+        let typedAt = try #require(fixture.sessionRuntimeStore.lastPromptInputAt(panelID: panel))
+        report(.idle)
+        fixture.coordinator.evaluateWatches()
+        #expect(typed.entries.count == typedBefore)
+        let reason = "you typed in the agent's terminal at \(typedAt.formatted(date: .omitted, time: .shortened)), and that text can still be at its prompt"
+        guard case .object(let draft)? = try promptWait() else {
+            Issue.record("task.get says nothing about the wait")
+            return
+        }
+        #expect(draft["hold"] == .string("possibleDraft"))
+        #expect(draft["typedAt"] == .string(ISO8601DateFormatter().string(from: typedAt)))
+        #expect(draft["reason"] == .string(reason))
+        #expect(line() == "Message waits: \(reason)")
+
+        // The person sends the text; the prompt after that turn takes the
+        // message, and the reason goes.
+        report(.working)
+        report(.idle)
+        fixture.coordinator.evaluateWatches()
+        fixture.coordinator.evaluateWatches()
+        #expect(typed.entries.count == typedBefore + 1)
+        #expect(try promptWait() == .null)
+        #expect(line()?.hasPrefix("Message waits") == false, "\(String(describing: line()))")
+    }
 }
 
 extension TaskAppControlTests {
