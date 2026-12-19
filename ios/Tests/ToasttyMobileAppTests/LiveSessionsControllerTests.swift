@@ -40,6 +40,11 @@ final class LiveSessionsControllerTests: XCTestCase {
 
         let alpha = try XCTUnwrap(home.snapshot.workspaces.first?.conversations.first)
         home.open(alpha)
+        // The live connection repeats after the list. It is not a new
+        // receipt of Alpha's activity. A new list can have the same stamp.
+        let age = try XCTUnwrap(alpha.activityAge)
+        subject.consumeCoordinatorState(.init(connectionGeneration: 7, phase: .live))
+        XCTAssertEqual(home.selectedConversation?.activityAge, age)
         subject.consumeSessionsState(SessionsRuntime.State(
             connectionGeneration: 7,
             snapshot: snapshot(titles: ["Alpha updated", "Zulu"]),
