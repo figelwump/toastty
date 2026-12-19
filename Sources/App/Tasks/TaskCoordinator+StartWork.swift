@@ -70,7 +70,7 @@ extension TaskCoordinator {
             switch existing.startWork?.state {
             case .running?:
                 throw TaskError("This task is already moving into a worktree.")
-            case .failed(let reason)?:
+            case .failed(let reason)?, .setAside(let reason)?:
                 throw TaskError("This task's move into a worktree failed: \(reason) Retry it with: toastty task retry \(existing.id.uuidString)")
             case .finished?, nil:
                 break
@@ -83,7 +83,7 @@ extension TaskCoordinator {
                 switch earlier.startWork?.state {
                 case .running?:
                     throw TaskError("This session is already moving into a worktree for task \(earlier.id.uuidString).")
-                case .failed(let reason)?:
+                case .failed(let reason)?, .setAside(let reason)?:
                     throw TaskError("This session's move into a worktree failed: \(reason) Retry it with: toastty task retry \(earlier.id.uuidString)")
                 case .finished?, nil:
                     break
@@ -228,7 +228,8 @@ extension TaskCoordinator {
             guard startWorkAttempts[taskID] == attempt else { return }
             startWorkAttempts[taskID] = nil
             startWorkTasks[taskID] = nil
-            saveOrDefer(taskID: taskID) { $0.stopMove(reason: reason) }
+            let stoppedAt = now()
+            saveOrDefer(taskID: taskID) { $0.stopMove(reason: reason, at: stoppedAt) }
             ToasttyLog.info("Moving a task into a worktree failed", category: .tasks, metadata: [
                 "task_id": taskID.uuidString,
                 "reason": reason,

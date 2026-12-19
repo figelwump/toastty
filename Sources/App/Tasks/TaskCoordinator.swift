@@ -896,7 +896,10 @@ final class TaskCoordinator: ObservableObject {
         case .routing, .settingUp:
             throw TaskError("This task is still setting up.")
         case .started:
-            guard case .failed? = record.startWork?.state else {
+            switch record.startWork?.state {
+            case .failed?, .setAside?:
+                break
+            case .running?, .finished?, nil:
                 throw TaskError("This task has already started.")
             }
             do {
@@ -1267,8 +1270,9 @@ final class TaskCoordinator: ObservableObject {
                     $0.startWork?.state = .finished
                 }
             } else {
+                let stoppedAt = now()
                 saveOrDefer(taskID: record.id) {
-                    $0.stopMove(reason: "Toastty quit before the move into the worktree finished. Retry to continue.")
+                    $0.stopMove(reason: "Toastty quit before the move into the worktree finished. Retry to continue.", at: stoppedAt)
                 }
             }
         }

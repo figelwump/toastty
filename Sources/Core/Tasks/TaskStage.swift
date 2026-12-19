@@ -213,12 +213,14 @@ public enum TaskStage: Equatable, Sendable {
         case .started:
             break
         }
+        // A failed move outranks the agent until the agent starts a turn
+        // where it is, which sets the failure aside.
         switch facts.startWork {
         case .failed(let reason)?:
             return .needsYou(.moveFailed(reason: reason))
         case .running?:
             return .starting
-        case .finished?, nil:
+        case .setAside?, .finished?, nil:
             break
         }
         if facts.hasTaskSpace, live.taskSpaceOpen == false {

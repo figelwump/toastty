@@ -513,6 +513,69 @@ struct TaskStartWorkTests {
         #expect(try fixture.worktreePaths().count == 2)
     }
 
+    @Test func aFailedMoveIsSetAsideByTheAgentsNextTurnAndCanStillBeRetried() async throws {
+        let fixture = try Fixture()
+        let task = try await fixture.startedTask(agent: "codex")
+        let source = try #require(task.operation.agentLaunch?.sessionID)
+        fixture.sessions.report(source, .working)
+        fixture.coordinator.recordStateTimes()
+
+        // The turn that asked for the move never ends, so the move fails
+        // while that turn still runs: that turn does not set it aside.
+        _ = try fixture.coordinator.startWork(TaskStartWorkRequest(), caller: fixture.caller(of: task))
+        await fixture.waitForMove(task.id)
+        guard case .failed(let reason)? = fixture.record(task.id)?.startWork?.state else {
+            Issue.record("The move must fail while the source's turn runs")
+            return
+        }
+        fixture.coordinator.recordStateTimes()
+        #expect(fixture.record(task.id)?.startWork?.state == .failed(reason: reason))
+        fixture.sessions.report(source, .idle)
+        fixture.coordinator.recordStateTimes()
+        #expect(fixture.record(task.id)?.startWork?.state == .failed(reason: reason))
+
+        // The agent goes on in its old session.
+        fixture.sessions.report(source, .working)
+        fixture.coordinator.recordStateTimes()
+        #expect(fixture.record(task.id)?.startWork?.state == .setAside(reason: reason))
+        fixture.coordinator.records.flushForTesting()
+        #expect(TaskRecordStore(fileURL: fixture.recordsFile).record(id: task.id)?.startWork?.state == .setAside(reason: reason))
+
+        // A new start-work is still refused, and the retry moves the task.
+        #expect(throws: TaskError.self) {
+            try fixture.coordinator.startWork(TaskStartWorkRequest(), caller: fixture.caller(of: task))
+        }
+        fixture.sessions.report(source, .idle)
+        fixture.sessions.endTurn(source)
+        try fixture.coordinator.retry(taskID: task.id)
+        await fixture.waitUntil("the fork launches") { fixture.sessions.session("launched-2") != nil }
+        fixture.sessions.confirm("launched-2")
+        await fixture.waitForMove(task.id)
+        #expect(fixture.record(task.id)?.startWork?.state == .finished)
+    }
+
+    @Test func aTurnInTheOldSessionSetsAsideAMoveWhoseUnconfirmedForkStillRuns() async throws {
+        let fixture = try Fixture()
+        let task = try await fixture.startedTask(agent: "codex")
+        let source = try #require(task.operation.agentLaunch?.sessionID)
+        fixture.sessions.endTurn(source)
+
+        _ = try fixture.coordinator.startWork(TaskStartWorkRequest(), caller: fixture.caller(of: task))
+        await fixture.waitForMove(task.id)
+        guard case .failed(let reason)? = fixture.record(task.id)?.startWork?.state else {
+            Issue.record("The move must fail without a confirmed fork")
+            return
+        }
+        // The fork still runs and is the task's agent; the user goes on in
+        // the old session.
+        #expect(fixture.sessions.session("launched-2")?.isActive == true)
+        fixture.coordinator.recordStateTimes()
+        #expect(fixture.record(task.id)?.startWork?.state == .failed(reason: reason))
+        fixture.sessions.report(source, .working)
+        fixture.coordinator.recordStateTimes()
+        #expect(fixture.record(task.id)?.startWork?.state == .setAside(reason: reason))
+    }
+
     @Test func forkWaitsUntilTheSourcesConversationIsKnown() async throws {
         let fixture = try Fixture()
         let task = try await fixture.startedTask(agent: "codex")

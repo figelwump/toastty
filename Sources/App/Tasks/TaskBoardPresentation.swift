@@ -584,7 +584,7 @@ enum TaskSetupPresentation {
         guard record.setup.isStarted else { return true }
         switch record.startWork?.state {
         case .running?, .failed?: return true
-        case .finished?, nil: return false
+        case .setAside?, .finished?, nil: return false
         }
     }
 
@@ -606,17 +606,23 @@ enum TaskSetupPresentation {
         return "closing the old session"
     }
 
-    /// Whether Retry applies: setup or a move into a worktree failed.
+    /// Whether Retry applies: setup or a move into a worktree failed, also
+    /// a failed move that the agent went on without.
     static func canRetry(_ record: TaskRecord) -> Bool {
         if case .setupFailed = record.setup { return true }
-        if record.setup.isStarted, case .failed? = record.startWork?.state { return true }
-        return false
+        return record.setup.isStarted && failedMoveReason(record) != nil
     }
 
     /// Why setup or the move failed.
     static func failureReason(_ record: TaskRecord) -> String? {
         if case .setupFailed(let reason) = record.setup { return reason }
-        if record.setup.isStarted, case .failed(let reason)? = record.startWork?.state { return reason }
-        return nil
+        return record.setup.isStarted ? failedMoveReason(record) : nil
+    }
+
+    private static func failedMoveReason(_ record: TaskRecord) -> String? {
+        switch record.startWork?.state {
+        case .failed(let reason)?, .setAside(let reason)?: reason
+        case .running?, .finished?, nil: nil
+        }
     }
 }

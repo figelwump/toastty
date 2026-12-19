@@ -16,7 +16,9 @@ extension TaskCoordinator {
     /// It also clears the production-down mark of a task that reached Done
     /// or Archived without `task.mark-done` or an archive, such as a task
     /// that shipped or finished through its child tasks: a finished task is
-    /// not critical.
+    /// not critical. And it sets aside a failed move into a worktree once
+    /// an agent of the task starts a turn after the failure; see
+    /// `startedTurnAfterFailedMove`.
     @discardableResult
     func recordStateTimes() -> [TaskBoardItem] {
         let at = now()
@@ -27,6 +29,7 @@ extension TaskCoordinator {
         )
         var changed: [UUID: TaskStateTimes] = [:]
         var finishedCritical: Set<UUID> = []
+        var failedMovesSetAside: Set<UUID> = []
         var turnStarted = false
         for record in records.records {
             var times = record.stateTimes ?? TaskStateTimes()
@@ -62,6 +65,10 @@ extension TaskCoordinator {
                 times.turnLaunchID = nil
             }
 
+            if startedTurnAfterFailedMove(record, agentSession: agent.session) {
+                failedMovesSetAside.insert(record.id)
+            }
+
             if let typedAt = liveUserInputAt(of: record, agentSession: agent.session),
                typedAt.timeIntervalSince(times.lastUserInputAt ?? .distantPast) >= TaskStateTimes.userInputSaveInterval {
                 times.lastUserInputAt = typedAt
@@ -71,13 +78,21 @@ extension TaskCoordinator {
                 changed[record.id] = times
             }
         }
-        guard changed.isEmpty == false || finishedCritical.isEmpty == false else { return items }
+        guard changed.isEmpty == false || finishedCritical.isEmpty == false || failedMovesSetAside.isEmpty == false else {
+            return items
+        }
         records.updateEach { record in
             if let times = changed[record.id] { record.stateTimes = times }
             if finishedCritical.contains(record.id) { record.productionDown = nil }
+            if failedMovesSetAside.contains(record.id) { record.setAsideFailedMove() }
         }
         for taskID in finishedCritical {
             ToasttyLog.info("Cleared the production-down mark of a finished task", category: .tasks, metadata: [
+                "task_id": taskID.uuidString,
+            ])
+        }
+        for taskID in failedMovesSetAside {
+            ToasttyLog.info("Set aside a failed move: the agent started a turn where it is", category: .tasks, metadata: [
                 "task_id": taskID.uuidString,
             ])
         }
@@ -86,7 +101,40 @@ extension TaskCoordinator {
             // held the main thread for each turn that started.
             records.saveSoon()
         }
+        if failedMovesSetAside.isEmpty == false {
+            // The stages read above still show the failure: read and clock
+            // the new ones.
+            return recordStateTimes()
+        }
         return items
+    }
+
+    /// Whether the task's move into a worktree failed and an agent of the
+    /// task started a turn after that: the user or the agent chose to go on
+    /// where it is, so the failure no longer outranks the agent and the
+    /// pull request. Both the task's agent and the session the move came
+    /// from count, since an unconfirmed fork that still runs is the task's
+    /// agent while the user may go on in the old session. A turn that was
+    /// running when the move failed does not count. Only a task with a task
+    /// space: without one, the board cannot follow the agent, and the
+    /// failure is all the task shows. A move that failed before Toastty
+    /// saved its time counts every turn of this launch.
+    private func startedTurnAfterFailedMove(_ record: TaskRecord, agentSession: TaskSessionInfo?) -> Bool {
+        guard record.setup.isStarted, record.taskSpaceWorkspaceID != nil,
+              case .failed? = record.startWork?.state else { return false }
+        let stoppedAt = record.startWork?.stoppedAt ?? .distantPast
+        var candidates = [agentSession].compactMap { $0 }
+        if let source = record.startWork?.source, let session = sessions?.session(source.sessionID), session.isActive {
+            candidates.append(session)
+        }
+        return candidates.contains { session in
+            // A session with no turn since Toastty started, such as one
+            // restored after a relaunch, reports its start as its latest
+            // turn's.
+            guard session.isInTurn || session.lastTurnEndedAt != nil,
+                  let turnStartedAt = session.latestTurnStartedAt else { return false }
+            return turnStartedAt > stoppedAt
+        }
     }
 
     /// Whether the item's stage is only a guess until GitHub answers: a
