@@ -79,9 +79,11 @@ enum TaskBoardPresentation {
 
     /// The Tasks view row's line: the stage's, unless the row lists for an
     /// unread finished turn; see `showsUnreadTurnOverStage`. A merge under
-    /// way keeps its own line, since the merge goes on without the user.
+    /// way keeps its own line, since the merge goes on without the user, and
+    /// so does a message that waits (`heldMessageLine`).
     static func tasksViewStatusLine(_ item: TaskBoardItem, now: Date = Date()) -> String {
-        showsUnreadTurnOverStage(item) && item.merge == nil ? finishedTurnLine(item) : statusLine(item, now: now)
+        showsUnreadTurnOverStage(item) && item.merge == nil && heldMessageLine(item) == nil
+            ? finishedTurnLine(item) : statusLine(item, now: now)
     }
 
     private static func finishedTurnLine(_ item: TaskBoardItem) -> String {
@@ -117,9 +119,12 @@ enum TaskBoardPresentation {
             case .agentError: return "\(agentName(item)) stopped with an error"
             case .review, .readyForReview:
                 if item.record?.mergeFailure != nil { return "⚠ merge stopped" }
+                // A held message goes first, as on the sidebar row; the
+                // detail pane still says why GitHub could not be read.
+                if let held = heldMessageLine(item) { return held }
                 if attention == .review, let problem = item.pullRequestLookupProblem { return lookupProblemLine(problem) }
                 return "Ready for your review"
-            case .agentFinished: return finishedTurnLine(item)
+            case .agentFinished: return heldMessageLine(item) ?? finishedTurnLine(item)
             case .cleanupStopped:
                 switch item.record?.cleanup?.kind {
                 case .archive?: return "⚠ archive stopped"
@@ -130,12 +135,13 @@ enum TaskBoardPresentation {
         case .running:
             switch item.merge {
             case .waitingForPrompt?:
-                return item.record?.mergePromptWait.map { "Merge waits: \(mergePromptHoldPhrase($0))" } ?? "Merging…"
+                return item.record?.mergePromptWait.map { "Merge waits: \(promptHoldPhrase($0))" } ?? "Merging…"
             case .checking?, .merging?: return "Merging…"
             case .waitingForChecks?: return "Waiting for checks"
             case .cleaningUp?: return "Cleaning up…"
             case nil: break
             }
+            if let held = heldMessageLine(item) { return held }
             switch item.agent {
             case .working: return "\(agentName(item)) · working"
             case .none: return "No agent running"
@@ -146,6 +152,7 @@ enum TaskBoardPresentation {
                 return "\(agentName(item)) · idle"
             }
         case .idle:
+            if let held = heldMessageLine(item) { return held }
             if restingWait(item) != nil {
                 let agent = item.agent == TaskAgentActivity.none ? "No agent running" : agentName(item)
                 return "\(agent) · \(waitingLine(item, now: now, capitalized: false))"
@@ -223,10 +230,11 @@ enum TaskBoardPresentation {
         return date.formatted(.dateTime.month(.abbreviated).day().year())
     }
 
-    /// When a wait's wake comes, for the detail pane: "on Dec 1 at 9:00 AM".
-    /// What a merge prompt waits for, in words that start lowercase, for
-    /// "Merge waits: …" and for the reason when it never got to the agent.
-    static func mergePromptHoldPhrase(_ wait: TaskMergePromptWait) -> String {
+    /// What a merge prompt or a queued message waits for, in words that
+    /// start lowercase, for "Merge waits: …" and "Message waits: …", for
+    /// `task get`, and for the reason when a merge prompt never got to the
+    /// agent.
+    static func promptHoldPhrase(_ wait: TaskPromptWait) -> String {
         switch wait.hold {
         case nil, .agentStarting?:
             return "the agent has not opened its prompt"
@@ -239,9 +247,40 @@ enum TaskBoardPresentation {
             return "you typed in the agent's terminal\(time), and that text can still be at its prompt"
         case .otherMessage?:
             return "another message goes to the agent first"
+        case .agentStopped?:
+            return "the agent stopped with an error"
+        case .agentNotRunning?:
+            return "no agent runs in the task"
+        case .taskQuestion?:
+            return "the task's question waits for your answer"
+        case .turnCutOff?:
+            return "a quit cut off the agent's last turn, and the agent has not started a new one"
         }
     }
 
+    /// "Message waits: …" while a queued message waits for something that
+    /// does not end by itself: text that someone typed at the agent's
+    /// prompt, a turn that a quit cut off, or no agent. The other holds
+    /// end as the agent goes on, and the task's line already says what the
+    /// agent does. `nil` in a stage whose line matters more, such as a
+    /// question for the user or a finished task, and while a merge is
+    /// under way or stopped.
+    static func heldMessageLine(_ item: TaskBoardItem) -> String? {
+        switch item.stage {
+        case .running, .idle, .needsYou(.agentFinished), .needsYou(.review), .needsYou(.readyForReview): break
+        default: return nil
+        }
+        guard item.merge == nil, let record = item.record, record.mergeFailure == nil,
+              let wait = record.nextWaitingMessage?.promptWait else { return nil }
+        switch wait.hold {
+        case .possibleDraft?, .turnCutOff?, .agentNotRunning?: break
+        default: return nil
+        }
+        let count = record.waitingMessages.count
+        return "\(count == 1 ? "Message waits" : "\(count) messages wait"): \(promptHoldPhrase(wait))"
+    }
+
+    /// When a wait's wake comes, for the detail pane: "on Dec 1 at 9:00 AM".
     static func wakeDetailPhrase(_ date: Date, now: Date) -> String {
         let time = date.formatted(date: .omitted, time: .shortened)
         if Calendar.current.isDate(date, inSameDayAs: now) { return "today at \(time)" }

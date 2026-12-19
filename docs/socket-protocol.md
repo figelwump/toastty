@@ -445,9 +445,10 @@ Notable action-specific behavior:
     sentence that says what Toastty did, and `delivery`: `sent` (typed at the
     open prompt), `steered` (typed into the running turn of a Claude Code or
     Codex agent) or `queued` (saved on the task for the agent's next open
-    prompt, also after a relaunch, with `messageID`, `queuePosition` and
-    `delivered` false; `task.get` lists it under `queuedMessages` with
-    `steer: true`). A saved message that Toastty could type at once, at the
+    prompt, also after a relaunch, with `messageID`, `queuePosition`,
+    `promptWait` (what holds the prompt for it: `since`, `hold`, `typedAt`
+    and `reason`) and `delivered` false; `task.get` lists it under
+    `queuedMessages` with `steer: true`). A saved message that Toastty could type at once, at the
     prompt that the agent's hooks report, returns `sent` with its
     `messageID`, or `sentUnconfirmed` when the terminal did not confirm the
     Return key.

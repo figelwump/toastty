@@ -145,6 +145,66 @@ struct TaskLifecyclePresentationTests {
         #endif
     }
 
+    /// A queued message that waits for something that does not end by
+    /// itself says why on the task's line, in the words of a waiting merge.
+    /// A wait that ends as the agent goes on, a stage whose own line matters
+    /// more, and a merge keep the line as it was.
+    @Test func aHeldMessageSaysWhyOnTheTasksLine() {
+        let typedAt = requestedAt.addingTimeInterval(-30)
+        let time = typedAt.formatted(date: .omitted, time: .shortened)
+        func item(
+            _ stage: TaskStage, hold: TaskPromptHold?, count: Int = 1, merge: TaskMergeActivity? = nil, mergeFailed: Bool = false
+        ) -> TaskBoardItem {
+            var record = self.record(mergeRequested: false)
+            record.queuedMessages = (0..<count).map { index in
+                var message = TaskQueuedMessage(text: "Rebase on main", from: "the coordinator", queuedAt: requestedAt)
+                if let hold {
+                    message.promptWait = TaskPromptWait(
+                        since: requestedAt, hold: index == 0 ? hold : .otherMessage, typedAt: hold == .possibleDraft ? typedAt : nil
+                    )
+                }
+                return message
+            }
+            if mergeFailed {
+                record.mergeFailure = TaskMergeFailure(at: requestedAt, reason: "checks failed", cause: .refused)
+            }
+            return TaskBoardItem(
+                id: .task(record.id), record: record, title: "fix", taskSpaceWorkspaceID: UUID(), stage: stage,
+                agent: .idle, hasOpenAgentPrompt: true, pullRequest: link, merge: merge, activityAt: requestedAt
+            )
+        }
+        let typed = "Message waits: you typed in the agent's terminal at \(time), and that text can still be at its prompt"
+        for stage in [TaskStage.running, .idle, .needsYou(.agentFinished), .needsYou(.review), .needsYou(.readyForReview)] {
+            #expect(TaskBoardPresentation.statusLine(item(stage, hold: .possibleDraft)) == typed, "\(stage)")
+            #expect(TaskBoardPresentation.tasksViewStatusLine(item(stage, hold: .possibleDraft)) == typed, "\(stage)")
+            #expect(RemoteTaskBoardProjection.rowSummary(item(stage, hold: .possibleDraft)) == typed, "\(stage)")
+        }
+        #expect(TaskBoardPresentation.statusLine(item(.idle, hold: .possibleDraft, count: 3)).hasPrefix("3 messages wait: you typed"))
+        #expect(TaskBoardPresentation.statusLine(item(.idle, hold: .agentNotRunning)) == "Message waits: no agent runs in the task")
+        #expect(TaskBoardPresentation.statusLine(item(.idle, hold: .turnCutOff))
+            == "Message waits: a quit cut off the agent's last turn, and the agent has not started a new one")
+
+        // Waits that end as the agent goes on, or that the stage's line
+        // already explains.
+        for hold in [TaskPromptHold.agentStarting, .agentWorking, .agentAsks, .otherMessage, .agentStopped, .taskQuestion, nil] {
+            #expect(TaskBoardPresentation.statusLine(item(.idle, hold: hold)) == "The agent · idle", "\(String(describing: hold))")
+        }
+        // A stage whose own line matters more, a merge and a stopped merge.
+        #expect(TaskBoardPresentation.statusLine(item(.needsYou(.agentError), hold: .possibleDraft)) == "The agent stopped with an error")
+        #expect(TaskBoardPresentation.statusLine(item(.done, hold: .agentNotRunning)) == "Done")
+        #expect(TaskBoardPresentation.statusLine(item(.running, hold: .possibleDraft, merge: .checking)) == "Merging…")
+        #expect(TaskBoardPresentation.statusLine(item(.needsYou(.review), hold: .possibleDraft, mergeFailed: true)) == "⚠ merge stopped")
+        // It goes before a pull request that GitHub could not read, as on the
+        // sidebar row; the detail pane still says why.
+        var unread = item(.needsYou(.review), hold: .possibleDraft)
+        unread.pullRequestLookupProblem = .ghMissing
+        #expect(TaskBoardPresentation.statusLine(unread) == typed)
+        #expect(TaskBoardPresentation.stageDescription(unread).why.hasPrefix("gh is not installed"))
+        unread = item(.needsYou(.review), hold: .agentWorking)
+        unread.pullRequestLookupProblem = .ghMissing
+        #expect(TaskBoardPresentation.statusLine(unread) == "⚠ install gh to check the PR")
+    }
+
     @Test func markDoneRequiresLiveAgentsAtAnOpenPrompt() {
         let ready = status(.ready, at: requestedAt)
         let idle = status(.idle, at: requestedAt)

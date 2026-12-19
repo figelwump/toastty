@@ -397,6 +397,7 @@ enum RemoteTaskBoardProjection {
     static func rowSummary(_ item: TaskBoardItem) -> String? {
         if case .needsYou(.awaitingReply) = item.stage { return TaskBoardPresentation.replyLine(item) }
         if case .needsYou(.startWaitsInTerminal) = item.stage { return TaskBoardPresentation.statusLine(item) }
+        if let held = TaskBoardPresentation.heldMessageLine(item) { return held }
         // Under the clock, while the agent is quiet and its turn read.
         if TaskBoardPresentation.restingWait(item) != nil, item.taskSpaceStatus != .ready {
             return TaskBoardPresentation.waitingLine(item)

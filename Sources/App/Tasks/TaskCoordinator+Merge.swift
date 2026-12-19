@@ -149,7 +149,7 @@ extension TaskCoordinator {
     @discardableResult
     func requestMerge(
         taskID: UUID, route requestedRoute: TaskMergeRoute? = nil, onStart: @escaping @MainActor () -> Void = {}
-    ) throws -> TaskMergePromptWait? {
+    ) throws -> TaskPromptWait? {
         guard let record = records.record(id: taskID) else {
             throw TaskError("No task has ID \(taskID.uuidString).")
         }
@@ -979,7 +979,7 @@ extension TaskCoordinator {
         var prompt: MergePrompt
         var taskID: UUID
         var target: MergeTarget
-        /// When the user asked: `TaskMergePromptWait.since` of this request.
+        /// When the user asked: `TaskPromptWait.since` of this request.
         var requestedAt: Date
         var onStart: @MainActor () -> Void
     }
@@ -1104,8 +1104,8 @@ extension TaskCoordinator {
     }
 
     /// Why a merge prompt that waited until `timeout` stopped.
-    static func mergePromptTimeoutReason(_ wait: TaskMergePromptWait?, timeout: Duration) -> String {
-        let hold = wait.map(TaskBoardPresentation.mergePromptHoldPhrase) ?? "the agent's prompt was not free"
+    static func mergePromptTimeoutReason(_ wait: TaskPromptWait?, timeout: Duration) -> String {
+        let hold = wait.map(TaskBoardPresentation.promptHoldPhrase) ?? "the agent's prompt was not free"
         return "the merge prompt waited \(spanPhrase(timeout)) and never reached the agent: \(hold)"
     }
 
