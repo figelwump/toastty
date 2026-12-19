@@ -1893,6 +1893,63 @@ final class WorkspaceViewTests: XCTestCase {
         XCTAssertEqual(mergeRequests, [harness.workspaceID])
     }
 
+    /// The top bar's Merge control follows the task's merge state when only
+    /// the task record changes, as when Merge sends the task's agent its
+    /// prompt, at the same time as the sidebar and the Tasks view.
+    @MainActor
+    func testTaskMergeControlFollowsTaskRecordChanges() throws {
+        let task = TaskRecord(
+            createdAt: Date(), text: "Fix the merge button", title: "Fix the merge button",
+            slug: "fix-merge-button", source: .quickEntry
+        )
+        var mergeRequests: [UUID] = []
+        let harness = try makeWorkspaceHarness(
+            hostWidth: 720,
+            taskRecord: task,
+            configureState: { state, windowID, workspaceID in
+                let parent = WorkspaceState.bootstrap(title: "toastty")
+                state.workspacesByID[parent.id] = parent
+                let windowIndex = try XCTUnwrap(state.windows.firstIndex { $0.id == windowID })
+                state.windows[windowIndex].workspaceIDs.insert(parent.id, at: 0)
+                state.workspacesByID[workspaceID]?.parentWorkspaceID = parent.id
+                state.workspacesByID[workspaceID]?.title = task.title
+                state.workspacesByID[workspaceID]?.annotations["github-pr"] = try XCTUnwrap(
+                    WorkspaceAnnotation.validated(text: "PR #59", url: "https://github.com/example/toastty/pull/59")
+                )
+            },
+            requestWorkspaceMerge: { workspaceID, _ in mergeRequests.append(workspaceID) }
+        )
+        defer { harness.window.orderOut(nil) }
+        let coordinator = try XCTUnwrap(harness.sessionRuntimeStore.taskCoordinator)
+        let board = try XCTUnwrap(harness.taskBoard)
+        let subtitleSlotCenter = CGPoint(x: 12 + 24, y: ToastyTheme.topBarHeight - 10)
+        // An idle agent, whose last status is older than the merge request,
+        // so the board shows the merge as being checked.
+        let runtime = harness.sessionRuntimeStore
+        let statusAt = Date().addingTimeInterval(-60)
+        runtime.startSession(
+            sessionID: "merge-control-agent", agent: .codex, panelID: harness.panelID,
+            windowID: harness.windowID, workspaceID: harness.workspaceID,
+            codexStatusTrackingSource: .externallyReported, cwd: nil, repoRoot: nil, at: statusAt
+        )
+        runtime.updateStatus(
+            sessionID: "merge-control-agent", status: SessionStatus(kind: .idle, summary: "Waiting"), at: statusAt
+        )
+        pumpMainRunLoop(duration: 0.05)
+        try writeTopBarEvidence(harness, name: "topbar-task-merge-ready")
+        try click(atTopLeadingPoint: subtitleSlotCenter, in: harness)
+        XCTAssertEqual(mergeRequests, [harness.workspaceID])
+
+        // Only the record changes: the session store publishes nothing.
+        coordinator.records.update(id: task.id) { $0.mergeRequestedAt = Date() }
+        pumpMainRunLoop(duration: 0.05)
+        XCTAssertEqual(board.item(taskID: task.id)?.merge, .checking)
+        try writeTopBarEvidence(harness, name: "topbar-task-merge-checking")
+        // The control is no longer a button, so a click merges nothing.
+        try click(atTopLeadingPoint: subtitleSlotCenter, in: harness)
+        XCTAssertEqual(mergeRequests, [harness.workspaceID], "The top bar still offered Merge while the merge was checked")
+    }
+
     /// Complete Task, confirmed, marks the task done and closes its task space.
     @MainActor
     func testCompleteTaskInTheHeaderClosesTheTaskSpace() throws {

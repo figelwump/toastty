@@ -780,8 +780,18 @@ struct WorkspaceView: View {
         }
     }
 
-    @ViewBuilder
+    /// The slot under the title. Its merge control and task controls read
+    /// the task board and the task records, which this view does not
+    /// observe, so the slot observes the board itself, as the sidebar and
+    /// the Tasks view do. Only the slot draws again on a board change.
     private func workspaceHeaderSummaryLabel(for workspace: WorkspaceState) -> some View {
+        WorkspaceHeaderBoardObserver(board: taskBoard) {
+            workspaceHeaderSummaryContent(for: workspace)
+        }
+    }
+
+    @ViewBuilder
+    private func workspaceHeaderSummaryContent(for workspace: WorkspaceState) -> some View {
         let unreadText = Self.workspaceUnreadSummaryText(unreadPanelCount: workspace.unreadPanelCount)
 
         // Tasks with a pull request keep their merge controls. Tasks without
@@ -3633,6 +3643,18 @@ private struct FocusModeViewportChrome: View {
                     .strokeBorder(color.opacity(0.6), lineWidth: 1)
             }
             .accessibilityHidden(true)
+    }
+}
+
+/// Draws its content again each time the task board publishes, which it
+/// does for a change of the task records, the pull request answers, the
+/// merges, or a task's stage.
+private struct WorkspaceHeaderBoardObserver<Content: View>: View {
+    @ObservedObject var board: TaskBoardStore
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
     }
 }
 
