@@ -966,7 +966,8 @@ cleanup (`cleanupStopped`), `reason`. `merge` names a merge under way
 merged task's space, while it waits) appears once a cleanup started, and `release` (`childTaskIDs`)
 on a release task. A task with a
 worktree request also has `worktree`: `state` (`running`, `failed` with
-`reason`, or `finished`), `branchPrefix`, `requestedBase`, `path`, `branch`
+`reason`, `setAside` with `reason` when the agent started a turn after the
+move failed, or `finished`), `branchPrefix`, `requestedBase`, `path`, `branch`
 (`null` for a release's worktree, which is on no branch, with `detached`),
 `baseSHA`, `baseRef`, `baseFetched`, `baseNote`, `sessionID` and `forked` for the
 session that continues in the worktree, `conversationConfirmed`,

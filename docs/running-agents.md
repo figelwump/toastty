@@ -515,7 +515,9 @@ continues where a failure stopped:
 3. It runs the project's `create_hook` from `~/.toastty/tasks.toml` in the
    worktree.
 4. When the agent's turn ends, it forks the Codex or Claude Code conversation
-   into a new terminal tab of the same task space, working in the worktree.
+   into a new terminal tab of the same task space, working in the worktree. A
+   Codex fork starts from a copy that `codex exec fork` makes in the worktree
+   first.
 5. Once the fork reports a conversation of its own, it closes the old session's
    pane. The old session stays if someone typed into it after the move began,
    if it started new work, or if the fork does not start within 60 seconds.

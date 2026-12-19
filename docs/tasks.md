@@ -626,7 +626,10 @@ at once. Toastty then:
    and until Toastty has identified that conversation, which can take a few
    seconds after an agent starts.
 5. Opens a new terminal tab in the task space and forks the Claude Code or Codex
-   conversation into it, working in the worktree.
+   conversation into it, working in the worktree. For Codex, Toastty first
+   copies the conversation into the worktree with `codex exec fork`, which runs
+   no model turn, and forks that copy: Codex 0.178 and later refuse to fork an
+   interactive conversation into another folder.
 6. Waits until the fork reports a conversation of its own, then closes the old
    session's pane. If that pane is its workspace's last, the agent exits
    instead and the shell stays.
@@ -641,7 +644,10 @@ Each step is saved as it happens. While the move runs, the task space's row
 shows `Moving to worktree` and the current step. If one fails, the task shows
 in Needs you as `⚠ worktree failed` with the reason, and Retry continues from
 the last step that finished: after a failed hook, it runs the hook again in the
-same worktree.
+same worktree. When the task's agent then starts a turn where it is, Toastty
+sets the failure aside: the agent goes on there, and the task's stage follows
+the agent and its pull request again. `task get` then reports the move as
+`setAside` with its reason, and Retry still moves the task.
 
 `start-work` runs from the agent session whose work moves. From a session in a
 top-level workspace, it first makes a task, named with `--title` or the

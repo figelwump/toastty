@@ -112,6 +112,15 @@ struct TaskStageTests {
         }
     }
 
+    @Test
+    func aFailedMoveThatTheAgentWentOnWithoutFollowsTheAgentAndThePullRequest() {
+        let setAside = started(startWork: .setAside(reason: "fork failed"))
+        #expect(stage(setAside, TaskLiveFacts(taskSpaceOpen: true, agent: .working)) == .running)
+        #expect(stage(setAside, TaskLiveFacts(taskSpaceOpen: true, agent: .idle, pullRequest: openPR, hasPullRequestLink: true))
+            == .needsYou(.review))
+        #expect(stage(setAside) == .idle)
+    }
+
     // MARK: - Running task spaces
 
     @Test

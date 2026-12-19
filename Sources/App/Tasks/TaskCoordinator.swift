@@ -896,7 +896,10 @@ final class TaskCoordinator: ObservableObject {
         case .routing, .settingUp:
             throw TaskError("This task is still setting up.")
         case .started:
-            guard case .failed? = record.startWork?.state else {
+            switch record.startWork?.state {
+            case .failed?, .setAside?:
+                break
+            case .running?, .finished?, nil:
                 throw TaskError("This task has already started.")
             }
             do {

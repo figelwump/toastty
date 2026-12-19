@@ -16,17 +16,22 @@ extension TaskCoordinator {
     /// It also clears the production-down mark of a task that reached Done
     /// or Archived without `task.mark-done` or an archive, such as a task
     /// that shipped or finished through its child tasks: a finished task is
-    /// not critical.
+    /// not critical. And it sets aside a failed move into a worktree when
+    /// the task's agent starts a turn after the failure: the user or the
+    /// agent chose to go on where it is, so the failure no longer outranks
+    /// the agent and the pull request. A turn that was running when the
+    /// move failed does not count.
     @discardableResult
     func recordStateTimes() -> [TaskBoardItem] {
         let at = now()
-        let items = board?.items() ?? []
+        var items = board?.items() ?? []
         let itemsByTaskID = Dictionary(
             items.compactMap { item in item.taskID.map { ($0, item) } },
             uniquingKeysWith: { first, _ in first }
         )
         var changed: [UUID: TaskStateTimes] = [:]
         var finishedCritical: Set<UUID> = []
+        var failedMovesSetAside: Set<UUID> = []
         var turnStarted = false
         for record in records.records {
             var times = record.stateTimes ?? TaskStateTimes()
@@ -51,6 +56,9 @@ extension TaskCoordinator {
                 if times.turnLaunchID != launchID {
                     times.turnLaunchID = launchID
                     turnStarted = true
+                    if case .failed? = record.startWork?.state {
+                        failedMovesSetAside.insert(record.id)
+                    }
                 }
             } else if times.turnLaunchID == launchID {
                 // The turn ended in this launch.
@@ -75,11 +83,21 @@ extension TaskCoordinator {
         records.updateEach { record in
             if let times = changed[record.id] { record.stateTimes = times }
             if finishedCritical.contains(record.id) { record.productionDown = nil }
+            if failedMovesSetAside.contains(record.id) { record.setAsideFailedMove() }
         }
         for taskID in finishedCritical {
             ToasttyLog.info("Cleared the production-down mark of a finished task", category: .tasks, metadata: [
                 "task_id": taskID.uuidString,
             ])
+        }
+        if failedMovesSetAside.isEmpty == false {
+            for taskID in failedMovesSetAside {
+                ToasttyLog.info("Set aside a failed move: the agent started a turn where it is", category: .tasks, metadata: [
+                    "task_id": taskID.uuidString,
+                ])
+            }
+            // The stages read above still show the failure.
+            items = board?.items() ?? items
         }
         if turnStarted {
             // Written at once off the main thread: encoding every record here

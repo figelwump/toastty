@@ -1325,6 +1325,9 @@ extension AppControlExecutor {
         case .failed(let reason):
             result["state"] = .string("failed")
             result["reason"] = .string(reason)
+        case .setAside(let reason):
+            result["state"] = .string("setAside")
+            result["reason"] = .string(reason)
         case .finished:
             result["state"] = .string("finished")
         }

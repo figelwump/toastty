@@ -188,6 +188,14 @@ public struct TaskRecord: Codable, Equatable, Identifiable, Sendable {
         countStop()
     }
 
+    /// The task's agent started a turn after its move failed: it goes on
+    /// where it is, so the failure no longer waits for the user. Only a
+    /// failed move is set aside.
+    public mutating func setAsideFailedMove() {
+        guard case .failed(let reason)? = startWork?.state else { return }
+        startWork?.state = .setAside(reason: reason)
+    }
+
     public init(
         id: UUID = UUID(),
         clientRequestID: String? = nil,
@@ -544,12 +552,17 @@ public struct TaskStartWork: Codable, Equatable, Sendable {
 public enum TaskStartWorkState: Codable, Equatable, Sendable {
     case running
     case failed(reason: String)
+    /// The move failed, and then the task's agent started a turn where it
+    /// was: it goes on in its old session. The task's stage follows the
+    /// agent again, and a retry can still move it.
+    case setAside(reason: String)
     /// The agent works in the worktree.
     case finished
 
     private enum Kind: String, Codable {
         case running
         case failed
+        case setAside
         case finished
     }
 
@@ -565,6 +578,8 @@ public enum TaskStartWorkState: Codable, Equatable, Sendable {
             self = .running
         case .failed:
             self = .failed(reason: try container.decode(String.self, forKey: .reason))
+        case .setAside:
+            self = .setAside(reason: try container.decode(String.self, forKey: .reason))
         case .finished:
             self = .finished
         }
@@ -577,6 +592,9 @@ public enum TaskStartWorkState: Codable, Equatable, Sendable {
             try container.encode(Kind.running, forKey: .kind)
         case .failed(let reason):
             try container.encode(Kind.failed, forKey: .kind)
+            try container.encode(reason, forKey: .reason)
+        case .setAside(let reason):
+            try container.encode(Kind.setAside, forKey: .kind)
             try container.encode(reason, forKey: .reason)
         case .finished:
             try container.encode(Kind.finished, forKey: .kind)
