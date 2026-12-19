@@ -327,6 +327,24 @@ struct TaskRecordTests {
         #expect(decoded.waiting == nil)
     }
 
+    /// An older build knows no `setAside` kind and would drop the whole
+    /// task, so a set-aside move is saved as a failed one that says so.
+    @Test func aMoveSetAsideRoundTripsAndReadsAsFailedWithoutItsMark() throws {
+        var work = TaskStartWork(branchPrefix: "fix", requestedAt: Date(timeIntervalSince1970: 1_500))
+        work.state = .setAside(reason: "fork failed")
+        work.stoppedAt = Date(timeIntervalSince1970: 1_600)
+        let data = try JSONEncoder().encode(work)
+        #expect(try JSONDecoder().decode(TaskStartWork.self, from: data) == work)
+
+        var older = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var state = try #require(older["state"] as? [String: Any])
+        #expect(state["kind"] as? String == "failed")
+        state.removeValue(forKey: "setAside")
+        older["state"] = state
+        let failed = try JSONDecoder().decode(TaskStartWork.self, from: JSONSerialization.data(withJSONObject: older))
+        #expect(failed.state == .failed(reason: "fork failed"))
+    }
+
     @Test
     func branchPrefixIsLowercaseWordsJoinedBySlashes() {
         for valid in ["fix", "feat", "user/vishal", "release-2"] {

@@ -183,8 +183,9 @@ public struct TaskRecord: Codable, Equatable, Identifiable, Sendable {
     }
 
     /// The move of a started task into a worktree stopped.
-    public mutating func stopMove(reason: String) {
+    public mutating func stopMove(reason: String, at date: Date) {
         startWork?.state = .failed(reason: reason)
+        startWork?.stoppedAt = date
         countStop()
     }
 
@@ -516,6 +517,10 @@ public struct TaskStartWork: Codable, Equatable, Sendable {
     public var source: Source?
     public var requestedAt: Date
     public var state: TaskStartWorkState
+    /// When the move last stopped (`TaskRecord.stopMove`): a turn that the
+    /// agent starts after it sets the failure aside. `nil` for a move that
+    /// failed before Toastty saved the time.
+    public var stoppedAt: Date?
     /// A worktree on no branch, at the pinned commit: what a release task
     /// builds from.
     public var detached: Bool?
@@ -562,13 +567,16 @@ public enum TaskStartWorkState: Codable, Equatable, Sendable {
     private enum Kind: String, Codable {
         case running
         case failed
-        case setAside
         case finished
     }
 
+    /// `setAside` is saved as a failed move with `setAside: true`, so an
+    /// older Toastty, which knows no such kind and would drop the whole
+    /// task, reads it as the failed move it was.
     private enum CodingKeys: String, CodingKey {
         case kind
         case reason
+        case setAside
     }
 
     public init(from decoder: any Decoder) throws {
@@ -577,9 +585,9 @@ public enum TaskStartWorkState: Codable, Equatable, Sendable {
         case .running:
             self = .running
         case .failed:
-            self = .failed(reason: try container.decode(String.self, forKey: .reason))
-        case .setAside:
-            self = .setAside(reason: try container.decode(String.self, forKey: .reason))
+            let reason = try container.decode(String.self, forKey: .reason)
+            let setAside = try container.decodeIfPresent(Bool.self, forKey: .setAside) ?? false
+            self = setAside ? .setAside(reason: reason) : .failed(reason: reason)
         case .finished:
             self = .finished
         }
@@ -594,8 +602,9 @@ public enum TaskStartWorkState: Codable, Equatable, Sendable {
             try container.encode(Kind.failed, forKey: .kind)
             try container.encode(reason, forKey: .reason)
         case .setAside(let reason):
-            try container.encode(Kind.setAside, forKey: .kind)
+            try container.encode(Kind.failed, forKey: .kind)
             try container.encode(reason, forKey: .reason)
+            try container.encode(true, forKey: .setAside)
         case .finished:
             try container.encode(Kind.finished, forKey: .kind)
         }

@@ -554,6 +554,28 @@ struct TaskStartWorkTests {
         #expect(fixture.record(task.id)?.startWork?.state == .finished)
     }
 
+    @Test func aTurnInTheOldSessionSetsAsideAMoveWhoseUnconfirmedForkStillRuns() async throws {
+        let fixture = try Fixture()
+        let task = try await fixture.startedTask(agent: "codex")
+        let source = try #require(task.operation.agentLaunch?.sessionID)
+        fixture.sessions.endTurn(source)
+
+        _ = try fixture.coordinator.startWork(TaskStartWorkRequest(), caller: fixture.caller(of: task))
+        await fixture.waitForMove(task.id)
+        guard case .failed(let reason)? = fixture.record(task.id)?.startWork?.state else {
+            Issue.record("The move must fail without a confirmed fork")
+            return
+        }
+        // The fork still runs and is the task's agent; the user goes on in
+        // the old session.
+        #expect(fixture.sessions.session("launched-2")?.isActive == true)
+        fixture.coordinator.recordStateTimes()
+        #expect(fixture.record(task.id)?.startWork?.state == .failed(reason: reason))
+        fixture.sessions.report(source, .working)
+        fixture.coordinator.recordStateTimes()
+        #expect(fixture.record(task.id)?.startWork?.state == .setAside(reason: reason))
+    }
+
     @Test func forkWaitsUntilTheSourcesConversationIsKnown() async throws {
         let fixture = try Fixture()
         let task = try await fixture.startedTask(agent: "codex")

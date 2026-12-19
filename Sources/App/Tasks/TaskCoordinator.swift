@@ -1270,8 +1270,9 @@ final class TaskCoordinator: ObservableObject {
                     $0.startWork?.state = .finished
                 }
             } else {
+                let stoppedAt = now()
                 saveOrDefer(taskID: record.id) {
-                    $0.stopMove(reason: "Toastty quit before the move into the worktree finished. Retry to continue.")
+                    $0.stopMove(reason: "Toastty quit before the move into the worktree finished. Retry to continue.", at: stoppedAt)
                 }
             }
         }
