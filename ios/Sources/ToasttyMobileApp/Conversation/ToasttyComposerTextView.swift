@@ -91,6 +91,10 @@ struct ToasttyComposerTextView: UIViewRepresentable {
         synchronize(textView)
         #if DEBUG
         textView.traceTyping(.synchronized, editRevision: context.coordinator.traceEditRevision)
+        if context.coordinator.tracedIsEnabled != isEnabled {
+            context.coordinator.tracedIsEnabled = isEnabled
+            ToasttyPerformanceTrace.active?.record(isEnabled ? .inputEnabled : .inputDisabled, field: textView)
+        }
         #endif
 
         context.coordinator.receiveReplacement(replacement, in: textView)
@@ -129,7 +133,7 @@ struct ToasttyComposerTextView: UIViewRepresentable {
         coordinator: Coordinator
     ) {
         #if DEBUG
-        ToasttyPerformanceTrace.active?.record(.fieldDismantled, field: textView)
+        ToasttyPerformanceTrace.active?.record(.fieldDismantled, field: textView, stack: true)
         textView.traceTyping(.dismantled)
         #endif
         coordinator.isActive = false
@@ -232,6 +236,8 @@ struct ToasttyComposerTextView: UIViewRepresentable {
         private var editRevision: UInt64
         #if DEBUG
         fileprivate var traceEditRevision: UInt64 { editRevision }
+        /// The input state that the performance trace saw last.
+        fileprivate var tracedIsEnabled: Bool
         #endif
         private var lastNativeText: String
 
@@ -361,6 +367,9 @@ struct ToasttyComposerTextView: UIViewRepresentable {
             self.parent = parent
             self.editRevision = parent.editRevision
             self.lastNativeText = parent.text
+            #if DEBUG
+            tracedIsEnabled = parent.isEnabled
+            #endif
         }
 
         /// The draft's text: a mention counts as its task's link.
@@ -387,7 +396,7 @@ struct ToasttyComposerTextView: UIViewRepresentable {
 
         func textViewDidEndEditing(_ textView: UITextView) {
             #if DEBUG
-            ToasttyPerformanceTrace.active?.record(.focusEnded, field: textView)
+            ToasttyPerformanceTrace.active?.record(.focusEnded, field: textView, stack: true)
             (textView as? ToasttyComposerUIKitTextView)?.traceTyping(.focusEnded, editRevision: editRevision)
             #endif
             if parent.isFocused {
@@ -492,7 +501,7 @@ final class ToasttyComposerUIKitTextView: UITextView {
 
     override func resignFirstResponder() -> Bool {
         let trace = isFirstResponder ? ToasttyPerformanceTrace.active : nil
-        trace?.record(.resignRequested, field: self)
+        trace?.record(.resignRequested, field: self, stack: true)
         let resigned = super.resignFirstResponder()
         if !resigned { trace?.record(.resignRefused, field: self) }
         return resigned

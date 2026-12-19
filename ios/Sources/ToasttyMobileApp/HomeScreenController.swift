@@ -114,12 +114,26 @@ final class HomeScreenController {
     private(set) var snapshot: MobileHomeSnapshot {
         didSet {
             let tabs = TabPresentation(snapshot)
+#if DEBUG
+            // A change in which tabs or which coordinator show rebuilds the
+            // Coordinator tab's chat and its message field.
+            let trace = ToasttyPerformanceTrace.active
+            if let trace, tabPresentation != tabs {
+                trace.record(.tabsChanged, detail: tabPresentation.changedParts(to: tabs))
+            }
+#endif
             if tabPresentation != tabs { tabPresentation = tabs }
             if taskBoard != snapshot.taskBoard { taskBoard = snapshot.taskBoard }
             let current = selectedConversationID.flatMap(lookupConversation)
+#if DEBUG
+            // The open chat shows "no longer available" without its session.
+            if let trace, selectedConversation?.id != current?.id {
+                trace.record(.selectedConversationChanged, detail: current == nil ? "none" : "conversation")
+            }
+#endif
             if selectedConversation != current { selectedConversation = current }
 #if DEBUG
-            ToasttyPerformanceTrace.active?.record(.sessionListChanged)
+            trace?.record(.sessionListChanged)
 #endif
         }
     }
@@ -136,6 +150,17 @@ final class HomeScreenController {
             coordinatorID = snapshot.coordinatorConversation?.id
             coordinatorMark = snapshot.coordinatorMark
         }
+
+#if DEBUG
+        /// The names of the parts that differ, for the performance trace.
+        func changedParts(to other: TabPresentation) -> String {
+            [
+                showsTasks != other.showsTasks ? "showsTasks" : nil,
+                coordinatorID != other.coordinatorID ? "coordinatorID" : nil,
+                coordinatorMark != other.coordinatorMark ? "coordinatorMark" : nil,
+            ].compactMap { $0 }.joined(separator: ",")
+        }
+#endif
     }
 
     private(set) var tabPresentation: TabPresentation

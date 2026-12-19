@@ -58,6 +58,63 @@ final class ToasttyPerformanceTraceTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(snapshot.durationMs, 90)
     }
 
+    func testKeyboardTraceNamesWhoEndedTheFocusAndKeepsACopyUntilDiscard() throws {
+        let center = NotificationCenter()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let trace = ToasttyPerformanceTrace(center: center, saveDirectory: directory)
+        defer { trace.stop(); trace.discard() }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIViewController()
+        let field = ToasttyComposerUIKitTextView()
+        field.frame = CGRect(x: 0, y: 0, width: 200, height: 40)
+        field.text = "PRIVATE-DRAFT"
+        window.rootViewController?.view.addSubview(field)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        XCTAssertTrue(field.becomeFirstResponder())
+
+        trace.start(.keyboard)
+        trace.record(.frame)
+        trace.record(.chatBody)
+        trace.record(.chatAppend)
+        center.post(name: UIResponder.keyboardWillHideNotification, object: nil)
+        dropFocusLikeAnotherCaller(field, trace: trace)
+        center.post(name: UIResponder.keyboardDidHideNotification, object: nil)
+        center.post(name: UIWindow.didResignKeyNotification, object: window)
+        trace.stop()
+
+        guard case .finished(let snapshot) = trace.state else { return XCTFail("Still recording") }
+        XCTAssertEqual(snapshot.kind, .keyboard)
+        XCTAssertEqual(snapshot.entries.map(\.event),
+                       [.chatAppend, .keyboardWillHide, .resignRequested, .keyboardDidHide, .windowResignedKey])
+        // The field still had the focus when the keyboard started to hide.
+        XCTAssertEqual(snapshot.entries[1].detail, "ToasttyComposerUIKitTextView")
+        XCTAssertNotEqual(snapshot.entries[3].detail, "ToasttyComposerUIKitTextView")
+        XCTAssertEqual(snapshot.entries[4].detail, "UIWindow")
+        let resign = try XCTUnwrap(snapshot.entries[2].stack)
+        XCTAssertTrue(resign.contains { $0.symbol?.contains("dropFocusLikeAnotherCaller") == true },
+                      resign.compactMap(\.symbol).joined(separator: "\n"))
+        XCTAssertTrue(resign.allSatisfy { $0.image.contains("/") == false })
+
+        let saved = try XCTUnwrap(trace.savedFile)
+        XCTAssertEqual(saved.deletingLastPathComponent().standardizedFileURL, directory.standardizedFileURL)
+        let json = try String(contentsOf: saved, encoding: .utf8)
+        XCTAssertFalse(json.contains("PRIVATE"))
+        XCTAssertTrue(json.contains(#""kind":"keyboard""#))
+        trace.discard()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: saved.path))
+    }
+
+    /// A named caller, so the recorded stack must show this function. The
+    /// field's own override reports to the shared trace.
+    @inline(never)
+    private func dropFocusLikeAnotherCaller(_ field: UITextView, trace: ToasttyPerformanceTrace) {
+        trace.record(.resignRequested, field: field, stack: true)
+        XCTAssertTrue(field.resignFirstResponder())
+    }
+
     func testKeyboardEventsStopAtBackgroundAndObserversDoNotAccumulate() {
         let center = NotificationCenter()
         let trace = ToasttyPerformanceTrace(center: center)

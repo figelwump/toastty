@@ -23,25 +23,42 @@ struct ToasttyPerformanceTraceControls: View {
     var body: some View {
         switch trace.state {
         case .idle:
-            Button("Start performance trace (30s)") { trace.start() }
+            Button("Start performance trace (30s)") { trace.start(.performance) }
                 .accessibilityIdentifier("toastty-mobile-start-performance-trace")
-            Text("Records frame and CPU timing, scrolling, focus, keyboard and chat activity, and software versions. No text or keystrokes. Nothing is sent. Return here to save to Files.")
-                .font(.footnote)
-                .foregroundStyle(ToasttyDesignTokens.mutedText)
-                .fixedSize(horizontal: false, vertical: true)
-        case .recording:
-            Button("Stop performance trace") { trace.stop() }
-                .accessibilityIdentifier("toastty-mobile-stop-performance-trace")
-            Text("Recording in memory. Stops after 30 seconds or when the app enters the background.")
-                .font(.footnote)
+            note("Records frame and CPU timing, scrolling, focus, keyboard and chat activity, and software versions. No text or keystrokes. Nothing is sent. Return here to save to Files.")
+            Button("Start keyboard trace (5 min)") { trace.start(.keyboard) }
+                .accessibilityIdentifier("toastty-mobile-start-keyboard-trace")
+            note("Records focus, keyboard, chat, scrolling and window activity, with the code that ended each focus. No text or keystrokes. Nothing is sent. Take a screenshot to mark a moment.")
+        case .recording(let capture):
+            let kind = capture.kind.rawValue
+            Button("Stop \(kind) trace") { trace.stop() }
+                .accessibilityIdentifier("toastty-mobile-stop-\(kind)-trace")
+            note("Recording in memory. Stops after \(capture.kind == .keyboard ? "5 minutes" : "30 seconds") or when the app enters the background.")
         case .finished(let snapshot):
+            let kind = snapshot.kind.rawValue
             ToasttyTraceSaveButton(
-                kind: "performance", identifier: "toastty-mobile-save-performance-trace",
+                kind: kind, identifier: "toastty-mobile-save-\(kind)-trace",
                 encode: { try JSONEncoder().encode(snapshot) }
             )
-            Button("Discard performance trace", role: .destructive) { trace.discard() }
-                .accessibilityIdentifier("toastty-mobile-discard-performance-trace")
+            Button("Discard \(kind) trace", role: .destructive) { trace.discard() }
+                .accessibilityIdentifier("toastty-mobile-discard-\(kind)-trace")
+            if snapshot.kind == .keyboard {
+                // Tells the person who recorded whether the trace caught it.
+                let closes = snapshot.entries.count { $0.event == .keyboardWillHide }
+                note("The keyboard closed \(closes) \(closes == 1 ? "time" : "times") while recording.")
+                    .accessibilityIdentifier("toastty-mobile-keyboard-trace-summary")
+            }
+            if trace.savedFile != nil {
+                note("Also kept in Toastty’s own storage until you discard it, so the Mac that installed this build can copy it.")
+            }
         }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(ToasttyDesignTokens.mutedText)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
