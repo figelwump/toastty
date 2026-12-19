@@ -105,7 +105,7 @@ final class ToasttyMobileComposerTraceUITests: XCTestCase {
         let summary = app.staticTexts["toastty-mobile-keyboard-trace-summary"]
         XCTAssertTrue(summary.waitForExistence(timeout: 5))
         XCTAssertEqual(summary.label, "The keyboard closed 1 time while recording.")
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Also kept'")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Also saved'")).firstMatch.exists)
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "keyboard-trace-finished"
         screenshot.lifetime = .keepAlways

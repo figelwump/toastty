@@ -107,6 +107,22 @@ final class ToasttyPerformanceTraceTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: saved.path))
     }
 
+    func testKeyboardCloseCountIgnoresUIKitsRepeatedHideNotifications() {
+        let center = NotificationCenter()
+        let trace = ToasttyPerformanceTrace(center: center, saveDirectory: FileManager.default.temporaryDirectory)
+        defer { trace.stop(); trace.discard() }
+        trace.start(.keyboard)
+        // Up when the trace starts, then a drag's two hides, then one more close.
+        for name in [UIResponder.keyboardDidHideNotification, UIResponder.keyboardDidHideNotification,
+                     UIResponder.keyboardDidShowNotification, UIResponder.keyboardDidHideNotification,
+                     UIResponder.keyboardDidHideNotification] {
+            center.post(name: name, object: nil)
+        }
+        trace.stop()
+        guard case .finished(let snapshot) = trace.state else { return XCTFail("Still recording") }
+        XCTAssertEqual(snapshot.keyboardCloseCount, 2)
+    }
+
     /// A named caller, so the recorded stack must show this function. The
     /// field's own override reports to the shared trace.
     @inline(never)

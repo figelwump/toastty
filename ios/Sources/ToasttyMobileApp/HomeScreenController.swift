@@ -125,12 +125,6 @@ final class HomeScreenController {
             if tabPresentation != tabs { tabPresentation = tabs }
             if taskBoard != snapshot.taskBoard { taskBoard = snapshot.taskBoard }
             let current = selectedConversationID.flatMap(lookupConversation)
-#if DEBUG
-            // The open chat shows "no longer available" without its session.
-            if let trace, selectedConversation?.id != current?.id {
-                trace.record(.selectedConversationChanged, detail: current == nil ? "none" : "conversation")
-            }
-#endif
             if selectedConversation != current { selectedConversation = current }
 #if DEBUG
             trace?.record(.sessionListChanged)
@@ -165,7 +159,18 @@ final class HomeScreenController {
 
     private(set) var tabPresentation: TabPresentation
     private(set) var taskBoard: MobileTaskBoard?
-    private(set) var selectedConversation: MobileConversation?
+    private(set) var selectedConversation: MobileConversation? {
+        didSet {
+#if DEBUG
+            // The open chat shows "no longer available" without its session.
+            if oldValue?.id != selectedConversation?.id {
+                ToasttyPerformanceTrace.active?.record(
+                    .selectedConversationChanged, detail: selectedConversation == nil ? "none" : "conversation"
+                )
+            }
+#endif
+        }
+    }
 
     /// Navigation keeps the covered lists mounted. Hold one value for the
     /// whole visit, including Next, then show the latest snapshot on return.

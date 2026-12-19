@@ -44,12 +44,12 @@ struct ToasttyPerformanceTraceControls: View {
                 .accessibilityIdentifier("toastty-mobile-discard-\(kind)-trace")
             if snapshot.kind == .keyboard {
                 // Tells the person who recorded whether the trace caught it.
-                let closes = snapshot.entries.count { $0.event == .keyboardWillHide }
+                let closes = snapshot.keyboardCloseCount
                 note("The keyboard closed \(closes) \(closes == 1 ? "time" : "times") while recording.")
                     .accessibilityIdentifier("toastty-mobile-keyboard-trace-summary")
             }
             if trace.savedFile != nil {
-                note("Also kept in Toastty’s own storage until you discard it, so the Mac that installed this build can copy it.")
+                note("Also saved in Toastty’s own storage, so the Mac that installed this build can copy it. Discard removes this copy.")
             }
         }
     }

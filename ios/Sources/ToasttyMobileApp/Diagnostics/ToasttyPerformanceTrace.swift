@@ -66,8 +66,9 @@ final class ToasttyPerformanceTrace: NSObject, ObservableObject {
         /// The image's file name, such as UIKitCore. Never its path: the
         /// app's path names its install on this device.
         let image: String
-        /// From the image's Mach-O header.
-        let offset: UInt
+        /// From the image's Mach-O header. None when no image holds the
+        /// address.
+        let offset: UInt?
         /// The nearest symbol that this process can see. System images on
         /// a device often hide theirs.
         let symbol: String?
@@ -99,6 +100,22 @@ final class ToasttyPerformanceTrace: NSObject, ObservableObject {
         let reason: EndReason
         let durationMs: Double
         let entries: [Entry]
+
+        /// The times the keyboard went away. UIKit can post its hide
+        /// notifications twice for one close, such as at the start and the
+        /// end of a drag down the chat: a hide counts only after a show.
+        var keyboardCloseCount: Int {
+            var count = 0
+            var isShown = true
+            for entry in entries {
+                switch entry.event {
+                case .keyboardDidShow: isShown = true
+                case .keyboardDidHide where isShown: count += 1; isShown = false
+                default: break
+                }
+            }
+            return count
+        }
     }
 
     @MainActor
@@ -274,7 +291,7 @@ final class ToasttyPerformanceTrace: NSObject, ObservableObject {
             let address = number.uintValue
             var info = Dl_info()
             guard dladdr(UnsafeRawPointer(bitPattern: address), &info) != 0, let base = info.dli_fbase else {
-                return StackFrame(image: "?", offset: address, symbol: nil)
+                return StackFrame(image: "?", offset: nil, symbol: nil)
             }
             return StackFrame(
                 image: info.dli_fname.map { (String(cString: $0) as NSString).lastPathComponent } ?? "?",
