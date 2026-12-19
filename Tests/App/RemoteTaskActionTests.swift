@@ -324,6 +324,12 @@ struct RemoteTaskActionTests {
     @Test(arguments: [false, true])
     func aPhoneRequestRunsThroughTheServicesGatewayOnlyWhileTheSwitchIsOn(legacyRecord: Bool) async throws {
         let fixture = try TaskCoordinatorTests.Fixture()
+        // As in the app, the coordinator finds the task's agent through the
+        // live sessions. Without them, Merge starts another agent that the
+        // coordinator cannot see either, so the merge ends as not delivered
+        // when that launch finishes, which a slow machine reaches before the
+        // Cancel Merge below.
+        TaskAppControlTests().useLiveSessions(fixture)
         let runtimeHome = "/tmp/toastty-remote-task-actions-\(UUID().uuidString)"
         defer { try? FileManager.default.removeItem(atPath: runtimeHome) }
         let runtimePaths = ToasttyRuntimePaths.resolve(
