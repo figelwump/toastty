@@ -27,11 +27,13 @@ The stages, in the order they run:
 - `restart`: in the same app, the coordinator's agent ends and a message
   from the chat waits. Restart Coordinator in the chat's notice starts a
   new agent, and that agent gets the message once.
-- `compact`: Claude Code's real "We recommend compacting earlier" offer, as
+- `compact`: Claude Code's "We recommend compacting earlier" offer, as
   `scripts/automation/remote-coordinator-compact-offer-check.py` runs it:
   Show Terminal, arrow keys, the wheel, Escape, and the waiting message.
+  Real Claude Code no longer shows that offer, so a stand-in draws Claude
+  Code 2.1.330's offer (`scripts/automation/claude-compact-offer-standin.py`).
 
-The coordinator is the real, authenticated Claude CLI. A task's agent is a
+In the other stages the coordinator is the real, authenticated Claude CLI. A task's agent is a
 script that reports its start as Claude Code's hooks do and records each
 start: the check counts the starts, so a launch command typed twice or cut
 short shows.
@@ -378,11 +380,7 @@ def restart(check, run):
 
 def compact_offer(check, claude):
     check.use(check.candidate)
-    before = compact.offer_record()
-    try:
-        compact.run(check, claude, 'panel', False)
-    finally:
-        check.step("The offer's record", **compact.restore_offer_record(before))
+    compact.run(check, claude, 'panel', False)
 
 
 def run(check, previous):

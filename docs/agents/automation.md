@@ -1171,29 +1171,34 @@ sv exec -- scripts/remote/validate.sh --host mini --scope working-tree \
 ```
 
 This check mutates one disposable Toastty instance on the dedicated
-validation Mac; the installed production app is not touched. It makes the
-real Claude CLI show its "We recommend compacting earlier" offer, which shows
-only in the terminal: a first turn, synthetic text added to that turn's
-transcript, a relaunch that resumes it, and one more real turn. The run uses
-subscription usage: the second turn has about 230k input tokens. It needs the
-remote Mac's screen unlocked, and takes about four minutes after the build.
+validation Mac; the installed production app is not touched. Claude Code's
+"We recommend compacting earlier" offer shows only in the terminal. Real
+Claude Code no longer shows it to the validation account: it is a server
+experiment that the server turned off, and since Claude Code 2.1.334 the
+default window of 1M models is not above the offer's default. A window from
+a launch flag, an environment variable or another settings file blocks it as
+well, so no setting of the check brings it back. The coordinator is
+therefore `scripts/automation/claude-compact-offer-standin.py`. It reports
+Claude Code's hooks, writes its transcript, and draws the offer with Claude
+Code 2.1.330's words, layout and keys after the turn that asks for
+`COMPACT-TRIGGER`. The run sends nothing to Claude; as in the other
+coordinator checks, it removes the folder trust that Toastty writes into
+`~/.claude.json` when that file exists. It needs the remote Mac's
+screen unlocked, and takes about three minutes after the build.
 
 It checks that a message sent in the chat waits for the answer in the
 terminal, that arrow keys move the offer's choice one second after **Show
 Terminal**, that the message still waits while the wheel has moved the offer
-out of Claude's page, and that Claude gets the message once after Escape.
+out of the terminal's view, and that the coordinator gets the message once
+after Escape. The stand-in records text that reaches it while the offer
+shows; the check fails on any.
 `--host dock` uses the dock's **Show Terminal**, which opens the full view.
 
-Escape leaves a count in the account's `~/.claude.json`
-(`autoCompactOffer`). The check puts that record back as it was, under Claude
-Code's lock. Do not answer the offer with Return or a click in a check: that
-changes the account's setting or ends the offer for the account.
-
 `--record-bytes` puts `scripts/automation/pty-recorder.py` between the
-terminal and Claude, and writes every byte that Claude receives, with its
+terminal and the stand-in, and writes every byte that it receives, with its
 time, to `remote-coordinator-compact-offer-check-bytes-to-claude.jsonl`. Use
-it to tell a key that Toastty or Ghostty did not send from a key that Claude
-received and did not act on. The app log of the run is at the debug level; it
+it to tell a key that Toastty or Ghostty did not send from a key that the
+stand-in received and did not act on. The app log of the run is at the debug level; it
 has Toastty's own record of the key presses after **Show Terminal** (see
 [The coordinator](../tasks.md#the-coordinator)).
 
@@ -1201,8 +1206,10 @@ has Toastty's own record of the key presses after **Show Terminal** (see
 with the numeric-pad and function flags. Do not send an arrow key with
 Control: macOS takes it for Mission Control, and the app gets no more keys.
 
-It writes `remote-coordinator-compact-offer-check.json`, the app log, Claude's
-transcript and still pictures under the run's artifacts directory.
+It writes `remote-coordinator-compact-offer-check.json`, the app log, the
+transcript, the stand-in's record of keys and input
+(`remote-coordinator-compact-offer-check-standin-events.ndjson`) and still
+pictures under the run's artifacts directory.
 
 `ax-drive` makes no click at a place that a system prompt covers, such as a
 permission question or a crash report, and exits with code 4: that prompt is

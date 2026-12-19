@@ -111,6 +111,9 @@ def remove_projects(folders, quiet=4, timeout=60):
     alone. A Claude session that the run ended saves once more as it exits,
     so the entries are removed until they stay away for `quiet` seconds."""
     removed, quiet_since, deadline = set(), None, time.time() + timeout
+    if not CLAUDE_CONFIG.exists():
+        # Toastty writes its trust only into a config file that Claude Code made.
+        return []
     while True:
         with claude_config_lock():
             config = read_config()
