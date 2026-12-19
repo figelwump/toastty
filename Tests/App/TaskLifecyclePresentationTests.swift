@@ -398,7 +398,6 @@ struct TaskLifecyclePresentationTests {
         let fiveCard = card(five, projectWorkspaceID: toastty)
         #expect(titles(fiveCard.shown) == ["newest", "middle", "oldest"])
         #expect(titles(fiveCard.hidden) == ["no merge time", "ancient"])
-        #expect(SidebarRecentToShip.showMoreTitle(fiveCard.hidden.count) == "Show 2 more")
 
         // A task whose task space row the card shows, such as one whose
         // agent works, is left out of the card's rows. A quiet task space

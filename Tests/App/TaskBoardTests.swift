@@ -768,7 +768,7 @@ struct TaskBoardTests {
             terminalRuntimeContext: TerminalWindowRuntimeContext(windowID: try #require(fixture.store.state.windows.first?.id), runtimeRegistry: runtime)
         )
         let workspace = try #require(fixture.store.state.workspacesByID[workspaceID])
-        #expect(sidebar.subspaceRowModel(workspace: workspace, spawner: nil).title == "Unread dot repair")
+        #expect(sidebar.subspaceRowModel(workspace: workspace, spawner: nil)?.title == "Unread dot repair")
         #expect(try headerTitle(workspaceID) == "Unread dot repair")
         #expect(workspace.title == task.slug)
         #expect(fixture.record(task.id)?.slug == task.slug)
@@ -2111,9 +2111,6 @@ struct TaskBoardTests {
         let sections = SidebarStatusSections.make([parent, child])
         #expect(sections.idle.isEmpty && sections.needsYou.isEmpty)
         #expect(sections.toShip.map(\.count) == [2])
-        #if os(macOS) // The label comes from a SwiftUI view (`SidebarToShipGroupToggle`).
-        #expect(sections.toShipLabel(isExpanded: false) == "To ship, 2 tasks, collapsed, emptyos 2")
-        #endif
         // With its children in another project, the parent's lane counts
         // only the parent.
         let alone = SidebarStatusSections.make([parent])

@@ -72,9 +72,6 @@ enum SidebarSubspacePresentation {
         /// True when the row is a task's space. Its ↖ spawner tag is hidden:
         /// the task list already shows which task started it.
         var isTask = false
-        /// The task merged and Toastty holds its task space open for a
-        /// while, so the user can look at it: the row stays listed.
-        var isCleanupHeld = false
         /// The project the row belongs to, shown where rows from several
         /// projects share a list.
         var projectTag: String? = nil
@@ -240,28 +237,8 @@ enum SidebarSubspacePresentation {
         }
     }
 
-    /// Whether a project's Task Spaces group leaves the row out: its task
-    /// is finished and nothing in it is running or waiting for the user.
-    /// The Tasks view still lists it. A merged task's task space that
-    /// Toastty holds open stays listed until it closes.
-    static func isHiddenAsFinished(_ row: Row) -> Bool {
-        isHiddenAsFinished(status: row.status, sessionKinds: row.sessions.map(\.statusKind), isCleanupHeld: row.isCleanupHeld)
-    }
-
-    /// The same rule for a task space the sidebar does not draw, such as
-    /// one that closes with its project.
-    static func isHiddenAsFinished(status: RowStatus, sessionKinds: [SessionStatusKind], isCleanupHeld: Bool) -> Bool {
-        isCleanupHeld == false && isFinishedAndQuiet(status: status, sessionKinds: sessionKinds)
-    }
-
-    /// A merged task whose task space Toastty holds open, with nothing in
-    /// it running or waiting for the user. Under its parent task, the
-    /// sidebar folds it into one "N/M merged" line.
-    static func isHeldFinished(_ row: Row) -> Bool {
-        row.isCleanupHeld && isFinishedAndQuiet(status: row.status, sessionKinds: row.sessions.map(\.statusKind))
-    }
-
-    private static func isFinishedAndQuiet(status: RowStatus, sessionKinds: [SessionStatusKind]) -> Bool {
+    /// A cleanup hold affects when a task space can close, not whether its work is finished.
+    static func isFinishedAndQuiet(status: RowStatus, sessionKinds: some Sequence<SessionStatusKind>) -> Bool {
         switch status {
         case .done, .toShip:
             // The row's status shows one session; any other agent that is

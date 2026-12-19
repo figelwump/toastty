@@ -3274,10 +3274,10 @@ review. The choice is saved for each window.
   review: its pull request is open, or its agent marked the work ready. Its
   row shows the review over an unread turn, so a task that just opened its
   pull request lists there at once. A working agent or a starting task is
-  Running, and anything else is Idle. A task with no open task space, such as one
-  whose task space closed, lists in its project's card as a row of its own.
-  Tasks whose project is not open in the window, such as one that waits for
-  you to pick its workspace, list in an **Other tasks** card at the end.
+  Running, and anything else is Idle. An open task with no open task space
+  lists in its project's card as a row of its own. Open tasks whose project
+  is missing from the window, such as one that waits for you to pick its
+  workspace, list in an **Other tasks** card at the end.
   Click the chevron left of a card's name to collapse the card to that name
   line and its counts; the choice is saved with the window.
   A task and the tasks it started list together, in the bucket of the most
@@ -3294,39 +3294,19 @@ review. The choice is saved for each window.
   A row that starts to need you also moves at once.
   A parent without a pull request moves to To ship or Done when its
   children finish, so the whole family leaves Idle.
-  A task space whose task is To ship or Done leaves its card unless an agent
-  in it is working or waiting for you, or Toastty still keeps it open after
-  its merge. When you close the project's workspace with **Close Workspace**,
-  such hidden task spaces close too, unless they hold unsaved documents, and
-  the other task spaces become top-level workspaces. The dialog gives both
-  counts. Closing a merged task's task space removes its worktree, with its
-  ignored files, and its local branch, but keeps a worktree with uncommitted
-  changes and a branch with unpushed commits. Under its parent task, a kept task space with nothing working or
-  waiting folds into one line after the parent's open children, such as
-  **13/15 merged**, which takes the place of the parent's merged count. It
-  starts collapsed; click it to show the merged tasks as rows, then **Show N
-  more** when some merged children's task spaces already closed, which opens
-  the parent in the Tasks view. A folded task does not count in a bucket.
-  A kept task space that has no open task beside it, such as one without a
-  parent, or a parent whose children all merged, leaves the buckets with
-  its family: To ship tasks list under the To ship line, Done tasks under
-  the Done line. A selected row keeps its place until you select another
-  row, as when it merges while you look at it.
-  After the buckets, a To ship line with
-  the purple To ship mark lists the project's other To ship tasks, with the
-  Done count on its right. It starts collapsed; click it to expand it in
-  place, and the choice resets when the sidebar hides or the app quits.
-  Expanded, the 3 most recently merged To ship tasks show as rows, then
-  **Show N more** when the project has more. When every To ship task shows
-  as a task space row, the footer counts To ship tasks instead. A parent in
-  To ship counts in its project's To ship line with its children. While
-  Toastty keeps Done tasks' task spaces open after their merge, Done takes
-  a line of its own under the To ship line, such as **Done 91** with **9
-  open** on its right, and expands the same way: their task space rows,
-  newest merge first, then **Show N more**, which opens the Tasks view at
-  Done. It also expands while one of those task spaces is selected.
-  Without such task spaces, the Done count stays on the To ship line and
-  opens the Tasks view at Done.
+  On the Mac, a quiet **To ship** or **Done** task leaves the sidebar, even
+  while Toastty holds its task space open after a merge. Reading that task
+  keeps its workspace on screen. An open parent still shows how many children
+  merged. An open child can appear without its finished parent. A working
+  agent, an approval request or an error keeps the task space visible.
+  A stopped cleanup appears in **Needs you**. Reopening a Done task returns
+  it to the sidebar.
+  When you use **Close Workspace** on a project, its quiet finished task
+  spaces close too, except those with a cleanup hold or unsaved documents.
+  The remaining task spaces become top-level workspaces. The dialog gives
+  both counts. Closing a merged task's task space removes its worktree,
+  including ignored files, and its local branch. Toastty keeps a worktree
+  with uncommitted changes and a branch with unpushed commits.
 - **Needs you** lists only the rows that need you, from every project, under
   each project's name and counts, in two sections: **Needs you**, then
   **Ready to review**. Each row takes one line: its mark, its title and one
@@ -3339,15 +3319,13 @@ review. The choice is saved for each window.
   ↖ tag names the parent when the row has no pull request, and its spoken
   label always does. Only the selected row
   stays while you read its turn, and it leaves once you select another row
-  or it starts work again. Running, Idle, To ship and Done stay in **All**.
+  or it starts work again. Running and Idle stay in **All**.
 
-A To ship row opens the Tasks view with the task selected. The task space
-closed at the merge; if you kept it open, the row opens it instead. **Show N more**
-opens the Tasks view at To ship with the first task the sidebar did not show
-selected, and the To ship and Done counts open it at their group. The newest
-merge comes first; a task with no merge time uses its latest change. A To ship
-task whose task space row the card lists, such as one whose agent works or one
-folded under its parent, does not show a second time.
+Open **Tasks** (`Cmd+Shift+T`) to find **To ship** and **Done**. Expand
+**Done** to see the finished tasks. Select a task to see its details or
+open its task space if it is still available. A merge waiting for a release
+stays in **To ship** even if its task space closes. On Linux, project cards
+also include links to finished tasks.
 
 Task space rows use square marks: green for a finished turn (filled while it
 is unread, when the Tasks view also shows the title in bold), amber ? for a
@@ -3437,9 +3415,7 @@ both.
 
 ### Context menus
 
-Right-click a task's row to act on it: its task space row in the sidebar, its
-row in a project card for a task whose task space closed, a To ship row, or its row in the Tasks
-view. The menu
+Right-click a task in the sidebar or the Tasks view to act on it. The menu
 lists what the detail pane offers now, with the same confirmations: **Open
 Task Space** and **Open PR #N**, then Merge or Merge Without Checks, Cancel
 Merge, Mark Done, **Archive…**, Clean Up or Keep As Is, and **Delete Task** for
@@ -3801,9 +3777,10 @@ when the task reaches To ship, and then runs `toastty task release`.
   `requestedAt`. A set or a clear lists the task in
   `task list --changed-since`.
 - The request stays after Toastty relaunches.
-- While the task is open or To ship, its rows in the sidebar and in the Tasks
-  view show a small violet bolt, and the Tasks view's detail pane shows
-  **Release: Right after merge**. The app has no control for it.
+- While the task is open or To ship, the Tasks view shows a small violet
+  bolt and **Release: Right after merge** in the detail pane. The bolt also
+  appears on any visible sidebar row for the task. The app has no control
+  for it.
 
 ## Skills for task events
 

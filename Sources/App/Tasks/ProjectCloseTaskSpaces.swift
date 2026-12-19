@@ -1,12 +1,10 @@
 import CoreState
 import Foundation
 
-/// What closing a project's workspace does to its task spaces. The sidebar
-/// hides a task space whose task is finished and whose agents are quiet;
-/// such a space closes with its project, as if the person closed it, so a
-/// merged task's worktree and local branch go too, with the usual checks.
-/// Every other task space stays open as a top-level workspace, so work
-/// that may still run is not ended.
+/// A quiet finished task space closes with its project unless a cleanup
+/// hold or unsaved document protects it. Closing removes a merged task's
+/// worktree and local branch with the usual checks. Other task spaces
+/// stay open as top-level workspaces.
 struct ProjectCloseTaskSpaces: Equatable {
     /// The task spaces that close with the project, in window order.
     var closing: [UUID] = []
@@ -54,7 +52,7 @@ extension TaskBoardStore {
     /// The task spaces nested under `projectWorkspaceID`, split by whether
     /// they close with it. A finished task space with unsaved documents
     /// stays, since closing it would discard them. Without the task
-    /// system, the sidebar hides nothing, so every task space stays.
+    /// system, every task space stays.
     func projectCloseTaskSpaces(
         of projectWorkspaceID: UUID,
         hasUnsavedDocuments: (UUID) -> Bool
@@ -80,12 +78,9 @@ extension TaskBoardStore {
                 stage: item?.stage,
                 waitsOutside: item?.record?.waiting != nil
             )
-            let isFinished = SidebarSubspacePresentation.isHiddenAsFinished(
-                status: status,
-                sessionKinds: statuses.map(\.status.kind),
-                isCleanupHeld: item?.cleanupHeldUntil != nil
-            )
-            guard isFinished, hasUnsavedDocuments(workspaceID) == false else {
+            guard item?.cleanupHeldUntil == nil,
+                  SidebarSubspacePresentation.isFinishedAndQuiet(status: status, sessionKinds: statuses.lazy.map(\.status.kind)),
+                  hasUnsavedDocuments(workspaceID) == false else {
                 result.staying.append(workspaceID)
                 continue
             }

@@ -2,16 +2,6 @@ import CoreState
 import RemoteProtocol
 import SwiftUI
 
-extension SidebarStatusSections {
-    /// The To ship header's label. Collapsed, it names each project and its
-    /// count, as the header's summary shows them.
-    func toShipLabel(isExpanded: Bool) -> String {
-        let label = SidebarToShipGroupToggle.label(count: toShip.reduce(0) { $0 + $1.count }, isExpanded: isExpanded)
-        guard isExpanded == false else { return label }
-        return ([label] + toShip.map { "\($0.projectTitle) \($0.count)" }).joined(separator: ", ")
-    }
-}
-
 /// A sidebar row for a task with no open task space in the window, such as
 /// one whose task space closed before it finished, or one that waits for its
 /// workspace to be picked. It opens the task in the Tasks view.
@@ -139,7 +129,7 @@ struct SidebarTaskRecordRow: View {
     }
 }
 
-/// A sidebar group's title: "TO SHIP 3".
+/// The title and count above a bucket of open work.
 struct SidebarGroupTitle: View {
     let title: String
     let count: Int
@@ -152,150 +142,6 @@ struct SidebarGroupTitle: View {
             Text("\(count)")
                 .font(ToastyTheme.fontWorkspaceAgentCount)
                 .foregroundStyle(ToastyTheme.sidebarSessionPathText)
-        }
-    }
-}
-
-/// "› TO SHIP 3", which expands and collapses a To ship group in place: the
-/// one under each project card. While
-/// collapsed, `summary` shows on the right. A project card's "› DONE 91"
-/// uses it too, with `group` `.done`.
-struct SidebarToShipGroupToggle: View {
-    let count: Int
-    @Binding var isExpanded: Bool
-    var summary: Text?
-    /// Shows the group's mark before the title: purple To ship, or the
-    /// green Done check. A project card uses it because its line has no
-    /// purple project summary.
-    var showsMark = false
-    /// `.toShip` or `.done`.
-    var group: TaskStage.Group = .toShip
-    /// What the toggle says; starts with `label(count:isExpanded:)`.
-    let accessibilityText: String
-
-    nonisolated static func label(count: Int, isExpanded: Bool) -> String {
-        "To ship, \(count) \(count == 1 ? "task" : "tasks"), \(isExpanded ? "expanded" : "collapsed")"
-    }
-
-    var body: some View {
-        Button {
-            isExpanded.toggle()
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 8, weight: .bold))
-                    .frame(width: 9)
-                if showsMark {
-                    // The same mark as the card's "To ship N" and "Done N"
-                    // counts.
-                    Image(systemName: group == .done ? "checkmark.square" : "arrow.up.square")
-                        .font(ToastyTheme.fontWorkspaceSessionChip)
-                        .foregroundStyle(
-                            group == .done ? ToastyTheme.sidebarSubspaceDoneMark.opacity(0.85) : ToastyTheme.sidebarTaskToShipMark
-                        )
-                }
-                SidebarGroupTitle(title: group == .done ? "Done" : "To ship", count: count)
-                    .layoutPriority(1)
-                Spacer(minLength: 8)
-                if isExpanded == false, let summary {
-                    summary
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-            }
-            .foregroundStyle(ToastyTheme.sidebarChildContextText)
-            .frame(minHeight: 16)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(group == .done
-            ? (isExpanded ? "Hide the done tasks" : "Show the done tasks whose task spaces are still open")
-            : (isExpanded ? "Hide the tasks to ship" : "Show the tasks to ship"))
-        .accessibilityLabel(accessibilityText)
-        .accessibilityAddTraits(.isHeader)
-        .background {
-            SidebarSemanticTextBridge(text: accessibilityText)
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
-        }
-    }
-}
-
-/// "› ☑ 13/15 merged" under a parent task's open child tasks: its merged
-/// children whose task spaces Toastty still holds open, folded into one
-/// line. It starts collapsed.
-struct SidebarFinishedChildrenToggle: View {
-    /// The parent's "N/M merged".
-    let title: String
-    let rowCount: Int
-    @Binding var isExpanded: Bool
-
-    nonisolated static func label(title: String, rowCount: Int, isExpanded: Bool) -> String {
-        "\(title), \(rowCount) finished \(rowCount == 1 ? "task" : "tasks"), \(isExpanded ? "expanded" : "collapsed")"
-    }
-
-    var body: some View {
-        let accessibilityText = Self.label(title: title, rowCount: rowCount, isExpanded: isExpanded)
-        Button {
-            isExpanded.toggle()
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 8, weight: .bold))
-                    .frame(width: 9)
-                Image(systemName: "checkmark.square")
-                    .font(ToastyTheme.fontWorkspaceSessionChip)
-                    .foregroundStyle(ToastyTheme.sidebarSubspaceDoneMark.opacity(0.85))
-                Text(title)
-                    .font(ToastyTheme.fontWorkspaceSessionChip)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .foregroundStyle(ToastyTheme.sidebarChildContextText)
-            .frame(minHeight: 18)
-            .padding(.horizontal, 8)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(isExpanded ? "Hide the finished tasks" : "Show the finished tasks")
-        .accessibilityLabel(accessibilityText)
-        .background {
-            SidebarSemanticTextBridge(text: accessibilityText)
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
-        }
-    }
-}
-
-/// "Show N more →" under a project's latest To ship tasks, or under a
-/// parent task's merged children.
-struct SidebarShowMoreToShipButton: View {
-    let count: Int
-    var help = "Show the other tasks to ship in the Tasks view"
-    /// What VoiceOver reads; a To ship list's text by default.
-    var accessibilityText: String?
-    let action: () -> Void
-    @State private var isHovered = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 3) {
-                Text(SidebarRecentToShip.showMoreTitle(count))
-                Image(systemName: "arrow.right")
-                    .font(.system(size: 8, weight: .semibold))
-            }
-            .font(ToastyTheme.fontWorkspaceSessionChip)
-            .foregroundStyle(isHovered ? ToastyTheme.sidebarSessionAgentText : ToastyTheme.sidebarSessionPathText)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        .help(help)
-        .accessibilityLabel(accessibilityText ?? SidebarRecentToShip.showMoreLabel(count))
-        .background {
-            SidebarSemanticTextBridge(text: accessibilityText ?? SidebarRecentToShip.showMoreLabel(count))
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
         }
     }
 }
