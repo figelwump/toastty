@@ -589,28 +589,15 @@ final class SidebarSubspacePresentationTests: XCTestCase {
 
         // Finished rows leave a project card only while nothing in them runs
         // or waits for the user.
-        XCTAssertTrue(P.isHiddenAsFinished(row("merged", status: .toShip)))
-        XCTAssertTrue(P.isHiddenAsFinished(row("done", status: .done)))
-        XCTAssertFalse(P.isHiddenAsFinished(row("review", status: .review)))
-        XCTAssertFalse(P.isHiddenAsFinished(row("working", status: .working)))
-        // An unread finished turn sets the status, but another agent still works.
-        let mixed = row("mixed", status: .done, sessions: [
-            session(.ready, reportedAt: 2, unread: true),
-            session(.working, reportedAt: 1),
-        ])
-        XCTAssertFalse(P.isHiddenAsFinished(mixed))
-        // A merged task's task space that Toastty holds open stays listed
-        // until its cleanup, so the user can still find it.
-        var held = row("held", status: .done, doneAt: Date())
-        held.isCleanupHeld = true
-        XCTAssertFalse(P.isHiddenAsFinished(held))
-        // Under its parent, such a row folds into the parent's merged line,
-        // unless something in it still runs or waits for the user.
-        XCTAssertTrue(P.isHeldFinished(held))
-        XCTAssertFalse(P.isHeldFinished(row("done", status: .done)))
-        var heldAndWorking = mixed
-        heldAndWorking.isCleanupHeld = true
-        XCTAssertFalse(P.isHeldFinished(heldAndWorking))
+        XCTAssertTrue(P.isFinishedAndQuiet(status: .toShip, sessionKinds: [.idle]))
+        XCTAssertTrue(P.isFinishedAndQuiet(status: .done, sessionKinds: [.ready]))
+        XCTAssertFalse(P.isFinishedAndQuiet(status: .review, sessionKinds: []))
+        XCTAssertFalse(P.isFinishedAndQuiet(status: .working, sessionKinds: []))
+        // An unread turn may set the primary status while another session still needs attention.
+        for kind in [SessionStatusKind.working, .needsApproval, .error] {
+            XCTAssertFalse(P.isFinishedAndQuiet(status: .done, sessionKinds: [.ready, kind]))
+            XCTAssertFalse(P.isFinishedAndQuiet(status: .toShip, sessionKinds: [kind, .idle]))
+        }
 
         XCTAssertEqual(P.tally([row("a", status: .review), row("b", status: .review)]).review, 2)
         XCTAssertTrue(P.showsDoneToggle(row("review", status: .review)))

@@ -562,7 +562,7 @@ private struct SidebarStatusPillSemanticText: ViewModifier {
 }
 
 /// The task board as of the sidebar's last body pass. Built once per pass
-/// and read by the header, the segments, card footers and rows, so a
+/// and read by the header, segments and rows, so a
 /// redraw does not rebuild the board for every card. A plain reference
 /// rather than SwiftUI state, because the body writes it while it computes.
 @MainActor
@@ -653,7 +653,6 @@ private final class SidebarSubspaceRows {
         let childProgressLabel: String?
         let taskMenu: [[TaskBoardPresentation.MenuItem]]?
         let projectTag: String?
-        let isLinkedChild: Bool
     }
 
     private var entries: [UUID: (Inputs, SidebarSubspacePresentation.Row)] = [:]
@@ -664,6 +663,10 @@ private final class SidebarSubspaceRows {
         let row = build()
         entries[id] = (inputs, row)
         return row
+    }
+
+    func remove(_ id: UUID) {
+        entries.removeValue(forKey: id)
     }
 
     func removeClosedWorkspaces(_ workspaceIDs: [UUID]) {
@@ -762,16 +765,6 @@ struct SidebarView: View {
     @State private var sidebarSessionRowDiagnosticsByPanelID: [UUID: SidebarSessionRowDiagnosticState] = [:]
     @State private var expandedSessionChildrenBySessionID: [String: Bool] = [:]
     @State private var collapsedSubspaceGroupParentIDs: Set<UUID> = []
-    /// Project cards whose To ship group is expanded. Each card starts
-    /// collapsed, and like a collapsed Subspaces group the choice is not
-    /// saved: it resets when the sidebar hides or the app quits.
-    @State private var expandedToShipProjectIDs: Set<UUID> = []
-    /// Project cards whose Done line lists the task spaces Toastty still
-    /// keeps open after their merge.
-    @State private var expandedDoneProjectIDs: Set<UUID> = []
-    /// Parent task rows whose merged children show. Each starts collapsed;
-    /// like the To ship group, the choice is not saved.
-    @State private var expandedFinishedChildrenParents: Set<SidebarRowKey> = []
     /// Spawning session whose subspaces the group shows, per parent workspace.
     @State private var subspaceFilterSessionIDByParentID: [UUID: String] = [:]
     @State private var bucketMemory = SidebarBucketMemory()
@@ -1308,12 +1301,11 @@ struct SidebarView: View {
         )
     }
 
-    private func openTasksView(selecting subject: TaskBoardItem.Subject?, revealing group: TaskStage.Group? = nil) {
+    private func openTasksView(selecting subject: TaskBoardItem.Subject?) {
         cancelWorkspaceRename()
         taskBoard.showTasksView(
             windowID: windowID,
             selecting: subject,
-            revealing: group,
             store: store,
             source: .ui("sidebar_tasks_row")
         )
@@ -1351,26 +1343,13 @@ struct SidebarView: View {
         /// Task spaces the card's sessions started under other cards.
         let otherCardSpawns: [String: OtherCardSubspaceSpawn]
         let counts: [SidebarBucket: Int]
-        /// Merged child tasks that the All segment folds under their parent,
-        /// among the rows the ⑂ filter shows. Folded rows do not count in a
-        /// bucket.
-        var folded: Set<SidebarRowKey> = []
-        /// Merged tasks whose task spaces Toastty still keeps open, in
-        /// families with nothing open, newest merge first. They leave the
-        /// buckets: To ship ones list under the card's To ship line, Done
-        /// ones under its Done line.
-        var finished: [SidebarBucketEntry<CardRow>] = []
-        /// The task spaces that every card in the window lists under its
-        /// footer. ⑂ chips and filters leave them out, since the buckets
-        /// do not list them.
-        var footerTaskSpaceIDs: Set<UUID> = []
         var layout = SidebarBuckets.Layout<CardRow>()
         /// The card's rows in the Needs you segment.
         var needsYou = SidebarBuckets.Layout<CardRow>()
 
         var id: UUID { workspaceID ?? SidebarView.otherTasksCardID }
-        /// Whether the All segment draws any bucket for the card.
-        var hasRows: Bool { layout.entries.isEmpty == false }
+        // Keep the filter bar mounted when the last match finishes so it can clear the filter.
+        var hasRows: Bool { counts.isEmpty == false }
     }
 
     /// The bucketed sidebar for one body pass, while the task system is on.
@@ -1424,12 +1403,16 @@ struct SidebarView: View {
             taskID.flatMap { taskBoardSnapshot.item(.task($0))?.parentTaskID }
                 .flatMap { taskBoardSnapshot.item(.task($0)) }
         }
-        // Each card's sessions and task space rows, read once for the pass.
+        // A hidden task space must also leave its spawning session's list of child agents.
+        var hiddenTaskSpaceIDs = Set<UUID>()
         var cardInputs: [(workspace: WorkspaceState, sessionStatuses: [WorkspaceSessionStatus], subspaceRows: [SidebarSubspacePresentation.Row])] = []
         for workspaceID in topLevelWorkspaceIDs {
             guard let workspace = store.state.workspacesByID[workspaceID] else { continue }
             let sessionStatuses = sidebarSessionStatuses(for: workspaceID)
-            cardInputs.append((workspace, sessionStatuses, subspaceRows(for: workspaceID, parentSessionStatuses: sessionStatuses)))
+            let rows = subspaceRows(for: workspaceID, parentSessionStatuses: sessionStatuses) { hiddenID in
+                hiddenTaskSpaceIDs.insert(hiddenID)
+            }
+            cardInputs.append((workspace, sessionStatuses, rows))
         }
         let nestedTaskSpaceIDs = Set(cardInputs.flatMap { $0.subspaceRows.map(\.id) })
         // Tasks that list by a row of their own: no task space row under a
@@ -1459,15 +1442,6 @@ struct SidebarView: View {
         var nextPin: SidebarBucketPin?
         var needsYouCount = 0
         var readyToReviewCount = 0
-        func taskItem(_ row: SidebarSubspacePresentation.Row) -> TaskBoardItem? {
-            store.state.workspacesByID[row.id]?.taskID.flatMap { taskBoardSnapshot.item(.task($0)) }
-        }
-        // When a task space row's task merged, for the footer's newest
-        // first order, as the To ship list orders its rows.
-        func mergedAt(_ candidate: SidebarBucketCandidate<CardRow>) -> Date {
-            guard case .subspace(let row) = candidate.payload.kind, let item = taskItem(row) else { return .distantPast }
-            return SidebarRecentToShip.mergedAt(item)
-        }
         func card(
             workspaceID: UUID?,
             title: String,
@@ -1477,35 +1451,10 @@ struct SidebarView: View {
             candidates: [SidebarBucketCandidate<CardRow>],
             shown: [SidebarBucketCandidate<CardRow>]
         ) -> BucketedCard {
-            func isHeldFinished(_ candidate: SidebarBucketCandidate<CardRow>) -> Bool {
-                guard case .subspace(let row) = candidate.payload.kind else { return false }
-                return SidebarSubspacePresentation.isHeldFinished(row)
-            }
-            // Families with nothing open leave the buckets for the footer,
-            // whatever the ⑂ filter shows. The footer lists its project's
-            // tasks, so a task space moved under another project's card
-            // stays in that card's buckets.
-            let finishedKeys = SidebarBuckets.finishedFamilyKeys(candidates, keeping: pin?.key) { candidate in
-                guard isHeldFinished(candidate), case .subspace(let row) = candidate.payload.kind else { return false }
-                return workspaceID != nil && taskItem(row)?.projectWorkspaceID == workspaceID
-            }
-            let finished = candidates.filter { finishedKeys.contains($0.key) }
-            let candidates = candidates.filter { finishedKeys.contains($0.key) == false }
-            let shown = shown.filter { finishedKeys.contains($0.key) == false }
-            func folded(_ rows: [SidebarBucketCandidate<CardRow>]) -> Set<SidebarRowKey> {
-                SidebarBuckets.foldedKeys(rows, isFinished: isHeldFinished)
-            }
-            // The counts ignore the ⑂ filter; the folds follow the families
-            // that the filtered layout draws.
-            let countedFolded = folded(candidates)
             var card = BucketedCard(
                 workspaceID: workspaceID, title: title, sessionStatuses: sessionStatuses,
                 subspaceRows: subspaceRows, otherCardSpawns: otherCardSpawns,
-                counts: SidebarBuckets.counts(candidates.filter { countedFolded.contains($0.key) == false }),
-                folded: folded(shown),
-                finished: finished
-                    .sorted { mergedAt($0) > mergedAt($1) }
-                    .map { SidebarBucketEntry(key: $0.key, payload: $0.payload, ownBucket: $0.bucket) }
+                counts: SidebarBuckets.counts(candidates)
             )
             switch segment {
             case .all:
@@ -1523,9 +1472,12 @@ struct SidebarView: View {
         }
 
         var result = BucketedSidebar()
-        for (workspace, sessionStatuses, subspaceRows) in cardInputs {
+        for (workspace, statuses, subspaceRows) in cardInputs {
             let workspaceID = workspace.id
-            let otherCardSpawns = otherCardSubspaceSpawns(cardWorkspaceID: workspaceID, sessionStatuses: sessionStatuses)
+            let sessionStatuses = statuses.map { hidingSubspaceChildren($0, subspaceIDs: hiddenTaskSpaceIDs) }
+            let otherCardSpawns = otherCardSubspaceSpawns(
+                cardWorkspaceID: workspaceID, sessionStatuses: sessionStatuses, excluding: hiddenTaskSpaceIDs
+            )
             var candidates = terminalStatusRows(sessionStatuses, workspace: workspace).map { row in
                 let bucket: SidebarBucket = switch row {
                 case .session(let status):
@@ -1569,17 +1521,8 @@ struct SidebarView: View {
 
         let topLevel = Set(topLevelWorkspaceIDs)
         let otherCandidates = recordCandidates(recordItems.filter { $0.projectWorkspaceID.map(topLevel.contains) != true })
-        if otherCandidates.isEmpty == false || otherFinishedItems(.toShip).isEmpty == false {
+        if otherCandidates.isEmpty == false {
             result.other = card(workspaceID: nil, title: Self.otherTasksCardTitle, candidates: otherCandidates, shown: otherCandidates)
-        }
-        let footerTaskSpaceIDs = Set(result.cards.values.flatMap { card in
-            card.finished.compactMap { entry -> UUID? in
-                guard case .workspace(let id) = entry.key else { return nil }
-                return id
-            }
-        })
-        for id in result.cards.keys {
-            result.cards[id]?.footerTaskSpaceIDs = footerTaskSpaceIDs
         }
         result.needsYouCount = needsYouCount
         result.readyToReviewCount = readyToReviewCount
@@ -1588,25 +1531,13 @@ struct SidebarView: View {
         return result
     }
 
-    /// To ship or Done tasks whose project is not open in the window.
-    private func otherFinishedItems(_ group: TaskStage.Group) -> [TaskBoardItem] {
-        let topLevel = Set(store.state.topLevelWorkspaceIDs(in: windowID))
-        return taskBoardSnapshot.windowItems.filter { item in
-            item.stage.group == group && item.projectWorkspaceID.map(topLevel.contains) != true
-        }
-    }
-
     /// A card's buckets in the All segment: Needs you, Running and Idle,
     /// each with its header. Empty buckets do not show.
     private func bucketedCardBody(_ card: BucketedCard, workspace: WorkspaceState?) -> some View {
         let filterSessionID = workspace.flatMap { subspaceFilterSessionIDByParentID[$0.id] }
-        let filteredRows = SidebarSubspacePresentation.filteredRows(
-            card.subspaceRows.filter { card.footerTaskSpaceIDs.contains($0.id) == false },
-            spawningSessionID: filterSessionID
-        )
+        let filteredRows = SidebarSubspacePresentation.filteredRows(card.subspaceRows, spawningSessionID: filterSessionID)
         let attentionRowIDs = Set(card.subspaceRows.filter { $0.status.needsAttention }.map(\.id))
         let orderedKeys = SidebarBucket.allCases.flatMap { card.layout.entries($0).map(\.key) }
-        let expandedFolds = expandedFinishedChildrenParents
         return VStack(alignment: .leading, spacing: 0) {
             if let workspace, let filterSessionID {
                 subspacesFilterBar(
@@ -1619,28 +1550,9 @@ struct SidebarView: View {
                 let entries = card.layout.entries(bucket)
                 if entries.isEmpty == false {
                     bucketHeader(bucket, count: card.counts[bucket] ?? 0)
-                    let items = SidebarBuckets.items(entries, folded: card.folded)
-                    let foldedParents = Set(items.compactMap { item -> SidebarRowKey? in
-                        guard case .finishedChildren(let parent, _) = item else { return nil }
-                        return parent
-                    })
                     VStack(alignment: .leading, spacing: Self.sessionRowSpacing) {
-                        ForEach(items) { item in
-                            switch item {
-                            case .row(let entry):
-                                bucketRow(
-                                    entry, card: card, workspace: workspace,
-                                    hidesChildProgress: foldedParents.contains(entry.key)
-                                )
-                            case .finishedChildren(let parent, let rows):
-                                let parentIndex = entries.firstIndex { $0.key == parent }
-                                let family = parentIndex.map { Array(entries[($0 + 1)...].prefix(while: \.isLinkedChild)) } ?? rows
-                                finishedChildrenFold(
-                                    parent: parentIndex.map { entries[$0] }, parentKey: parent, rows: rows,
-                                    listedFinishedCount: family.filter(Self.isFinishedChild).count,
-                                    card: card, workspace: workspace
-                                )
-                            }
+                        ForEach(entries) { entry in
+                            bucketRow(entry, card: card, workspace: workspace)
                         }
                     }
                 }
@@ -1648,7 +1560,6 @@ struct SidebarView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .animation(accessibilityReduceMotion ? nil : .easeInOut(duration: 0.28), value: orderedKeys)
-        .animation(accessibilityReduceMotion ? nil : .easeInOut(duration: 0.2), value: expandedFolds)
         .padding(.horizontal, 10)
         .padding(.bottom, 12)
         .id(SubspaceGroupScrollID(parentWorkspaceID: card.id))
@@ -1727,8 +1638,7 @@ struct SidebarView: View {
         _ entry: SidebarBucketEntry<CardRow>,
         card: BucketedCard,
         workspace: WorkspaceState?,
-        isCompact: Bool = false,
-        hidesChildProgress: Bool = false
+        isCompact: Bool = false
     ) -> some View {
         Group {
             switch entry.payload.kind {
@@ -1736,14 +1646,14 @@ struct SidebarView: View {
                 if let workspace {
                     terminalStatusRowView(
                         row, workspace: workspace, subspaceRows: card.subspaceRows,
-                        otherCardSpawns: card.otherCardSpawns, footerTaskSpaceIDs: card.footerTaskSpaceIDs,
+                        otherCardSpawns: card.otherCardSpawns,
                         isCompact: isCompact
                     )
                 }
             case .subspace(let row):
                 let parentWorkspaceID = card.workspaceID ?? row.id
                 subspaceRow(
-                    Self.bucketedSubspaceRow(row, entry: entry, isCompact: isCompact, hidesChildProgress: hidesChildProgress),
+                    Self.bucketedSubspaceRow(row, entry: entry, isCompact: isCompact),
                     parentWorkspaceID: parentWorkspaceID,
                     showsSpawnerTag: SidebarSubspacePresentation.showsSpawnerTag(
                         row,
@@ -1754,11 +1664,13 @@ struct SidebarView: View {
             case .task(let item):
                 if let taskSpaceID = item.taskSpaceWorkspaceID,
                    store.window(id: windowID)?.workspaceIDs.contains(taskSpaceID) == true,
-                   let taskSpace = store.state.workspacesByID[taskSpaceID] {
+                   let taskSpace = store.state.workspacesByID[taskSpaceID],
+                   let row = subspaceRowModel(
+                       workspace: taskSpace, spawner: nil, projectTag: card.workspaceID == nil ? item.projectTitle : nil
+                   ) {
                     // Its task space is open as a workspace of its own.
-                    let row = subspaceRowModel(workspace: taskSpace, spawner: nil, projectTag: card.workspaceID == nil ? item.projectTitle : nil)
                     subspaceRow(
-                        Self.bucketedSubspaceRow(row, entry: entry, isCompact: isCompact, hidesChildProgress: hidesChildProgress),
+                        Self.bucketedSubspaceRow(row, entry: entry, isCompact: isCompact),
                         parentWorkspaceID: taskSpaceID, showsSpawnerTag: false
                     )
                 } else {
@@ -1786,8 +1698,7 @@ struct SidebarView: View {
     private static func bucketedSubspaceRow(
         _ row: SidebarSubspacePresentation.Row,
         entry: SidebarBucketEntry<CardRow>,
-        isCompact: Bool,
-        hidesChildProgress: Bool = false
+        isCompact: Bool
     ) -> SidebarSubspacePresentation.Row {
         var row = row
         row.isCompact = isCompact
@@ -1795,95 +1706,7 @@ struct SidebarView: View {
         row.parentTask = entry.payload.parentTask
         row.listsApartFromParent = entry.listsApartFromParent
         row.isGroupingParent = entry.isGroupingParent
-        if hidesChildProgress {
-            // The fold line under the row shows it.
-            row.childProgressLabel = nil
-        }
         return row
-    }
-
-    /// A parent task's finished children, folded into one progress line
-    /// after its open children. Expanded, the children show as rows, then
-    /// "Show N more" for finished children whose task spaces closed. A fold
-    /// that holds the selected row shows it.
-    @ViewBuilder
-    private func finishedChildrenFold(
-        parent: SidebarBucketEntry<CardRow>?,
-        parentKey: SidebarRowKey,
-        rows: [SidebarBucketEntry<CardRow>],
-        listedFinishedCount: Int,
-        card: BucketedCard,
-        workspace: WorkspaceState?
-    ) -> some View {
-        let isExpanded = Binding(
-            get: {
-                expandedFinishedChildrenParents.contains(parentKey)
-                    || rows.contains { $0.key == selectedRowKey }
-            },
-            set: { isExpanded in
-                if isExpanded {
-                    expandedFinishedChildrenParents.insert(parentKey)
-                } else {
-                    expandedFinishedChildrenParents.remove(parentKey)
-                }
-            }
-        )
-        let parentTaskID = parent.flatMap(taskID(of:))
-        let progress = parentTaskID.flatMap { taskID in
-            taskCoordinator == nil ? nil : taskBoardSnapshot.childProgress(of: taskID)
-        }
-        let title = progress?.label ?? "\(rows.count) finished"
-        let closedCount = max(0, (progress?.finished ?? 0) - listedFinishedCount)
-        VStack(alignment: .leading, spacing: Self.sessionRowSpacing) {
-            SidebarFinishedChildrenToggle(title: title, rowCount: rows.count, isExpanded: isExpanded)
-                .padding(.leading, Self.linkedChildIndent)
-                .accessibilityIdentifier("sidebar.task.finishedChildren.\(Self.accessibilityKey(parentKey))")
-            if isExpanded.wrappedValue {
-                ForEach(rows) { entry in
-                    bucketRow(entry, card: card, workspace: workspace)
-                }
-                if closedCount > 0, let progress, let parentTaskID {
-                    SidebarShowMoreToShipButton(
-                        count: closedCount,
-                        help: "Show the other \(progress.outcomeLabel) tasks in the Tasks view",
-                        accessibilityText: "Show \(closedCount) more \(progress.outcomeLabel) \(closedCount == 1 ? "task" : "tasks") in the Tasks view"
-                    ) {
-                        openTasksView(selecting: .task(parentTaskID))
-                    }
-                    .padding(.leading, Self.linkedChildIndent + 22)
-                    .padding(.vertical, 2)
-                }
-            }
-        }
-    }
-
-    /// Whether the row counts toward its parent's finished children.
-    private static func isFinishedChild(_ entry: SidebarBucketEntry<CardRow>) -> Bool {
-        let stage: TaskStage? = switch entry.payload.kind {
-        case .subspace(let row): row.stage
-        case .task(let item): item.stage
-        case .terminal: nil
-        }
-        return stage == .toShip || stage == .done
-    }
-
-    /// The task a bucket row shows, if any.
-    private func taskID(of entry: SidebarBucketEntry<CardRow>) -> UUID? {
-        switch entry.payload.kind {
-        case .subspace(let row): store.state.workspacesByID[row.id]?.taskID
-        case .task(let item): item.taskID
-        case .terminal: nil
-        }
-    }
-
-    /// A row key as an accessibility identifier suffix.
-    private static func accessibilityKey(_ key: SidebarRowKey) -> String {
-        switch key {
-        case .panel(let id): "panel.\(id.uuidString)"
-        case .workspace(let id): "workspace.\(id.uuidString)"
-        case .task(.task(let id)): "task.\(id.uuidString)"
-        case .task(.taskSpace(let id)): "taskSpace.\(id.uuidString)"
-        }
     }
 
     /// The card's counts by bucket, in place of the running-agents chip:
@@ -1986,36 +1809,9 @@ struct SidebarView: View {
                     .allowsHitTesting(false)
             }
             bucketedCardBody(card, workspace: nil)
-            otherTasksFooter
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sidebar.otherTasks")
-    }
-
-    /// The Other tasks card's To ship and Done counts. Each opens the Tasks
-    /// view at its group.
-    @ViewBuilder
-    private var otherTasksFooter: some View {
-        let toShip = otherFinishedItems(.toShip).count
-        let done = otherFinishedItems(.done).count
-        if toShip > 0 || done > 0 {
-            HStack(spacing: 12) {
-                if toShip > 0 {
-                    finishedTasksButton(.toShip, count: toShip, projectWorkspaceID: Self.otherTasksCardID) {
-                        Label("To ship \(toShip)", systemImage: "arrow.up.square")
-                            .foregroundStyle(ToastyTheme.sidebarTaskToShipMark)
-                    }
-                }
-                if done > 0 {
-                    finishedTasksDoneButton(count: done, projectWorkspaceID: Self.otherTasksCardID)
-                }
-                Spacer(minLength: 0)
-            }
-            .font(ToastyTheme.fontWorkspaceSessionChip)
-            .labelStyle(.titleAndIcon)
-            .padding(.horizontal, 18)
-            .padding(.bottom, 10)
-        }
     }
 
     /// The Needs you segment: only the rows that need the user, from every
@@ -2126,282 +1922,6 @@ struct SidebarView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sidebar.needsYou.\(card.id.uuidString)")
-    }
-
-    /// A merged task waiting for a release, under its project's card. Its
-    /// task space usually closed at the merge, so the row opens the task in
-    /// the Tasks view; a task space the user kept open opens instead.
-    private func toShipTaskRow(_ item: TaskBoardItem) -> some View {
-        let hoverID = switch item.id {
-        case .task(let id), .taskSpace(let id): id
-        }
-        return SidebarHoverRegion(id: hoverID, selection: hoverState.toShipTask) { isHovered in
-            let label = TaskBoardPresentation.addingReleaseAfterMerge(
-                to: "\(item.title), \(TaskBoardPresentation.statusLine(item))", item
-            )
-            let open = {
-                if let workspaceID = item.taskSpaceWorkspaceID {
-                    runTaskMenuItem(.openTaskSpace(workspaceID: workspaceID))
-                } else {
-                    openTasksView(selecting: item.id)
-                }
-            }
-            HStack(alignment: .top, spacing: Self.sessionStatusRailGap) {
-                SubspaceRailStatusIcon(status: .toShip, isDoneTogglePreviewed: false)
-                    .frame(width: Self.sessionStatusRailWidth, height: Self.sessionRowLineMinHeight)
-                    .accessibilityHidden(true)
-                Self.styledSessionNameText(item.title, isEmphasized: false)
-                    .foregroundStyle(ToastyTheme.sidebarSessionAgentText)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(minHeight: Self.sessionRowLineMinHeight, alignment: .leading)
-                if TaskBoardPresentation.releaseAfterMergeRequestedAt(item) != nil {
-                    TaskReleaseAfterMergeMark()
-                        .frame(minHeight: Self.sessionRowLineMinHeight)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.vertical, 4)
-            .padding(.horizontal, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(isHovered ? ToastyTheme.sidebarSessionHoverBackground : Color.clear, in: RoundedRectangle(cornerRadius: 5))
-            .contentShape(RoundedRectangle(cornerRadius: 5))
-            .onTapGesture(perform: open)
-            .onHover { isHovering in
-                if isHovering {
-                    hoverState.toShipTask.value = hoverID
-                } else if hoverState.toShipTask.value == hoverID {
-                    hoverState.toShipTask.value = nil
-                }
-            }
-            .help(TaskBoardPresentation.addingReleaseAfterMerge(to: TaskBoardPresentation.statusLine(item), item))
-            .background {
-                SidebarSemanticTextBridge(text: label)
-                    .frame(width: 0, height: 0)
-                    .allowsHitTesting(false)
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(label)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction(.default, open)
-            .accessibilityIdentifier(Self.toShipTaskRowIdentifier(item.id))
-            .contextMenu {
-                TaskContextMenuItems(sections: TaskBoardPresentation.menuItems(item), run: runTaskMenuItem)
-            }
-        }
-    }
-
-    static func toShipTaskRowIdentifier(_ subject: TaskBoardItem.Subject) -> String {
-        switch subject {
-        case .task(let id): "sidebar.toShip.task.\(id.uuidString)"
-        case .taskSpace(let id): "sidebar.toShip.taskSpace.\(id.uuidString)"
-        }
-    }
-
-    /// Under a project card: the tasks that left it because they finished.
-    /// The To ship tasks list under "› TO SHIP N", which starts collapsed,
-    /// with the Done count on the same line. Expanded, the latest To ship tasks show as rows, then
-    /// "Show N more". When every To ship task shows as a task space row, the
-    /// line counts them instead. While Toastty keeps merged Done tasks'
-    /// task spaces open, the Done count expands the same way to list them
-    /// (`BucketedCard.finished`); otherwise it opens the Tasks view.
-    @ViewBuilder
-    private func finishedTasksFooter(
-        projectWorkspaceID: UUID,
-        shownTaskSpaceIDs: Set<UUID>,
-        card: BucketedCard? = nil,
-        workspace: WorkspaceState? = nil
-    ) -> some View {
-        if taskBoard.isEnabled {
-            let items = taskBoardSnapshot.windowItems.filter { $0.projectWorkspaceID == projectWorkspaceID }
-            let recent = SidebarRecentToShip.card(items, projectWorkspaceID: projectWorkspaceID, shownTaskSpaceIDs: shownTaskSpaceIDs)
-            let listed = recent.shown.count + recent.hidden.count
-            let toShip = listed == 0 ? items.filter { $0.stage == .toShip }.count : 0
-            let done = items.filter { $0.stage == .done }.count
-            let openDone = (card?.finished ?? []).filter { entry in
-                guard case .subspace(let row) = entry.payload.kind else { return false }
-                return row.stage != .toShip
-            }
-            let isDoneExpanded = Binding(
-                get: {
-                    expandedDoneProjectIDs.contains(projectWorkspaceID)
-                        || openDone.contains { $0.key == selectedRowKey }
-                },
-                set: { isExpanded in
-                    if isExpanded {
-                        expandedDoneProjectIDs.insert(projectWorkspaceID)
-                    } else {
-                        expandedDoneProjectIDs.remove(projectWorkspaceID)
-                    }
-                }
-            )
-            // While Done tasks' task spaces are open, Done takes a toggle line
-            // of its own under the To ship line; otherwise it is a count on it.
-            let doneCountOnLine = done > 0 && openDone.isEmpty
-            if listed > 0 || toShip > 0 || done > 0 {
-                VStack(alignment: .leading, spacing: 3) {
-                    if listed > 0 || toShip > 0 || doneCountOnLine {
-                        // A To ship toggle takes the width the Done count
-                        // leaves. Each count opens the Tasks view at its own
-                        // group.
-                        HStack(spacing: 12) {
-                            if listed > 0 {
-                                cardToShipToggle(count: listed, projectWorkspaceID: projectWorkspaceID)
-                            } else if toShip > 0 {
-                                finishedTasksButton(.toShip, count: toShip, projectWorkspaceID: projectWorkspaceID) {
-                                    Label("To ship \(toShip)", systemImage: "arrow.up.square")
-                                        .foregroundStyle(ToastyTheme.sidebarTaskToShipMark)
-                                }
-                            }
-                            if doneCountOnLine {
-                                finishedTasksDoneButton(count: done, projectWorkspaceID: projectWorkspaceID)
-                            }
-                            if listed == 0 {
-                                Spacer(minLength: 0)
-                            }
-                        }
-                        .font(ToastyTheme.fontWorkspaceSessionChip)
-                        .labelStyle(.titleAndIcon)
-                        // A toggle lines up with the card's other toggles; a
-                        // count lines up its mark with the rows' marks.
-                        .padding(.horizontal, listed > 0 ? 10 : 18)
-                    }
-                    if listed > 0, expandedToShipProjectIDs.contains(projectWorkspaceID) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            ForEach(recent.shown) { item in
-                                toShipTaskRow(item)
-                            }
-                            if let firstHidden = recent.hidden.first {
-                                SidebarShowMoreToShipButton(count: recent.hidden.count) {
-                                    openTasksView(selecting: firstHidden.id, revealing: .toShip)
-                                }
-                                // Lines up with the task titles: the row's
-                                // padding, status mark and gap.
-                                .padding(.leading, 8 + Self.sessionStatusRailWidth + Self.sessionStatusRailGap)
-                                .padding(.vertical, 3)
-                                .accessibilityIdentifier("sidebar.workspace.finishedTasks.toShipMore.\(projectWorkspaceID.uuidString)")
-                            }
-                        }
-                        .padding(.horizontal, 10)
-                    }
-                    if done > 0, openDone.isEmpty == false {
-                        cardDoneToggle(
-                            count: done, openCount: openDone.count,
-                            isExpanded: isDoneExpanded, projectWorkspaceID: projectWorkspaceID
-                        )
-                        .padding(.horizontal, 10)
-                    }
-                    if let card, done > 0, openDone.isEmpty == false, isDoneExpanded.wrappedValue {
-                        // The task spaces Toastty still keeps open, newest
-                        // merge first, then the rest in the Tasks view.
-                        VStack(alignment: .leading, spacing: Self.sessionRowSpacing) {
-                            ForEach(openDone) { entry in
-                                bucketRow(entry, card: card, workspace: workspace)
-                            }
-                            let closedCount = max(0, done - openDone.count)
-                            if closedCount > 0 {
-                                SidebarShowMoreToShipButton(
-                                    count: closedCount,
-                                    help: "Show the other done tasks in the Tasks view",
-                                    accessibilityText: "Show \(closedCount) more done \(closedCount == 1 ? "task" : "tasks") in the Tasks view"
-                                ) {
-                                    openTasksView(selecting: nil, revealing: .done)
-                                }
-                                .padding(.leading, 8 + Self.sessionStatusRailWidth + Self.sessionStatusRailGap)
-                                .padding(.vertical, 3)
-                                .accessibilityIdentifier("sidebar.workspace.finishedTasks.doneMore.\(projectWorkspaceID.uuidString)")
-                            }
-                        }
-                        .padding(.horizontal, 10)
-                    }
-                }
-                .padding(.bottom, 10)
-            }
-        }
-    }
-
-    /// "› TO SHIP N" under a project card, lined up with the card's
-    /// "TASK SPACES" toggle.
-    private func cardToShipToggle(count: Int, projectWorkspaceID: UUID) -> some View {
-        let isExpanded = Binding(
-            get: { expandedToShipProjectIDs.contains(projectWorkspaceID) },
-            set: { isExpanded in
-                if isExpanded {
-                    expandedToShipProjectIDs.insert(projectWorkspaceID)
-                } else {
-                    expandedToShipProjectIDs.remove(projectWorkspaceID)
-                }
-            }
-        )
-        return SidebarToShipGroupToggle(
-            count: count,
-            isExpanded: isExpanded,
-            showsMark: true,
-            accessibilityText: SidebarToShipGroupToggle.label(count: count, isExpanded: isExpanded.wrappedValue)
-        )
-        .accessibilityIdentifier("sidebar.workspace.finishedTasks.toShipToggle.\(projectWorkspaceID.uuidString)")
-    }
-
-    /// "› ☑ DONE 91   9 open" under a project card while Toastty keeps
-    /// merged Done tasks' task spaces open: it expands to list them.
-    private func cardDoneToggle(
-        count: Int,
-        openCount: Int,
-        isExpanded: Binding<Bool>,
-        projectWorkspaceID: UUID
-    ) -> some View {
-        SidebarToShipGroupToggle(
-            count: count,
-            isExpanded: isExpanded,
-            summary: Text("\(openCount) open")
-                .font(ToastyTheme.fontWorkspaceAgentCount)
-                .foregroundStyle(ToastyTheme.sidebarSessionPathText),
-            showsMark: true,
-            group: .done,
-            accessibilityText: Self.cardDoneToggleLabel(count: count, openCount: openCount, isExpanded: isExpanded.wrappedValue)
-        )
-        .accessibilityIdentifier("sidebar.workspace.finishedTasks.doneToggle.\(projectWorkspaceID.uuidString)")
-    }
-
-    static func cardDoneToggleLabel(count: Int, openCount: Int, isExpanded: Bool) -> String {
-        let spaces = "\(openCount) task \(openCount == 1 ? "space" : "spaces") open"
-        return "Done, \(count) \(count == 1 ? "task" : "tasks"), \(spaces), \(isExpanded ? "expanded" : "collapsed")"
-    }
-
-    private func finishedTasksDoneButton(count: Int, projectWorkspaceID: UUID) -> some View {
-        finishedTasksButton(.done, count: count, projectWorkspaceID: projectWorkspaceID) {
-            Label("Done \(count)", systemImage: "checkmark.square")
-                .foregroundStyle(ToastyTheme.sidebarSubspaceDoneMark.opacity(0.85))
-        }
-    }
-
-    private func finishedTasksButton(
-        _ group: TaskStage.Group,
-        count: Int,
-        projectWorkspaceID: UUID,
-        @ViewBuilder label: () -> some View
-    ) -> some View {
-        let accessibilityText = Self.finishedTasksFooterLabel(group, count: count)
-        return Button {
-            openTasksView(selecting: nil, revealing: group)
-        } label: {
-            label()
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(group == .done ? "Show done tasks in the Tasks view" : "Show tasks to ship in the Tasks view")
-        .accessibilityLabel(accessibilityText)
-        .accessibilityIdentifier("sidebar.workspace.finishedTasks.\(group == .done ? "done" : "toShip").\(projectWorkspaceID.uuidString)")
-        .background {
-            SidebarSemanticTextBridge(text: accessibilityText)
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
-        }
-    }
-
-    static func finishedTasksFooterLabel(_ group: TaskStage.Group, count: Int) -> String {
-        let counted = group == .done ? "\(count) done" : "\(count) to ship"
-        return "Finished tasks: \(counted). Opens the Tasks view."
     }
 
     private var sidebarTitlebarCover: some View {
@@ -2665,17 +2185,6 @@ struct SidebarView: View {
                         if card.hasRows {
                             bucketedCardBody(card, workspace: workspace)
                         }
-                        // A merged task that leaves the buckets lists in
-                        // the footer, as a To ship row or under Done.
-                        let finishedIDs = Set(card.finished.compactMap { entry -> UUID? in
-                            guard case .workspace(let id) = entry.key else { return nil }
-                            return id
-                        })
-                        finishedTasksFooter(
-                            projectWorkspaceID: workspace.id,
-                            shownTaskSpaceIDs: Set(subspaceRows.map(\.id)).subtracting(finishedIDs),
-                            card: card, workspace: workspace
-                        )
                     }
                 } else {
                     // Rendered below and outside the title header's AppKit
@@ -2690,7 +2199,6 @@ struct SidebarView: View {
                     }
 
                     subspacesGroup(subspaceRows, parentWorkspaceID: workspace.id)
-                    finishedTasksFooter(projectWorkspaceID: workspace.id, shownTaskSpaceIDs: Set(subspaceRows.map(\.id)))
                 }
             }
         }
@@ -3084,7 +2592,6 @@ struct SidebarView: View {
         workspace: WorkspaceState,
         subspaceRows: [SidebarSubspacePresentation.Row],
         otherCardSpawns: [String: OtherCardSubspaceSpawn],
-        footerTaskSpaceIDs: Set<UUID> = [],
         isCompact: Bool = false
     ) -> some View {
         switch row {
@@ -3092,12 +2599,9 @@ struct SidebarView: View {
             programStatusContent(program, workspace: workspace, isCompact: isCompact)
         case .session(let workspaceSessionStatus):
             let sessionID = workspaceSessionStatus.sessionID
-            // The ⑂ chip counts the task spaces its filter can show: not
-            // the merged ones a card lists under its footer.
-            let isListed = { (row: SidebarSubspacePresentation.Row) in footerTaskSpaceIDs.contains(row.id) == false }
             let ownChip = SidebarSubspacePresentation.spawnerChip(
                 sessionID: sessionID,
-                rows: subspaceRows.filter(isListed),
+                rows: subspaceRows,
                 activeFilterSessionID: subspaceFilterSessionIDByParentID[workspace.id]
             )
             // The card's own group wins; a session that nested its
@@ -3114,7 +2618,7 @@ struct SidebarView: View {
                     spawnerChip: ownChip ?? otherCardSpawn.flatMap { spawn in
                         SidebarSubspacePresentation.spawnerChip(
                             sessionID: sessionID,
-                            rows: spawn.spawnedRows.filter(isListed),
+                            rows: spawn.spawnedRows,
                             activeFilterSessionID: subspaceFilterSessionIDByParentID[spawn.parentWorkspaceID],
                             targetWorkspaceTitle: spawn.parentWorkspaceTitle
                         )
@@ -4818,8 +4322,7 @@ struct SidebarView: View {
 
     // MARK: - Subspaces
 
-    /// Sub-agent rows that live in a subspace the ⑂ chip and a Subspaces
-    /// group already represent are left out instead of drawn as ↗ rows.
+    /// Omit mirrors of task spaces that have their own row or are finished.
     private func hidingSubspaceChildren(
         _ status: WorkspaceSessionStatus,
         subspaceIDs: Set<UUID>
@@ -4847,7 +4350,8 @@ struct SidebarView: View {
     /// their ↗ rows.
     private func otherCardSubspaceSpawns(
         cardWorkspaceID: UUID,
-        sessionStatuses: [WorkspaceSessionStatus]
+        sessionStatuses: [WorkspaceSessionStatus],
+        excluding hiddenTaskSpaceIDs: Set<UUID> = []
     ) -> [String: OtherCardSubspaceSpawn] {
         let sessionIDs = Set(sessionStatuses.map(\.sessionID))
         guard sessionIDs.isEmpty == false,
@@ -4855,7 +4359,7 @@ struct SidebarView: View {
             return [:]
         }
         var parentIDsBySessionID: [String: Set<UUID>] = [:]
-        for workspaceID in windowWorkspaceIDs {
+        for workspaceID in windowWorkspaceIDs where !hiddenTaskSpaceIDs.contains(workspaceID) {
             guard let workspace = store.state.workspacesByID[workspaceID],
                   let parentID = workspace.parentWorkspaceID,
                   parentID != cardWorkspaceID,
@@ -4894,7 +4398,8 @@ struct SidebarView: View {
 
     private func subspaceRows(
         for parentWorkspaceID: UUID,
-        parentSessionStatuses: [WorkspaceSessionStatus]
+        parentSessionStatuses: [WorkspaceSessionStatus],
+        onHidden: (UUID) -> Void = { _ in }
     ) -> [SidebarSubspacePresentation.Row] {
         let subspaceIDs = store.state.subspaceWorkspaceIDs(of: parentWorkspaceID)
         guard subspaceIDs.isEmpty == false else { return [] }
@@ -4920,11 +4425,7 @@ struct SidebarView: View {
                 workspace: workspace,
                 spawner: workspace.spawningSessionID.flatMap(spawnerStatus)
             )
-            // A finished task leaves its project's card; the card's footer
-            // counts it and the Tasks view lists it.
-            if taskBoard.isEnabled, SidebarSubspacePresentation.isHiddenAsFinished(row) {
-                return nil
-            }
+            if row == nil { onHidden(subspaceID) }
             return row
         }
     }
@@ -4932,28 +4433,33 @@ struct SidebarView: View {
     /// One task space's row, with its task's stage when the task system is on.
     func subspaceRowModel(
         workspace: WorkspaceState,
-        spawner: WorkspaceSessionStatus?,
-        projectTag: String? = nil,
-        isLinkedChild: Bool = false
-    ) -> SidebarSubspacePresentation.Row {
+        spawner: @autoclosure () -> WorkspaceSessionStatus?,
+        projectTag: String? = nil
+    ) -> SidebarSubspacePresentation.Row? {
         let statuses = sidebarSessionStatuses(for: workspace.id)
         let boardItem = workspace.taskID.flatMap { taskBoardSnapshot.item(.task($0)) }
             ?? taskBoardSnapshot.item(.taskSpace(workspace.id))
             ?? taskBoard.item(taskSpace: workspace, statuses: statuses)
+        // Skip quiet history before resolving the spawner, task menu or family.
+        // The board still includes every child for the parent's progress.
+        if let status = boardItem?.taskSpaceStatus,
+           SidebarSubspacePresentation.isFinishedAndQuiet(status: status, sessionKinds: statuses.lazy.map(\.status.kind)) {
+            subspaceRowCache.remove(workspace.id)
+            return nil
+        }
         let inputs = SidebarSubspaceRows.Inputs(
             workspace: workspace,
             statuses: statuses,
             boardItem: boardItem,
-            spawner: spawner,
+            spawner: spawner(),
             selectedPanelID: selectedWorkspaceID == workspace.id ? workspace.focusedPanelID : nil,
             linkedParentID: taskCoordinator?.records.linkedParentTaskSpaceID(of: workspace, in: store.state),
             childProgressLabel: boardItem?.taskID.flatMap(childProgressLabel(ofTaskID:)),
             taskMenu: taskMenu(for: boardItem, workspace: workspace),
-            projectTag: projectTag,
-            isLinkedChild: isLinkedChild
+            projectTag: projectTag
         )
-        // These summaries can change with the clock alone.
-        if boardItem?.cleanupHeldUntil != nil || boardItem?.record?.waiting?.wakeAt != nil {
+        // A waiting task's summary can change with the clock alone.
+        if boardItem?.record?.waiting?.wakeAt != nil {
             return makeSubspaceRow(inputs)
         }
         return subspaceRowCache.row(for: inputs) { makeSubspaceRow(inputs) }
@@ -5000,10 +4506,8 @@ struct SidebarView: View {
             status: rowStatus,
             stage: boardItem?.stage,
             isTask: workspace.taskID != nil,
-            isCleanupHeld: boardItem?.cleanupHeldUntil != nil,
             projectTag: inputs.projectTag,
             linkedParentID: inputs.linkedParentID,
-            isLinkedChild: inputs.isLinkedChild,
             childProgressLabel: inputs.childProgressLabel,
             doneAt: workspace.doneAt,
             acceptsDoneMark: boardItem?.acceptsDoneMark ?? true,
@@ -5021,8 +4525,9 @@ struct SidebarView: View {
                 // A task that waits outside Toastty says what for, under
                 // its clock.
                 if rowStatus == .waiting { return TaskBoardPresentation.waitingLine(item) }
-                // A merged task's held task space says when it closes.
-                return item.stage.isBeforeStart || item.cleanupHeldUntil != nil ? TaskBoardPresentation.statusLine(item) : nil
+                if case .needsYou(.cleanupStopped) = item.stage { return TaskBoardPresentation.stageStatusLine(item) }
+                // A held task with an active session still shows what the agent is doing.
+                return item.stage.isBeforeStart ? TaskBoardPresentation.statusLine(item) : nil
             } ?? SidebarSubspacePresentation.rowSummary(sessions: sessions),
             spawningSessionID: workspace.spawningSessionID,
             spawnerName: spawner?.displayTitle,

@@ -10,8 +10,7 @@ typealias SidebarBucket = TaskBucket
 
 extension TaskBucket {
     /// A task stage's bucket: its group, with a review split off from the
-    /// rest of Needs you. `nil` for To ship and Done, which the card's
-    /// footer counts, and for Archived.
+    /// rest of Needs you. To ship, Done and Archived have no bucket.
     init?(_ stage: TaskStage) {
         switch stage {
         case .needsYou(.review), .needsYou(.readyForReview): self = .readyToReview

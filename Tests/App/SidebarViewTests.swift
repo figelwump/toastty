@@ -2832,15 +2832,7 @@ final class SidebarViewTests: XCTestCase {
         XCTAssertEqual(harness.taskBoard?.tasksViewSelection(windowID: windowID)?.taskID, parentID)
     }
 
-    /// The report behind this: merged child tasks whose task spaces
-    /// Toastty keeps open for a day listed as full rows under their parent,
-    /// in the parent's bucket, so done work filled Needs you and Running.
-    /// They now fold into one "N/M merged" line after the parent's open
-    /// children, and do not count as Idle. A second report: merged tasks
-    /// without a parent listed in Idle until their task spaces closed.
-    /// A family with nothing open now leaves the buckets: its Done tasks
-    /// list under the card's Done line and its To ship tasks under To ship.
-    func testMergedChildTasksFoldUnderTheirParent() throws {
+    func testQuietMergesLeaveTheSidebarWhileActiveChildrenStay() throws {
         let now = Date()
         let project = makeSinglePanelWorkspace(id: UUID(), title: "toastty")
         var workspaces = [project]
@@ -2942,7 +2934,7 @@ final class SidebarViewTests: XCTestCase {
         }
         let root = harness.hostingView
 
-        /// Group headers, rows and the fold line, top to bottom.
+        // Group headers and task spaces, top to bottom.
         func layout() throws -> [String] {
             pumpMainRunLoop(duration: 0.6)
             root.layoutSubtreeIfNeeded()
@@ -2958,71 +2950,62 @@ final class SidebarViewTests: XCTestCase {
             for title in panelByTitle.keys {
                 if let found = frame("\(title), task space") { frames.append((title, found)) }
             }
-            if let found = frame("4/5 merged, ") { frames.append(("[4/5 merged]", found)) }
             let top = try semanticTextFrame(in: root, text: "Tasks", shape: "the Tasks row")
             let below = frames.first.map { $0.1.minY > top.minY } ?? true
             return frames.sorted { below ? $0.1.minY < $1.1.minY : $0.1.minY > $1.1.minY }.map(\.0)
         }
 
-        // Collapsed: the parent, its open children, then one line for the
-        // two quiet merged children whose task spaces are still open. A
-        // merged task whose agent still works stays a row. Quiet merged
-        // tasks without an open relative leave the buckets, so no Idle.
-        let collapsed = try layout()
-        try writeSidebarEvidence(root, name: "merged-children-1-collapsed")
-        try attachSidebarRender(root, name: "merged-children-1-collapsed")
-        XCTAssertEqual(collapsed, [
-            "NEEDS YOU", "iOS parity", "iPhone fold", "iPhone keyboard", "[4/5 merged]", "RUNNING", "Sidebar polish",
-        ])
-        var textValues = renderedTextValues(in: root)
-        XCTAssertTrue(textValues.contains("4/5 merged, 2 finished tasks, collapsed"), "\(textValues)")
-        // Folded children and the footer's tasks do not count in a bucket.
+        let openRows = ["NEEDS YOU", "iOS parity", "iPhone fold", "iPhone keyboard", "RUNNING", "Sidebar polish"]
+        XCTAssertEqual(try layout(), openRows)
+        let textValues = renderedTextValues(in: root)
         XCTAssertTrue(textValues.contains("1 needs you, 3 running"), "\(textValues)")
-        // The footer: the merged To ship task, and Done with the three
-        // Done task spaces still open. Done counts every Done task.
-        XCTAssertTrue(textValues.contains("To ship, 1 task, collapsed"), "\(textValues)")
-        XCTAssertTrue(textValues.contains("Done, 8 tasks, 3 task spaces open, collapsed"), "\(textValues)")
+        XCTAssertFalse(textValues.contains { $0.hasPrefix("4/5 merged, ") || $0.hasPrefix("Done, ") || $0.hasPrefix("To ship, ") })
+        try attachSidebarRender(root, name: "open-work-and-parent-progress")
 
-        // Done expanded: its open task spaces, newest merge first, then a
-        // link to the Done tasks whose task spaces closed or that list
-        // elsewhere on the card.
-        try clickSemanticText(prefix: "Done, 8 tasks, 3 task spaces open, collapsed", in: root)
-        XCTAssertEqual(try layout(), [
-            "NEEDS YOU", "iOS parity", "iPhone fold", "iPhone keyboard", "[4/5 merged]", "RUNNING", "Sidebar polish",
-            "Docs gaps", "Website copy", "Website",
-        ])
-        try writeSidebarEvidence(root, name: "merged-children-3-done-expanded")
-        try attachSidebarRender(root, name: "merged-children-3-done-expanded")
-        textValues = renderedTextValues(in: root)
-        XCTAssertTrue(textValues.contains("Done, 8 tasks, 3 task spaces open, expanded"), "\(textValues)")
-        XCTAssertTrue(textValues.contains("Show 5 more done tasks in the Tasks view"), "\(textValues)")
-        try clickSemanticText(prefix: "Done, 8 tasks, 3 task spaces open, expanded", in: root)
+        // Reading a held merge leaves it open and selected, even when the sidebar has no row for it.
+        let held = try XCTUnwrap(panelByTitle["Release notes"])
+        let board = try XCTUnwrap(harness.taskBoard)
+        XCTAssertTrue(harness.store.selectWorkspace(windowID: windowID, workspaceID: held.workspaceID, preferringUnreadSessionPanelIn: nil))
+        XCTAssertEqual(try layout(), openRows)
+        XCTAssertEqual(harness.store.selectedWorkspaceID(in: windowID), held.workspaceID)
 
-        // To ship expanded: the merged To ship task, whose task space row
-        // no longer lists in a bucket.
-        try clickSemanticText(prefix: "To ship, 1 task, collapsed", in: root)
-        _ = try layout()
-        textValues = renderedTextValues(in: root)
-        XCTAssertTrue(textValues.contains { $0.hasPrefix("Release notes, ") }, "\(textValues)")
-        try clickSemanticText(prefix: "To ship, 1 task, expanded", in: root)
+        // A release wait must not hide a new approval or error.
+        for kind in [SessionStatusKind.needsApproval, .error, .idle] {
+            harness.sessionRuntimeStore.updateStatus(
+                sessionID: "Release notes", status: SessionStatus(kind: kind, summary: "Release"), at: Date()
+            )
+            XCTAssertEqual(try layout().contains("Release notes"), kind != .idle)
+        }
 
-        // Expanded: the merged children list under the line, then a link
-        // to the one merged child whose task space already closed.
-        try clickSemanticText(prefix: "4/5 merged, 2 finished tasks, collapsed", in: root)
-        let expanded = try layout()
-        try writeSidebarEvidence(root, name: "merged-children-2-expanded")
-        try attachSidebarRender(root, name: "merged-children-2-expanded")
-        XCTAssertEqual(expanded, [
-            "NEEDS YOU", "iOS parity", "iPhone fold", "iPhone keyboard", "[4/5 merged]", "iPhone fixes", "iPhone tab groups",
-            "RUNNING", "Sidebar polish",
-        ])
-        textValues = renderedTextValues(in: root)
-        XCTAssertTrue(textValues.contains("4/5 merged, 2 finished tasks, expanded"), "\(textValues)")
-        XCTAssertTrue(textValues.contains("Show 1 more merged task in the Tasks view"), "\(textValues)")
+        XCTAssertEqual(harness.store.selectedWorkspaceID(in: windowID), held.workspaceID)
+        for id in [project.id, held.workspaceID] {
+            XCTAssertTrue(harness.store.selectWorkspace(windowID: windowID, workspaceID: id, preferringUnreadSessionPanelIn: nil))
+            XCTAssertEqual(try layout(), openRows)
+        }
 
         // The Needs you segment lists only the parent, as before.
         _ = harness.store.send(.setSidebarSegment(windowID: windowID, segment: .needsYou))
         XCTAssertEqual(try layout(), ["NEEDS YOU", "iOS parity"])
+
+        let coordinator = try XCTUnwrap(harness.taskCoordinator)
+        try coordinator.records.save(id: websiteID) {
+            $0.cleanup = TaskCleanup(kind: .merge, problem: "Worktree has changes")
+        }
+        XCTAssertTrue(try layout().contains("Website"))
+        try attachSidebarRender(root, name: "stopped-cleanup-needs-you")
+
+        // Only the quiet sibling without a hold closes with the project.
+        let unheld = try XCTUnwrap(panelByTitle["Docs gaps"])
+        mergeRequests.removeValue(forKey: unheld.workspaceID)
+        harness.sessionRuntimeStore.setWorkspaceMergeRequests(mergeRequests)
+        let close = board.projectCloseTaskSpaces(of: project.id, hasUnsavedDocuments: { _ in false })
+        XCTAssertTrue(close.staying.contains(held.workspaceID))
+        XCTAssertEqual(close.closing, [unheld.workspaceID])
+        XCTAssertTrue(harness.store.confirmWorkspaceClose(
+            windowID: windowID, workspaceID: project.id, closingTaskSpaceIDs: close.closing
+        ))
+        XCTAssertNil(harness.store.state.workspacesByID[unheld.workspaceID])
+        XCTAssertTrue(harness.store.state.topLevelWorkspaceIDs(in: windowID).contains(held.workspaceID))
     }
 
     /// Plain sessions list in the same buckets as task spaces. A card
@@ -3393,9 +3376,8 @@ final class SidebarViewTests: XCTestCase {
         // with no agent working on it, and the task waiting for a workspace.
         XCTAssertTrue(textValues.contains { $0.hasPrefix("Only what needs you, ") }, "\(textValues)")
         XCTAssertTrue(textValues.contains { $0.hasPrefix("qa-private-app-verification, task space, ready for review") }, "\(textValues)")
-        // The finished task space leaves its card; the footer counts it.
         XCTAssertFalse(textValues.contains { $0.hasPrefix("Checklist, task space") }, "\(textValues)")
-        XCTAssertTrue(textValues.contains("Finished tasks: 1 done. Opens the Tasks view."), "\(textValues)")
+        XCTAssertFalse(textValues.contains { $0.hasPrefix("Finished tasks:") }, "\(textValues)")
         try writeSidebarEvidence(harness.hostingView, name: "sidebar-tasks-projects")
         try attachSidebarRender(harness.hostingView, name: "sidebar-tasks-projects")
 
@@ -3417,7 +3399,7 @@ final class SidebarViewTests: XCTestCase {
         XCTAssertTrue(textValues.contains { $0.hasPrefix("qa-private-app-verification, task space, ready for review") }, "\(textValues)")
         XCTAssertTrue(textValues.contains { $0.hasPrefix("Fix nav drawer focus, task space, needs approval") }, "\(textValues)")
         XCTAssertTrue(textValues.contains("Billing page shows the old plan, ⚠ pick a workspace"), "\(textValues)")
-        // Running and idle rows, and the Done count, stay in All.
+        // Running and idle rows stay in All.
         XCTAssertFalse(textValues.contains { $0.hasPrefix("Review task 1, task space") }, "\(textValues)")
         XCTAssertFalse(textValues.contains { $0.hasPrefix("Running, ") || $0.hasPrefix("Idle, ") }, "\(textValues)")
         XCTAssertFalse(textValues.contains { $0.hasPrefix("Finished tasks:") }, "\(textValues)")
@@ -3425,113 +3407,37 @@ final class SidebarViewTests: XCTestCase {
         try attachSidebarRender(harness.hostingView, name: "sidebar-tasks-needs-you")
     }
 
-    func testProjectCardToShipStartsCollapsedWithTheDoneCountAndExpandsInPlace() throws {
-        let now = Date()
-        let emptyosID = UUID()
-        let toasttyID = UUID()
-        func record(_ title: String, project: UUID, root: String, hoursAgo: Double, done: Bool = false) -> TaskRecord {
-            var record = TaskRecord(
-                createdAt: now.addingTimeInterval(-3 * 86_400),
-                text: title,
-                title: title,
-                slug: title,
-                source: .cli,
-                workspaceID: project,
-                projectRoot: root,
-                setup: .started
-            )
-            record.mergedAt = now.addingTimeInterval(-hoursAgo * 3_600 - 60)
-            if done {
-                record.doneAt = record.mergedAt
-            }
-            return record
-        }
-        let workspaces = [
-            makeSinglePanelWorkspace(id: emptyosID, title: "emptyos"),
-            makeSinglePanelWorkspace(id: toasttyID, title: "toastty"),
-        ]
+    func testFinishedRecordsDoNotCreateAnOtherTasksCard() throws {
+        var merged = TaskRecord(
+            createdAt: Date(), text: "Release notes", title: "Release notes", slug: "release-notes", source: .cli,
+            workspaceID: UUID(), projectRoot: "/repo", setup: .started
+        )
+        merged.mergedAt = Date()
+        let project = makeSinglePanelWorkspace(id: UUID(), title: "Other project")
         let windowID = UUID()
         let state = AppState(
-            windows: [
-                WindowState(
-                    id: windowID,
-                    frame: CGRectCodable(x: 0, y: 0, width: ToastyTheme.sidebarWidth, height: 900),
-                    workspaceIDs: workspaces.map(\.id),
-                    selectedWorkspaceID: emptyosID
-                ),
-            ],
-            workspacesByID: Dictionary(uniqueKeysWithValues: workspaces.map { ($0.id, $0) }),
-            selectedWindowID: windowID
+            windows: [WindowState(
+                id: windowID, frame: CGRectCodable(x: 0, y: 0, width: ToastyTheme.sidebarWidth, height: 700),
+                workspaceIDs: [project.id], selectedWorkspaceID: project.id
+            )],
+            workspacesByID: [project.id: project], selectedWindowID: windowID
         )
         let harness = try makeSidebarHarness(
-            state: state,
-            windowID: windowID,
-            taskRecords: [
-                record("Home setup wizard", project: emptyosID, root: "/repo/emptyos", hoursAgo: 1),
-                record("Signup pages onboarding copy", project: emptyosID, root: "/repo/emptyos", hoursAgo: 2),
-                record("Docs onboarding fixes", project: emptyosID, root: "/repo/emptyos", hoursAgo: 3),
-                record("Pricing page draft", project: emptyosID, root: "/repo/emptyos", hoursAgo: 4),
-                record("Old billing fix", project: emptyosID, root: "/repo/emptyos", hoursAgo: 30, done: true),
-                record("Question state pill badge", project: toasttyID, root: "/repo/toastty", hoursAgo: 5),
-            ],
-            withTaskBoard: true,
-            tasksConfig: TasksConfig(workspaces: ["/repo/emptyos", "/repo/toastty"].map {
-                TasksConfig.Workspace(path: $0, releaseTags: "v*", releasePrompt: "Release the merged tasks.")
-            })
+            state: state, windowID: windowID, taskRecords: [merged], withTaskBoard: true,
+            tasksConfig: TasksConfig(workspaces: [
+                TasksConfig.Workspace(path: "/repo", releaseTags: "v*", releasePrompt: "Release the merged tasks."),
+            ])
         )
         defer { harness.window.orderOut(nil) }
         pumpMainRunLoop(duration: 0.6)
         harness.hostingView.layoutSubtreeIfNeeded()
-
-        // Collapsed by default: one line per card, with the Done count on it.
-        var textValues = renderedTextValues(in: harness.hostingView)
-        XCTAssertTrue(textValues.contains("To ship, 4 tasks, collapsed"), "\(textValues)")
-        XCTAssertTrue(textValues.contains("To ship, 1 task, collapsed"), "\(textValues)")
-        XCTAssertTrue(textValues.contains("Finished tasks: 1 done. Opens the Tasks view."), "\(textValues)")
-        XCTAssertFalse(textValues.contains { $0.hasPrefix("Home setup wizard") }, "\(textValues)")
-        XCTAssertFalse(textValues.contains { $0.hasPrefix("Show 1 more") }, "\(textValues)")
-        let toggle = try semanticTextFrame(in: harness.hostingView, prefix: "To ship, 4 tasks, collapsed")
-        let doneCount = try semanticTextFrame(in: harness.hostingView, prefix: "Finished tasks: 1 done.")
-        XCTAssertLessThan(abs(toggle.midY - doneCount.midY), 6, "Done should share the To ship line: \(toggle) \(doneCount)")
-        try writeSidebarEvidence(harness.hostingView, name: "sidebar-projects-to-ship-collapsed")
-        try attachSidebarRender(harness.hostingView, name: "sidebar-projects-to-ship-collapsed")
-
-        // Expanded: the three newest merges, then "Show 1 more". The other
-        // card stays collapsed.
-        try clickSemanticText(prefix: "To ship, 4 tasks, collapsed", in: harness.hostingView)
-        pumpMainRunLoop(duration: 0.3)
-        harness.hostingView.layoutSubtreeIfNeeded()
-        textValues = renderedTextValues(in: harness.hostingView)
-        XCTAssertTrue(textValues.contains("To ship, 4 tasks, expanded"), "\(textValues)")
-        XCTAssertTrue(textValues.contains("To ship, 1 task, collapsed"), "\(textValues)")
-        XCTAssertTrue(textValues.contains("Show 1 more task to ship in the Tasks view"), "\(textValues)")
-        XCTAssertFalse(textValues.contains { $0.hasPrefix("Pricing page draft") }, "\(textValues)")
-        XCTAssertFalse(textValues.contains { $0.hasPrefix("Question state pill badge") }, "\(textValues)")
-        let rows = try ["Home setup wizard, ", "Signup pages onboarding copy, ", "Docs onboarding fixes, "].map {
-            try semanticTextFrame(in: harness.hostingView, prefix: $0)
-        }
-        let showMore = try semanticTextFrame(in: harness.hostingView, prefix: "Show 1 more")
-        // Top to bottom, measured from the Tasks row at the sidebar's top,
-        // whichever way the view's y axis runs.
-        let top = try semanticTextFrame(in: harness.hostingView, text: "Tasks", shape: "the Tasks row")
-        let lines = ([toggle] + rows + [showMore]).map { abs($0.midY - top.midY) }
-        XCTAssertEqual(lines, lines.sorted(), "Expected the To ship line, rows newest first, then Show 1 more: \(lines)")
-        XCTAssertEqual(Set(lines).count, lines.count, "Each line should have its own row: \(lines)")
-        try writeSidebarEvidence(harness.hostingView, name: "sidebar-projects-to-ship-expanded")
-        try attachSidebarRender(harness.hostingView, name: "sidebar-projects-to-ship-expanded")
-
-        try clickSemanticText(prefix: "To ship, 4 tasks, expanded", in: harness.hostingView)
-        pumpMainRunLoop(duration: 0.3)
-        harness.hostingView.layoutSubtreeIfNeeded()
-        textValues = renderedTextValues(in: harness.hostingView)
-        XCTAssertTrue(textValues.contains("To ship, 4 tasks, collapsed"), "\(textValues)")
-        XCTAssertFalse(textValues.contains { $0.hasPrefix("Home setup wizard") }, "\(textValues)")
+        let board = try XCTUnwrap(harness.taskBoard)
+        XCTAssertEqual(board.items().first { $0.taskID == merged.id }?.stage.group, .toShip)
+        let labels = renderedTextValues(in: harness.hostingView)
+        XCTAssertFalse(labels.contains { $0.hasPrefix("Other tasks") || $0.hasPrefix("To ship") }, "\(labels)")
     }
 
-    /// The rows of a task the user asked to release right after its merge
-    /// carry a small mark, before the merge and while the task waits in To
-    /// ship: in the project card and the Tasks view.
-    func testReleaseAfterMergeMarkShowsOnOpenAndToShipRows() throws {
+    func testReleaseAfterMergeMarkStaysInTasksWhenTheSidebarRowLeaves() throws {
         let now = Date()
         let toasttyID = UUID()
         let request = TaskReleaseAfterMerge(requestedAt: now.addingTimeInterval(-2 * 86_400))
@@ -3610,26 +3516,14 @@ final class SidebarViewTests: XCTestCase {
         harness.window.appearance = NSAppearance(named: .darkAqua)
         let marked = "release right after merge"
 
-        // The project card: the open task space rows, then To ship.
         pumpMainRunLoop(duration: 0.6)
         harness.hostingView.layoutSubtreeIfNeeded()
-        try clickSemanticText(prefix: "To ship, 2 tasks, collapsed", in: harness.hostingView)
-        pumpMainRunLoop(duration: 0.3)
-        harness.hostingView.layoutSubtreeIfNeeded()
-        func assertRows(_ textValues: [String], _ place: String) throws {
-            let hotfix = try XCTUnwrap(textValues.first { $0.hasPrefix("Hotfix the unread dot, task space") }, "\(place): \(textValues)")
-            XCTAssertTrue(hotfix.contains(marked), "\(place): \(hotfix)")
-            let rename = try XCTUnwrap(textValues.first { $0.hasPrefix("Rename the sidebar group, task space") }, "\(place): \(textValues)")
-            XCTAssertFalse(rename.contains(marked), "\(place): \(rename)")
-            XCTAssertTrue(
-                textValues.contains("Fix the crash on wake, Merged · waiting for a release, \(marked)"), "\(place): \(textValues)"
-            )
-            XCTAssertTrue(textValues.contains("Update the docs, Merged · waiting for a release"), "\(place): \(textValues)")
-        }
         let cardTextValues = renderedTextValues(in: harness.hostingView)
-        try assertRows(cardTextValues, "project card")
-        // The project can release from Toastty, but its To ship line offers
-        // no Release: the user asks the coordinator for releases.
+        let hotfix = try XCTUnwrap(cardTextValues.first { $0.hasPrefix("Hotfix the unread dot, task space") })
+        XCTAssertTrue(hotfix.contains(marked), hotfix)
+        let rename = try XCTUnwrap(cardTextValues.first { $0.hasPrefix("Rename the sidebar group, task space") })
+        XCTAssertFalse(rename.contains(marked), rename)
+        XCTAssertFalse(cardTextValues.contains { $0.hasPrefix("To ship") || $0.hasPrefix("Fix the crash on wake") })
         XCTAssertFalse(cardTextValues.contains { $0.hasPrefix("Release") }, "\(cardTextValues)")
         try writeSidebarEvidence(harness.hostingView, name: "release-mark-sidebar-projects")
         try attachSidebarRender(harness.hostingView, name: "release-mark-sidebar-projects")
@@ -3684,7 +3578,7 @@ final class SidebarViewTests: XCTestCase {
         try writeSidebarEvidence(hostingView, name: "tasks-view")
     }
 
-    func testSidebarDoneCountsOpenTheTasksViewWithDoneExpanded() throws {
+    func testDoneTaskIsAvailableInTasksAndReturnsToSidebarWhenReopened() throws {
         let (harness, ids) = try makeSubspacesHarness(taskRecords: [], withTaskBoard: true)
         defer { harness.window.orderOut(nil) }
         let board = try XCTUnwrap(harness.taskBoard)
@@ -3692,57 +3586,22 @@ final class SidebarViewTests: XCTestCase {
         pumpMainRunLoop(duration: 0.6)
         harness.hostingView.layoutSubtreeIfNeeded()
 
-        // Already open and short enough that Done starts below the fold.
-        var tasks = hostTasksView(harness, board: board, height: 300)
-        try writeSidebarEvidence(tasks.hostingView, name: "tasks-view-before-done-click")
-        try attachSidebarRender(tasks.hostingView, name: "tasks-view-before-done-click")
-
-        // The project card's Done count expands Done and scrolls to it.
-        harness.window.makeKeyAndOrderFront(nil)
-        try clickSemanticText(prefix: "Finished tasks: 1 done.", in: harness.hostingView)
-        pumpMainRunLoop(duration: 0.6)
-        tasks.hostingView.layoutSubtreeIfNeeded()
-        XCTAssertEqual(harness.store.window(id: harness.windowID)?.showsTasksView, true)
-        XCTAssertNil(board.revealGroupByWindowID[harness.windowID], "The view should clear the request it applied.")
-        let doneFrame = try semanticTextFrame(in: tasks.hostingView, prefix: "Done, 1, expanded")
-        XCTAssertTrue(
-            tasks.hostingView.bounds.contains(CGPoint(x: doneFrame.midX, y: doneFrame.midY)),
-            "Done should be scrolled into view: \(doneFrame) in \(tasks.hostingView.bounds)"
-        )
-        try writeSidebarEvidence(harness.hostingView, name: "sidebar-done-count")
-        try attachSidebarRender(harness.hostingView, name: "sidebar-done-count")
-        try writeSidebarEvidence(tasks.hostingView, name: "tasks-view-after-done-click")
-        try attachSidebarRender(tasks.hostingView, name: "tasks-view-after-done-click")
-
-        // The Tasks row opens the view without touching Done.
-        tasks.window.makeKeyAndOrderFront(nil)
-        try clickSemanticText(prefix: "Done, 1, expanded", in: tasks.hostingView)
-        pumpMainRunLoop(duration: 0.3)
-        XCTAssertNotNil(semanticTextField(in: tasks.hostingView, prefix: "Done, 1, collapsed"), "\(renderedTextValues(in: tasks.hostingView))")
-        harness.window.makeKeyAndOrderFront(nil)
+        XCTAssertNil(semanticTextField(in: harness.hostingView, prefix: "Checklist, task space"))
         try clickSemanticText(prefix: "Tasks", in: harness.hostingView)
-        pumpMainRunLoop(duration: 0.6)
+        XCTAssertEqual(harness.store.window(id: harness.windowID)?.showsTasksView, true)
+        let tasks = hostTasksView(harness, board: board, height: 700)
+        defer { tasks.window.orderOut(nil) }
+        try clickSemanticText(prefix: "Done, 1, collapsed", in: tasks.hostingView)
+        pumpMainRunLoop(duration: 0.4)
         tasks.hostingView.layoutSubtreeIfNeeded()
-        XCTAssertNil(board.revealGroupByWindowID[harness.windowID])
-        XCTAssertNotNil(semanticTextField(in: tasks.hostingView, prefix: "Done, 1, collapsed"), "\(renderedTextValues(in: tasks.hostingView))")
-        // Closed views stop observing the board, as in the app.
-        tasks.window.orderOut(nil)
-        tasks.window.contentView = nil
+        XCTAssertNotNil(semanticTextField(in: tasks.hostingView, prefix: "Done, 1, expanded"))
+        XCTAssertNotNil(semanticTextField(in: tasks.hostingView, prefix: "Checklist, "))
+        try attachSidebarRender(tasks.hostingView, name: "tasks-view-done-expanded")
 
-        // With the Tasks view closed, the card's Done count expands Done in
-        // the view that opens after the click, as the app opens it.
-        _ = harness.store.send(.setTasksViewShown(windowID: harness.windowID, shown: false))
+        _ = harness.store.send(.setWorkspaceDone(workspaceID: ids.readyUnreadID, doneAt: nil))
         pumpMainRunLoop(duration: 0.6)
         harness.hostingView.layoutSubtreeIfNeeded()
-        harness.window.makeKeyAndOrderFront(nil)
-        try clickSemanticText(prefix: "Finished tasks: 1 done.", in: harness.hostingView)
-        pumpMainRunLoop(duration: 0.3)
-        XCTAssertEqual(harness.store.window(id: harness.windowID)?.showsTasksView, true)
-        XCTAssertEqual(board.revealGroupByWindowID[harness.windowID], .done)
-        tasks = hostTasksView(harness, board: board, height: 300)
-        defer { tasks.window.orderOut(nil) }
-        XCTAssertNil(board.revealGroupByWindowID[harness.windowID])
-        XCTAssertNotNil(semanticTextField(in: tasks.hostingView, prefix: "Done, 1, expanded"), "\(renderedTextValues(in: tasks.hostingView))")
+        XCTAssertNotNil(semanticTextField(in: harness.hostingView, prefix: "Checklist, task space"))
     }
 
     /// A coordinator link to a task whose space is closed opens the Tasks
@@ -5242,6 +5101,36 @@ final class SidebarViewTests: XCTestCase {
             "The task's row should still render"
         )
         try writeSidebarEvidence(rootView, name: "spawner-tag-2-task-space")
+    }
+
+    func testFinishingTheLastFilteredTaskClearsItsChipAndChildSession() throws {
+        let (harness, ids) = try makeSubspacesHarness(taskRecords: [], withTaskBoard: true)
+        defer { harness.window.orderOut(nil) }
+        // Both project cards need to be on screen to click the other card's chip.
+        harness.window.setContentSize(NSSize(width: ToastyTheme.sidebarWidth, height: 950))
+        try startOrchestratorNestingWorkingSubspace(in: harness, ids: ids)
+        let root = harness.hostingView
+        let chip = "1 task space in emptyos-computer"
+        XCTAssertTrue(try isInSidebarViewport(prefix: chip, in: root))
+        try clickSemanticText(prefix: chip, in: root)
+        let filter = "Only task spaces from Merge ready PRs"
+        let filtered = waitForRenderedText(in: root) { labels in
+            labels.contains(filter) && !labels.contains { $0.hasPrefix("Checklist, task space") }
+        }
+        XCTAssertTrue(filtered.contains(filter), "\(filtered)")
+        XCTAssertFalse(filtered.contains { $0.hasPrefix("Checklist, task space") }, "\(filtered)")
+
+        harness.sessionRuntimeStore.updateStatus(
+            sessionID: "working-agent", status: SessionStatus(kind: .idle, summary: "Finished"), at: Date()
+        )
+        XCTAssertTrue(harness.store.send(.setWorkspaceDone(workspaceID: ids.workingID, doneAt: Date())))
+        let labels = waitForRenderedText(in: root) { text in
+            !text.contains { $0.hasPrefix("Only task spaces from") || $0.hasPrefix("Rebase fixture, ") } &&
+                text.contains { $0.hasPrefix("Checklist, task space") }
+        }
+        XCTAssertTrue(labels.contains { $0.hasPrefix("Checklist, task space") }, "\(labels)")
+        XCTAssertFalse(labels.contains { $0.hasPrefix("Only task spaces from") || $0.hasPrefix(chip) }, "\(labels)")
+        XCTAssertFalse(labels.contains { $0.contains("sub-agent") || $0.hasPrefix("Rebase fixture, ") }, "\(labels)")
     }
 
     /// The orchestrator's row gets the ⑂ chip rather than a ↗ sub-agent row,

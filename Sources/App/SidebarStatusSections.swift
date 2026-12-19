@@ -259,9 +259,7 @@ struct SidebarStatusSections: Equatable {
     }
 }
 
-/// A project's most recently merged To ship tasks, which the sidebar lists
-/// under the project so that a merged task does not seem to disappear. The
-/// rest wait behind "Show N more", which opens the Tasks view.
+/// A project's recent merges for the Linux sidebar and To ship lanes.
 struct SidebarRecentToShip: Equatable {
     static let limit = 3
 
@@ -294,14 +292,6 @@ struct SidebarRecentToShip: Equatable {
     /// change, which is when it became To ship or later.
     static func mergedAt(_ item: TaskBoardItem) -> Date {
         item.record?.mergedAt ?? item.activityAt
-    }
-
-    static func showMoreTitle(_ count: Int) -> String {
-        "Show \(count) more"
-    }
-
-    static func showMoreLabel(_ count: Int) -> String {
-        "Show \(count) more \(count == 1 ? "task" : "tasks") to ship in the Tasks view"
     }
 }
 
