@@ -35,7 +35,8 @@ PROFILE_SMOKE_TITLE="Profile Ready"
 PROFILE_SMOKE_VISIBLE_MARKER="PROFILE:${PROFILE_SMOKE_PROFILE_ID}:create"
 # The profile's startup command keeps its title until the smoke has read it:
 # the shell prompt that follows resets the title, and under load a fixed
-# wait can end before the smoke's check.
+# wait can end before the smoke's check. The wait runs in /bin/sh because the
+# command goes to the account's login shell, which can be fish.
 PROFILE_SMOKE_TITLE_CHECKED_FILE="$ARTIFACTS_DIR/profile-title-checked-${RUN_ID}"
 BROWSER_SMOKE_PRIMARY_URL='data:text/html,%3Chtml%3E%3Chead%3E%3Ctitle%3ESmoke%20Browser%3C%2Ftitle%3E%3C%2Fhead%3E%3Cbody%20style%3D%22font-family%3A%20-ui-sans-serif%2C%20system-ui%3B%20padding%3A%2024px%3B%22%3E%3Ch1%3ESmoke%20Browser%3C%2Fh1%3E%3Cp%3EPrimary%20browser%20runtime%20check.%3C%2Fp%3E%3C%2Fbody%3E%3C%2Fhtml%3E'
 BROWSER_SMOKE_SECONDARY_URL='data:text/html,%3Chtml%3E%3Chead%3E%3Ctitle%3ESmoke%20Docs%3C%2Ftitle%3E%3C%2Fhead%3E%3Cbody%20style%3D%22font-family%3A%20-ui-sans-serif%2C%20system-ui%3B%20padding%3A%2024px%3B%22%3E%3Ch1%3ESmoke%20Docs%3C%2Fh1%3E%3Cp%3ESecondary%20browser%20tab%20check.%3C%2Fp%3E%3C%2Fbody%3E%3C%2Fhtml%3E'
@@ -119,7 +120,7 @@ cat > "$TERMINAL_PROFILES_PATH" <<EOF
 [${PROFILE_SMOKE_PROFILE_ID}]
 displayName = "Smoke Profile"
 badge = "SMOKE"
-startupCommand = "printf 'PROFILE:%s:%s\\\\n' \"\$TOASTTY_TERMINAL_PROFILE_ID\" \"\$TOASTTY_LAUNCH_REASON\"; printf '\\\\033]2;${PROFILE_SMOKE_TITLE}\\\\007'; i=0; while [ ! -e \"${PROFILE_SMOKE_TITLE_CHECKED_FILE}\" ] && [ \$i -lt 600 ]; do sleep 0.1; i=\$((i + 1)); done"
+startupCommand = "printf 'PROFILE:%s:%s\\\\n' \"\$TOASTTY_TERMINAL_PROFILE_ID\" \"\$TOASTTY_LAUNCH_REASON\"; printf '\\\\033]2;${PROFILE_SMOKE_TITLE}\\\\007'; /bin/sh -c 'i=0; while [ ! -e \"${PROFILE_SMOKE_TITLE_CHECKED_FILE}\" ] && [ \$i -lt 600 ]; do sleep 0.1; i=\$((i + 1)); done'"
 EOF
 
 if ! toastty_smoke_bootstrap; then
