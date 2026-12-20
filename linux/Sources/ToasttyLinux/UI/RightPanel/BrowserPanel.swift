@@ -53,6 +53,12 @@ public final class BrowserPanelController: WebPanelController {
     private var loadIsInternal = false
     /// The user stopped the load: WebKit's cancellation is then the result.
     private var stopRequested = false
+    /// The URI that `loadURI` reported as started, as WebKit spells it,
+    /// until WebKit starts a load. A finish or a `load-failed` in that time
+    /// is the earlier load's. When the navigation policy ignores this
+    /// request, WebKit sends no start and no failure, so `decidePolicy`
+    /// reports the failure.
+    private var requestedLoadAwaitingStart: String?
     private var lastRequestedURLString: String?
     private var isShowingStartPage = false
     private var appliedZoom: Double = 1
@@ -286,6 +292,7 @@ public final class BrowserPanelController: WebPanelController {
         Signal.connectUInt(webViewWidget, "load-changed") { [weak self] event in
             guard let self else { return }
             if event == WEBKIT_LOAD_STARTED.rawValue {
+                self.requestedLoadAwaitingStart = nil
                 self.lastNavigationError = nil
                 self.stopRequested = false
                 self.loadIsInternal = self.internalLoadPending
@@ -297,7 +304,10 @@ public final class BrowserPanelController: WebPanelController {
                 self.updateHistoryButtons()
                 self.publishMetadata()
                 self.applyZoom(self.webState.effectiveBrowserPageZoom, force: true)
-                if self.loadIsInternal == false { self.reportLoadEvent(.finished) }
+                // Before the requested load starts, a finish is the earlier load's.
+                if self.loadIsInternal == false, self.requestedLoadAwaitingStart == nil {
+                    self.reportLoadEvent(.finished)
+                }
             }
         }
         WebSignal.loadFailed(webViewWidget) { [weak self] _, uri, error in
@@ -350,22 +360,30 @@ public final class BrowserPanelController: WebPanelController {
             sourceFrameURL: currentURI.flatMap(URL.init(string:)),
             sourceIsMainFrame: true
         )
+        if case .allow = decisionResult { return false }
+        webkit_policy_decision_ignore(cast(decision))
+        if type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION.rawValue, let uri, uri == requestedLoadAwaitingStart {
+            // The load that `loadURI` reported as started ends here, with
+            // WebKit's error for a load that a policy decision stopped (the
+            // error WKWebView reports for it on macOS).
+            requestedLoadAwaitingStart = nil
+            reportLoadEvent(.failed(
+                domain: g_quark_to_string(webkit_policy_error_quark()).map { String(cString: $0) } ?? "WebKitPolicyError",
+                code: Int(WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE.rawValue),
+                message: "Frame load interrupted"
+            ))
+        }
         switch decisionResult {
         case .allow:
-            return false
+            break
         case .openSecondary(let target):
-            webkit_policy_decision_ignore(cast(decision))
             _ = services.openSecondaryURL(target, fromPanelID: panelID)
-            return true
         case .dispatchAction(let gettingStarted):
-            webkit_policy_decision_ignore(cast(decision))
             services.runCommand(gettingStarted.commandID, from: root)
-            return true
         case .ignore:
             record("ignored unsupported Toastty page action \(uri ?? "")")
-            webkit_policy_decision_ignore(cast(decision))
-            return true
         }
+        return true
     }
 
     /// `window.open` with no usable URL yet: an offscreen related view
@@ -449,6 +467,7 @@ public final class BrowserPanelController: WebPanelController {
     }
 
     private func loadInternalPage(_ html: String) {
+        requestedLoadAwaitingStart = nil
         internalLoadPending = true
         webkit_web_view_load_html(webView, html, "about:blank")
     }
@@ -464,7 +483,12 @@ public final class BrowserPanelController: WebPanelController {
         // asynchronous start.
         internalLoadPending = false
         reportLoadEvent(.started)
-        webkit_web_view_load_uri(webView, uri)
+        let request = webkit_uri_request_new(uri)!
+        defer { g_object_unref(UnsafeMutableRawPointer(request)) }
+        // WebKit's spelling of the URI (a lowercased scheme, for one), as
+        // its policy decision for this request shows it.
+        requestedLoadAwaitingStart = webkit_uri_request_get_uri(request).map { String(cString: $0) }
+        webkit_web_view_load_request(webView, request)
         if gtk_widget_has_focus(entryText).bool == false {
             gtk_editable_set_text(cast(entry), uri)
         }

@@ -181,6 +181,24 @@ struct BrowserAutomationBroadwayTests {
         expectOutput(try browser("click", "text=Go to second page"), contains: "navigated to", "click that navigates")
         expectOutput(try browser("state"), contains: "\"Second\"", "state after navigation")
         expectOutput(try browser("back"), contains: "Todo Fixture", "back")
+
+        // The navigation policy ignores an unsupported Toastty page action:
+        // `open` answers `failed` at once, in the open panel and in a new one
+        // (WebKit lowercases the scheme of the request it decides on).
+        for (newPanel, scheme) in [(false, "toastty"), (true, "TOASTTY")] {
+            let started = Date()
+            let ignored = try Self.run(
+                cliPath,
+                ["--socket-path", socket, "browser", "open"] + (newPanel ? ["--new"] : [])
+                    + ["\(scheme)://action/not-an-action", "--timeout", "15000"],
+                environment: cliEnvironment
+            )
+            let elapsed = Date().timeIntervalSince(started)
+            let comment = "ignored load (new panel: \(newPanel))"
+            expectOutput(ignored, contains: "failed", comment)
+            expectOutput(ignored, contains: "error: Frame load interrupted", comment)
+            #expect(elapsed < 10, "\(comment) took \(elapsed) s:\n\(ignored.output)")
+        }
     }
 
     static func waitForSocket(in runtime: URL, timeout: TimeInterval) -> String? {
