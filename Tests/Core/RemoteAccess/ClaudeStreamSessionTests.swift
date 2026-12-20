@@ -950,6 +950,32 @@ struct AgentLineProcessTests {
         #expect(process.processIdentifier == nil)
     }
 
+    /// A descendant that keeps the output pipes open does not hold the exit
+    /// back, and nothing comes after the exit.
+    @Test func theExitComesWhenADescendantKeepsTheOutputOpen() async throws {
+        let events = Events()
+        let process = AgentLineProcess(
+            launch: AgentProcessLaunch(
+                executablePath: "/bin/sh",
+                arguments: ["-c", #"sleep 30 & echo "descendant:$!"; exit 4"#],
+                environment: ["PATH": "/usr/bin:/bin"],
+                directory: NSTemporaryDirectory()
+            )
+        ) { events.append($0) }
+        let started = ContinuousClock.now
+        try process.start()
+        try await events.wait { $0.last?.isExit == true }
+        let elapsed = ContinuousClock.now - started
+        try await Task.sleep(for: .milliseconds(300))
+        let all = events.all
+        if case let .line(text)? = all.first, let descendant = Int32(text.dropFirst("descendant:".count)) {
+            _ = kill(descendant, SIGKILL)
+        }
+        #expect(elapsed < .seconds(5))
+        #expect(all.count == 2)
+        #expect(all.last == .exited(status: 4, errorOutput: ""))
+    }
+
     // MARK: - The app ends without ending the process
 
     /// The second process ignores SIGTERM, as a busy one can for a while.
