@@ -259,22 +259,34 @@ panel_for() { python3 -c 'import json,sys; t=json.load(open(sys.argv[1]))["resul
 PAGE_PANEL=$(panel_for page.html); MISSING_PANEL=$(panel_for missing.html)
 field() { python3 -c 'import json,sys; v=json.load(open(sys.argv[1]))["result"].get(sys.argv[2]); print("" if v is None else (json.dumps(v) if isinstance(v, dict) else v))' "$1" "$2" 2>/dev/null; }
 # Poll panel.browser.state until WebKit settles (finished or failed). Each
-# poll's time, state, title and isLoading go to $2.trail for failure output.
+# raw reply goes to $2.trail with its time, and is read only for failure
+# output, so recording it adds no time to the poll.
 settle() {
   : > "$2.trail"
   for i in $(seq 1 100); do
     cli query run panel.browser.state --panel "$1" > "$2"
-    echo "$(date +%T.%N | cut -c1-12) $(field "$2" navigationState) isLoading=$(field "$2" isLoading) title=$(field "$2" title)" >> "$2.trail"
+    printf '%s\t%s\n' "$EPOCHREALTIME" "$(tr -d '\n' < "$2")" >> "$2.trail"
     case "$(field "$2" navigationState)" in finished|failed) return 0 ;; esac
     sleep 0.2
   done
   return 1
 }
-# Failure output for a settled browser check: the action's reply, each poll, the last state.
+# Failure output for a settled browser check: the action's reply, each poll
+# (time, state, isLoading, title), and the last state in full.
 browser_details() {
-  echo "  reply ($1): $(tr -d '\n' < "$1" | cut -c1-400)"
-  sed 's/^/  poll: /' "$2.trail"
-  echo "  last state: $(tr -d '\n' < "$2" | cut -c1-600)"
+  echo "  reply ($1): $(tr -d '\n' < "$1")"
+  python3 -c '
+import datetime, json, sys
+for line in open(sys.argv[1]):
+    when, _, raw = line.rstrip("\n").partition("\t")
+    try:
+        r = json.loads(raw).get("result", {})
+    except ValueError:
+        r = {"navigationState": "unreadable reply: " + raw[:200]}
+    when = datetime.datetime.fromtimestamp(float(when)).strftime("%H:%M:%S.%f")[:12]
+    print("  poll: %s %s isLoading=%s title=%s" % (when, r.get("navigationState"), r.get("isLoading"), r.get("title")))
+' "$2.trail"
+  echo "  last state: $(tr -d '\n' < "$2")"
 }
 cli query run panel.browser.state --panel "$PAGE_PANEL" > $WORK/page-first.json
 settle "$PAGE_PANEL" $WORK/page-state.json
@@ -286,8 +298,8 @@ check "a browser load that fails reports navigationState failed with a navigatio
   "[ -n \"$MISSING_PANEL\" ] && [ \"\$(field $WORK/missing-state.json navigationState)\" = failed ] && [ -n \"\$(field $WORK/missing-state.json navigationError)\" ]"
 sed -i 's/E2E Page/E2E Page Reloaded/' $WORK/page.html
 echo "$(date +%T.%N | cut -c1-12) reload sent" > $WORK/reload.time
-cli action run panel.browser.reload --panel "$PAGE_PANEL" > $WORK/reload.json
-echo "$(date +%T.%N | cut -c1-12) reload replied" >> $WORK/reload.time
+cli action run panel.browser.reload --panel "$PAGE_PANEL" > $WORK/reload.json; rc=$?
+echo "$(date +%T.%N | cut -c1-12) reload command exited $rc" >> $WORK/reload.time
 settle "$PAGE_PANEL" $WORK/page-reloaded.json
 check "panel.browser.reload starts a new navigation that finishes with the updated page" \
   "grep -q '\"ok\" *: *true' $WORK/reload.json && [ \"\$(field $WORK/page-reloaded.json navigationState)\" = finished ] && [ \"\$(field $WORK/page-reloaded.json title)\" = 'E2E Page Reloaded' ]" \
