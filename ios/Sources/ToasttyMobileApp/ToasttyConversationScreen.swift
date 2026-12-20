@@ -747,7 +747,7 @@ struct ToasttyConversationScreen: View {
 
     private func dismissKeyboard() {
 #if DEBUG
-        ToasttyPerformanceTrace.active?.record(.dismissKeyboard)
+        ToasttyPerformanceTrace.active?.record(.dismissKeyboard, stack: true)
 #endif
         isComposerFocused = false
         // Also another field's keyboard, such as a question's own words.
