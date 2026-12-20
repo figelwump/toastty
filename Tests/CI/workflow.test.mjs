@@ -215,6 +215,24 @@ test('Linux runs the full check on Ubuntu 24.04 and 26.04 by hand', () => {
   assert.equal(job.steps.find((step) => step.uses?.startsWith('actions/upload-artifact@')).if, 'always()');
 });
 
+test('a Linux Ghostty rebuild takes Zig packages from their own cache, not the package hosts', () => {
+  const job = workflow.jobs.linux;
+  const buildMissed = "steps.linux-ghostty-cache.outputs.cache-hit != 'true'";
+  const restore = job.steps.find((step) => step.id === 'linux-zig-packages');
+  const build = job.steps.find((step) => step.run === 'linux/ghostty/build-libghostty.sh');
+  const save = job.steps.find((step) => step.uses?.startsWith('actions/cache/save@') && step.with.path === restore.with.path);
+  assert.ok(restore.uses.startsWith('actions/cache/restore@'));
+  assert.ok(job.steps.indexOf(restore) < job.steps.indexOf(build) && job.steps.indexOf(build) < job.steps.indexOf(save));
+  assert.equal(restore.if, buildMissed);
+  // Only the package folder: the rest of Zig's global cache is build output.
+  assert.equal(restore.with.path, `${build.env.ZIG_GLOBAL_CACHE_DIR}/p`);
+  // The script holds the Ghostty pin and the Zig version; a new pin starts from the last entry.
+  assert.equal(restore.with.key, "zig-packages-${{ hashFiles('linux/ghostty/build-libghostty.sh', 'linux/ghostty/patches/**') }}");
+  assert.equal(restore.with['restore-keys'], 'zig-packages-');
+  assert.equal(save.if, `${buildMissed} && steps.linux-zig-packages.outputs.cache-hit != 'true'`);
+  assert.equal(save.with.key, '${{ steps.linux-zig-packages.outputs.cache-primary-key }}');
+});
+
 test('Ghostty installer works in a fresh checkout without Dependencies', (t) => {
   const checkout = mkdtempSync(join(tmpdir(), 'toastty-ghostty-install-'));
   t.after(() => rmSync(checkout, { recursive: true, force: true }));
