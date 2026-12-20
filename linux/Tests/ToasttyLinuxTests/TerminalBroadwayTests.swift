@@ -70,6 +70,14 @@ struct TerminalBroadwayTests {
         terminal-key <Control><Shift>Return
         expect zoomed=false
 
+        # The right-click menu opens. Opening it starts GTK's 500 ms tooltip
+        # timer on the menu. GTK 4.14 (Ubuntu 24.04) keeps that timer after
+        # the menu closes with no click or key, and logs GDK_IS_SURFACE when
+        # a split or close moves this terminal before it fires (fixed in later
+        # GTK; a click or key cancels the timer). The steps after it keep the
+        # layout still: the next change waits for the shell's `sleep 1`.
+        terminal-context-menu
+
         # Bell and OSC 9 in a background pane mark it unread.
         terminal-type sleep 1; printf '\\\\a'; printf '\\\\e]9;build done\\\\a'
         terminal-key Return
@@ -105,7 +113,6 @@ struct TerminalBroadwayTests {
         terminal-drop \(dropPath)
         terminal-wait-text 3000 drop dir/it'"'"'s a file.txt'
         terminal-key <Control>c
-        terminal-context-menu
 
         # Ctrl+D and `exit` close their pane without asking.
         action layout.split.horizontal
