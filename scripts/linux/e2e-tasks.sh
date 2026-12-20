@@ -451,6 +451,8 @@ kill -9 $APID 2>/dev/null
 wait $APID; UIRC=$?
 check "the Tasks view and workspace header script passes" "[ $UIRC = 0 ] && ! grep -q '^.*FAIL' $WORK/app-ui.log"
 grep -B 1 '\[automation\] FAIL' $WORK/app-ui.log | head -15
+# Exit 137: the script was still running after 30 s and was killed.
+[ $UIRC = 0 ] || { echo "  app exit status $UIRC; the log ends:"; tail -12 $WORK/app-ui.log | sed 's/^/  app: /'; }
 check "the Tasks view screenshot is written" "[ -s $WORK/tasks-view.png ]"
 for shot in tasks-view tasks-right-panel-restored sidebar workspace-complete-working workspace-complete workspace-complete-confirm workspace-page-task-actions workspace-page-mark-done-confirm workspace-merge workspace-merge-wide workspace-open-pr workspace-open-pr-wide; do
   [ -s $WORK/$shot.png ] && mkdir -p $REPO/artifacts/manual/linux-tasks && cp $WORK/$shot.png $REPO/artifacts/manual/linux-tasks/$shot.png
