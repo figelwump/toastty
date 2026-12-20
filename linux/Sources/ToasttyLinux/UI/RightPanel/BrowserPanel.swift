@@ -632,6 +632,7 @@ public final class BrowserPanelController: WebPanelController {
             facts["annotationNotice"] = annotation.lastNoticeMessage ?? ""
             facts["annotationSentTo"] = controller.lastSentSessionID ?? ""
             facts["annotationSentScreenshots"] = "\(controller.lastSentScreenshotPaths.count)"
+            facts["annotationSections"] = controller.sectionViewports.joined(separator: "|")
         }
         #endif
         return facts
