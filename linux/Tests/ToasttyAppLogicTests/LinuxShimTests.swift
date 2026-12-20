@@ -64,6 +64,9 @@ struct LinuxShimTests {
         let port = try LinuxTestSupport.freeLoopbackPort()
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port)!)
+        // As the gateway's listener: then only a listening socket, not an
+        // accepted connection that is closing, keeps the port taken.
+        parameters.allowLocalEndpointReuse = true
         let listener = try NWListener(using: parameters)
         let queue = DispatchQueue(label: "shim-test")
         let ready = AsyncFlag()
@@ -100,7 +103,33 @@ struct LinuxShimTests {
         let error = try await failed.wait()
         #expect(error == .posix(.EADDRINUSE))
         #expect(RemoteAccessListenerFailure(error) == .portInUse)
+
+        // As with Network.framework, .cancelled means the port is free: the
+        // gateway starts its same-port restart as soon as it sees that state.
+        let freedPort = AsyncValue<Bool>()
+        listener.stateUpdateHandler = { state in
+            if state == .cancelled { freedPort.set(Self.canListenWithAddressReuse(on: port)) }
+        }
         listener.cancel()
+        #expect(try await freedPort.wait(), "the port was still taken when the listener reported .cancelled")
+    }
+
+    /// Binds and listens on a loopback port the way the gateway does
+    /// (`allowLocalEndpointReuse`), then releases it.
+    private nonisolated static func canListenWithAddressReuse(on port: UInt16) -> Bool {
+        let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var yes: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        address.sin_port = port.bigEndian
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        return bound == 0 && listen(fd, 1) == 0
     }
 
     // MARK: inotify-backed file observation
