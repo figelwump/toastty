@@ -113,7 +113,7 @@ struct AnnotatedScreenshotRendererTests {
 struct BrowserAnnotationBroadwayTests {
     static let artifacts = "artifacts/manual/linux-annotation"
 
-    static func script(fixtures: URL, handoff: URL) -> String {
+    static func script(fixtures: URL, handoff: URL, marksState: URL) -> String {
         let a = artifacts
         return """
         wait 300
@@ -143,6 +143,7 @@ struct BrowserAnnotationBroadwayTests {
         annotate-comment Tighten the spacing in this card
         annotate-save
         expect annotationDrafts=2 annotationComments=1:Make_the_headline_larger|2:Tighten_the_spacing_in_this_card
+        state \(marksState.path)
         wait 300
         screenshot \(a)/03-marks.png
         annotate-click 120 90
@@ -167,6 +168,11 @@ struct BrowserAnnotationBroadwayTests {
         state \(a)/state.json
         quit
         """
+    }
+
+    /// A value from an automation `state` file (a flat JSON object of strings).
+    static func fact(_ key: String, in state: Any?) -> String? {
+        (state as? [String: Any])?[key] as? String
     }
 
     static func writeFixtures(_ directory: URL) throws {
@@ -211,7 +217,8 @@ struct BrowserAnnotationBroadwayTests {
         try Self.writeFixtures(fixtures)
         let handoff = work.appendingPathComponent("handoff.txt")
         let scriptURL = work.appendingPathComponent("annotation.txt")
-        try Self.script(fixtures: fixtures, handoff: handoff).write(to: scriptURL, atomically: true, encoding: .utf8)
+        let marksState = work.appendingPathComponent("marks-state.json")
+        try Self.script(fixtures: fixtures, handoff: handoff, marksState: marksState).write(to: scriptURL, atomically: true, encoding: .utf8)
 
         var environment = S.environment([
             "XDG_RUNTIME_DIR": runtime.path,
@@ -266,7 +273,10 @@ struct BrowserAnnotationBroadwayTests {
         }
         let log = (try? String(contentsOf: work.appendingPathComponent("app.log"), encoding: .utf8)) ?? ""
         let failures = log.split(separator: "\n").filter { $0.contains("[automation] FAIL") }
-        #expect(failures.isEmpty, "automation failures:\n\(failures.joined(separator: "\n"))\n\(log.suffix(3000))")
+        // One screenshot section per page viewport (size and scroll offset).
+        let sections = (try? Data(contentsOf: marksState)).flatMap { try? JSONSerialization.jsonObject(with: $0) }
+            .flatMap { Self.fact("annotationSections", in: $0) } ?? "<not recorded>"
+        #expect(failures.isEmpty, "automation failures:\n\(failures.joined(separator: "\n"))\nscreenshot sections after two marks: \(sections)\n\(log.suffix(3000))")
         #expect(exitStatus == 0, "exit status \(String(describing: exitStatus)); log:\n\(log.suffix(4000))")
         let criticals = log.split(separator: "\n").filter { $0.contains("-CRITICAL") }
         #expect(criticals.isEmpty, "GTK criticals:\n\(criticals.joined(separator: "\n"))")

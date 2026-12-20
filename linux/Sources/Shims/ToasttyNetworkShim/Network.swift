@@ -197,6 +197,7 @@ public final class NWListener: @unchecked Sendable {
     private var queue: DispatchQueue?
     private var fd: Int32 = -1
     private var acceptSource: DispatchSourceRead?
+    private var closingState: State?
     private var state: State = .setup
 
     public init(using parameters: NWParameters, on port: NWEndpoint.Port? = nil) throws {
@@ -261,7 +262,14 @@ public final class NWListener: @unchecked Sendable {
         self.fd = fd
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         source.setEventHandler { [weak self] in self?.acceptPending() }
-        source.setCancelHandler { Glibc.close(fd) }
+        // The socket keeps its port until this handler runs. Network.framework
+        // reports .cancelled only after the socket is released, and the
+        // gateway restarts on the same port as soon as it sees that state, so
+        // the final state is reported from here.
+        source.setCancelHandler { [self] in
+            Glibc.close(fd)
+            transition(to: closingState ?? .cancelled)
+        }
         acceptSource = source
         source.resume()
         transition(to: .ready)
@@ -291,14 +299,19 @@ public final class NWListener: @unchecked Sendable {
     }
 
     private func close(final: State) {
-        if let acceptSource {
-            acceptSource.cancel()
-            self.acceptSource = nil
-        } else if fd >= 0 {
-            Glibc.close(fd)
+        // A second cancel while the socket is still closing changes nothing.
+        guard closingState == nil else { return }
+        guard let acceptSource else {
+            if fd >= 0 { Glibc.close(fd) }
+            fd = -1
+            transition(to: final)
+            return
         }
+        // The source's cancel handler closes the socket, then reports `final`.
+        closingState = final
+        self.acceptSource = nil
         fd = -1
-        transition(to: final)
+        acceptSource.cancel()
     }
 
     private func transition(to newState: State) {

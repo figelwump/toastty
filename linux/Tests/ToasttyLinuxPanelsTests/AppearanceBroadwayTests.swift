@@ -3,7 +3,10 @@ import Testing
 
 @Suite("Linux appearance", .serialized)
 struct AppearanceBroadwayTests {
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["TOASTTY_LINUX_SKIP_GUI_TESTS"] != "1"))
+    @Test(
+        .enabled(if: ProcessInfo.processInfo.environment["TOASTTY_LINUX_SKIP_GUI_TESTS"] != "1"),
+        .disabled(if: RestartTestHarness.restylingDropsBroadwayConnection, "GTK before 4.16 can drop the Broadway connection when the window restyles")
+    )
     func appearanceFollowsSystemAndUpdatesOpenPanels() throws {
         // Libadwaita's simulated desktop preference does not touch the user's
         // GNOME settings and works without a session portal in the test display.

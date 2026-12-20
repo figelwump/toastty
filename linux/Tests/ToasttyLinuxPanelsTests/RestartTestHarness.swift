@@ -1,3 +1,4 @@
+import CGtk
 import Foundation
 import Glibc
 import Testing
@@ -9,6 +10,15 @@ import Testing
 /// app to quit by itself, cleanly and without automation failures.
 final class RestartTestHarness {
     typealias Smoke = PanelsBroadwaySmokeTests
+
+    /// True on GTK before 4.16 (Ubuntu 24.04 has 4.14), where restyling the
+    /// window can end the app on Broadway: GTK reloads icons on a GLib task
+    /// thread, which releases their textures on the Broadway server while the
+    /// main thread writes to it too. GLib refuses the second write and GDK
+    /// exits with "Unable to write to server" (about one full Linux run in
+    /// four). Tests that change the theme or the interface scale skip there.
+    /// GTK 4.22 (Ubuntu 26.04) has not shown it.
+    static let restylingDropsBroadwayConnection = gtk_check_version(4, 16, 0) != nil
 
     let work: URL
     let home: URL

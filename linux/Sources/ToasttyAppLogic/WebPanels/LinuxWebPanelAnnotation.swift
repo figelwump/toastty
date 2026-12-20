@@ -329,6 +329,15 @@ public final class LinuxWebPanelAnnotationController {
             .map { ($0.sequenceNumber, $0.comment) }
     }
 
+    /// Each screenshot section's page viewport, for automation: a mark joins
+    /// a section only when its capture matched that section's viewport.
+    public var sectionViewports: [String] {
+        (session?.annotationState.sections ?? []).map { section in
+            let size = section.viewportSize, offset = section.scrollOffset
+            return "\(size.width)x\(size.height)@\(offset.x),\(offset.y)"
+        }
+    }
+
     /// Draft marks projected into the overlay, lowest number first.
     public var marks: [LinuxAnnotationMark] {
         currentDisplayMarks().map { mark in
