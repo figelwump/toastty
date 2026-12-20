@@ -352,14 +352,16 @@ jobs:
       # a rebuild fetches nothing, and a new pin fetches only new packages.
       # The build script holds the Ghostty pin and the Zig version (which
       # sets the package folder's names); the patches can change packages.
+      # When the build output hit, only look the entry up: the lookup keeps
+      # it from expiring after 7 days unused, without a download.
       - name: Restore Zig packages for the pinned Linux Ghostty
         id: linux-zig-packages
-        if: steps.linux-ghostty-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/zig-global-cache/p
           key: zig-packages-${{ hashFiles('linux/ghostty/build-libghostty.sh', 'linux/ghostty/patches/**') }}
           restore-keys: zig-packages-
+          lookup-only: ${{ steps.linux-ghostty-cache.outputs.cache-hit == 'true' }}
 
       - name: Build pinned Linux Ghostty
         if: steps.linux-ghostty-cache.outputs.cache-hit != 'true'
