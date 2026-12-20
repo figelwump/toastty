@@ -291,7 +291,9 @@ public final class AutomationScript {
         let closed = MainLoop.spin(untilMilliseconds: 5000) {
             Dialogs.current.map { ObjectIdentifier($0) } != answered
         }
-        if closed == false { fail("\(command): the dialog did not close") }
+        if closed == false {
+            fail("\(command): the dialog did not close (\(Dialogs.current?.automationStateDescription ?? "no current dialog"))")
+        }
         if settles { settle(app: app) }
     }
 

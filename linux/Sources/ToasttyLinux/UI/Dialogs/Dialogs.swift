@@ -60,6 +60,21 @@ public enum Dialogs {
             adw_dialog_close(cast(dialog))
         }
 
+        /// For automation failures: whether the dialog is mapped, and each
+        /// button's label with its realized, mapped and sensitive state (a
+        /// button that is not realized ignores `gtk_widget_activate`).
+        var automationStateDescription: String {
+            func flag(_ value: gboolean) -> String { value != 0 ? "1" : "0" }
+            func buttons(_ root: WidgetPtr) -> [WidgetPtr] {
+                (isInstance(root, of: gtk_button_get_type()) ? [root] : []) + Gtk.children(root).flatMap(buttons)
+            }
+            let described = buttons(dialog).map { button in
+                let label = gtk_button_get_label(cast(button)).map { String(cString: $0) } ?? "?"
+                return "\(label) realized=\(flag(gtk_widget_get_realized(button))) mapped=\(flag(gtk_widget_get_mapped(button))) sensitive=\(flag(gtk_widget_is_sensitive(button)))"
+            }
+            return "dialog \"\(heading)\" mapped=\(flag(gtk_widget_get_mapped(dialog))); buttons: \(described.joined(separator: ", "))"
+        }
+
         /// The button libadwaita built for `response`, found by its label.
         func responseButton(_ response: String) -> WidgetPtr? {
             guard adw_alert_dialog_has_response(cast(dialog), response).bool,
