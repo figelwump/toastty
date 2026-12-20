@@ -268,8 +268,9 @@ settle() {
 cli query run panel.browser.state --panel "$PAGE_PANEL" > $WORK/page-first.json
 settle "$PAGE_PANEL" $WORK/page-state.json
 cli query run panel.browser.state --panel "$PAGE_PANEL" > $WORK/page-again.json
-check "panel.browser.state loads a never-shown browser in the background (detached, finished, WebKit URL and title)" \
-  "[ -n \"$PAGE_PANEL\" ] && [ \"\$(field $WORK/page-first.json hostLifecycleState)\" = detached ] && [ \"\$(field $WORK/page-state.json navigationState)\" = finished ] && [ \"\$(field $WORK/page-state.json title)\" = 'E2E Page' ] && field $WORK/page-state.json observedURL | grep -q 'page.html\$' && [ -z \"\$(field $WORK/page-state.json navigationError)\" ] && [ \"\$(field $WORK/page-again.json navigationState)\" = finished ]"
+# The first query builds the page; the load it starts is already reported.
+check "panel.browser.state loads a never-shown browser in the background (detached, not idle at once, finished, WebKit URL and title)" \
+  "[ -n \"$PAGE_PANEL\" ] && [ \"\$(field $WORK/page-first.json hostLifecycleState)\" = detached ] && [ \"\$(field $WORK/page-first.json navigationState)\" != idle ] && [ \"\$(field $WORK/page-state.json navigationState)\" = finished ] && [ \"\$(field $WORK/page-state.json title)\" = 'E2E Page' ] && field $WORK/page-state.json observedURL | grep -q 'page.html\$' && [ -z \"\$(field $WORK/page-state.json navigationError)\" ] && [ \"\$(field $WORK/page-again.json navigationState)\" = finished ]"
 settle "$MISSING_PANEL" $WORK/missing-state.json
 check "a browser load that fails reports navigationState failed with a navigationError" \
   "[ -n \"$MISSING_PANEL\" ] && [ \"\$(field $WORK/missing-state.json navigationState)\" = failed ] && [ -n \"\$(field $WORK/missing-state.json navigationError)\" ]"

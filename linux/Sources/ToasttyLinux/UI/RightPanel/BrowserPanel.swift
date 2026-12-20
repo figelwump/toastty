@@ -40,7 +40,14 @@ public final class BrowserPanelController: WebPanelController {
     var onURIObserved: ((String?, Bool) -> Void)?
     /// Main-frame navigation results for `panel.browser.state`. Internal
     /// pages (start page, invalid URL) and superseded loads are not reported.
-    var onLoadEvent: ((BrowserLoadEvent) -> Void)?
+    /// Results reported before this is set, such as the first load that
+    /// `init` starts before app-logic attaches the panel, are delivered when
+    /// it is set.
+    var onLoadEvent: ((BrowserLoadEvent) -> Void)? {
+        didSet { deliverUnreportedLoadEvents() }
+    }
+    /// The current navigation's results reported while `onLoadEvent` was nil.
+    private var unreportedLoadEvents: [BrowserLoadEvent] = []
     /// The in-flight load is an internal page (`webkit_web_view_load_html`).
     private var internalLoadPending = false
     private var loadIsInternal = false
@@ -283,14 +290,14 @@ public final class BrowserPanelController: WebPanelController {
                 self.stopRequested = false
                 self.loadIsInternal = self.internalLoadPending
                 self.internalLoadPending = false
-                if self.loadIsInternal == false { self.onLoadEvent?(.started) }
+                if self.loadIsInternal == false { self.reportLoadEvent(.started) }
             }
             if event == WEBKIT_LOAD_COMMITTED.rawValue { self.onNavigationCommitted?(self.currentURI) }
             if event == WEBKIT_LOAD_FINISHED.rawValue {
                 self.updateHistoryButtons()
                 self.publishMetadata()
                 self.applyZoom(self.webState.effectiveBrowserPageZoom, force: true)
-                if self.loadIsInternal == false { self.onLoadEvent?(.finished) }
+                if self.loadIsInternal == false { self.reportLoadEvent(.finished) }
             }
         }
         WebSignal.loadFailed(webViewWidget) { [weak self] _, uri, error in
@@ -301,10 +308,10 @@ public final class BrowserPanelController: WebPanelController {
             if error.isCancellation {
                 // A newer navigation superseded this one; it reports itself.
                 guard self.stopRequested else { return false }
-                self.onLoadEvent?(.failed(domain: NSURLErrorDomain, code: URLError.cancelled.rawValue, message: "cancelled"))
+                self.reportLoadEvent(.failed(domain: NSURLErrorDomain, code: URLError.cancelled.rawValue, message: "cancelled"))
                 return false
             }
-            self.onLoadEvent?(.failed(domain: error.domain, code: error.code, message: error.message))
+            self.reportLoadEvent(.failed(domain: error.domain, code: error.code, message: error.message))
             // Returning false lets WebKit show its error page, a load of its
             // own; the failure stays the result.
             self.internalLoadPending = true
@@ -424,6 +431,23 @@ public final class BrowserPanelController: WebPanelController {
         resetLocationField()
     }
 
+    private func reportLoadEvent(_ event: BrowserLoadEvent) {
+        guard let onLoadEvent else {
+            // A new navigation supersedes the results of an earlier one.
+            if event == .started { unreportedLoadEvents.removeAll() }
+            unreportedLoadEvents.append(event)
+            return
+        }
+        onLoadEvent(event)
+    }
+
+    private func deliverUnreportedLoadEvents() {
+        guard let onLoadEvent else { return }
+        let events = unreportedLoadEvents
+        unreportedLoadEvents.removeAll()
+        events.forEach(onLoadEvent)
+    }
+
     private func loadInternalPage(_ html: String) {
         internalLoadPending = true
         webkit_web_view_load_html(webView, html, "about:blank")
@@ -432,14 +456,14 @@ public final class BrowserPanelController: WebPanelController {
     private func loadURI(_ uri: String) {
         guard URL(string: uri) != nil else {
             loadInternalPage(Self.invalidURLHTML(uri))
-            onLoadEvent?(.started)
-            onLoadEvent?(.failed(domain: NSURLErrorDomain, code: URLError.badURL.rawValue, message: "unsupported URL"))
+            reportLoadEvent(.started)
+            reportLoadEvent(.failed(domain: NSURLErrorDomain, code: URLError.badURL.rawValue, message: "unsupported URL"))
             return
         }
         // A load requested here is the result from now on, before WebKit's
         // asynchronous start.
         internalLoadPending = false
-        onLoadEvent?(.started)
+        reportLoadEvent(.started)
         webkit_web_view_load_uri(webView, uri)
         if gtk_widget_has_focus(entryText).bool == false {
             gtk_editable_set_text(cast(entry), uri)
@@ -560,7 +584,7 @@ public final class BrowserPanelController: WebPanelController {
         lastRequestedURLString = urlString
         isShowingStartPage = false
         if isLoading == false, currentURI == urlString {
-            onLoadEvent?(.started)
+            reportLoadEvent(.started)
             webkit_web_view_reload_bypass_cache(webView)
         } else {
             loadURI(urlString)
@@ -596,7 +620,7 @@ public final class BrowserPanelController: WebPanelController {
 
     override func webProcessTerminated() {
         if loadIsInternal == false {
-            onLoadEvent?(.failed(domain: "WebKitWebProcessTerminated", code: 0, message: "The web content process terminated"))
+            reportLoadEvent(.failed(domain: "WebKitWebProcessTerminated", code: 0, message: "The web content process terminated"))
         }
     }
 
