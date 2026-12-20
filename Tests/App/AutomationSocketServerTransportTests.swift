@@ -144,7 +144,10 @@ struct AutomationSocketServerTransportTests: AutomationSocketServerTestSupport {
             withExtendedLifetime(server.server) {}
         }
 
-        try waitForSocket(at: socketPath)
+        // The server listens before makeServer returns. This connection must be
+        // the first one: it meets the injected accept error, and the listener
+        // closes. Another connection first (such as waitForSocket's) would meet
+        // the error, and this one would be refused.
         try connectAndClose(socketPath: socketPath)
         try waitUntil("listener recovery was scheduled") {
             probe.recoverySchedulesSnapshot().count == 1
@@ -197,7 +200,8 @@ struct AutomationSocketServerTransportTests: AutomationSocketServerTestSupport {
             withExtendedLifetime(server.server) {}
         }
 
-        try waitForSocket(at: socketPath)
+        // The server listens before makeServer returns; this first connection
+        // meets the injected accept error.
         try connectAndClose(socketPath: socketPath)
         try await Task.sleep(for: .milliseconds(100))
 

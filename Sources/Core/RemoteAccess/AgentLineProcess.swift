@@ -46,6 +46,8 @@ public final class AgentLineProcess: @unchecked Sendable {
     private var exitStatus: Int32?
     private var didReportExit = false
     private var orphanGuard: ChildProcessOrphanGuard?
+    private var outputReader: PipeReader?
+    private var errorReader: PipeReader?
 
     private static let errorOutputLimit = 16 * 1024
     /// A line longer than this is not a message that this host reads. It is
@@ -58,7 +60,13 @@ public final class AgentLineProcess: @unchecked Sendable {
     }
 
     deinit {
-        closeOutputPipes()
+        if outputReader == nil {
+            // Never started: no reader owns the read ends.
+            outputPipe.closeSubprocessHandles()
+            errorPipe.closeSubprocessHandles()
+        } else {
+            closeOutputPipes()
+        }
         inputPipe.closeSubprocessHandles()
     }
 
@@ -78,31 +86,47 @@ public final class AgentLineProcess: @unchecked Sendable {
         // would end the app.
         _ = fcntl(inputPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
 
-        outputPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            guard let self else { return }
-            let data = handle.availableData
-            if data.isEmpty { handle.readabilityHandler = nil }
-            self.eventQueue.async { self.receiveOutput(data) }
-        }
-        errorPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            guard let self else { return }
-            let data = handle.availableData
-            if data.isEmpty { handle.readabilityHandler = nil }
-            self.eventQueue.async { self.receiveErrorOutput(data) }
-        }
         process.terminationHandler = { [weak self] process in
             let status = process.terminationStatus
             guard let self else { return }
             self.eventQueue.async { self.receiveExit(status) }
         }
+        // The readers run before the process does, so that no output can
+        // come after an early exit. They own the read ends: each closes its
+        // own.
+        let outputReader: PipeReader
+        let errorReader: PipeReader
+        do {
+            outputReader = try PipeReader(handle: outputPipe.fileHandleForReading, name: "stdout") { [weak self] data in
+                guard let self else { return }
+                self.eventQueue.async { self.receiveOutput(data) }
+            }
+            errorReader = try PipeReader(handle: errorPipe.fileHandleForReading, name: "stderr") { [weak self] data in
+                guard let self else { return }
+                self.eventQueue.async { self.receiveErrorOutput(data) }
+            }
+        } catch {
+            outputPipe.closeSubprocessHandles()
+            errorPipe.closeSubprocessHandles()
+            inputPipe.closeSubprocessHandles()
+            throw error
+        }
         // Before the run: a process that ends at once reports its exit on
         // another queue, and that report must find the state it clears.
-        lock.withLock { isRunning = true }
+        lock.withLock {
+            self.outputReader = outputReader
+            self.errorReader = errorReader
+            isRunning = true
+        }
+        outputReader.start()
+        errorReader.start()
         do {
             try process.run()
         } catch {
             lock.withLock { isRunning = false }
             closeOutputPipes()
+            try? outputPipe.fileHandleForWriting.close()
+            try? errorPipe.fileHandleForWriting.close()
             inputPipe.closeSubprocessHandles()
             throw error
         }
@@ -160,6 +184,9 @@ public final class AgentLineProcess: @unchecked Sendable {
     // MARK: - On the event queue
 
     private func receiveOutput(_ data: Data) {
+        // The exit is the last event, also when a reader that was told to
+        // stop still had data on its way.
+        guard didReportExit == false else { return }
         guard data.isEmpty == false else {
             outputEnded = true
             if pendingOutput.isEmpty == false {
@@ -185,6 +212,7 @@ public final class AgentLineProcess: @unchecked Sendable {
     }
 
     private func receiveErrorOutput(_ data: Data) {
+        guard didReportExit == false else { return }
         guard data.isEmpty == false else {
             errorEnded = true
             reportExitIfComplete()
@@ -225,11 +253,115 @@ public final class AgentLineProcess: @unchecked Sendable {
         onEvent(.exited(status: exitStatus, errorOutput: tail))
     }
 
+    /// Stops both readers. Each closes its read end itself; the write ends
+    /// closed when the process started.
     private func closeOutputPipes() {
-        outputPipe.fileHandleForReading.readabilityHandler = nil
-        errorPipe.fileHandleForReading.readabilityHandler = nil
-        outputPipe.closeSubprocessHandles()
-        errorPipe.closeSubprocessHandles()
+        let readers: [PipeReader?] = lock.withLock { [outputReader, errorReader] }
+        readers.forEach { $0?.stop() }
+    }
+}
+
+/// Reads one pipe on a thread of its own until its end, and gives each
+/// chunk to `onData` in order, then an empty chunk for the end. The thread
+/// is the only owner of the read end: it closes it when it ends.
+///
+/// No dispatch source reads the pipe: on Linux, libdispatch's epoll backend
+/// can free the record of a read source while epoll still reports events
+/// for it, and its manager thread then crashes
+/// (swiftlang/swift-corelibs-libdispatch#949). `FileHandle.readabilityHandler`
+/// is such a source.
+final class PipeReader: @unchecked Sendable {
+    private let handle: FileHandle
+    private let name: String
+    private let onData: @Sendable (Data) -> Void
+    private let lock = NSLock()
+    /// A pipe that only wakes the thread: `stop` writes a byte to its write
+    /// end. The thread owns the read end once it runs.
+    private let wakeRead: Int32
+    private var wakeWrite: Int32
+    private var started = false
+
+    private static let chunkSize = 64 * 1024
+
+    /// Owns `handle` from here on. Throws, owning nothing, when the system
+    /// has no room for the wake pipe.
+    init(handle: FileHandle, name: String, onData: @escaping @Sendable (Data) -> Void) throws {
+        var wake: [Int32] = [-1, -1]
+        guard Darwin.pipe(&wake) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        // No child process may hold the wake pipe, and a write after the
+        // thread ended gives an error, not a signal that would end the app.
+        _ = fcntl(wake[0], F_SETFD, FD_CLOEXEC)
+        _ = fcntl(wake[1], F_SETFD, FD_CLOEXEC)
+        _ = fcntl(wake[1], F_SETNOSIGPIPE, 1)
+        self.handle = handle
+        self.name = name
+        self.onData = onData
+        wakeRead = wake[0]
+        wakeWrite = wake[1]
+    }
+
+    deinit {
+        // A running thread holds the reader, so only a reader that never
+        // started still owns its read end and the wake pipe's read end here.
+        if started == false {
+            try? handle.close()
+            _ = Darwin.close(wakeRead)
+        }
+        stop()
+    }
+
+    func start() {
+        lock.withLock { started = true }
+        let thread = Thread { [self] in run() }
+        thread.name = "toastty.agent-line-process.\(name)"
+        thread.start()
+    }
+
+    /// Ends the reading before the pipe's end, as for a descendant that
+    /// keeps the pipe open. The end still comes to `onData`.
+    func stop() {
+        let descriptor = lock.withLock {
+            defer { wakeWrite = -1 }
+            return wakeWrite
+        }
+        guard descriptor >= 0 else { return }
+        // A byte, not only the close: a child that took a copy of the write
+        // end would keep the hang-up from coming.
+        var byte: UInt8 = 0
+        _ = Darwin.write(descriptor, &byte, 1)
+        _ = Darwin.close(descriptor)
+    }
+
+    private func run() {
+        let descriptor = handle.fileDescriptor
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: Self.chunkSize, alignment: 1)
+        defer { buffer.deallocate() }
+        var descriptors = [
+            pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0),
+            pollfd(fd: wakeRead, events: Int16(POLLIN), revents: 0),
+        ]
+        while true {
+            let ready = Darwin.poll(&descriptors, nfds_t(descriptors.count), -1)
+            if ready < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            if descriptors[1].revents != 0 { break }
+            guard descriptors[0].revents != 0 else { continue }
+            let read = Darwin.read(descriptor, buffer, Self.chunkSize)
+            if read > 0 {
+                onData(Data(bytes: buffer, count: read))
+            } else if read < 0, errno == EINTR || errno == EAGAIN {
+                continue
+            } else {
+                break
+            }
+        }
+        try? handle.close()
+        _ = Darwin.close(wakeRead)
+        onData(Data())
     }
 }
 
