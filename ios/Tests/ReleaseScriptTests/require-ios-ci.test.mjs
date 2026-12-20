@@ -91,6 +91,17 @@ for (const event of ['workflow_dispatch']) {
   });
 }
 
+test('accepts the newest completed run with failed Linux jobs and records its overall conclusion', () => {
+  const older = { ...run, id: 100, run_number: 9 };
+  const failed = { ...run, conclusion: 'failure' };
+  const linux = { ...gate, name: 'Linux build, tests and smoke (ubuntu-26.04)', conclusion: 'failure' };
+  const result = invoke({ runs: [older, failed], current: failed, jobs: [...fullJobs, linux] });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.evidence.gate, 'full-ci');
+  assert.equal(result.evidence.conclusion, 'failure');
+  assert.deepEqual(result.evidence.required_jobs, requiredNames);
+});
+
 for (const patch of [
   { head_sha: '0'.repeat(40) }, { workflow_id: 42 }, { path: '.github/workflows/other.yml' },
   { head_branch: 'feature' }, { event: 'push' }, { event: 'pull_request' }, { event: 'pull_request_target' },
@@ -103,9 +114,8 @@ for (const patch of [
   });
 }
 for (const conclusion of ['failure', 'skipped', 'cancelled', 'abandoned', 'neutral', 'timed_out', null]) {
-  test(`rejects run and gate result ${conclusion}`, () => {
-    rejected({ current: { ...run, conclusion } });
-    rejected({ jobs: [{ ...gate, conclusion }] });
+  test(`rejects required gate result ${conclusion}`, () => {
+    rejected({ jobs: fullJobs.map((job) => job.name === gate.name ? { ...job, conclusion } : job) });
   });
 }
 for (const status of ['queued', 'in_progress', 'waiting', 'requested']) {
@@ -126,10 +136,11 @@ test('rejects missing, duplicate or mismatched gate evidence', () => {
 test('does not use older green runs or historical attempts', () => {
   const older = { ...run, id: 100, run_number: 9 };
   rejected({ runs: [older, run], current: { ...run, status: 'queued', conclusion: null } });
-  rejected({ runs: [older, run], current: { ...run, conclusion: 'failure' } });
+  rejected({ runs: [older, run], current: { ...run, conclusion: 'failure' },
+    jobs: fullJobs.filter((job) => job.name !== gate.name) });
   rejected({ final: { ...run, run_attempt: 3, status: 'queued', conclusion: null } });
   rejected({ final: { ...run, run_attempt: 3 } });
-  rejected({ final: { ...run, conclusion: 'failure' } });
+  rejected({ final: { ...run, status: 'in_progress' } });
 });
 test('fails closed for unavailable, malformed or incomplete API results', () => {
   for (let i = 0; i < 4; i++) { rejected({ errorAt: i }); rejected({ malformedAt: i }); }
@@ -150,7 +161,7 @@ test('ignores a newer PR run even when its source SHA and branch match', () => {
 });
 
 // A green lightweight PR gate or legacy workflow must not authorize signing.
-test('requires every full-coverage job in the same successful run attempt', () => {
+test('requires every full-coverage job to pass in the same completed run attempt', () => {
   rejected({ jobs: [gate] });
   for (const name of requiredNames) {
     rejected({ jobs: fullJobs.filter((job) => job.name !== name) });

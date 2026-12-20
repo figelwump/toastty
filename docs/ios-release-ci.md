@@ -133,7 +133,8 @@ push. The former `TOASTTY_IOS_TESTFLIGHT_ON_PUSH` variable has no effect.
 
 1. Complete the Apple and production relay prerequisites above. Make sure the
    exact release commit is on `main`. Manually run `Toastty CI` from `main`, wait
-   for every job to pass, and confirm its source SHA matches the release commit.
+   for it to complete with all required jobs passing, and confirm its source SHA
+   matches the release commit.
    Complete the disposable-host validation below.
 2. In GitHub Actions, open `iOS TestFlight` and run it from `main` with
    `upload=false`. Set `source_sha` to the full release commit SHA when `main`
@@ -205,29 +206,29 @@ The release script fails before upload unless it can prove:
 - the IPA's SHA-256 is unchanged before validation and upload;
 - App Store Connect accepts the exported IPA during validation.
 
-Before archiving, the workflow checks GitHub Actions for a successful full manual
+Before archiving, the workflow checks GitHub Actions for a completed full manual
 `Toastty CI` run on the exact checked-out release SHA, unless the run uses the
 [emergency override](#emergency-override). It accepts only
 `workflow_dispatch` runs from `main` in `figelwump/toastty`, with workflow ID
 `340799440` and path `.github/workflows/mobile-ios.yml`. PR gates and
 legacy push runs do not qualify.
 
-The newest trusted manual run must have a successful current attempt. The helper
-also requires one successful result for each of `CI gate`, `Script tests`,
-`Web panel tests`, `macOS build, tests and smoke`, `iOS tests (Debug)`, `iOS tests (Debug Fixture UI)`, and
-`iOS tests (Release)`, all from that exact source and attempt. The Linux jobs of
-the same run are not release evidence. These names are maintained in
-`.github/ios-release-ci-jobs.json` and checked against the workflow. A failed or pending
-newer manual run blocks an older green result. Missing, skipped, cancelled,
-abandoned, failed, pending, incomplete, or unavailable evidence blocks archiving
-and upload. A release run using this gate requires the Debug Fixture UI result
-even if it builds an earlier source SHA.
+The current attempt of the newest trusted manual run must be complete. The
+helper requires one successful result for each of `CI gate`, `Script tests`,
+`Web panel tests`, `macOS build, tests and smoke`, `iOS tests (Debug)`,
+`iOS tests (Debug Fixture UI)`, and `iOS tests (Release)`, all from that exact
+source and attempt. These names are maintained in
+`.github/ios-release-ci-jobs.json` and checked against the workflow. A Linux job
+failure can mark the overall run as failed while all required jobs pass. A
+pending attempt or missing, unsuccessful, incomplete, or unavailable required
+job evidence blocks archiving and upload, even if an older run passed. The gate
+requires the Debug Fixture UI result even when it builds an earlier source SHA.
 
 Full manual CI retains app/domain correctness tests in both iOS configurations,
 the complete Debug UI suite, and the provisional performance budget. The Debug
 job covers all UI classes except `ToasttyMobileFixtureUITests`. The Debug Fixture
 UI job covers that entire class on a separate simulator runner. Release
-excludes the Debug-only UI bundle. PRs run no hosted iOS tests. The release task checks for existing green full
+excludes the Debug-only UI bundle. PRs run no hosted iOS tests. The release task checks for qualifying full
 evidence on the exact main SHA before dispatching another run. TestFlight
 does not repeat simulator tests or download CI build artifacts.
 
@@ -271,15 +272,15 @@ Run full validation explicitly before signed validation or upload:
 ```bash
 gh workflow run mobile-ios.yml --repo figelwump/toastty --ref main
 gh run list --repo figelwump/toastty --workflow mobile-ios.yml --branch main --event workflow_dispatch --limit 5
-gh run watch <run-id> --repo figelwump/toastty --exit-status
+gh run watch <run-id> --repo figelwump/toastty
 ```
 
 These commands dispatch tests on disposable GitHub runners and read their status;
 they do not publish an app. Confirm the selected run's SHA is the intended release
-commit. If `main` advances after that run, set `source_sha` to the release
-commit; you do not need a new full run. After a
-failed run, dispatch a fresh full run or use **Re-run all jobs**; a partial rerun
-is not sufficient when required jobs belong to an older attempt.
+commit and that each required job passed. If `main` advances after that run, use
+`source_sha` to reuse the completed run for the release commit. If any required
+job failed, dispatch a fresh full run or use **Re-run all jobs**. A partial rerun
+leaves some required job results on an older attempt.
 Then dispatch `iOS TestFlight` from `main` with the desired `upload` value.
 
 The archive checkout uses `source_sha`, or the workflow event SHA when it is

@@ -88,14 +88,17 @@ Xcode version that built it.
 
 Run the full hosted workflow only in these cases:
 
-- **TestFlight.** The release task finds a successful full manual dispatch on
-  the exact `main` release commit or starts one if needed. Follow
-  `docs/ios-release-ci.md`. The archive and upload gate requires this evidence.
+- **TestFlight.** The release task checks for a completed full manual dispatch
+  on the exact `main` release commit with every job in
+  `.github/ios-release-ci-jobs.json` passing in its current attempt. A failed
+  Linux job can make the overall run red while the evidence qualifies. Check the
+  required jobs before starting or rerunning CI. Follow `docs/ios-release-ci.md`.
 - **The user asks for it.** Do not start a full run on your own judgment; it
   takes up to two hours. If a change has high iOS risk, such as an SDK or
   Xcode upgrade, say so in the report and let the user decide.
 
-For an explicit full run, push the commit under review and use:
+For a full run requested to validate a change before merge, push the commit
+under review and use:
 
 ```bash
 gh workflow run mobile-ios.yml --ref <branch>

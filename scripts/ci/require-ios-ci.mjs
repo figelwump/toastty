@@ -38,11 +38,6 @@ function validateRun(run, sha) {
     && positiveInteger(run.id) && positiveInteger(run.run_number) && positiveInteger(run.run_attempt),
   'Run identity does not match trusted Toastty CI on main at the checked-out SHA.');
 }
-function requireSuccess(result) {
-  requireEvidence(result?.status === 'completed' && result.conclusion === 'success',
-    'The latest full CI run and its required jobs must be completed/success.');
-}
-
 function overrideReason(value) {
   if (value === undefined || value === '') return null;
   const reason = value.trim();
@@ -74,7 +69,7 @@ function recordOverride(head, reason, output) {
 }
 function verifyFullCI(head, output) {
   const prefix = `repos/${repository}/actions`;
-  // Never filter by success: a newer failed/pending run must block older green evidence.
+  // Select the newest run even if its required evidence is still pending or failed.
   const runs = completeList(api(`${prefix}/workflows/${workflowID}/runs?branch=main&head_sha=${head}&event=workflow_dispatch&per_page=100`), 'workflow_runs')
     .filter((run) => trustedEvents.includes(run.event));
   requireEvidence(runs.length > 0, 'No trusted main CI run exists for this source.');
@@ -86,7 +81,8 @@ function verifyFullCI(head, output) {
   validateRun(current, head);
   requireEvidence(current.id === selected.id && current.run_number === selected.run_number,
     'Current run differs from the selected run.');
-  requireSuccess(current);
+  // The overall conclusion includes Linux jobs outside the release job list.
+  requireEvidence(current.status === 'completed', 'The latest full CI run must be completed.');
   const jobs = completeList(api(`${endpoint}/attempts/${current.run_attempt}/jobs?per_page=100`), 'jobs');
   // A successful lightweight PR gate or legacy run is not release evidence.
   for (const name of requiredJobs) {
@@ -94,13 +90,13 @@ function verifyFullCI(head, output) {
     requireEvidence(matches.length === 1 && matches[0].run_id === current.id
       && matches[0].run_attempt === current.run_attempt && matches[0].head_sha === head,
     `Missing or mismatched ${name} for the current full run attempt.`);
-    requireSuccess(matches[0]);
+    requireEvidence(matches[0].status === 'completed' && matches[0].conclusion === 'success',
+      `${name} must be completed/success.`);
   }
   const latest = api(endpoint);
   validateRun(latest, head);
-  requireEvidence(latest.id === current.id && latest.run_attempt === current.run_attempt,
+  requireEvidence(latest.id === current.id && latest.run_attempt === current.run_attempt && latest.status === 'completed',
     'CI was rerun while checking evidence; retry after it finishes.');
-  requireSuccess(latest);
   const evidence = {
     repository, gate: 'full-ci', workflow_id: workflowID, workflow_path: workflowPath,
     run_id: current.id,
@@ -127,6 +123,6 @@ try {
   if (reason) recordOverride(head, reason, values.output);
   else verifyFullCI(head, values.output);
 } catch (error) {
-  console.error(`CI evidence rejected: ${error.message}\nRun full Toastty CI manually on this exact main commit, wait for success, then retry TestFlight. No tests were dispatched.`);
+  console.error(`CI evidence rejected: ${error.message}\nRun full Toastty CI manually on this exact main commit, wait for it to complete with all required jobs passing, then retry TestFlight. No tests were dispatched.`);
   process.exitCode = 1;
 }

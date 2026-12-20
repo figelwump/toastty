@@ -82,6 +82,7 @@ test('release evidence job names match the full manual workflow without Linux', 
 
 test('manual full validation requires every job but Linux to pass', () => {
   assert.equal(gate({ FULL_RUN: 'true' }).status, 0);
+  assert.equal(gate({ FULL_RUN: 'true', LINUX_RESULT: 'failure' }).status, 0);
   assert.notEqual(gate({ FULL_RUN: 'true', WORKFLOW_RESULT: 'failure' }).status, 0);
   assert.equal(gateStep.env.FULL_RUN, "${{ github.event_name == 'workflow_dispatch' }}");
   for (const [id, variable] of Object.entries(jobResults)) {
