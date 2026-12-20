@@ -12,8 +12,18 @@ test "$(uname -m)" = x86_64
 # Key the native Ghostty cache by the actual distro, not the moving runner label.
 printf 'image=ubuntu-%s\n' "$VERSION_ID" >>"${GITHUB_OUTPUT:?}"
 
-sudo apt-get update
-sudo apt-get install -y --no-install-recommends \
+# Read only Ubuntu's own archive. The hosted images also list third-party
+# sources (such as packages.microsoft.com) that nothing here installs from,
+# and one of them failing must not fail the setup. Every apt-get call below
+# uses this list; List-Cleanup=0 keeps the other sources' cached lists.
+ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+test -f "$ubuntu_sources" || { echo "Missing $ubuntu_sources" >&2; exit 1; }
+apt_ubuntu_only=(
+  -o "Dir::Etc::SourceList=$ubuntu_sources"
+  -o Dir::Etc::SourceParts=-
+)
+sudo apt-get "${apt_ubuntu_only[@]}" -o APT::Get::List-Cleanup=0 update
+sudo apt-get "${apt_ubuntu_only[@]}" install -y --no-install-recommends \
   build-essential pkg-config python3 bubblewrap dbus-daemon gpg jq netcat-openbsd uuid-runtime \
   adwaita-icon-theme desktop-file-utils fakeroot fonts-dejavu-core \
   libgtk-4-dev libgtk-4-bin libadwaita-1-dev \
@@ -28,7 +38,7 @@ probe_bwrap() {
   bwrap --unshare-user --unshare-pid --ro-bind / / /usr/bin/true
 }
 if [[ "$VERSION_ID" == 24.04 && "${GITHUB_ACTIONS:-}" == true ]] && ! probe_bwrap; then
-  sudo apt-get install -y --no-install-recommends apparmor-profiles
+  sudo apt-get "${apt_ubuntu_only[@]}" install -y --no-install-recommends apparmor-profiles
   sudo apparmor_parser -r -W /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
   probe_bwrap
 fi
