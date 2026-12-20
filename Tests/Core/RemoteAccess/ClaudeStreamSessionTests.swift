@@ -957,7 +957,14 @@ struct AgentLineProcessTests {
         let process = AgentLineProcess(
             launch: AgentProcessLaunch(
                 executablePath: "/bin/sh",
-                arguments: ["-c", #"sleep 30 & echo "descendant:$!"; exit 4"#],
+                // The descendant keeps only standard input, output and
+                // error: on Linux, Foundation learns of the exit through
+                // another inherited descriptor, which would hold it back.
+                arguments: ["-c", #"""
+                (for fd in $(ls /dev/fd); do [ "$fd" -gt 2 ] && eval "exec $fd>&-"; done 2>/dev/null; exec sleep 30) &
+                echo "descendant:$!"
+                exit 4
+                """#],
                 environment: ["PATH": "/usr/bin:/bin"],
                 directory: NSTemporaryDirectory()
             )

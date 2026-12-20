@@ -91,33 +91,45 @@ public final class AgentLineProcess: @unchecked Sendable {
             guard let self else { return }
             self.eventQueue.async { self.receiveExit(status) }
         }
-        // Before the run: a process that ends at once reports its exit on
-        // another queue, and that report must find the state it clears.
-        lock.withLock { isRunning = true }
+        // The readers run before the process does, so that no output can
+        // come after an early exit. They own the read ends: each closes its
+        // own.
+        let outputReader: PipeReader
+        let errorReader: PipeReader
         do {
-            try process.run()
+            outputReader = try PipeReader(handle: outputPipe.fileHandleForReading, name: "stdout") { [weak self] data in
+                guard let self else { return }
+                self.eventQueue.async { self.receiveOutput(data) }
+            }
+            errorReader = try PipeReader(handle: errorPipe.fileHandleForReading, name: "stderr") { [weak self] data in
+                guard let self else { return }
+                self.eventQueue.async { self.receiveErrorOutput(data) }
+            }
         } catch {
-            lock.withLock { isRunning = false }
             outputPipe.closeSubprocessHandles()
             errorPipe.closeSubprocessHandles()
             inputPipe.closeSubprocessHandles()
             throw error
         }
-        // The readers own the read ends from here on: each closes its own.
-        let outputReader = PipeReader(handle: outputPipe.fileHandleForReading, name: "stdout") { [weak self] data in
-            guard let self else { return }
-            self.eventQueue.async { self.receiveOutput(data) }
-        }
-        let errorReader = PipeReader(handle: errorPipe.fileHandleForReading, name: "stderr") { [weak self] data in
-            guard let self else { return }
-            self.eventQueue.async { self.receiveErrorOutput(data) }
-        }
+        // Before the run: a process that ends at once reports its exit on
+        // another queue, and that report must find the state it clears.
         lock.withLock {
             self.outputReader = outputReader
             self.errorReader = errorReader
+            isRunning = true
         }
         outputReader.start()
         errorReader.start()
+        do {
+            try process.run()
+        } catch {
+            lock.withLock { isRunning = false }
+            closeOutputPipes()
+            try? outputPipe.fileHandleForWriting.close()
+            try? errorPipe.fileHandleForWriting.close()
+            inputPipe.closeSubprocessHandles()
+            throw error
+        }
         // A session with no guard still works. `/bin/sh` is always there,
         // so only a system with no room for one more process gets here.
         if let orphanGuard = try? ChildProcessOrphanGuard(childProcessIdentifier: process.processIdentifier) {
@@ -263,32 +275,46 @@ final class PipeReader: @unchecked Sendable {
     private let name: String
     private let onData: @Sendable (Data) -> Void
     private let lock = NSLock()
-    /// The write end of a pipe that only wakes the thread: `stop` closes
-    /// it, and the thread sees the hang-up on the read end, which it owns.
-    private var wakeWrite: Int32 = -1
+    /// A pipe that only wakes the thread: `stop` writes a byte to its write
+    /// end. The thread owns the read end once it runs.
+    private let wakeRead: Int32
+    private var wakeWrite: Int32
+    private var started = false
 
     private static let chunkSize = 64 * 1024
 
-    init(handle: FileHandle, name: String, onData: @escaping @Sendable (Data) -> Void) {
+    /// Owns `handle` from here on. Throws, owning nothing, when the system
+    /// has no room for the wake pipe.
+    init(handle: FileHandle, name: String, onData: @escaping @Sendable (Data) -> Void) throws {
+        var wake: [Int32] = [-1, -1]
+        guard Darwin.pipe(&wake) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        // No child process may hold the wake pipe, and a write after the
+        // thread ended gives an error, not a signal that would end the app.
+        _ = fcntl(wake[0], F_SETFD, FD_CLOEXEC)
+        _ = fcntl(wake[1], F_SETFD, FD_CLOEXEC)
+        _ = fcntl(wake[1], F_SETNOSIGPIPE, 1)
         self.handle = handle
         self.name = name
         self.onData = onData
+        wakeRead = wake[0]
+        wakeWrite = wake[1]
     }
 
     deinit {
+        // A running thread holds the reader, so only a reader that never
+        // started still owns its read end and the wake pipe's read end here.
+        if started == false {
+            try? handle.close()
+            _ = Darwin.close(wakeRead)
+        }
         stop()
     }
 
     func start() {
-        var wake: [Int32] = [-1, -1]
-        if Darwin.pipe(&wake) == 0 {
-            // No child process may hold the wake pipe.
-            _ = fcntl(wake[0], F_SETFD, FD_CLOEXEC)
-            _ = fcntl(wake[1], F_SETFD, FD_CLOEXEC)
-            lock.withLock { wakeWrite = wake[1] }
-        }
-        let wakeRead = wake[0]
-        let thread = Thread { [self] in run(wakeDescriptor: wakeRead) }
+        lock.withLock { started = true }
+        let thread = Thread { [self] in run() }
         thread.name = "toastty.agent-line-process.\(name)"
         thread.start()
     }
@@ -300,28 +326,29 @@ final class PipeReader: @unchecked Sendable {
             defer { wakeWrite = -1 }
             return wakeWrite
         }
-        if descriptor >= 0 {
-            _ = Darwin.close(descriptor)
-        }
+        guard descriptor >= 0 else { return }
+        // A byte, not only the close: a child that took a copy of the write
+        // end would keep the hang-up from coming.
+        var byte: UInt8 = 0
+        _ = Darwin.write(descriptor, &byte, 1)
+        _ = Darwin.close(descriptor)
     }
 
-    private func run(wakeDescriptor: Int32) {
+    private func run() {
         let descriptor = handle.fileDescriptor
         let buffer = UnsafeMutableRawPointer.allocate(byteCount: Self.chunkSize, alignment: 1)
         defer { buffer.deallocate() }
         var descriptors = [
             pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0),
-            pollfd(fd: wakeDescriptor, events: Int16(POLLIN), revents: 0),
+            pollfd(fd: wakeRead, events: Int16(POLLIN), revents: 0),
         ]
-        // Without a wake pipe, only the pipe's end stops the thread.
-        let count = wakeDescriptor >= 0 ? 2 : 1
         while true {
-            let ready = Darwin.poll(&descriptors, nfds_t(count), -1)
+            let ready = Darwin.poll(&descriptors, nfds_t(descriptors.count), -1)
             if ready < 0 {
                 if errno == EINTR { continue }
                 break
             }
-            if count == 2, descriptors[1].revents != 0 { break }
+            if descriptors[1].revents != 0 { break }
             guard descriptors[0].revents != 0 else { continue }
             let read = Darwin.read(descriptor, buffer, Self.chunkSize)
             if read > 0 {
@@ -333,9 +360,7 @@ final class PipeReader: @unchecked Sendable {
             }
         }
         try? handle.close()
-        if wakeDescriptor >= 0 {
-            _ = Darwin.close(wakeDescriptor)
-        }
+        _ = Darwin.close(wakeRead)
         onData(Data())
     }
 }
