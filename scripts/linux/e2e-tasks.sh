@@ -128,6 +128,10 @@ stop_app() { kill -TERM $APID 2>/dev/null; for i in $(seq 1 50); do kill -0 $API
 cli() { "${envs[@]}" $CLI --json --socket-path $SOCK "$@"; }
 json() { python3 -c "import json,sys; d=json.load(open(sys.argv[1])); r=d.get('result',d); print(eval(sys.argv[2]))" "$@"; }
 fail=0; check() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fail=1; fi; }
+# A scripted app run that did not exit 0: its status (137: still running at
+# its time limit, killed) and the end of its log, where an app error such as
+# GTK's "Unable to write to server" shows.
+script_exit() { [ "$1" = 0 ] || { echo "  app exit status $1; its log ends:"; tail -8 "$2" | sed 's/^/  app: /'; }; }
 cleanup() { stop_app; { kill -9 $BPID; wait $BPID; } 2>/dev/null; }
 trap cleanup EXIT
 
@@ -451,6 +455,7 @@ kill -9 $APID 2>/dev/null
 wait $APID; UIRC=$?
 check "the Tasks view and workspace header script passes" "[ $UIRC = 0 ] && ! grep -q '^.*FAIL' $WORK/app-ui.log"
 grep -B 1 '\[automation\] FAIL' $WORK/app-ui.log | head -15
+script_exit $UIRC $WORK/app-ui.log
 check "the Tasks view screenshot is written" "[ -s $WORK/tasks-view.png ]"
 for shot in tasks-view tasks-right-panel-restored sidebar workspace-complete-working workspace-complete workspace-complete-confirm workspace-page-task-actions workspace-page-mark-done-confirm workspace-merge workspace-merge-wide workspace-open-pr workspace-open-pr-wide; do
   [ -s $WORK/$shot.png ] && mkdir -p $REPO/artifacts/manual/linux-tasks && cp $WORK/$shot.png $REPO/artifacts/manual/linux-tasks/$shot.png
@@ -514,6 +519,7 @@ for i in $(seq 1 400); do kill -0 $APID 2>/dev/null || break; sleep 0.1; done
 kill -9 $APID 2>/dev/null; wait $APID; CRC=$?
 check "the coordinator script passes (chat cover, scrolling, reply, send, Terminal/Chat, dock)" "[ $CRC = 0 ] && ! grep -q 'FAIL' $WORK/app-coordinator.log"
 grep -B 4 '\[automation\] FAIL' $WORK/app-coordinator.log | head -22
+script_exit $CRC $WORK/app-coordinator.log
 echo "coordinator chat minimum width after the reply: $(json $WORK/coordinator-chat-state.json 'r.get("coordinatorChatMinWidth")' 2>/dev/null) px"
 for shot in coordinator-full coordinator-dictation-setup coordinator-replying coordinator-reply-sent coordinator-dock; do
   [ -s $WORK/$shot.png ] && mkdir -p $REPO/artifacts/manual/linux-tasks && cp $WORK/$shot.png $REPO/artifacts/manual/linux-tasks/$shot.png
@@ -553,6 +559,7 @@ for i in $(seq 1 300); do kill -0 $APID 2>/dev/null || break; sleep 0.1; done
 kill -9 $APID 2>/dev/null; wait $APID; QRC=$?
 check "empty Needs you can return to All, and sidebar New Task opens quick entry (type, Workspace picker, submit)" "[ $QRC = 0 ] && ! grep -q 'FAIL' $WORK/app-quick-entry.log"
 grep 'FAIL' $WORK/app-quick-entry.log | head -8
+script_exit $QRC $WORK/app-quick-entry.log
 for shot in quick-entry quick-entry-picker; do
   [ -s $WORK/$shot.png ] && cp $WORK/$shot.png $REPO/artifacts/manual/linux-tasks/$shot.png
 done
@@ -680,6 +687,7 @@ check "the workspace page: hide terminal tabs, return to the selected terminal, 
 check "an agent builds a missing synopsis: building first, then its text, which task.workspace-choices lists" "grep -q '\"building\"' $WORK/overview-building.json && grep -q 'E2E built: the project' $WORK/overview-built.json && grep -q '\"agent\"' $WORK/overview-built.json && ! grep -q 'E2E built' $WORK/choices-before.json && grep -q 'E2E built: the project' $WORK/choices-built.json && grep -q 'Recent work:' $WORK/synopsis-prompt.txt && grep -q '\"title\"' $WORK/synopsis-prompt.txt"
 check "workspace.overview reads the synopsis and the kept Scratchpad" "grep -q '\"agent\"' $WORK/overview.json && grep -q 'E2E: the project' $WORK/overview.json && grep -q '\"linked\" : true' $WORK/overview.json"
 grep 'FAIL' $WORK/app-workspace-page.log | head -8
+script_exit $PRC $WORK/app-workspace-page.log
 for shot in workspace-page workspace-page-building workspace-page-built; do
   [ -s $WORK/$shot.png ] && cp $WORK/$shot.png $REPO/artifacts/manual/linux-tasks/$shot.png
 done
@@ -820,6 +828,7 @@ check "workspace.task-context.set saves a finished task's context" "grep -q '\"o
 check "Recent and Past Tasks show row menus and disclose descriptions in place, and Continue keeps the previous context" "[ $KRC = 0 ] && ! grep -q 'FAIL' $WORK/app-continue.log"
 check "the new task keeps the context file, with the facts and the agent's context" "[ -n '$K_FILE' ] && grep -q 'Continues' $WORK/k-continues.md && grep -q 'Context from its agent' $WORK/k-continues.md && grep -q 'Order the bolts' $WORK/k-continues.md"
 grep 'FAIL' $WORK/app-continue.log | head -8
+script_exit $KRC $WORK/app-continue.log
 for shot in workspace-page-continue workspace-page-expanded workspace-page-past-actions quick-entry-continue tasks-detail-continue; do
   [ -s $WORK/$shot.png ] && cp $WORK/$shot.png $REPO/artifacts/manual/linux-tasks/$shot.png
 done
@@ -841,6 +850,7 @@ for i in $(seq 1 300); do kill -0 $APID 2>/dev/null || break; sleep 0.1; done
 kill -9 $APID 2>/dev/null; wait $APID; WRC=$?
 check "a first launch asks What's new, and Start Coordinator starts it" "[ $WRC = 0 ] && ! grep -q 'FAIL' $WORK/app-whats-new.log"
 grep 'FAIL' $WORK/app-whats-new.log | head -5
+script_exit $WRC $WORK/app-whats-new.log
 [ -s $WORK/whats-new.png ] && cp $WORK/whats-new.png $REPO/artifacts/manual/linux-tasks/whats-new.png
 pkill -f "$WORK/bin/claude" 2>/dev/null; rm -f $SOCK
 [ $fail = 0 ] && echo "e2e-tasks: all checks passed" || { echo "e2e-tasks: FAILED (work dir $WORK)"; trap - EXIT; cleanup; exit 1; }

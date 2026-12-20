@@ -58,7 +58,9 @@ envs=(env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=$HOMEDIR CFFIXED_USER_HOME=$
 BPID=$!; sleep 0.5
 start_app() { "${envs[@]}" $APP > $WORK/app-$1.log 2>&1 & APID=$!; for i in $(seq 1 100); do [ -S $SOCK ] && $CLI --socket-path $SOCK query list >/dev/null 2>&1 && return 0; sleep 0.1; done; echo "app did not start"; return 1; }
 cli() { "${envs[@]}" $CLI --json --socket-path $SOCK "$@"; }
-fail=0; check() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fail=1; fi; }
+# check NAME CONDITION [DETAILS]: DETAILS is a command that prints what a
+# failure needs for diagnosis.
+fail=0; check() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fail=1; [ -z "${3:-}" ] || eval "$3"; fi; }
 start_app 1 || { tail -30 $WORK/app-1.log; exit 1; }
 WS=$(cli query run workspace.list); WIN=$(echo "$WS" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result",d); print(r["windows"][0]["id"] if "windows" in r else r["workspaces"][0]["windowID"])' 2>/dev/null)
 echo "window=$WIN"
@@ -256,14 +258,23 @@ cli query run workspace.snapshot --workspace "$HIDDEN" > $WORK/hidden.json
 panel_for() { python3 -c 'import json,sys; t=json.load(open(sys.argv[1]))["result"]["rightPanel"]["tabs"]; print(next(x["panelID"] for x in t if (x.get("url") or "").endswith(sys.argv[2])))' $WORK/hidden.json "$1" 2>/dev/null; }
 PAGE_PANEL=$(panel_for page.html); MISSING_PANEL=$(panel_for missing.html)
 field() { python3 -c 'import json,sys; v=json.load(open(sys.argv[1]))["result"].get(sys.argv[2]); print("" if v is None else (json.dumps(v) if isinstance(v, dict) else v))' "$1" "$2" 2>/dev/null; }
-# Poll panel.browser.state until WebKit settles (finished or failed).
+# Poll panel.browser.state until WebKit settles (finished or failed). Each
+# poll's time, state, title and isLoading go to $2.trail for failure output.
 settle() {
+  : > "$2.trail"
   for i in $(seq 1 100); do
     cli query run panel.browser.state --panel "$1" > "$2"
+    echo "$(date +%T.%N | cut -c1-12) $(field "$2" navigationState) isLoading=$(field "$2" isLoading) title=$(field "$2" title)" >> "$2.trail"
     case "$(field "$2" navigationState)" in finished|failed) return 0 ;; esac
     sleep 0.2
   done
   return 1
+}
+# Failure output for a settled browser check: the action's reply, each poll, the last state.
+browser_details() {
+  echo "  reply ($1): $(tr -d '\n' < "$1" | cut -c1-400)"
+  sed 's/^/  poll: /' "$2.trail"
+  echo "  last state: $(tr -d '\n' < "$2" | cut -c1-600)"
 }
 cli query run panel.browser.state --panel "$PAGE_PANEL" > $WORK/page-first.json
 settle "$PAGE_PANEL" $WORK/page-state.json
@@ -274,10 +285,13 @@ settle "$MISSING_PANEL" $WORK/missing-state.json
 check "a browser load that fails reports navigationState failed with a navigationError" \
   "[ -n \"$MISSING_PANEL\" ] && [ \"\$(field $WORK/missing-state.json navigationState)\" = failed ] && [ -n \"\$(field $WORK/missing-state.json navigationError)\" ]"
 sed -i 's/E2E Page/E2E Page Reloaded/' $WORK/page.html
+echo "$(date +%T.%N | cut -c1-12) reload sent" > $WORK/reload.time
 cli action run panel.browser.reload --panel "$PAGE_PANEL" > $WORK/reload.json
+echo "$(date +%T.%N | cut -c1-12) reload replied" >> $WORK/reload.time
 settle "$PAGE_PANEL" $WORK/page-reloaded.json
 check "panel.browser.reload starts a new navigation that finishes with the updated page" \
-  "grep -q '\"ok\" *: *true' $WORK/reload.json && [ \"\$(field $WORK/page-reloaded.json navigationState)\" = finished ] && [ \"\$(field $WORK/page-reloaded.json title)\" = 'E2E Page Reloaded' ]"
+  "grep -q '\"ok\" *: *true' $WORK/reload.json && [ \"\$(field $WORK/page-reloaded.json navigationState)\" = finished ] && [ \"\$(field $WORK/page-reloaded.json title)\" = 'E2E Page Reloaded' ]" \
+  "sed 's/^/  /' $WORK/reload.time; browser_details $WORK/reload.json $WORK/page-reloaded.json"
 kill -TERM $APID; sleep 1; kill -9 $APID 2>/dev/null; { kill -9 $BPID; wait $BPID; } 2>/dev/null
 if [ "${TOASTTY_LINUX_TEST_KEEP:-0}" = 1 ]; then echo "kept $WORK"; else rm -rf "$WORK"; fi
 exit $fail
