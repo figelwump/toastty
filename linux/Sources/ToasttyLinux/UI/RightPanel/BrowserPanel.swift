@@ -53,10 +53,11 @@ public final class BrowserPanelController: WebPanelController {
     private var loadIsInternal = false
     /// The user stopped the load: WebKit's cancellation is then the result.
     private var stopRequested = false
-    /// The URI that `loadURI` reported as started, until WebKit starts a
-    /// load. When the navigation policy ignores this request, WebKit sends no
-    /// start and no failure, so `decidePolicy` reports the failure. (A
-    /// `load-failed` here can be the cancelled earlier load.)
+    /// The URI that `loadURI` reported as started, as WebKit spells it,
+    /// until WebKit starts a load. A finish or a `load-failed` in that time
+    /// is the earlier load's. When the navigation policy ignores this
+    /// request, WebKit sends no start and no failure, so `decidePolicy`
+    /// reports the failure.
     private var requestedLoadAwaitingStart: String?
     private var lastRequestedURLString: String?
     private var isShowingStartPage = false
@@ -303,7 +304,10 @@ public final class BrowserPanelController: WebPanelController {
                 self.updateHistoryButtons()
                 self.publishMetadata()
                 self.applyZoom(self.webState.effectiveBrowserPageZoom, force: true)
-                if self.loadIsInternal == false { self.reportLoadEvent(.finished) }
+                // Before the requested load starts, a finish is the earlier load's.
+                if self.loadIsInternal == false, self.requestedLoadAwaitingStart == nil {
+                    self.reportLoadEvent(.finished)
+                }
             }
         }
         WebSignal.loadFailed(webViewWidget) { [weak self] _, uri, error in
@@ -479,8 +483,12 @@ public final class BrowserPanelController: WebPanelController {
         // asynchronous start.
         internalLoadPending = false
         reportLoadEvent(.started)
-        requestedLoadAwaitingStart = uri
-        webkit_web_view_load_uri(webView, uri)
+        let request = webkit_uri_request_new(uri)!
+        defer { g_object_unref(UnsafeMutableRawPointer(request)) }
+        // WebKit's spelling of the URI (a lowercased scheme, for one), as
+        // its policy decision for this request shows it.
+        requestedLoadAwaitingStart = webkit_uri_request_get_uri(request).map { String(cString: $0) }
+        webkit_web_view_load_request(webView, request)
         if gtk_widget_has_focus(entryText).bool == false {
             gtk_editable_set_text(cast(entry), uri)
         }

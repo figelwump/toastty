@@ -183,13 +183,14 @@ struct BrowserAutomationBroadwayTests {
         expectOutput(try browser("back"), contains: "Todo Fixture", "back")
 
         // The navigation policy ignores an unsupported Toastty page action:
-        // `open` answers `failed` at once, in the open panel and in a new one.
-        for newPanel in [false, true] {
+        // `open` answers `failed` at once, in the open panel and in a new one
+        // (WebKit lowercases the scheme of the request it decides on).
+        for (newPanel, scheme) in [(false, "toastty"), (true, "TOASTTY")] {
             let started = Date()
             let ignored = try Self.run(
                 cliPath,
                 ["--socket-path", socket, "browser", "open"] + (newPanel ? ["--new"] : [])
-                    + ["toastty://action/not-an-action", "--timeout", "15000"],
+                    + ["\(scheme)://action/not-an-action", "--timeout", "15000"],
                 environment: cliEnvironment
             )
             let elapsed = Date().timeIntervalSince(started)
