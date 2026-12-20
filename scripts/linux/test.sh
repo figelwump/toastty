@@ -133,7 +133,8 @@ echo "test.sh: $(wc -l < "$work/tests.txt") tests in ${#units[@]} runs, $workers
 
 declare -A unit_of=() started_at=()
 failed=()
-# Waits for one run and reports it: one line when it passed, its output when not.
+# Waits for one run and reports it: one line when it passed and one for each
+# skipped test, its output when not.
 finish_one() {
   local pid="" result=0 unit log seconds
   wait -n -p pid "${!unit_of[@]}" || result=$?
@@ -141,6 +142,7 @@ finish_one() {
   unset "unit_of[$pid]"
   if [[ "$result" == 0 ]]; then
     echo "passed in ${seconds}s: ${units[$unit]}"
+    grep -aE 'Test .* skipped(:|\.|$)' "$log" | sed 's/^/  /' || true
   else
     echo "FAILED in ${seconds}s (exit $result): ${units[$unit]}"
     cat "$log"
