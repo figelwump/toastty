@@ -182,6 +182,15 @@ struct BrowserAutomationBroadwayTests {
         expectOutput(try browser("state"), contains: "\"Second\"", "state after navigation")
         expectOutput(try browser("back"), contains: "Todo Fixture", "back")
 
+        // A URL that differs from the open page only in its fragment is a
+        // same-document navigation: `open` answers `finished` at once.
+        let fragmentStarted = Date()
+        let fragment = try browser("open", url + "#x", "--timeout", "15000")
+        let fragmentElapsed = Date().timeIntervalSince(fragmentStarted)
+        expectOutput(fragment, contains: "finished", "same-document open")
+        #expect(fragmentElapsed < 10, "same-document open took \(fragmentElapsed) s:\n\(fragment.output)")
+        expectOutput(try browser("eval", "location.hash"), contains: "#x", "same-document open moved the page")
+
         // The navigation policy ignores an unsupported Toastty page action:
         // `open` answers `failed` at once, in the open panel and in a new one
         // (WebKit lowercases the scheme of the request it decides on).

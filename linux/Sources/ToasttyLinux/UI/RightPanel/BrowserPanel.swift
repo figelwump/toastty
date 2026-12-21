@@ -55,9 +55,8 @@ public final class BrowserPanelController: WebPanelController {
     private var stopRequested = false
     /// The URI that `loadURI` reported as started, as WebKit spells it,
     /// until WebKit starts a load. A finish or a `load-failed` in that time
-    /// is the earlier load's. When the navigation policy ignores this
-    /// request, WebKit sends no start and no failure, so `decidePolicy`
-    /// reports the failure.
+    /// is the earlier load's. WebKit can also end the request without a
+    /// start: then `endRequestedLoadWithoutStart` reports its result.
     private var requestedLoadAwaitingStart: String?
     private var lastRequestedURLString: String?
     private var isShowingStartPage = false
@@ -361,18 +360,18 @@ public final class BrowserPanelController: WebPanelController {
             sourceIsMainFrame: true
         )
         if case .allow = decisionResult { return false }
-        webkit_policy_decision_ignore(cast(decision))
         if type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION.rawValue, let uri, uri == requestedLoadAwaitingStart {
             // The load that `loadURI` reported as started ends here, with
             // WebKit's error for a load that a policy decision stopped (the
-            // error WKWebView reports for it on macOS).
-            requestedLoadAwaitingStart = nil
-            reportLoadEvent(.failed(
+            // error WKWebView reports for it on macOS). Report it before the
+            // ignore, which stops WebKit's loading at once.
+            endRequestedLoadWithoutStart(.failed(
                 domain: g_quark_to_string(webkit_policy_error_quark()).map { String(cString: $0) } ?? "WebKitPolicyError",
                 code: Int(WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE.rawValue),
                 message: "Frame load interrupted"
             ))
         }
+        webkit_policy_decision_ignore(cast(decision))
         switch decisionResult {
         case .allow:
             break
@@ -459,6 +458,15 @@ public final class BrowserPanelController: WebPanelController {
         onLoadEvent(event)
     }
 
+    /// WebKit ended the load that `loadURI` reported as started without
+    /// starting it: no `LOAD_STARTED`, `load-failed` or `LOAD_FINISHED`
+    /// follows. `event` is the load's result.
+    private func endRequestedLoadWithoutStart(_ event: BrowserLoadEvent) {
+        guard requestedLoadAwaitingStart != nil else { return }
+        requestedLoadAwaitingStart = nil
+        reportLoadEvent(event)
+    }
+
     private func deliverUnreportedLoadEvents() {
         guard let onLoadEvent else { return }
         let events = unreportedLoadEvents
@@ -517,6 +525,15 @@ public final class BrowserPanelController: WebPanelController {
 
     private func loadingChanged() {
         let loading = isLoading
+        // WebKit is loading from `loadURI` until it starts the load. When it
+        // stops before a start and shows the requested URI, it completed the
+        // request in the open document (a same-document navigation, such as
+        // a new `#fragment`). A same-document navigation in another frame,
+        // or by a page script, also stops it early: the view then shows an
+        // earlier URI, and the request's own start follows.
+        if loading == false, let uri = currentURI, uri == requestedLoadAwaitingStart {
+            endRequestedLoadWithoutStart(.finished)
+        }
         gtk_button_set_icon_name(cast(reloadButton), loading ? "process-stop-symbolic" : "view-refresh-symbolic")
         gtk_widget_set_tooltip_text(reloadButton, loading ? "Stop" : "Reload (Ctrl+R)")
         Gtk.setVisible(progress, loading)
@@ -547,7 +564,8 @@ public final class BrowserPanelController: WebPanelController {
     /// Title and URL into state (`currentURL` restores the page on relaunch).
     private func publishMetadata() {
         guard isClosed == false else { return }
-        guard let uri = currentURI, uri != "about:blank" else { return }
+        // WebKit shows "" for a new view whose first load did not start.
+        guard let uri = currentURI, uri.isEmpty == false, uri != "about:blank" else { return }
         let rawTitle = webkit_web_view_get_title(webView).map { String(cString: $0) }
         let title = WebPanelState.normalizedTitle(rawTitle)
         guard lastPublished?.title != title || lastPublished?.url != uri else { return }
@@ -596,6 +614,7 @@ public final class BrowserPanelController: WebPanelController {
     @discardableResult public func reloadOrStop() -> Bool {
         if isLoading {
             stopRequested = true
+            endRequestedLoadWithoutStart(.failed(domain: NSURLErrorDomain, code: URLError.cancelled.rawValue, message: "cancelled"))
             webkit_web_view_stop_loading(webView)
             return true
         }
