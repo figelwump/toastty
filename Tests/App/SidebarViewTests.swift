@@ -228,9 +228,8 @@ final class SidebarViewTests: XCTestCase {
         pumpMainRunLoop()
 
         let hoveredBitmap = try renderedBitmap(for: harness.hostingView)
-        XCTAssertGreaterThan(
-            try differingPixelCount(between: restingBitmap, and: hoveredBitmap),
-            0,
+        XCTAssertFalse(
+            try bitmapsMatch(restingBitmap, hoveredBitmap),
             "Hovering a session row should give it the hover background"
         )
 
@@ -260,9 +259,8 @@ final class SidebarViewTests: XCTestCase {
             "Leaving the row should hide its hover card"
         )
         let releasedBitmap = try renderedBitmap(for: harness.hostingView)
-        XCTAssertEqual(
-            try differingPixelCount(between: restingBitmap, and: releasedBitmap),
-            0,
+        XCTAssertTrue(
+            try bitmapsMatch(restingBitmap, releasedBitmap),
             "Leaving the row should drop the hover background"
         )
     }
@@ -614,7 +612,7 @@ final class SidebarViewTests: XCTestCase {
             for: Text("Codex").font(Font.system(size: 11, weight: .medium, design: .default))
         )
 
-        XCTAssertEqual(try differingPixelCount(between: styledBitmap, and: expectedBitmap), 0)
+        XCTAssertTrue(try bitmapsMatch(styledBitmap, expectedBitmap))
     }
 
     func testSessionSummaryTextUsesTheMonospacedSummaryFace() throws {
@@ -625,7 +623,7 @@ final class SidebarViewTests: XCTestCase {
             for: Text("Inspecting compile issues").font(Font.system(size: 10, weight: .regular, design: .monospaced))
         )
 
-        XCTAssertEqual(try differingPixelCount(between: styledBitmap, and: expectedBitmap), 0)
+        XCTAssertTrue(try bitmapsMatch(styledBitmap, expectedBitmap))
     }
 
     func testSessionChipTextUsesConfiguredSidebarFontSize() throws {
@@ -636,7 +634,7 @@ final class SidebarViewTests: XCTestCase {
             for: Text("ready").font(Font.system(size: 10, weight: .medium, design: .default))
         )
 
-        XCTAssertEqual(try differingPixelCount(between: styledBitmap, and: expectedBitmap), 0)
+        XCTAssertTrue(try bitmapsMatch(styledBitmap, expectedBitmap))
     }
 
     func testWorkspaceNewBadgeUsesConfiguredSidebarFontSize() throws {
@@ -647,7 +645,7 @@ final class SidebarViewTests: XCTestCase {
             for: Text(SidebarSessionPresentation.workspaceNewBadgeLabel).font(Font.system(size: 10, weight: .medium, design: .default))
         )
 
-        XCTAssertEqual(try differingPixelCount(between: styledBitmap, and: expectedBitmap), 0)
+        XCTAssertTrue(try bitmapsMatch(styledBitmap, expectedBitmap))
     }
 
     func testWorkspaceTitleUsesConfiguredSidebarFontSize() throws {
@@ -658,7 +656,7 @@ final class SidebarViewTests: XCTestCase {
             for: Text("Workspace 1").font(Font.system(size: 13, weight: .semibold, design: .default))
         )
 
-        XCTAssertEqual(try differingPixelCount(between: styledBitmap, and: expectedBitmap), 0)
+        XCTAssertTrue(try bitmapsMatch(styledBitmap, expectedBitmap))
     }
 
     func testInactiveWorkspaceTitleUsesConfiguredSidebarFontSize() throws {
@@ -669,7 +667,7 @@ final class SidebarViewTests: XCTestCase {
             for: Text("Workspace 1").font(Font.system(size: 13, weight: .medium, design: .default))
         )
 
-        XCTAssertEqual(try differingPixelCount(between: styledBitmap, and: expectedBitmap), 0)
+        XCTAssertTrue(try bitmapsMatch(styledBitmap, expectedBitmap))
     }
 
     func testUnvisitedWorkspaceTitleRendersDistinctWeightFromVisitedTitle() throws {
@@ -688,7 +686,7 @@ final class SidebarViewTests: XCTestCase {
             )
         )
 
-        XCTAssertGreaterThan(try differingPixelCount(between: unvisitedBitmap, and: visitedBitmap), 0)
+        XCTAssertFalse(try bitmapsMatch(unvisitedBitmap, visitedBitmap))
     }
 
     func testInactiveUnvisitedWorkspaceRowRendersNewBadgeLabel() throws {
@@ -1951,6 +1949,7 @@ final class SidebarViewTests: XCTestCase {
                 detail: "No more active panels"
             )
         )
+        defer { harness.window.orderOut(nil) }
         let baselineBitmap = try renderedBitmap(for: harness.hostingView)
 
         harness.store.pendingSidebarSessionFlashRequest = PendingSidebarSessionFlashRequest(
@@ -1970,22 +1969,19 @@ final class SidebarViewTests: XCTestCase {
         )
 
         XCTAssertNil(harness.store.pendingSidebarSessionFlashRequest)
-        XCTAssertGreaterThan(
-            try differingPixelCount(between: baselineBitmap, and: peakBitmap),
-            0,
+        XCTAssertFalse(
+            try bitmapsMatch(baselineBitmap, peakBitmap),
             "Expected the selected session row to visibly pulse when no further active panels exist"
         )
-        XCTAssertEqual(
-            try differingPixelCount(between: baselineBitmap, and: settledBitmap),
-            0,
+        XCTAssertTrue(
+            try bitmapsMatch(baselineBitmap, settledBitmap),
             "Expected the sidebar pulse to settle back to its baseline appearance"
         )
-
-        harness.window.orderOut(nil)
     }
 
     func testPendingSidebarFlashRequestPulsesSelectedWorkspaceRowWhenNoSessionRowIsVisible() throws {
         let harness = try makeSidebarHarnessWithoutSessionRow()
+        defer { harness.window.orderOut(nil) }
         let baselineBitmap = try renderedBitmap(for: harness.hostingView)
 
         harness.store.pendingSidebarSessionFlashRequest = PendingSidebarSessionFlashRequest(
@@ -2005,22 +2001,19 @@ final class SidebarViewTests: XCTestCase {
         )
 
         XCTAssertNil(harness.store.pendingSidebarSessionFlashRequest)
-        XCTAssertGreaterThan(
-            try differingPixelCount(between: baselineBitmap, and: peakBitmap),
-            0,
+        XCTAssertFalse(
+            try bitmapsMatch(baselineBitmap, peakBitmap),
             "Expected the selected workspace row to visibly pulse when no session row is visible"
         )
-        XCTAssertEqual(
-            try differingPixelCount(between: baselineBitmap, and: settledBitmap),
-            0,
+        XCTAssertTrue(
+            try bitmapsMatch(baselineBitmap, settledBitmap),
             "Expected the workspace-row pulse to settle back to its baseline appearance"
         )
-
-        harness.window.orderOut(nil)
     }
 
     func testPendingSidebarFlashRequestPulsesSelectedWorkspaceRowWithoutFocusedPanelID() throws {
         let harness = try makeSidebarHarnessWithoutSessionRow()
+        defer { harness.window.orderOut(nil) }
         let baselineBitmap = try renderedBitmap(for: harness.hostingView)
 
         harness.store.pendingSidebarSessionFlashRequest = PendingSidebarSessionFlashRequest(
@@ -2040,18 +2033,14 @@ final class SidebarViewTests: XCTestCase {
         )
 
         XCTAssertNil(harness.store.pendingSidebarSessionFlashRequest)
-        XCTAssertGreaterThan(
-            try differingPixelCount(between: baselineBitmap, and: peakBitmap),
-            0,
+        XCTAssertFalse(
+            try bitmapsMatch(baselineBitmap, peakBitmap),
             "Expected the selected workspace row to visibly pulse when the flash request has no panel target"
         )
-        XCTAssertEqual(
-            try differingPixelCount(between: baselineBitmap, and: settledBitmap),
-            0,
+        XCTAssertTrue(
+            try bitmapsMatch(baselineBitmap, settledBitmap),
             "Expected the workspace-row pulse to settle back to its baseline appearance"
         )
-
-        harness.window.orderOut(nil)
     }
 
     // MARK: - Subspaces
@@ -5983,7 +5972,7 @@ final class SidebarViewTests: XCTestCase {
             pumpMainRunLoop(duration: 0.02)
             view.layoutSubtreeIfNeeded()
             latestBitmap = try renderedBitmap(for: view)
-        } while try differingPixelCount(between: baseline, and: latestBitmap) == 0 && Date() < deadline
+        } while try bitmapsMatch(baseline, latestBitmap) && Date() < deadline
         return latestBitmap
     }
 
@@ -5995,12 +5984,9 @@ final class SidebarViewTests: XCTestCase {
     ) throws -> NSBitmapImageRep {
         let deadline = Date().addingTimeInterval(timeout)
         var latestBitmap = try renderedBitmap(for: view)
-        var latestDifference = try differingPixelCount(between: baseline, and: latestBitmap)
-
-        while latestDifference != 0, Date() < deadline {
+        while try !bitmapsMatch(baseline, latestBitmap), Date() < deadline {
             pumpMainRunLoop(duration: pollInterval)
             latestBitmap = try renderedBitmap(for: view)
-            latestDifference = try differingPixelCount(between: baseline, and: latestBitmap)
         }
 
         return latestBitmap
@@ -6035,28 +6021,19 @@ final class SidebarViewTests: XCTestCase {
         return bitmap
     }
 
-    private func differingPixelCount(
-        between lhs: NSBitmapImageRep,
-        and rhs: NSBitmapImageRep
-    ) throws -> Int {
+    // Flash tests poll on the main thread. Counting individual pixels in
+    // Debug can take longer than the pulse and prevent SwiftUI drawing it.
+    private func bitmapsMatch(_ lhs: NSBitmapImageRep, _ rhs: NSBitmapImageRep) throws -> Bool {
         XCTAssertEqual(lhs.pixelsWide, rhs.pixelsWide)
         XCTAssertEqual(lhs.pixelsHigh, rhs.pixelsHigh)
-
+        let byteCount = lhs.bytesPerRow * lhs.pixelsHigh
+        guard byteCount == rhs.bytesPerRow * rhs.pixelsHigh else {
+            XCTFail("Cannot compare bitmaps of different byte lengths")
+            return false
+        }
         let lhsData = try XCTUnwrap(lhs.bitmapData)
         let rhsData = try XCTUnwrap(rhs.bitmapData)
-        let bytesPerPixel = max(1, lhs.bitsPerPixel / 8)
-        let byteCount = lhs.bytesPerRow * lhs.pixelsHigh
-        XCTAssertEqual(byteCount, rhs.bytesPerRow * rhs.pixelsHigh)
-
-        var differenceCount = 0
-        for pixelOffset in stride(from: 0, to: byteCount, by: bytesPerPixel) {
-            for byteOffset in 0..<bytesPerPixel where lhsData[pixelOffset + byteOffset] != rhsData[pixelOffset + byteOffset] {
-                differenceCount += 1
-                break
-            }
-        }
-
-        return differenceCount
+        return memcmp(lhsData, rhsData, byteCount) == 0
     }
 
     private func click(

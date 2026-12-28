@@ -4,7 +4,7 @@ import Foundation
 /// A real git repository for task worktree tests: a bare `remote.git`, a
 /// `seed` clone that pushes new commits to it, and the `project` clone that
 /// tasks make worktrees from. Removed when released.
-final class TaskGitTestRepository {
+final class TaskGitTestRepository: Sendable {
     let root: URL
     let remote: String
     let seed: String
