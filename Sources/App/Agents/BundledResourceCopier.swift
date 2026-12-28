@@ -20,9 +20,9 @@ enum BundledResourceCopier {
 
     #if os(Linux)
     private static func copyKeepingMode(at sourceURL: URL, to destinationURL: URL, fileManager: FileManager) throws {
-        let attributes = try fileManager.attributesOfItem(atPath: sourceURL.path)
-        switch attributes[.type] as? FileAttributeType {
-        case .typeDirectory?:
+        let metadata = try FileItemMetadata(reading: sourceURL.path)
+        switch metadata.type {
+        case .typeDirectory:
             try fileManager.createDirectory(at: destinationURL, withIntermediateDirectories: false)
             for name in try fileManager.contentsOfDirectory(atPath: sourceURL.path) {
                 try copyKeepingMode(
@@ -33,10 +33,8 @@ enum BundledResourceCopier {
             }
             // Applied after the children so a read-only source directory
             // does not block filling its copy.
-            if let permissions = attributes[.posixPermissions] {
-                try fileManager.setAttributes([.posixPermissions: permissions], ofItemAtPath: destinationURL.path)
-            }
-        case .typeSymbolicLink?:
+            try fileManager.setAttributes([.posixPermissions: metadata.permissions], ofItemAtPath: destinationURL.path)
+        case .typeSymbolicLink:
             try fileManager.createSymbolicLink(
                 atPath: destinationURL.path,
                 withDestinationPath: fileManager.destinationOfSymbolicLink(atPath: sourceURL.path)

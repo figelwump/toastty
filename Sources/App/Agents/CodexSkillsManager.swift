@@ -1947,7 +1947,7 @@ private extension CodexSkillsManager {
         }
         for case let url as URL in enumerator {
             guard url.pathComponents.contains("scripts"),
-                  (try url.resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true else {
+                  try FileItemMetadata.entryType(at: url) == .typeRegular else {
                 continue
             }
             try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)

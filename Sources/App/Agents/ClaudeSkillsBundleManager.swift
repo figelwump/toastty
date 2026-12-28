@@ -242,7 +242,7 @@ private extension ClaudeSkillsBundleManager {
             let isExecutablePayload = url.pathComponents.contains("scripts")
                 || (url.pathComponents.contains("cursor-hooks") && url.pathExtension == "sh")
             guard isExecutablePayload,
-                  (try url.resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true else {
+                  try FileItemMetadata.entryType(at: url) == .typeRegular else {
                 continue
             }
             try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)

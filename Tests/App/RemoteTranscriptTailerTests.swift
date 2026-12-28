@@ -271,7 +271,8 @@ struct RemoteTranscriptTailerTests {
         #expect(collector.linkedFileReferences == ["../other-worktree/plan.md#L3"])
     }
 
-    @Test func truncationReportsFileReplaced() async throws {
+    @Test(arguments: [false, true])
+    func truncationOrReplacementStopsTailer(replace: Bool) async throws {
         let fileURL = try Self.makeTemporaryFile()
         defer { try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent()) }
         try CodexRolloutFixtures.basicSession.write(to: fileURL, atomically: true, encoding: .utf8)
@@ -298,10 +299,18 @@ struct RemoteTranscriptTailerTests {
         tailer.start()
         defer { tailer.stop() }
 
-        await Self.waitUntil { collector.observationBatches.isEmpty == false }
+        await Self.waitUntil { !collector.caughtUpAfterBatchCounts.isEmpty }
+        try #require(!collector.caughtUpAfterBatchCounts.isEmpty)
 
-        // Rewrite the file shorter (compaction-style rewrite).
-        try Data("{}\n".utf8).write(to: fileURL, options: [.atomic])
+        if replace {
+            // Size alone cannot identify a rotation to an equally long file.
+            try Data(CodexRolloutFixtures.basicSession.utf8).write(to: fileURL, options: .atomic)
+        } else {
+            // Keep the inode so only the shrink can trigger a restart.
+            let handle = try FileHandle(forWritingTo: fileURL)
+            try handle.truncate(atOffset: 0)
+            try handle.close()
+        }
         await Self.waitUntil { collector.fileReplacedCount > 0 }
         #expect(collector.fileReplacedCount == 1)
     }

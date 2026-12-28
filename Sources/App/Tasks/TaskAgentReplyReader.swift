@@ -32,11 +32,9 @@ final class TaskAgentReplyReader {
 
     func lastReply(agent: AgentKind, transcriptPath: String) -> TaskAgentReply? {
         guard ProviderTranscriptSupport.hasFileTranscript(agent),
-              let attributes = try? FileManager.default.attributesOfItem(atPath: transcriptPath),
-              let size = (attributes[.size] as? NSNumber)?.uint64Value,
-              let modifiedAt = attributes[.modificationDate] as? Date else {
-            return nil
-        }
+              let metadata = FileItemMetadata(path: transcriptPath),
+              let modifiedAt = metadata.modificationDate else { return nil }
+        let size = metadata.byteCount
         let key = CacheKey(size: size, modifiedAt: modifiedAt)
         if let cached = cache[transcriptPath], cached.key == key {
             return cached.reply
