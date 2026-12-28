@@ -37,12 +37,18 @@ struct WebSandboxTests {
 /// `toastty-linux` on a private Broadway display with a stand-in for `bwrap`.
 /// Screenshots land in `artifacts/manual/linux-web-sandbox/`.
 ///
-/// Skip with `TOASTTY_LINUX_SKIP_GUI_TESTS=1`.
+/// Skip with `TOASTTY_LINUX_SKIP_GUI_TESTS=1`. Skipped in a container, where
+/// WebKit starts no sandbox and the app has nothing to try.
 @Suite("Web sandbox Broadway", .serialized)
 struct WebSandboxBroadwayTests {
     typealias Smoke = PanelsBroadwaySmokeTests
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["TOASTTY_LINUX_SKIP_GUI_TESTS"] != "1"))
+    private static let isInContainer = ["/.dockerenv", "/run/.containerenv"].contains(where: FileManager.default.fileExists)
+
+    @Test(
+        .enabled(if: ProcessInfo.processInfo.environment["TOASTTY_LINUX_SKIP_GUI_TESTS"] != "1"),
+        .disabled(if: isInContainer, "WebKit starts no sandbox in a container: run this test in a VM or on a PC")
+    )
     func aBlockedSandboxShowsTheNoticeUntilItWorks() throws {
         guard Smoke.which("gtk4-broadwayd") != nil else { Issue.record("gtk4-broadwayd not installed"); return }
         guard let binary = Smoke.appBinary() else { Issue.record("toastty-linux binary not found; build it first"); return }

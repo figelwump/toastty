@@ -60,8 +60,9 @@ Without a FILTER `scripts/linux/test-units.py` splits the suites into runs of
 their own, and `test.sh` starts as many at a time as the processors and the
 free memory allow (`TOASTTY_LINUX_TEST_JOBS` sets a number). Each run has a
 fresh isolation directory, so suites that run at the same time share neither
-a home nor sockets. A run that passes prints one line, a run that fails its
-whole output, and the script fails unless every listed test ran.
+a home nor sockets. A run that passes prints one line and the tests it
+skipped, a run that fails its whole output, and the script fails unless every
+listed test ran.
 
 The test processes' `PATH` drops `~/.local/bin` and `~/bin`, so installed agent CLIs (`codex`, `claude`) do not change what launch tests plan;
 tests that need a real agent CLI skip. Within a run Swift Testing is serial
@@ -80,6 +81,13 @@ frames must therefore request each one, as `AutomationScript.settle` does.
 self-tests, the smoke scripts, the Tasks check, the test suites, and the
 release build with the install and package tests. The release build has a build
 directory of its own, `linux/.build/check-release`.
+
+`scripts/linux/check.sh --quick --swift-tests` leaves out the release build and
+the packages, which a release covers. It also runs in an Ubuntu container
+(rootless podman or docker, with `scripts/ci/setup-linux.sh` for the packages).
+A test that needs what a container does not have, such as AppArmor or WebKit's
+own sandbox, skips itself when `/run/.containerenv` or `/.dockerenv` exists and
+gives the reason. Run those in a VM or on a PC before a release.
 
 `--shared-only` (both scripts) uses `linux/.shared-only/`, a generated package
 holding only the block between `// MARK: shared-core` and

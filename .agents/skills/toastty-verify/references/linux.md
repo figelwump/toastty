@@ -9,6 +9,12 @@ validation is local:
 - **Real window:** a runtime-isolated window on the user's display, only for
   OpenGL-sensitive checks. Broadway always uses the offscreen renderer.
 
+For a pull request, `scripts/linux/check.sh --quick --swift-tests` is enough
+unless it changes packaging, installation or app startup. It may run in an
+Ubuntu container: name the tests that it skips there. The full gate and the
+installed packages belong to a release (`toastty-release`
+`references/linux.md`).
+
 There is no `sv`, remote smoke, remote xcodebuild, Peekaboo or Computer Use
 step for Linux code. Never run `gnome-shell --headless`, and never drive the
 user's installed Toastty.
