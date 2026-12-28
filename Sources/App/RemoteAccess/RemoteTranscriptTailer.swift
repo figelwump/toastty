@@ -115,7 +115,7 @@ final class RemoteTranscriptTailer {
             // The messages with cards, which the cache keeps from the whole file.
             var fileCardMessageIDs: Set<String> = []
             var offset: UInt64 = 0
-            var identity: FileIdentity?
+            var identity: FileItemMetadata.Identity?
             var remainder = Data()
             var initialReadCompleted = false
             var initialReadStarted = false
@@ -125,7 +125,7 @@ final class RemoteTranscriptTailer {
             let observationBatchSize = 200
 
             while Task.isCancelled == false {
-                guard let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path) else {
+                guard let metadata = FileItemMetadata(path: fileURL.path) else {
                     if initialReadCompleted == false, initialReadUnavailable == false {
                         initialReadUnavailable = true
                         initialReadStarted = false
@@ -134,8 +134,8 @@ final class RemoteTranscriptTailer {
                     try? await Task.sleep(nanoseconds: pollInterval)
                     continue
                 }
-                let currentIdentity = FileIdentity(attributes: attributes)
-                let size = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
+                let currentIdentity = metadata.identity
+                let size = metadata.byteCount
 
                 if let knownIdentity = identity, knownIdentity != currentIdentity || size < offset {
                     ToasttyLog.info(
@@ -339,15 +339,5 @@ final class RemoteTranscriptTailer {
             "provider": provider.rawValue,
             "bytes": "\(max(0, byteCount))",
         ]
-    }
-
-    private struct FileIdentity: Equatable, Sendable {
-        let deviceNumber: UInt64
-        let fileNumber: UInt64
-
-        init(attributes: [FileAttributeKey: Any]) {
-            deviceNumber = (attributes[.systemNumber] as? NSNumber)?.uint64Value ?? 0
-            fileNumber = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
-        }
     }
 }

@@ -148,7 +148,7 @@ final class LiveTaskSessions: TaskSessionProviding {
     func lastOutputAt(sessionID: String) -> Date? {
         guard let info = session(sessionID) else { return nil }
         if let path = info.transcriptPath {
-            return (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+            return FileItemMetadata(path: path)?.modificationDate
         }
         return sessionRuntimeStore?.providerConversationFeed(managedSessionID: sessionID)?
             .observations.map(\.timestamp).max()

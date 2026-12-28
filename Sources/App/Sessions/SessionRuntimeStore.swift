@@ -1654,8 +1654,7 @@ final class SessionRuntimeStore: ObservableObject {
               let binding = nativeSessionBindingConfirmation(for: sessionID),
               binding.panelID == record.panelID, binding.agent == .claude,
               let nativeID = UUID(uuidString: binding.nativeSessionID),
-              let attributes = try? FileManager.default.attributesOfItem(atPath: binding.sessionFilePath),
-              attributes[.type] as? FileAttributeType == .typeRegular,
+              FileItemMetadata(path: binding.sessionFilePath)?.type == .typeRegular,
               let handle = FileHandle(forReadingAtPath: binding.sessionFilePath) else { return }
         defer { try? handle.close() }
         let limit = 4 * 1024 * 1024
