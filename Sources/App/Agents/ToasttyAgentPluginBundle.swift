@@ -208,16 +208,16 @@ extension ToasttyAgentPluginBundle {
 
         var files: [(relativePath: String, url: URL)] = []
         for case let url as URL in enumerator {
-            let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
-            guard values.isSymbolicLink != true else {
+            let type = try FileItemMetadata.entryType(at: url)
+            guard type != .typeSymbolicLink else {
                 throw ToasttyAgentPluginBundleError.symbolicLink(url.path)
             }
-            if values.isRegularFile == true {
+            if type == .typeRegular {
                 let relativePath = url.pathComponents
                     .suffix(enumerator.level)
                     .joined(separator: "/")
                 files.append((relativePath, url))
-            } else if values.isDirectory != true {
+            } else if type != .typeDirectory {
                 throw ToasttyAgentPluginBundleError.unreadablePlugin(url.path)
             }
         }
@@ -271,16 +271,16 @@ private extension ToasttyAgentPluginBundle {
     }
 
     static func requireRegularFile(at url: URL) throws {
-        let values: URLResourceValues
+        let type: FileAttributeType
         do {
-            values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            type = try FileItemMetadata.entryType(at: url)
         } catch {
             throw ToasttyAgentPluginBundleError.unreadablePlugin(url.path)
         }
-        guard values.isSymbolicLink != true else {
+        guard type != .typeSymbolicLink else {
             throw ToasttyAgentPluginBundleError.symbolicLink(url.path)
         }
-        guard values.isRegularFile == true else {
+        guard type == .typeRegular else {
             throw ToasttyAgentPluginBundleError.unreadablePlugin(url.path)
         }
     }
@@ -311,11 +311,11 @@ private extension ToasttyAgentPluginBundle {
 
         var names: [String] = []
         for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-            let values = try child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-            guard values.isSymbolicLink != true else {
+            let type = try FileItemMetadata.entryType(at: child)
+            guard type != .typeSymbolicLink else {
                 throw ToasttyAgentPluginBundleError.symbolicLink(child.path)
             }
-            guard values.isDirectory == true else {
+            guard type == .typeDirectory else {
                 throw ToasttyAgentPluginBundleError.invalidSkill(child.path)
             }
             let skillURL = child.appendingPathComponent("SKILL.md", isDirectory: false)

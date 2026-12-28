@@ -1219,21 +1219,9 @@ private extension ManagedAgentNativeSessionFileScanner {
     }
 
     func contentUpdatedAt(_ fileURL: URL) -> Date? {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path) else {
-            return nil
-        }
-        let modificationDate = attributes[.modificationDate] as? Date
-        let creationDate = attributes[.creationDate] as? Date
-        switch (modificationDate, creationDate) {
-        case (.some(let modificationDate), .some(let creationDate)):
-            return max(modificationDate, creationDate)
-        case (.some(let modificationDate), .none):
-            return modificationDate
-        case (.none, .some(let creationDate)):
-            return creationDate
-        case (.none, .none):
-            return nil
-        }
+        guard let metadata = FileItemMetadata(path: fileURL.path) else { return nil }
+        guard let modified = metadata.modificationDate else { return metadata.creationDate }
+        return max(modified, metadata.creationDate ?? .distantPast)
     }
 
     func claudeProjectDirectoryName(for cwd: String) -> String {

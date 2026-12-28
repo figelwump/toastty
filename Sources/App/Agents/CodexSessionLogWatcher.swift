@@ -239,13 +239,8 @@ private struct CodexMultiAgentPendingCalls: Sendable {
     private static let limit = 64
 }
 
-struct CodexSessionLogFileIdentity: Equatable, Sendable {
-    let deviceNumber: UInt64
-    let fileNumber: UInt64
-}
-
 struct CodexSessionLogCursor: Equatable, Sendable {
-    let fileIdentity: CodexSessionLogFileIdentity?
+    let fileIdentity: FileItemMetadata.Identity?
     let completeLineOffset: UInt64
     let lastCompleteLineHash: UInt64
     let lastCompleteLineByteCount: UInt64
@@ -398,15 +393,10 @@ final class CodexSessionLogCursorState: @unchecked Sendable {
     }
 }
 
-private struct CodexSessionLogFileSnapshot {
-    let byteCount: UInt64
-    let identity: CodexSessionLogFileIdentity?
-}
-
 private struct CodexSessionLogReaderState {
     var handle: FileHandle?
     var isInitialized = false
-    var fileIdentity: CodexSessionLogFileIdentity?
+    var fileIdentity: FileItemMetadata.Identity?
     var readOffset: UInt64 = 0
     var completeLineOffset: UInt64 = 0
     var lastCompleteLineHash: UInt64?
@@ -428,7 +418,7 @@ private struct CodexSessionLogReaderState {
 
     mutating func resume(
         from cursor: CodexSessionLogCursor,
-        fileIdentity: CodexSessionLogFileIdentity?
+        fileIdentity: FileItemMetadata.Identity?
     ) {
         isInitialized = true
         self.fileIdentity = fileIdentity
@@ -438,7 +428,7 @@ private struct CodexSessionLogReaderState {
         lastCompleteLineByteCount = cursor.lastCompleteLineByteCount
     }
 
-    mutating func restart(fileIdentity: CodexSessionLogFileIdentity?) {
+    mutating func restart(fileIdentity: FileItemMetadata.Identity?) {
         CodexSessionLogWatcher.close(&handle)
         isInitialized = true
         self.fileIdentity = fileIdentity
@@ -869,7 +859,7 @@ private extension CodexSessionLogWatcher {
         guard readerState.isInitialized == false else {
             return true
         }
-        guard let fileSnapshot = fileSnapshot(at: logURL) else {
+        guard let fileSnapshot = FileItemMetadata(path: logURL.path) else {
             return false
         }
 
@@ -894,7 +884,7 @@ private extension CodexSessionLogWatcher {
         from logURL: URL,
         readerState: inout CodexSessionLogReaderState
     ) -> CodexSessionLogReadResult? {
-        guard let fileSnapshot = fileSnapshot(at: logURL) else {
+        guard let fileSnapshot = FileItemMetadata(path: logURL.path) else {
             close(&readerState.handle)
             return nil
         }
@@ -933,30 +923,9 @@ private extension CodexSessionLogWatcher {
         }
     }
 
-    static func fileSnapshot(at logURL: URL) -> CodexSessionLogFileSnapshot? {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: logURL.path),
-              let fileSize = attributes[.size] as? NSNumber else {
-            return nil
-        }
-        let identity: CodexSessionLogFileIdentity?
-        if let deviceNumber = attributes[.systemNumber] as? NSNumber,
-           let fileNumber = attributes[.systemFileNumber] as? NSNumber {
-            identity = CodexSessionLogFileIdentity(
-                deviceNumber: deviceNumber.uint64Value,
-                fileNumber: fileNumber.uint64Value
-            )
-        } else {
-            identity = nil
-        }
-        return CodexSessionLogFileSnapshot(
-            byteCount: fileSize.uint64Value,
-            identity: identity
-        )
-    }
-
     static func cursor(
         _ cursor: CodexSessionLogCursor,
-        matches fileSnapshot: CodexSessionLogFileSnapshot,
+        matches fileSnapshot: FileItemMetadata,
         at logURL: URL
     ) -> Bool {
         guard fileIdentitiesConflict(cursor.fileIdentity, fileSnapshot.identity) == false,
@@ -996,8 +965,8 @@ private extension CodexSessionLogWatcher {
     }
 
     static func fileIdentitiesConflict(
-        _ lhs: CodexSessionLogFileIdentity?,
-        _ rhs: CodexSessionLogFileIdentity?
+        _ lhs: FileItemMetadata.Identity?,
+        _ rhs: FileItemMetadata.Identity?
     ) -> Bool {
         guard let lhs, let rhs else {
             return false

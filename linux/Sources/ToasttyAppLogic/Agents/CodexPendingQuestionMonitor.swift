@@ -94,18 +94,15 @@ final class CodexPendingQuestionMonitor {
         }
         var asked: [(Target, Question)] = []
         for (sessionID, target) in current {
+            let existing = tails[sessionID]
+            let isInitialRead = existing == nil
+            let size = FileItemMetadata(path: target.rolloutURL.path)?.byteCount
             var tail: Tail
-            let isInitialRead: Bool
-            if let existing = tails[sessionID] {
+            if let existing, (size ?? existing.offset) >= existing.offset {
                 tail = existing
-                isInitialRead = false
             } else {
-                guard let size = Self.fileSize(target.rolloutURL) else { continue }
-                tail = Tail(target: target, offset: size > Self.initialScanLimit ? size - Self.initialScanLimit : 0)
-                isInitialRead = true
-            }
-            if let size = Self.fileSize(target.rolloutURL), size < tail.offset {
-                // Replaced or truncated: start over from its tail.
+                // First read or truncation. Start over from the bounded tail.
+                guard let size else { continue }
                 tail = Tail(target: target, offset: size > Self.initialScanLimit ? size - Self.initialScanLimit : 0)
             }
             let skipsFirstLine = isInitialRead && tail.offset > 0
@@ -197,10 +194,6 @@ final class CodexPendingQuestionMonitor {
                   parts.count >= 2 else { return nil }
             return parts[1] as? String
         }
-    }
-
-    nonisolated private static func fileSize(_ url: URL) -> UInt64? {
-        (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.uint64Value
     }
 
     nonisolated private static func read(_ url: URL, from offset: UInt64) -> Data? {

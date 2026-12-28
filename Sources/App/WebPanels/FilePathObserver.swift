@@ -127,19 +127,14 @@ private extension FilePathObserver {
 
     private static func snapshot(for path: String?) -> FileSnapshot {
         guard let path,
-              let attributes = try? FileManager.default.attributesOfItem(atPath: path) else {
+              let metadata = FileItemMetadata(path: path) else {
             return .missing
         }
-
-        let fileNumber = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value
-        let modificationDate = attributes[.modificationDate] as? Date
-        let size = (attributes[.size] as? NSNumber)?.uint64Value
-
         return FileSnapshot(
             exists: true,
-            fileNumber: fileNumber,
-            modificationDate: modificationDate,
-            size: size
+            fileNumber: metadata.identity?.fileNumber,
+            modificationDate: metadata.modificationDate,
+            size: metadata.byteCount
         )
     }
 
