@@ -34,13 +34,14 @@ write_manifest() {
   /usr/bin/python3 -I "$ROOT_DIR/scripts/remote/run-cleanup.py" start "$run" 0
   jq --arg state "$state" '.state=$state' "$run/run-cleanup.json" >"$run/tmp"
   mv "$run/tmp" "$run/run-cleanup.json"
-  echo '{"state":"finished"}' >"$run/admission.json"
+  jq -n --arg label "$label" '{label:$label,state:"finished",endedAt:1735689500,exitCode:0}' >"$run/admission.json"
   echo evidence >"$run/evidence.log"
   if [[ "$parent" == outfit-runs ]]; then
     mkdir -p "$run/src/node_modules" "$run/src/packages/desktop/out"
   else
     mkdir -p "$run/Derived/Build/Products" "$worktree/Tuist/.build"
     echo overlay >"$worktree/changed.txt"
+    echo '{"fullArtifacts":false,"keepRemote":false}' >"$run/cache-policy.json"
   fi
   TZ=UTC touch -t 202412200000 "$run/run-cleanup.json" "$run"
 }
@@ -156,6 +157,7 @@ ghost="$TEST_ROOT/ghostty-verification/standalone"
 mkdir -p "$ghost/source/.zig-cache" "$ghost/zig-global-cache"
 echo overlay >"$ghost/source/changed.zig"
 /usr/bin/python3 -I "$ROOT_DIR/scripts/remote/run-cleanup.py" start "$ghost" 0
+jq -n '{label:"standalone",state:"finished",endedAt:1735689500,exitCode:0}' >"$ghost/admission.json"
 id="$(jq -r .runID "$ghost/run-cleanup.json")"
 if /usr/bin/python3 -I "$ROOT_DIR/scripts/remote/run-cleanup.py" finish "$ghost" wrong-id 2>/dev/null; then
   fail_test "accepted stale receipt"
@@ -193,12 +195,13 @@ write_manifest kept
 : >"$REMOTE_GUI/test-runs/kept/.keep"
 write_manifest process-run
 write_manifest process-worktree
-write_manifest gui runs
+write_manifest gui runs running
 write_manifest outfit outfit-runs
 write_manifest active runs running
+echo '{"label":"active","state":"running"}' >"$REMOTE_GUI/runs/active/admission.json"
 write_manifest copy-failed test-runs running
 write_manifest unfinished
-echo '{"state":"running"}' >"$REMOTE_GUI/test-runs/unfinished/admission.json"
+echo '{"label":"unfinished","state":"running"}' >"$REMOTE_GUI/test-runs/unfinished/admission.json"
 write_manifest detached
 echo '{}' >"$REMOTE_GUI/test-runs/detached/detached.json"
 write_manifest swapped
@@ -213,22 +216,22 @@ write_manifest malformed
 echo '{bad' >"$REMOTE_GUI/test-runs/malformed/run-cleanup.json"
 
 dry_output="$(run_remote_fixture dry-run 2>&1)"
-[[ "$dry_output" == *'mode=dry-run eligible=5 deleted=0 retained=8'* && "$dry_output" == *'manual_review=5 delete_failures=0'* ]] \
+[[ "$dry_output" == *'mode=dry-run eligible=7 deleted=0 retained=6'* && "$dry_output" == *'manual_review=5 delete_failures=0'* ]] \
   || fail_test "unexpected dry-run: $dry_output"
 [[ "$dry_output" != *'do-not-log'* && ! -s "$DELETE_LOG" && -d "$REMOTE_GUI/worktrees/gui/Tuist/.build" ]] || fail_test "unsafe dry run"
 apply_output="$(run_remote_fixture apply 2>&1)"
 [[ ! -e "$FAKE_BIN/traversed-unowned" ]] || fail_test "timed sweep traversed an unidentified folder"
-[[ "$apply_output" == *'mode=apply eligible=5 deleted=5 retained=8'* && "$apply_output" == *'manual_review=5 delete_failures=0'* ]] \
+[[ "$apply_output" == *'mode=apply eligible=7 deleted=7 retained=6'* && "$apply_output" == *'manual_review=5 delete_failures=0'* ]] \
   || fail_test "unexpected apply: $apply_output"
 [[ ! -e "$ghost/zig-global-cache" ]] || fail_test "missed Zig cleanup retry"
 [[ "$(cat "$DELETE_LOG")" == "$SIMULATOR_ID" ]] || fail_test "wrong simulator deletion"
-for folder in test-runs/eligible-simple test-runs/eligible-simulator runs/gui; do
+for folder in test-runs/eligible-simple test-runs/eligible-simulator test-runs/recent test-runs/copy-failed runs/gui; do
   tree="$REMOTE_GUI/worktrees/${folder#*/}"
   [[ ! -e "$tree/Tuist/.build" && ! -e "$REMOTE_GUI/$folder/Derived/Build/Products" \
     && -f "$tree/changed.txt" && -f "$REMOTE_GUI/$folder/evidence.log" ]] || fail_test "wrong cleanup: $folder"
 done
 [[ ! -e "$REMOTE_GUI/outfit-runs/outfit/src/node_modules" && ! -e "$REMOTE_GUI/outfit-runs/outfit/src/packages/desktop/out" && -f "$REMOTE_GUI/outfit-runs/outfit/evidence.log" ]] || fail_test "wrong Outfit cleanup"
-for label in recent kept process-run process-worktree active copy-failed unfinished detached swapped escape malformed; do
+for label in kept process-run process-worktree active unfinished detached swapped escape malformed; do
   [[ -d "$REMOTE_GUI/worktrees/$label/Tuist/.build" ]] || fail_test "removed protected cache: $label"
 done
 [[ -d "$TEST_ROOT/outside/Products" && -d "$REMOTE_GUI/test-runs/unowned/Derived/Build/Products" ]] || fail_test "unowned deletion"
@@ -276,7 +279,9 @@ REMOTE_GUI="$TEST_ROOT/recheck"
 mkdir -p "$REMOTE_GUI/test-runs" "$REMOTE_GUI/worktrees"
 write_manifest inventory-failure
 for inventory_mode in fail empty unparseable; do
-  failure_output="$(FAKE_PS_MODE="$inventory_mode" run_remote_fixture apply 2>&1)"
+  if failure_output="$(FAKE_PS_MODE="$inventory_mode" run_remote_fixture apply 2>&1)"; then
+    fail_test "failed process inventory returned success"
+  fi
   [[ "$failure_output" == *'process-inventory-failed'* && "$failure_output" != *'do-not-log'* ]] || fail_test "unsafe process inventory"
 done
 if recheck_output="$(FAKE_PS_MODE=fail-recheck run_remote_fixture apply 2>&1)"; then
@@ -284,75 +289,71 @@ if recheck_output="$(FAKE_PS_MODE=fail-recheck run_remote_fixture apply 2>&1)"; 
 fi
 [[ "$recheck_output" == *'delete_failures=1'* && -d "$REMOTE_GUI/worktrees/inventory-failure/Tuist/.build" ]] || fail_test "unsafe recheck"
 
-# Simulate a filesystem where deleting the biggest cache restores the reserve.
-REMOTE_GUI="$TEST_ROOT/pressure"
-pressure_repo="$TEST_ROOT/pressure-repo"
-mkdir -p "$REMOTE_GUI/test-runs" "$REMOTE_GUI/.cleanup-service" "$pressure_repo/scripts/remote"
-git init --quiet "$pressure_repo"
-touch "$pressure_repo/Project.swift" "$pressure_repo/scripts/remote/test.sh"
-for label in large small active marked; do
-  write_manifest "$label" outfit-runs running
-  root="$REMOTE_GUI/outfit-runs/$label"
-  jq -n --arg label "$label" '{label:$label,state:"finished",endedAt:1735689500,exitCode:0}' >"$root/admission.json"
-done
+# An ended run can release its caches before collection, but an output
+# included in a full evidence copy must stay until the copy is acknowledged.
+REMOTE_GUI="$TEST_ROOT/evidence-contract"
+fixture_repo="$TEST_ROOT/evidence-repo"
+mkdir -p "$REMOTE_GUI/.cleanup-service" "$fixture_repo/scripts/remote"
+git init --quiet "$fixture_repo"
+touch "$fixture_repo/Project.swift" "$fixture_repo/scripts/remote/test.sh"
+write_manifest full test-runs running
+write_manifest legacy test-runs running
+write_manifest outfit outfit-runs running
+write_manifest no-end outfit-runs running
+write_manifest marked outfit-runs running
+rm "$REMOTE_GUI/test-runs/legacy/cache-policy.json" "$REMOTE_GUI/outfit-runs/no-end/admission.json"
+echo '{"fullArtifacts":true,"keepRemote":false}' >"$REMOTE_GUI/test-runs/full/cache-policy.json"
 outfit="$REMOTE_GUI/outfit-runs"
-jq '.state="running"' "$outfit/active/admission.json" >"$outfit/active/receipt"
-mv "$outfit/active/receipt" "$outfit/active/admission.json"
 touch "$outfit/marked/desktop-active"
-mkdir -p "$outfit/large/src/node_modules/sdk/lib"
-touch "$outfit/large/src/node_modules/sdk/lib/.keep"
-echo evidence >"$outfit/large/src/node_modules/sdk/lib/record.txt"
-echo source >"$outfit/large/src/untouched.ts"
-ln -s "$outfit/large/src/untouched.ts" "$outfit/large/src/node_modules/workspace-link"
-dd if=/dev/zero of="$outfit/large/src/node_modules/blob" bs=1024 count=1024 2>/dev/null
-dd if=/dev/zero of="$outfit/small/src/node_modules/blob" bs=1024 count=64 2>/dev/null
-/usr/bin/python3 -I - "$ROOT_DIR/scripts/remote/run-cleanup.py" "$REMOTE_GUI" <<'PYTHON'
-import runpy, sys
-from pathlib import Path
-from types import SimpleNamespace
+mkdir -p "$outfit/outfit/src/node_modules/sdk/lib"
+touch "$outfit/outfit/src/node_modules/sdk/lib/.keep"
+echo evidence >"$outfit/outfit/src/node_modules/sdk/lib/record.txt"
+echo source >"$outfit/outfit/src/untouched.ts"
+ln -s "$outfit/outfit/src/untouched.ts" "$outfit/outfit/src/node_modules/workspace-link"
+ghost="$TEST_ROOT/ghostty-verification/no-copy"
+mkdir -p "$ghost/source/.zig-cache" "$ghost/zig-global-cache"
+echo evidence >"$ghost/job.log"
+/usr/bin/python3 -I "$ROOT_DIR/scripts/remote/run-cleanup.py" start "$ghost" 0
+jq -n '{label:"no-copy",state:"finished",endedAt:1735689500,exitCode:1}' >"$ghost/admission.json"
 
-cleanup = runpy.run_path(sys.argv[1])
-root = Path(sys.argv[2])
-blob = root / "outfit-runs/large/src/node_modules/blob"
-reserve = 100
-cleanup["shutil"].disk_usage = lambda _: SimpleNamespace(free=0 if blob.exists() else reserve)
-assert cleanup["sweep"](root, "dry-run", 0, 10, reserve) == 0
-assert blob.exists()
-assert cleanup["sweep"](root, "apply", 0, 10, reserve) == 0
-assert cleanup["sweep"](root, "apply", 0, 10, reserve) == 0
-PYTHON
-[[ ! -e "$outfit/large/src/node_modules/blob" && ! -L "$outfit/large/src/node_modules/workspace-link" &&
-   ! -e "$outfit/large/src/packages/desktop/out" &&
-   -f "$outfit/large/src/node_modules/sdk/lib/.keep" &&
-   -f "$outfit/large/src/node_modules/sdk/lib/record.txt" &&
-   -f "$outfit/large/src/untouched.ts" && -f "$outfit/large/evidence.log" &&
-   -f "$outfit/small/src/node_modules/blob" ]] || fail_test "pressure cleanup crossed the cache or reserve boundary"
-[[ "$(jq -r .state "$outfit/large/run-cleanup.json")" == running ]] || fail_test "pressure cleanup changed the copy receipt"
-for label in active marked; do
-  [[ -d "$outfit/$label/src/node_modules" ]] || fail_test "pressure cleanup removed a protected run"
-done
-
-# Exercise the actual service argument list and inherited lock across the
-# shell/Python boundary. The pressure pass must not need a per-apply lock file.
-/usr/bin/python3 -I - "$SCRIPT" "$REMOTE_GUI" "$pressure_repo" <<'PYTHON'
-import base64, fcntl, os, shutil, subprocess, sys, time
+# Use the service’s real shell entry point and inherited lock for the apply.
+/usr/bin/python3 -I - "$SCRIPT" "$REMOTE_GUI" "$fixture_repo" <<'PYTHON'
+import base64, fcntl, os, subprocess, sys, time
 from pathlib import Path
 
 script, root, repo = sys.argv[1:]
 root = Path(root)
-cache = root / "outfit-runs/small/src/node_modules"
 lock = root / ".cleanup-service/run.lock"
 lock.touch(mode=0o600)
-reserve = shutil.disk_usage(root).free + 1024**3
 encode = lambda value: base64.b64encode(os.fsencode(value)).decode()
 with lock.open("rb+") as guard:
     fcntl.flock(guard, fcntl.LOCK_EX)
     for mode in ("dry-run", "apply"):
         args = ["/bin/bash", script, "--remote-exec", mode, str(int(time.time())), "24", "30",
-                encode(repo), encode(root), "cleanup-remote-runs.sh", str(reserve), str(guard.fileno())]
-        result = subprocess.run(args, pass_fds=(guard.fileno(),), text=True, capture_output=True, check=True)
-        assert "eligible=1" in result.stdout, result.stdout
-        assert cache.exists() == (mode == "dry-run")
+                encode(repo), encode(root), "cleanup-remote-runs.sh", str(guard.fileno())]
+        result = subprocess.run(args, pass_fds=(guard.fileno(),), text=True, capture_output=True)
+        assert result.returncode == 0 and "eligible=4" in result.stdout, result.stdout + result.stderr
+        assert (root / "outfit-runs/outfit/src/packages/desktop/out").exists() == (mode == "dry-run")
 assert not (root / ".remote-run-cleanup.lock").exists()
 PYTHON
+for label in full legacy; do
+  [[ -d "$REMOTE_GUI/test-runs/$label/Derived/Build/Products" &&
+     ! -e "$REMOTE_GUI/worktrees/$label/Tuist/.build" &&
+     -f "$REMOTE_GUI/test-runs/$label/evidence.log" ]] || fail_test "lost part of the requested copy"
+done
+[[ ! -L "$outfit/outfit/src/node_modules/workspace-link" &&
+   -f "$outfit/outfit/src/node_modules/sdk/lib/.keep" &&
+   -f "$outfit/outfit/src/node_modules/sdk/lib/record.txt" &&
+   -f "$outfit/outfit/src/untouched.ts" && -f "$outfit/outfit/evidence.log" &&
+   ! -e "$ghost/source/.zig-cache" && ! -e "$ghost/zig-global-cache" &&
+   -f "$ghost/job.log" ]] || fail_test "wrong cache cleanup without a copy"
+[[ "$(jq -r .state "$outfit/outfit/run-cleanup.json")" == running &&
+   "$(jq -r .state "$ghost/run-cleanup.json")" == running ]] || fail_test "the sweep changed the copy receipt"
+for label in no-end marked; do
+  [[ -d "$outfit/$label/src/node_modules" ]] || fail_test "removed a protected run"
+done
+full="$REMOTE_GUI/test-runs/full"
+id="$(jq -r .runID "$full/run-cleanup.json")"
+/usr/bin/python3 -I "$ROOT_DIR/scripts/remote/run-cleanup.py" finish "$full" "$id"
+[[ ! -e "$full/Derived/Build/Products" && -f "$full/evidence.log" ]] || fail_test "acknowledged output was not pruned"
 printf 'ok: remote run cleanup self-test passed\n'

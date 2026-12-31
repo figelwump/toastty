@@ -249,7 +249,7 @@ def disk_wait(root: Path, rows: list[dict]) -> dict | None:
         return {"reason": "cleanup policy unreadable"}
     if not isinstance(policy, dict):
         return {"reason": "cleanup policy invalid"}
-    if "diskReserveBytes" not in policy:
+    if policy.get("reserveDiskForAdmission") is not True:
         return None
     admitted = sum(row["state"] != "waiting" or "startedAt" in row for row in rows)
     required = DISK_FLOOR + (admitted + 1) * DISK_PER_RUN

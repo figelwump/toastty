@@ -100,7 +100,7 @@ test("two compute workers overlap; a third waits and records actual queue time",
 
 function diskFixture(root, freeGiB) {
   mkdirSync(join(root, ".cleanup-service"));
-  writeFileSync(join(root, ".cleanup-service/config.json"), '{"diskReserveBytes":32212254720}');
+  writeFileSync(join(root, ".cleanup-service/config.json"), '{"reserveDiskForAdmission":true}');
   const measurement = join(root, "free-gib");
   function setFree(value) {
     writeFileSync(measurement + ".tmp", String(value));

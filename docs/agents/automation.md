@@ -1689,8 +1689,9 @@ Scripts must wait for the processes that write evidence.
 The local evidence directory must be new. After admission reports that the job
 ended, the wrapper verifies the copy and passes its run ID to the same cleanup
 helper. On successful cleanup, the run folder, source and evidence stay on the
-mini. A missing completion record or failed evidence copy leaves the caches in
-place. Check the cleaner with `sv exec -- scripts/remote/cleanup-remote-runs.sh
+mini. A failed evidence copy leaves the run and its evidence available for
+collection. The scheduled cleaner can release the Zig caches once admission
+confirms the job ended. Check the cleaner with `sv exec -- scripts/remote/cleanup-remote-runs.sh
 --dry-run`. Historical folders without records stay unidentified.
 
 After a disconnect or a failed transfer, retry collection from the Toastty
@@ -1851,8 +1852,8 @@ project to run a preview before applying the same policy:
 ```
 
 The dedicated remote validation Mac also needs three separate cleanup passes.
-`scripts/remote/cleanup-remote-runs.sh` prunes verified run caches and
-removes their exact shutdown simulator clones. Then
+`scripts/remote/cleanup-remote-runs.sh` prunes rebuildable caches of ended runs
+and removes their exact shutdown simulator clones after a verified copy. Then
 `scripts/remote/cleanup-simulators.sh` targets only the legacy
 `Plate Remote remote-test-*` and `Plate Remote remote-validate-*` devices
 created by earlier automation.
@@ -1886,19 +1887,21 @@ sv exec -- ./scripts/remote/cleanup-simulator-app.sh --apply
 
 Use the host service when remote cleanup must continue without the local computer
 or Codex App. It runs the three existing remote cleaners every four hours, each
-with a dry-run before apply. A failed preview skips that group's apply; the other
-groups continue. Run retention stays at 24 hours, with a cap of 30 runs per
-execution. Active processes, `.keep` markers, invalid ownership and booted
-simulators remain protected. Failed process inventories stop run deletion.
+with a dry-run before apply. A failed preview skips that group's apply. The other
+groups continue.
 
-Every 30 minutes the service also checks for less than 30 GiB free. Under
-pressure it previews and prunes Outfit cache paths, largest eligible run first,
-up to 30 runs or until free space reaches 30 GiB. The pressure sweep requires
-a matching finished admission and valid run ownership. It preserves run
-folders, source, logs, evidence and directories marked with `.keep` or
-`desktop-active`, including markers inside dependencies. A finished run whose
-evidence transfer stalled can still release its rebuildable files. Its copy
-receipt keeps its original state.
+The run cleaner can prune known rebuildable cache paths once ownership and
+completion are confirmed. The next regular pass can reclaim these caches even if
+the evidence copy is still pending. The sweep keeps run folders, source, logs,
+evidence, and directories marked with `.keep` or `desktop-active`, including
+markers inside a cache. It also protects live processes and booted simulators.
+An unavailable process inventory prevents deletion.
+
+A native `--full-artifacts` run includes its build outputs in the requested
+copy. Those outputs stay until the copy is verified. The cleaner takes the
+same precaution when an older native run has no artifact policy. Disposable
+simulator data still requires a verified copy and 24 hours of retention.
+Each scheduled apply processes up to 30 eligible runs.
 
 Updated admission helpers enforce a disk allowance on hosts with this policy
 installed. A new job needs 4 GiB of headroom plus 8 GiB for itself and each
@@ -1943,8 +1946,7 @@ snapshots remain available for inspection; the installer does not delete them.
 
 `status.json` records each step's exit code, summary and log path, plus disk space
 before and after. It reports a backlog, manual-review counts, cleanup/reporting
-failures and free space below 30 GiB. The pressure pass has its own step logs.
-The read-only status command also warns if
+failures and free space below 30 GiB. The read-only status command also warns if
 no run has completed within 8 hours 15 minutes, or if the job is absent, disabled
 or its plist differs from the installed configuration. `run-now` returns after
 requesting execution; inspect status until the new run completes. A successful
