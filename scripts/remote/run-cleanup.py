@@ -109,7 +109,7 @@ def locked(run, *, wait=False):
         os.close(fd)
 
 
-def ended(run, data):
+def ended(run, data, *, pressure=False):
     if os.path.lexists(run / "desktop-active"):
         raise Retain("desktop-active")
     if os.path.lexists(run / "detached.json"):
@@ -118,9 +118,15 @@ def ended(run, data):
         require(type(read(run / "detached-exit.json").get("exitCode")) is int)
     if os.path.lexists(run / "admission.json"):
         admission = read(run / "admission.json")
-        require(admission.get("label", run.name) == run.name, "different-admission")
+        require(admission.get("label", None if pressure else run.name) == run.name, "different-admission")
         if admission.get("state") != "finished":
             raise Retain("admission-not-released")
+        if pressure:
+            require(type(admission.get("exitCode")) is int
+                    and type(admission.get("endedAt")) in (int, float)
+                    and 0 < admission["endedAt"] <= time.time(), "invalid-finished-admission")
+    elif pressure:
+        raise Retain("no-end-record")
     elif data["owner"] != "ghostty" and not (run / "detached.json").exists():
         raise Retain("no-end-record")
 
@@ -137,12 +143,25 @@ def idle(run, data, wait=0):
             time.sleep(0.5)
 
 
-def check_processes(run, data):
+def process_inventory():
     result = subprocess.run(["ps", "-axww", "-o", "pid=,command="], stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, text=True, errors="replace")
     rows = [line.split(None, 1) for line in result.stdout.splitlines()]
     require(result.returncode == 0 and rows and any(row and row[0].isdigit() for row in rows),
             "process-inventory-failed")
+    # A command can use a relative path or just hold an open file. Include
+    # working directories and executable images, excluding our directory lock.
+    lsof = shutil.which("lsof", path="/usr/sbin:/usr/bin")
+    require(lsof is not None, "open-file-inventory-unavailable: lsof not found")
+    files = subprocess.run([lsof, "-w", "-nP", "-a", "-u", str(os.getuid()), "-F0pn"],
+                           capture_output=True, text=True, errors="replace", timeout=15)
+    require(files.returncode == 0 and not files.stderr and files.stdout.startswith("p"),
+            "open-file-inventory-failed")
+    return rows, files.stdout.split("\0")
+
+
+def check_processes(run, data, inventory=None):
+    rows, files = process_inventory() if inventory is None else inventory
     paths = [run]
     if data["owner"].startswith("toastty-"):
         paths.append(worktree(run))
@@ -158,17 +177,9 @@ def check_processes(run, data):
             if any(pattern.search(row[1]) for pattern in patterns):
                 raise Retain(f"a process still refers to {run}; its build caches stay (pid={row[0]})")
 
-    # A command can use a relative path or just hold an open file. Include
-    # working directories and executable images, excluding our directory lock.
-    # Use system directories because this check authorizes deletion.
-    lsof = shutil.which("lsof", path="/usr/sbin:/usr/bin")
-    require(lsof is not None, "open-file-inventory-unavailable: lsof not found")
-    files = subprocess.run([lsof, "-w", "-a", "-u", str(os.getuid()), "-Fpn"],
-                           capture_output=True, text=True, errors="replace", timeout=15)
-    require(files.returncode == 0 and not files.stderr and files.stdout.startswith("p"),
-            "open-file-inventory-failed")
     pid = None
-    for line in files.stdout.splitlines():
+    for field in files:
+        line = field.lstrip("\n")
         if line.startswith("p"):
             pid = line[1:]
         elif line.startswith("n") and pid != str(os.getpid()):
@@ -195,6 +206,42 @@ def caches(run, data):
                 require(not current.is_symlink() and not current.is_mount(), "unsafe-cache-path")
                 current = current.parent
             require(path.is_dir(), "unsafe-cache-path")
+            if data["owner"] == "outfit":
+                if any(has_keep(parent) for parent in path.parents if parent.is_relative_to(run)):
+                    continue
+                yield from unprotected_cache(path)
+            else:
+                yield path
+
+
+def has_keep(path):
+    return any(os.path.lexists(path / name) for name in (".keep", "desktop-active"))
+
+
+def unprotected_cache(cache):
+    """Return whole subtrees outside protected folders and their ancestors."""
+    protected = set()
+    ancestors = set()
+    device = cache.stat().st_dev
+
+    def fail(error):
+        raise error
+
+    for name, directories, files in os.walk(cache, onerror=fail):
+        path = Path(name)
+        require(path.stat().st_dev == device, "cache-crosses-mount")
+        if {".keep", "desktop-active"}.intersection(directories + files):
+            protected.add(path)
+            ancestors.update(parent for parent in path.parents if parent.is_relative_to(cache))
+            directories.clear()
+    remaining = [cache]
+    while remaining:
+        path = remaining.pop()
+        if path in protected:
+            continue
+        if path in ancestors:
+            remaining.extend(sorted(path.iterdir(), reverse=True))
+        else:
             yield path
 
 
@@ -248,10 +295,12 @@ def inside(base, expected, parents=()):
         os.close(original)
 
 
-def prune(run, data, paths, device=None, wait=0):
+def prune(run, data, paths, device=None, wait=0, *, pressure=False):
     idle(run, data, wait)
-    require(ownership(run) == data and data["state"] == State.VERIFIED)
-    ended(run, data)
+    require(ownership(run) == data)
+    require(data["state"] == State.VERIFIED or
+            (pressure and data["owner"] == "outfit" and data["state"] == State.RUNNING))
+    ended(run, data, pressure=pressure)
     require(list(caches(run, data)) == paths, "cache-paths-changed")
     if device:
         require(simulator(run, data) == device, "simulator-changed")
@@ -263,7 +312,10 @@ def prune(run, data, paths, device=None, wait=0):
             base, expected = worktree(run), (data["worktreeDevice"], data["worktreeInode"])
         with inside(base, expected, path.relative_to(base).parts[:-1]):
             require(not os.path.ismount(path.name), "cache-crosses-mount")
-            shutil.rmtree(path.name)
+            if data["owner"] == "outfit" and not stat.S_ISDIR(os.lstat(path.name).st_mode):
+                os.unlink(path.name)
+            else:
+                shutil.rmtree(path.name)
 
 
 def finish(run, token, repo):
@@ -302,39 +354,60 @@ def finish(run, token, repo):
 
 
 def size(paths):
-    if not paths:
-        return 0
-    output = subprocess.check_output(["du", "-sk", *map(str, paths)], text=True)
-    return sum(int(line.split()[0]) for line in output.splitlines()) * 1024
+    total = 0
+    for start in range(0, len(paths), 128):
+        output = subprocess.check_output(["du", "-sk", *map(str, paths[start:start + 128])], text=True)
+        total += sum(int(line.split()[0]) for line in output.splitlines()) * 1024
+    return total
 
 
-def sweep(root, mode, cutoff, limit):
+def hold_pressure_lock(root, fd):
+    # The supervisor passes its permanent lock, including when no new
+    # directory entry can be written. Keep the per-run lock for all pruning.
+    named = (root / ".cleanup-service/run.lock").lstat()
+    inherited = os.fstat(fd)
+    require(stat.S_ISREG(named.st_mode) and named.st_uid == os.getuid()
+            and not named.st_mode & 0o022 and os.path.samestat(named, inherited),
+            "invalid-cleanup-service-lock")
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def sweep(root, mode, cutoff, limit, reserve=0):
+    pressure = reserve > 0
     candidates = []
-    for name in OWNERS:
+    groups = ("outfit-runs",) if pressure else OWNERS
+    if pressure and shutil.disk_usage(root).free >= reserve:
+        groups = ()
+    for name in groups:
         parent = (root.parent if name == "ghostty-verification" else root) / name
         if os.path.lexists(parent):
             identity(parent)
             candidates.extend(parent.iterdir())
     eligible = deleted = retained = manual = failures = reclaimed = total = 0
+    plans = []
+    inventory = process_inventory() if pressure and candidates else None
     for run in candidates:
         try:
             with locked(run):
                 data = ownership(run)
-                if State(data.get("state")) != State.VERIFIED:
-                    raise Retain(data["state"])
-                ended(run, data)
-                if max(run.stat().st_mtime, (run / RECORD).stat().st_mtime) > cutoff:
+                state = State(data.get("state"))
+                if state == State.KEPT or (not pressure and state != State.VERIFIED):
+                    raise Retain(state.value)
+                ended(run, data, pressure=pressure)
+                if not pressure and max(run.stat().st_mtime, (run / RECORD).stat().st_mtime) > cutoff:
                     raise Retain("recent-modification")
                 paths = list(caches(run, data))
                 device = simulator(run, data)
                 if not paths and not device:
                     raise Retain("no-caches")
-                idle(run, data)
+                check_processes(run, data, inventory)
                 count = size(paths)
                 total += count
                 eligible += 1
                 print(f"eligible bytes={count} run={run}")
-                if mode == "apply":
+                if mode == "apply" and pressure:
+                    plans.append((count, run, data, paths))
+                elif mode == "apply":
                     if deleted >= limit:
                         raise Retain("deletion-cap")
                     try:
@@ -352,6 +425,19 @@ def sweep(root, mode, cutoff, limit):
             # unidentified trees on every pass before it can apply cleanup.
             manual += 1
             print(f"manual review: reason={error} run={run}", file=sys.stderr)
+    for count, run, data, paths in sorted(plans, key=lambda plan: (-plan[0], plan[1])):
+        if deleted >= limit or shutil.disk_usage(root).free >= reserve:
+            break
+        try:
+            with locked(run):
+                prune(run, data, paths, pressure=True)
+            deleted += 1
+            reclaimed += count
+        except (ValueError, OSError, Retain, subprocess.SubprocessError) as error:
+            failures += 1
+            print(f"failed safety recheck or deletion: {error} run={run}", file=sys.stderr)
+    if pressure:
+        print(f"disk reserve bytes={reserve} free_bytes={shutil.disk_usage(root).free}")
     print(f"[remote-run-cleanup] mode={mode} eligible={eligible} deleted={deleted} retained={retained} "
           f"eligible_bytes={total} reclaimed_bytes={reclaimed} manual_review={manual} "
           f"delete_failures={failures}")
@@ -362,7 +448,11 @@ def main(action, *args):
     if action == "paths":
         print(*DERIVED, sep="\n")
     elif action == "sweep":
-        return sweep(Path(args[0]), args[1], int(args[2]), int(args[3]))
+        root, mode, cutoff, limit, *pressure = args
+        reserve, fd = pressure or ("0", "")
+        if int(reserve) > 0:
+            hold_pressure_lock(Path(root), int(fd))
+        return sweep(Path(root), mode, int(cutoff), int(limit), int(reserve))
     else:
         run = Path(args[0]).absolute()
         run = run.parent.parent.resolve(strict=True) / run.parent.name / run.name

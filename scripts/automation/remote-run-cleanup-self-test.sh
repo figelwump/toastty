@@ -283,4 +283,76 @@ if recheck_output="$(FAKE_PS_MODE=fail-recheck run_remote_fixture apply 2>&1)"; 
   fail_test "failed apply inventory recheck returned success"
 fi
 [[ "$recheck_output" == *'delete_failures=1'* && -d "$REMOTE_GUI/worktrees/inventory-failure/Tuist/.build" ]] || fail_test "unsafe recheck"
+
+# Simulate a filesystem where deleting the biggest cache restores the reserve.
+REMOTE_GUI="$TEST_ROOT/pressure"
+pressure_repo="$TEST_ROOT/pressure-repo"
+mkdir -p "$REMOTE_GUI/test-runs" "$REMOTE_GUI/.cleanup-service" "$pressure_repo/scripts/remote"
+git init --quiet "$pressure_repo"
+touch "$pressure_repo/Project.swift" "$pressure_repo/scripts/remote/test.sh"
+for label in large small active marked; do
+  write_manifest "$label" outfit-runs running
+  root="$REMOTE_GUI/outfit-runs/$label"
+  jq -n --arg label "$label" '{label:$label,state:"finished",endedAt:1735689500,exitCode:0}' >"$root/admission.json"
+done
+outfit="$REMOTE_GUI/outfit-runs"
+jq '.state="running"' "$outfit/active/admission.json" >"$outfit/active/receipt"
+mv "$outfit/active/receipt" "$outfit/active/admission.json"
+touch "$outfit/marked/desktop-active"
+mkdir -p "$outfit/large/src/node_modules/sdk/lib"
+touch "$outfit/large/src/node_modules/sdk/lib/.keep"
+echo evidence >"$outfit/large/src/node_modules/sdk/lib/record.txt"
+echo source >"$outfit/large/src/untouched.ts"
+ln -s "$outfit/large/src/untouched.ts" "$outfit/large/src/node_modules/workspace-link"
+dd if=/dev/zero of="$outfit/large/src/node_modules/blob" bs=1024 count=1024 2>/dev/null
+dd if=/dev/zero of="$outfit/small/src/node_modules/blob" bs=1024 count=64 2>/dev/null
+/usr/bin/python3 -I - "$ROOT_DIR/scripts/remote/run-cleanup.py" "$REMOTE_GUI" <<'PYTHON'
+import runpy, sys
+from pathlib import Path
+from types import SimpleNamespace
+
+cleanup = runpy.run_path(sys.argv[1])
+root = Path(sys.argv[2])
+blob = root / "outfit-runs/large/src/node_modules/blob"
+reserve = 100
+cleanup["shutil"].disk_usage = lambda _: SimpleNamespace(free=0 if blob.exists() else reserve)
+assert cleanup["sweep"](root, "dry-run", 0, 10, reserve) == 0
+assert blob.exists()
+assert cleanup["sweep"](root, "apply", 0, 10, reserve) == 0
+assert cleanup["sweep"](root, "apply", 0, 10, reserve) == 0
+PYTHON
+[[ ! -e "$outfit/large/src/node_modules/blob" && ! -L "$outfit/large/src/node_modules/workspace-link" &&
+   ! -e "$outfit/large/src/packages/desktop/out" &&
+   -f "$outfit/large/src/node_modules/sdk/lib/.keep" &&
+   -f "$outfit/large/src/node_modules/sdk/lib/record.txt" &&
+   -f "$outfit/large/src/untouched.ts" && -f "$outfit/large/evidence.log" &&
+   -f "$outfit/small/src/node_modules/blob" ]] || fail_test "pressure cleanup crossed the cache or reserve boundary"
+[[ "$(jq -r .state "$outfit/large/run-cleanup.json")" == running ]] || fail_test "pressure cleanup changed the copy receipt"
+for label in active marked; do
+  [[ -d "$outfit/$label/src/node_modules" ]] || fail_test "pressure cleanup removed a protected run"
+done
+
+# Exercise the actual service argument list and inherited lock across the
+# shell/Python boundary. The pressure pass must not need a per-apply lock file.
+/usr/bin/python3 -I - "$SCRIPT" "$REMOTE_GUI" "$pressure_repo" <<'PYTHON'
+import base64, fcntl, os, shutil, subprocess, sys, time
+from pathlib import Path
+
+script, root, repo = sys.argv[1:]
+root = Path(root)
+cache = root / "outfit-runs/small/src/node_modules"
+lock = root / ".cleanup-service/run.lock"
+lock.touch(mode=0o600)
+reserve = shutil.disk_usage(root).free + 1024**3
+encode = lambda value: base64.b64encode(os.fsencode(value)).decode()
+with lock.open("rb+") as guard:
+    fcntl.flock(guard, fcntl.LOCK_EX)
+    for mode in ("dry-run", "apply"):
+        args = ["/bin/bash", script, "--remote-exec", mode, str(int(time.time())), "24", "30",
+                encode(repo), encode(root), "cleanup-remote-runs.sh", str(reserve), str(guard.fileno())]
+        result = subprocess.run(args, pass_fds=(guard.fileno(),), text=True, capture_output=True, check=True)
+        assert "eligible=1" in result.stdout, result.stdout
+        assert cache.exists() == (mode == "dry-run")
+assert not (root / ".remote-run-cleanup.lock").exists()
+PYTHON
 printf 'ok: remote run cleanup self-test passed\n'

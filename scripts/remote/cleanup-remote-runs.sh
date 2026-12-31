@@ -141,7 +141,7 @@ cleanup_lock_is_stale() {
 }
 
 run_remote_mode() {
-  [[ $# -eq 7 ]] || fail "invalid remote cleanup invocation"
+  [[ $# -eq 7 || $# -eq 9 ]] || fail "invalid remote cleanup invocation"
   MODE="$1"
   NOW_EPOCH="$2"
   MAX_AGE_HOURS="$3"
@@ -149,19 +149,25 @@ run_remote_mode() {
   REMOTE_REPO_ROOT="$(decode_base64 "$5")"
   REMOTE_GUI_ROOT="$(decode_base64 "$6")"
   local expected_script_name="$7"
+  local reserve_bytes="${8:-0}"
+  local service_lock_fd="${9:-}"
   [[ "$expected_script_name" == "cleanup-remote-runs.sh" ]] || fail "invalid script identity"
 
   [[ "$MODE" == "dry-run" || "$MODE" == "apply" ]] || fail "invalid mode: $MODE"
   [[ "$NOW_EPOCH" =~ ^[0-9]+$ ]] || fail "cleanup clock must be a Unix timestamp"
   [[ "$MAX_AGE_HOURS" =~ ^[0-9]+$ && "$MAX_AGE_HOURS" != "0" ]] || fail "retention must be positive"
   [[ "$MAX_DELETE_COUNT" =~ ^[0-9]+$ && "$MAX_DELETE_COUNT" != "0" ]] || fail "deletion cap must be positive"
+  [[ "$reserve_bytes" =~ ^[0-9]+$ ]] || fail "disk reserve must be a byte count"
+  if [[ $# -eq 9 ]]; then
+    [[ "$reserve_bytes" != "0" && "$service_lock_fd" =~ ^[0-9]+$ ]] || fail "invalid pressure cleanup invocation"
+  fi
 
   require_command base64
   require_command git
   require_command jq
   require_command ps
   validate_remote_identity
-  if [[ "$MODE" == "apply" ]]; then
+  if [[ "$MODE" == "apply" && "$reserve_bytes" == "0" ]]; then
     LOCK_DIR="$REMOTE_GUI_ROOT/.remote-run-cleanup.lock"
     if ! mkdir "$LOCK_DIR" 2>/dev/null; then
       if cleanup_lock_is_stale "$LOCK_DIR"; then
@@ -188,12 +194,14 @@ run_remote_mode() {
     fi
   fi
 
+  # The pressure pass holds the installed service lock, which is validated by
+  # the helper. It can recover space without creating another lock directory.
   # SSH receives the caller's helper. launchd uses the hash-checked bundle.
   if [[ -n "${RUN_CLEANUP_SOURCE:-}" ]]; then
-    /usr/bin/python3 -I - sweep "$REMOTE_GUI_ROOT" "$MODE" "$((NOW_EPOCH - MAX_AGE_HOURS * 3600))" "$MAX_DELETE_COUNT" <<<"$RUN_CLEANUP_SOURCE"
+    /usr/bin/python3 -I - sweep "$REMOTE_GUI_ROOT" "$MODE" "$((NOW_EPOCH - MAX_AGE_HOURS * 3600))" "$MAX_DELETE_COUNT" "$reserve_bytes" "$service_lock_fd" <<<"$RUN_CLEANUP_SOURCE"
   else
     /usr/bin/python3 -I "$(dirname "${BASH_SOURCE[0]}")/run-cleanup.py" sweep \
-      "$REMOTE_GUI_ROOT" "$MODE" "$((NOW_EPOCH - MAX_AGE_HOURS * 3600))" "$MAX_DELETE_COUNT"
+      "$REMOTE_GUI_ROOT" "$MODE" "$((NOW_EPOCH - MAX_AGE_HOURS * 3600))" "$MAX_DELETE_COUNT" "$reserve_bytes" "$service_lock_fd"
   fi
 }
 

@@ -7,6 +7,7 @@ import argparse
 import base64
 import contextlib
 import datetime
+import errno
 import fcntl
 import hashlib
 import io
@@ -29,13 +30,16 @@ from typing import Iterator
 
 LABEL = "com.giantthings.toastty.remote-cleanup"
 INTERVAL = 4 * 60 * 60
+PRESSURE_INTERVAL = 30 * 60
 LOW_SPACE = 30 * 1024**3
 LOG_LIMIT = 1024**2
 PREVIEW_TIMEOUT = 120
 HOST_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
 HOST_PYTHON = "/usr/bin/python3"
 FILES = ("cleanup-service.py", "cleanup-remote-runs.sh", "cleanup-simulators.sh", "cleanup-simulator-app.sh", "run-cleanup.py")
-PREFIXES = ("remote-run-cleanup", "remote-simulator-cleanup", "remote-simulator-app-cleanup")
+PREFIXES = ("remote-run-cleanup", "remote-simulator-cleanup", "remote-simulator-app-cleanup",
+            "outfit-disk-pressure")
+PRESSURE_STEP = 3
 
 
 def stamp() -> str:
@@ -188,23 +192,26 @@ def job_plist(config: dict) -> dict:
     service = service_path(Path(config["root"]))
     script = service / "versions" / config["revision"] / FILES[0]
     return {"Label": LABEL, "ProgramArguments": [HOST_PYTHON, "-I", str(script),
-            "--on-host", "run", "--root", config["root"]], "StartInterval": INTERVAL,
+            "--on-host", "run", "--root", config["root"], "--scheduled"],
+            "StartInterval": PRESSURE_INTERVAL, "Nice": 15, "LowPriorityIO": True,
             "RunAtLoad": False, "EnvironmentVariables": {"PATH": HOST_PATH, "LANG": "C", "LC_ALL": "C", "TZ": "UTC"},
             "WorkingDirectory": str(service), "StandardOutPath": "/dev/null",
             "StandardErrorPath": str(service / "launchd-error.log")}
 
 
-def cleaner_args(index: int, mode: str, config: dict, epoch: int) -> list[str]:
+def cleaner_args(index: int, mode: str, config: dict, epoch: int, lock_fd: int) -> list[str]:
     repo, root = (base64.b64encode(config[key].encode()).decode() for key in ("repo", "root"))
     if index == 0:
         return [mode, str(epoch), "24", "30", repo, root, FILES[1]]
+    if index == PRESSURE_STEP:
+        return [mode, str(epoch), "24", "30", repo, root, FILES[1], str(LOW_SPACE), str(lock_fd)]
     if index == 1:
         return [mode, str(epoch), "24", repo, root]
     return [mode, repo, root, FILES[3]]
 
 
 def summary(text: str, index: int, mode: str) -> dict:
-    prefix = f"[{PREFIXES[index]}] mode={mode} "
+    prefix = f"[{PREFIXES[0 if index == PRESSURE_STEP else index]}] mode={mode} "
     lines = [line for line in text.splitlines() if line.startswith(prefix)]
     if len(lines) != 1:
         raise ValueError("missing or ambiguous cleaner summary")
@@ -238,8 +245,9 @@ def execute_step(version: Path, service: Path, config: dict, status: dict,
     result = {"group": PREFIXES[index], "mode": mode, "log": str(path)}
     status["currentStep"] = result
     record(service, status)
-    argv = ["/bin/bash", str(version / FILES[index + 1]), "--remote-exec",
-            *cleaner_args(index, mode, config, epoch)]
+    script = FILES[1 if index == PRESSURE_STEP else index + 1]
+    argv = ["/bin/bash", str(version / script), "--remote-exec",
+            *cleaner_args(index, mode, config, epoch, lock_fd)]
     # No pipe: cleaners can finish safely after the supervisor exits. Detached
     # sessions also avoid launchd's default process-group cleanup on parent exit.
     try:
@@ -278,7 +286,7 @@ def execute_step(version: Path, service: Path, config: dict, status: dict,
     return result
 
 
-def run_service(root: Path) -> int:
+def run_service(root: Path, *, scheduled=False) -> int:
     config = config_at(root)
     service = service_path(root)
     with service_lock(service) as lock_fd:
@@ -293,6 +301,7 @@ def run_service(root: Path) -> int:
             raise ValueError("configured revision does not match installed bundle")
         previous = service / "status.json"
         last_completed = None
+        last_regular = 0
         warnings = []
         if previous.exists():
             owned(previous)
@@ -303,9 +312,25 @@ def run_service(root: Path) -> int:
                 last_completed = last.get("completedEpoch", last.get("lastCompletedEpoch"))
                 if last_completed is not None and not isinstance(last_completed, (int, float)):
                     raise ValueError("invalid completion timestamp")
+                last_regular = last.get("lastRegularStartedEpoch", last.get("startedEpoch", last_completed or 0))
+                if type(last_regular) not in (int, float):
+                    raise ValueError("invalid regular cleanup timestamp")
             except (OSError, ValueError) as error:
                 last_completed = None
+                last_regular = 0
                 warnings.append(f"previous status unavailable: {error}")
+        force = service / "run-request.json"
+        requested = force.exists() or force.is_symlink()
+        if requested:
+            owned(force)
+            force.unlink()
+        before = disk(root)
+        pressure = before.get("freeBytes", LOW_SPACE) < LOW_SPACE
+        # A tick can start a little early relative to the previous process.
+        # Allow for launch jitter without postponing a regular sweep by a tick.
+        regular = not scheduled or requested or time.time() - last_regular >= INTERVAL - 60
+        if not pressure and not regular:
+            return 0
         error_log = service / "launchd-error.log"
         if error_log.exists():
             owned(error_log)
@@ -315,9 +340,11 @@ def run_service(root: Path) -> int:
                 warnings.append(f"startup log trim failed: {error}")
         status = {"schemaVersion": 1, "revision": config["revision"], "state": "running",
                   "startedAt": stamp(), "startedEpoch": time.time(), "pid": os.getpid(),
-                  "lastCompletedEpoch": last_completed, "before": disk(root), "steps": [], "warnings": warnings}
+                  "lastCompletedEpoch": last_completed, "lastRegularStartedEpoch": last_regular,
+                  "before": before, "steps": [], "warnings": warnings}
         record(service, status)
-        for index in range(3):
+        groups = ([PRESSURE_STEP] if pressure else []) + ([0, 1, 2] if regular else [])
+        for index in groups:
             epoch = int(time.time())
             for mode in ("dry-run", "apply"):
                 try:
@@ -342,6 +369,8 @@ def run_service(root: Path) -> int:
         elif status["after"]["freeBytes"] < LOW_SPACE:
             status["warnings"].append("free disk space is below 30 GiB")
         status.update(state="complete", completedAt=stamp(), completedEpoch=time.time(), currentStep=None)
+        if regular:
+            status["lastRegularStartedEpoch"] = status["startedEpoch"]
         status["success"] = all(step.get("exitCode") == 0 and "summaryError" not in step for step in status["steps"])
         record(service, status)
         print(json.dumps(status, sort_keys=True))
@@ -386,7 +415,8 @@ def install(bundle: Path, repo: Path, root: Path) -> dict:
                 bundle_at(stage)
                 stage.rename(version)
         config = {"schemaVersion": 1, "label": LABEL, "repo": str(repo), "root": str(root),
-                  "revision": metadata["revision"], "enabled": True, "installedAt": stamp()}
+                  "revision": metadata["revision"], "enabled": True, "installedAt": stamp(),
+                  "diskReserveBytes": LOW_SPACE}
         destination.parent.mkdir(parents=True, exist_ok=True)
         owned(destination.parent, directory=True)
         plist = job_plist(config)
@@ -520,6 +550,7 @@ def main() -> int:
     parser.add_argument("action", choices=("install", "status", "run-now", "disable", "run"))
     parser.add_argument("--on-host", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--installed", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--scheduled", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--root", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--repo", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--bundle", type=Path, help=argparse.SUPPRESS)
@@ -548,7 +579,7 @@ def main() -> int:
         os.execv(HOST_PYTHON, [HOST_PYTHON, "-I", str(version / FILES[0]),
                              "--on-host", args.action, "--root", str(args.root)])
     if args.action == "run":
-        return run_service(args.root)
+        return run_service(args.root, scheduled=args.scheduled)
     if args.action == "install":
         if args.repo is None or args.bundle is None:
             parser.error("installation requires --repo and --bundle")
@@ -559,6 +590,14 @@ def main() -> int:
         result = health(args.root)
         if not result.get("loaded") or not result["config"]["enabled"] or result["disabledByLaunchd"]:
             raise ValueError("cleanup service is not active")
+        service = service_path(args.root)
+        with service_lock(service):
+            try:
+                atomic_json(service / "run-request.json", {"requestedAt": stamp()})
+            except OSError as error:
+                if error.errno != errno.ENOSPC:
+                    raise
+                print("warning: could not record manual request; requesting a pressure check", file=sys.stderr)
         launchctl("kickstart", domain() + "/" + LABEL)  # Never -k: do not interrupt cleanup.
         result = {"requested": True, "label": LABEL, "message": "Use status to check completion."}
     else:

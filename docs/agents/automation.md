@@ -1891,6 +1891,24 @@ groups continue. Run retention stays at 24 hours, with a cap of 30 runs per
 execution. Active processes, `.keep` markers, invalid ownership and booted
 simulators remain protected. Failed process inventories stop run deletion.
 
+Every 30 minutes the service also checks for less than 30 GiB free. Under
+pressure it previews and prunes Outfit cache paths, largest eligible run first,
+up to 30 runs or until free space reaches 30 GiB. The pressure sweep requires
+a matching finished admission and valid run ownership. It preserves run
+folders, source, logs, evidence and directories marked with `.keep` or
+`desktop-active`, including markers inside dependencies. A finished run whose
+evidence transfer stalled can still release its rebuildable files. Its copy
+receipt keeps its original state.
+
+Updated admission helpers enforce a disk allowance on hosts with this policy
+installed. A new job needs 4 GiB of headroom plus 8 GiB for itself and each
+already admitted job. For example, with one job admitted and 15 GiB free, the
+next job waits for 20 GiB or for the first job to finish. The shared queue reports
+this wait in `diskWait`. Running jobs and jobs moving from build to desktop
+continue. The allowance protects staging and does not cap an individual job's
+disk use. Callers with older copies of the admission script need to update
+those copies to participate.
+
 Install only after reviewing, testing and committing the five service source
 files. From that commit's checkout, these commands target the existing configured
 remote Mac through the repository's `.secrets` manifest:
@@ -1925,7 +1943,8 @@ snapshots remain available for inspection; the installer does not delete them.
 
 `status.json` records each step's exit code, summary and log path, plus disk space
 before and after. It reports a backlog, manual-review counts, cleanup/reporting
-failures and free space below 30 GiB. The read-only status command also warns if
+failures and free space below 30 GiB. The pressure pass has its own step logs.
+The read-only status command also warns if
 no run has completed within 8 hours 15 minutes, or if the job is absent, disabled
 or its plist differs from the installed configuration. `run-now` returns after
 requesting execution; inspect status until the new run completes. A successful

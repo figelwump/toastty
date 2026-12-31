@@ -67,16 +67,22 @@ except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
     sys.exit(1)
 '''
 
-# Replace only the disk measurement boundary, to make the warning independent
-# of the CI machine's disk size. The run and all cleanup subprocesses are real.
-LOW_DISK_HARNESS = r'''
-import importlib.util, sys
+# Keep scheduled runs independent of the CI machine's free space.
+DISK_HARNESS = r'''
+import importlib.util, os, sys
 spec = importlib.util.spec_from_file_location("cleanup_service", sys.argv[1])
 service = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(service)
-service.shutil.disk_usage = lambda root: type("Usage", (), {"free": 29 * 1024**3, "total": 100 * 1024**3})()
+free = int(os.environ.get("FIXTURE_FREE_GIB", "60")) * 1024**3
+service.shutil.disk_usage = lambda root: type("Usage", (), {"free": free, "total": 100 * 1024**3})()
 sys.argv = [sys.argv[1], *sys.argv[2:]]
-sys.exit(service.main())
+try:
+    sys.exit(service.main())
+except BlockingIOError:
+    sys.exit(75)
+except (OSError, ValueError, KeyError) as error:
+    print(str(error), file=sys.stderr)
+    sys.exit(1)
 '''
 
 STATUS_ENOSPC_HARNESS = r'''
@@ -184,12 +190,12 @@ class CleanupServiceTests(unittest.TestCase):
         (directory / "bundle.json").write_text(json.dumps(metadata))
         (directory / "bundle.json").chmod(0o600)
 
-    def argv(self, action="run", harness=None, extra=()):
+    def argv(self, action="run", harness=DISK_HARNESS, extra=()):
         source = SOURCE if action == "install" else self.version / FILES[0]
         arguments = [str(source), "--on-host", action, "--root", str(self.root), *extra]
         return [sys.executable, "-I", *(["-c", harness] if harness else []), *arguments]
 
-    def invoke(self, action="run", harness=None, extra=()):
+    def invoke(self, action="run", harness=DISK_HARNESS, extra=()):
         return subprocess.run(self.argv(action, harness, extra), env=self.env,
                               capture_output=True, text=True, timeout=15)
 
@@ -252,12 +258,50 @@ class CleanupServiceTests(unittest.TestCase):
                 'echo "[remote-run-cleanup] mode=apply eligible=37 retained=8 manual_review=2 deleted=30 delete_failures=0"\n'
                 'exit 0\nfi')
         self.write_bundle(self.version, {0: body})
-        result = self.invoke(harness=LOW_DISK_HARNESS)
+        self.env["FIXTURE_FREE_GIB"] = "29"
+        result = self.invoke()
         self.assert_ok(result)
         warnings = self.status()["warnings"]
         self.assertIn("eligible run backlog: 7", warnings)
         self.assertIn("remote-run-cleanup manual review: 2", warnings)
         self.assertIn("free disk space is below 30 GiB", warnings)
+
+    def test_timer_checks_pressure_without_repeating_the_regular_sweep(self):
+        self.assert_ok(self.invoke(extra=("--scheduled",)))
+        previous = self.status()
+        self.events.unlink()
+        self.assert_ok(self.invoke(extra=("--scheduled",)))
+        self.assertEqual(self.sequence(), [])
+        self.assertEqual(self.status(), previous)
+        self.env["FIXTURE_FREE_GIB"] = "29"
+        self.write_bundle(self.version, {0: 'test "$#" = 10 && test "$9" = 32212254720'})
+        self.assert_ok(self.invoke(extra=("--scheduled",)))
+        self.assertEqual(self.sequence(), ["0:dry-run", "0:apply"])
+        status = self.status()
+        self.assertEqual(status["lastRegularStartedEpoch"], previous["startedEpoch"])
+        self.assertEqual({step["group"] for step in status["steps"]}, {"outfit-disk-pressure"})
+
+    def test_manual_request_runs_regular_sweep_before_next_interval(self):
+        self.assert_ok(self.invoke(extra=("--scheduled",)))
+        self.events.unlink()
+        self.assert_ok(self.invoke("run-now", HOST_HARNESS))
+        self.assert_ok(self.invoke(extra=("--scheduled",)))
+        self.assertEqual(len(self.sequence()), 6)
+        self.assertFalse((self.service / "run-request.json").exists())
+
+    def test_manual_request_still_kicks_launchd_when_disk_is_full(self):
+        harness = HOST_HARNESS.replace("service.launchctl = launchctl", """
+service.launchctl = launchctl
+def disk_full(path, value):
+    import errno
+    assert path.name == "run-request.json"
+    raise OSError(errno.ENOSPC, "fixture disk full")
+service.atomic_json = disk_full
+""")
+        result = self.invoke("run-now", harness)
+        self.assert_ok(result)
+        self.assertIn("requesting a pressure check", result.stderr)
+        self.assertTrue(any(call[0] == "kickstart" for call in json.loads(self.state.read_text())["calls"]))
 
     def test_busy_run_preserves_status_and_does_not_start_cleaners(self):
         status = self.service / "status.json"
@@ -394,8 +438,10 @@ class CleanupServiceTests(unittest.TestCase):
         self.plist.write_bytes(plistlib.dumps({
             "Label": LABEL,
             "ProgramArguments": ["/usr/bin/python3", "-I", str(script or self.version / FILES[0]),
-                                 "--on-host", "run", "--root", str(self.root)],
-            "StartInterval": 14400,
+                                 "--on-host", "run", "--root", str(self.root), "--scheduled"],
+            "StartInterval": 1800,
+            "Nice": 15,
+            "LowPriorityIO": True,
             "RunAtLoad": False,
             "EnvironmentVariables": {"PATH": self.env["PATH"],
                                      "LANG": "C", "LC_ALL": "C", "TZ": "UTC"},
@@ -468,7 +514,7 @@ class CleanupServiceTests(unittest.TestCase):
         result = self.install(bundle)
         self.assert_ok(result)
         plist = plistlib.loads(self.plist.read_bytes())
-        self.assertEqual(plist["StartInterval"], 14400)
+        self.assertEqual(plist["StartInterval"], 1800)
         self.assertFalse(plist["RunAtLoad"])
         self.assertEqual(plist["ProgramArguments"][0], "/usr/bin/python3")
         self.assertEqual(plist["ProgramArguments"][2], str(self.version / FILES[0]))
