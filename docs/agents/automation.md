@@ -1647,21 +1647,26 @@ sv exec -- ./scripts/remote/cleanup-simulator-app.sh --dry-run
 sv exec -- ./scripts/remote/cleanup-simulator-app.sh --apply
 ```
 
-The scheduled run pass in `scripts/remote/cleanup-remote-runs.sh` retries
-cache removal for verified runs after 24 hours. The manual cap is ten runs.
-It never removes a worktree or a run folder. A separate simulator receipt
-allows removal of that run's exact shutdown clone. Unrecognized folders count
-toward `manual_review`. The timed preview and cleanup skip size scans of
-unidentified trees. Never infer ownership from age.
+The run pass in `scripts/remote/cleanup-remote-runs.sh` prunes rebuildable
+caches after confirmed completion. The manual cap is ten runs. It never
+removes a worktree or run folder. A separate simulator receipt allows removal
+of the run's exact shutdown clone after copy verification and 24 hours.
+Unrecognized folders count toward `manual_review`. The timed preview and
+cleanup skip size scans of unidentified trees. Never infer ownership from age.
 
 Each producer writes a regular `run-cleanup.json` atomically. Version 1 has
 `schemaVersion`, `owner`, `runLabel`, `runID` (32 lowercase hex digits),
 `remoteRunRoot` (physical path), `device` and `inode` (directory identity),
-and `state`. Toastty also binds `worktreeDevice` and `worktreeInode`. Only
-`verified` authorizes cleanup. Keep the state at `running` until completion
-and verified transfer. Use `kept` or a `.keep` marker for explicit retention.
-Hold an exclusive flock on the run directory during acknowledgement and
-cleanup. The cleaner derives cache paths from the parent and owner.
+and `state`. Toastty also binds `worktreeDevice` and `worktreeInode`. The
+producer keeps `running` until it verifies the transfer and records
+`verified`. A separate admission or detached exit receipt can prove that a
+run with a pending copy has ended. The cleaner can then prune its rebuildable
+caches. It waits for `verified` to prune output included in a native full
+artifact copy or to remove simulator data. Producers also require copy
+verification before removing the run folder. Use `kept` or `.keep` for explicit
+retention. Hold an exclusive flock on the run directory during acknowledgement
+and cleanup. The cleaner derives cache paths from the parent and owner.
+Ghostty XCFrameworks can serve other worktrees and stay outside the cache sweep.
 
 | Parent | Owner | Rebuildable files |
 | --- | --- | --- |

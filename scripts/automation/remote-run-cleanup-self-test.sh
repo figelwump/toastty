@@ -303,6 +303,10 @@ write_manifest no-end outfit-runs running
 write_manifest marked outfit-runs running
 rm "$REMOTE_GUI/test-runs/legacy/cache-policy.json" "$REMOTE_GUI/outfit-runs/no-end/admission.json"
 echo '{"fullArtifacts":true,"keepRemote":false}' >"$REMOTE_GUI/test-runs/full/cache-policy.json"
+framework="$REMOTE_GUI/worktrees/full/Dependencies/GhosttyKit.Debug.xcframework"
+mkdir -p "$framework" "$REMOTE_GUI/worktrees/legacy/Dependencies"
+echo shared >"$framework/framework"
+ln -s "$framework" "$REMOTE_GUI/worktrees/legacy/Dependencies/GhosttyKit.Debug.xcframework"
 outfit="$REMOTE_GUI/outfit-runs"
 touch "$outfit/marked/desktop-active"
 mkdir -p "$outfit/outfit/src/node_modules/sdk/lib"
@@ -356,4 +360,6 @@ full="$REMOTE_GUI/test-runs/full"
 id="$(jq -r .runID "$full/run-cleanup.json")"
 /usr/bin/python3 -I "$ROOT_DIR/scripts/remote/run-cleanup.py" finish "$full" "$id"
 [[ ! -e "$full/Derived/Build/Products" && -f "$full/evidence.log" ]] || fail_test "acknowledged output was not pruned"
+[[ -f "$REMOTE_GUI/worktrees/legacy/Dependencies/GhosttyKit.Debug.xcframework/framework" ]] ||
+  fail_test "the sweep removed an input linked by another worktree"
 printf 'ok: remote run cleanup self-test passed\n'

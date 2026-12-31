@@ -23,9 +23,10 @@ DERIVED = tuple(f"{base}/{item}" for base in ("Derived", "run/Derived", "paired-
                 for item in ("Build/Intermediates.noindex", "Build/Products", "Index.noindex",
                              "ModuleCache.noindex", "SourcePackages", "SDKStatCaches.noindex",
                              "SDKExplicitPrecompiledModules", "CompilationCache.noindex"))
+# Other checkouts can link to an XCFramework in this worktree. The cache
+# sweep owns only entries that are private to this run.
 WORKTREE = ("Tuist/.build", "ios/Tuist/.build", ".build", "ios/.build", "node_modules",
-            "WebPanels/LocalDocumentApp/node_modules", "WebPanels/ScratchpadApp/node_modules",
-            "Dependencies/GhosttyKit.Debug.xcframework", "Dependencies/GhosttyKit.Release.xcframework")
+            "WebPanels/LocalDocumentApp/node_modules", "WebPanels/ScratchpadApp/node_modules")
 RUN_CACHES = {
     "outfit": ("src/node_modules", "src/packages/desktop/out"),
     "ghostty": ("source/.zig-cache", "zig-global-cache"),
@@ -216,8 +217,7 @@ def caches(run, data):
     for base, names in groups:
         for name in names:
             path = base / name
-            # Bootstrap normally links the shared Ghostty frameworks. Never
-            # follow a link, including a link at an intermediate component.
+            # Never follow a link, including one at an intermediate component.
             if path.is_symlink() or not path.exists():
                 continue
             current = path
