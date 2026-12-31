@@ -22,13 +22,21 @@ PREFIXES = ("remote-run-cleanup", "remote-simulator-cleanup", "remote-simulator-
 LABEL = "com.giantthings.toastty.remote-cleanup"
 REVISION = "a" * 40
 
-# Only launchctl is replaced. The fake persists the relevant launchd state and
-# rejects bootstrapping a loaded service, as the real command does.
-HOST_HARNESS = r'''
-import importlib.util, json, os, pathlib, subprocess, sys
+# All service subprocesses use the test's disk reading. Otherwise portable
+# tests of the regular sweep enter the pressure sweep on a low-space host.
+SERVICE_FIXTURE = r'''
+import importlib.util, os, sys
 spec = importlib.util.spec_from_file_location("cleanup_service", sys.argv[1])
 service = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(service)
+free = int(os.environ.get("FIXTURE_FREE_GIB", "60")) * 1024**3
+service.shutil.disk_usage = lambda root: type("Usage", (), {"free": free, "total": 100 * 1024**3})()
+'''
+
+# The fake persists the relevant launchd state and rejects bootstrapping a
+# loaded service, as the real command does.
+HOST_HARNESS = r'''
+import json, pathlib, subprocess
 # Use this disposable host's PATH for dependency checks and its generated plist.
 service.HOST_PATH = os.environ["PATH"]
 state_path = pathlib.Path(os.environ["FAKE_LAUNCHD_STATE"])
@@ -67,14 +75,7 @@ except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
     sys.exit(1)
 '''
 
-# Keep scheduled runs independent of the CI machine's free space.
-DISK_HARNESS = r'''
-import importlib.util, os, sys
-spec = importlib.util.spec_from_file_location("cleanup_service", sys.argv[1])
-service = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(service)
-free = int(os.environ.get("FIXTURE_FREE_GIB", "60")) * 1024**3
-service.shutil.disk_usage = lambda root: type("Usage", (), {"free": free, "total": 100 * 1024**3})()
+RUN_HARNESS = r'''
 sys.argv = [sys.argv[1], *sys.argv[2:]]
 try:
     sys.exit(service.main())
@@ -86,10 +87,7 @@ except (OSError, ValueError, KeyError) as error:
 '''
 
 STATUS_ENOSPC_HARNESS = r'''
-import errno, importlib.util, sys
-spec = importlib.util.spec_from_file_location("cleanup_service", sys.argv[1])
-service = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(service)
+import errno
 atomic_json = service.atomic_json
 def write(path, value):
     if path.name == "status.json":
@@ -101,20 +99,13 @@ sys.exit(service.main())
 '''
 
 TIMEOUT_HARNESS = r'''
-import importlib.util, sys
-spec = importlib.util.spec_from_file_location("cleanup_service", sys.argv[1])
-service = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(service)
 service.PREVIEW_TIMEOUT = 0.2
 sys.argv = [sys.argv[1], *sys.argv[2:]]
 sys.exit(service.main())
 '''
 
 ERROR_LOG_ENOSPC_HARNESS = r'''
-import errno, importlib.util, sys
-spec = importlib.util.spec_from_file_location("cleanup_service", sys.argv[1])
-service = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(service)
+import errno
 bounded_log = service.bounded_log
 def read_log(path):
     if path.name == "launchd-error.log":
@@ -190,12 +181,12 @@ class CleanupServiceTests(unittest.TestCase):
         (directory / "bundle.json").write_text(json.dumps(metadata))
         (directory / "bundle.json").chmod(0o600)
 
-    def argv(self, action="run", harness=DISK_HARNESS, extra=()):
+    def argv(self, action="run", harness=RUN_HARNESS, extra=()):
         source = SOURCE if action == "install" else self.version / FILES[0]
         arguments = [str(source), "--on-host", action, "--root", str(self.root), *extra]
-        return [sys.executable, "-I", *(["-c", harness] if harness else []), *arguments]
+        return [sys.executable, "-I", "-c", SERVICE_FIXTURE + harness, *arguments]
 
-    def invoke(self, action="run", harness=DISK_HARNESS, extra=()):
+    def invoke(self, action="run", harness=RUN_HARNESS, extra=()):
         return subprocess.run(self.argv(action, harness, extra), env=self.env,
                               capture_output=True, text=True, timeout=15)
 
