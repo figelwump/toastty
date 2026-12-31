@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,8 +18,8 @@ function status(root) {
   assert.equal(p.status, 0, p.stderr);
   return JSON.parse(p.stdout);
 }
-function run(root, label, resource, options = [], command = ["python3", "-c", "import time; time.sleep(30)"]) {
-  const child = spawn("python3", [helper, "run", "--root", root, "--label", label, "--resource", resource, "--timeout", "8", ...options, "--", ...command]);
+function run(root, label, resource, options = [], command = ["python3", "-c", "import time; time.sleep(30)"], launcher = [helper]) {
+  const child = spawn("python3", [...launcher, "run", "--root", root, "--label", label, "--resource", resource, "--timeout", "8", ...options, "--", ...command]);
   let stderr = "";
   child.stderr.on("data", (d) => { stderr += d; });
   child.finished = new Promise((resolve) => child.on("exit", (code, signal) => resolve({ code, signal, stderr })));
@@ -96,6 +96,63 @@ test("two compute workers overlap; a third waits and records actual queue time",
   assert.equal(evidence.resource, "compute");
   assert.ok(evidence.queueSeconds > 0);
   assert.equal(evidence.exitCode, 0);
+});
+
+function diskFixture(root, freeGiB) {
+  mkdirSync(join(root, ".cleanup-service"));
+  writeFileSync(join(root, ".cleanup-service/config.json"), '{"reserveDiskForAdmission":true}');
+  const measurement = join(root, "free-gib");
+  function setFree(value) {
+    writeFileSync(measurement + ".tmp", String(value));
+    renameSync(measurement + ".tmp", measurement);
+  }
+  setFree(freeGiB);
+  const fixturePython = `
+import pathlib, runpy, shutil, sys, types
+measurement = pathlib.Path(sys.argv.pop(1))
+shutil.disk_usage = lambda path: types.SimpleNamespace(free=int(measurement.read_text()) * 1024**3)
+runpy.run_path(sys.argv.pop(1), run_name="__main__")
+`;
+  return { setFree, launcher: ["-c", fixturePython, measurement, helper] };
+}
+
+test("a second run waits for disk reserved by the first and starts after space is available", async (t) => {
+  const root = fixture(t);
+  const { setFree, launcher } = diskFixture(root, 15);
+  const first = run(root, "first-install", "compute", [], undefined, launcher);
+  t.after(() => stop(first));
+  await until(() => status(root).running.length === 1);
+  const receipt = join(root, "new-job.json");
+  const second = run(root, "second-install", "compute", ["--report", receipt], ["true"], launcher);
+  t.after(() => stop(second));
+  await until(() => status(root).waiting.some((row) => row.diskWait?.requiredBytes === 20 * 1024**3));
+  assert.equal(status(root).running[0].label, "first-install");
+  assert.equal(existsSync(receipt), false);
+  setFree(21);
+  const result = await second.finished;
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stderr, /waiting for disk space/);
+  assert.equal(JSON.parse(readFileSync(receipt, "utf8")).state, "finished");
+});
+
+test("an admitted build reaches the desktop past an earlier job held for disk space", async (t) => {
+  const root = fixture(t);
+  const { setFree, launcher } = diskFixture(root, 29);
+  const owner = run(root, "desktop-owner", "desktop", [], undefined, launcher);
+  t.after(() => stop(owner));
+  await until(() => status(root).running.length === 1);
+  const waiting = run(root, "new-desktop-job", "desktop", [], ["true"], launcher);
+  t.after(() => stop(waiting));
+  await until(() => status(root).waiting.length === 1);
+  const build = run(root, "already-built", "compute", [], ["python3", ...launcher, "acquire-desktop", "--root", root], launcher);
+  t.after(() => stop(build));
+  await until(() => status(root).waiting.some((row) => row.label === "already-built" && row.phase === "desktop"));
+  setFree(11);
+  await stop(owner);
+  const result = await build.finished;
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(status(root).waiting[0].label, "new-desktop-job");
+  await stop(waiting);
 });
 
 test("desktop ownership is exclusive without blocking an eligible compute worker", async (t) => {

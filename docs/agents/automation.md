@@ -1647,21 +1647,26 @@ sv exec -- ./scripts/remote/cleanup-simulator-app.sh --dry-run
 sv exec -- ./scripts/remote/cleanup-simulator-app.sh --apply
 ```
 
-The scheduled run pass in `scripts/remote/cleanup-remote-runs.sh` retries
-cache removal for verified runs after 24 hours. The manual cap is ten runs.
-It never removes a worktree or a run folder. A separate simulator receipt
-allows removal of that run's exact shutdown clone. Unrecognized folders count
-toward `manual_review`. The timed preview and cleanup skip size scans of
-unidentified trees. Never infer ownership from age.
+The run pass in `scripts/remote/cleanup-remote-runs.sh` prunes rebuildable
+caches after confirmed completion. The manual cap is ten runs. It never
+removes a worktree or run folder. A separate simulator receipt allows removal
+of the run's exact shutdown clone after copy verification and 24 hours.
+Unrecognized folders count toward `manual_review`. The timed preview and
+cleanup skip size scans of unidentified trees. Never infer ownership from age.
 
 Each producer writes a regular `run-cleanup.json` atomically. Version 1 has
 `schemaVersion`, `owner`, `runLabel`, `runID` (32 lowercase hex digits),
 `remoteRunRoot` (physical path), `device` and `inode` (directory identity),
-and `state`. Toastty also binds `worktreeDevice` and `worktreeInode`. Only
-`verified` authorizes cleanup. Keep the state at `running` until completion
-and verified transfer. Use `kept` or a `.keep` marker for explicit retention.
-Hold an exclusive flock on the run directory during acknowledgement and
-cleanup. The cleaner derives cache paths from the parent and owner.
+and `state`. Toastty also binds `worktreeDevice` and `worktreeInode`. The
+producer keeps `running` until it verifies the transfer and records
+`verified`. A separate admission or detached exit receipt can prove that a
+run with a pending copy has ended. The cleaner can then prune its rebuildable
+caches. It waits for `verified` to prune output included in a native full
+artifact copy or to remove simulator data. Producers also require copy
+verification before removing the run folder. Use `kept` or `.keep` for explicit
+retention. Hold an exclusive flock on the run directory during acknowledgement
+and cleanup. The cleaner derives cache paths from the parent and owner.
+Ghostty XCFrameworks can serve other worktrees and stay outside the cache sweep.
 
 | Parent | Owner | Rebuildable files |
 | --- | --- | --- |
@@ -1689,8 +1694,9 @@ Scripts must wait for the processes that write evidence.
 The local evidence directory must be new. After admission reports that the job
 ended, the wrapper verifies the copy and passes its run ID to the same cleanup
 helper. On successful cleanup, the run folder, source and evidence stay on the
-mini. A missing completion record or failed evidence copy leaves the caches in
-place. Check the cleaner with `sv exec -- scripts/remote/cleanup-remote-runs.sh
+mini. A failed evidence copy leaves the run and its evidence available for
+collection. The scheduled cleaner can release the Zig caches once admission
+confirms the job ended. Check the cleaner with `sv exec -- scripts/remote/cleanup-remote-runs.sh
 --dry-run`. Historical folders without records stay unidentified.
 
 After a disconnect or a failed transfer, retry collection from the Toastty
@@ -1851,8 +1857,8 @@ project to run a preview before applying the same policy:
 ```
 
 The dedicated remote validation Mac also needs three separate cleanup passes.
-`scripts/remote/cleanup-remote-runs.sh` prunes verified run caches and
-removes their exact shutdown simulator clones. Then
+`scripts/remote/cleanup-remote-runs.sh` prunes rebuildable caches of ended runs
+and removes their exact shutdown simulator clones after a verified copy. Then
 `scripts/remote/cleanup-simulators.sh` targets only the legacy
 `Plate Remote remote-test-*` and `Plate Remote remote-validate-*` devices
 created by earlier automation.
@@ -1886,10 +1892,30 @@ sv exec -- ./scripts/remote/cleanup-simulator-app.sh --apply
 
 Use the host service when remote cleanup must continue without the local computer
 or Codex App. It runs the three existing remote cleaners every four hours, each
-with a dry-run before apply. A failed preview skips that group's apply; the other
-groups continue. Run retention stays at 24 hours, with a cap of 30 runs per
-execution. Active processes, `.keep` markers, invalid ownership and booted
-simulators remain protected. Failed process inventories stop run deletion.
+with a dry-run before apply. A failed preview skips that group's apply. The other
+groups continue.
+
+The run cleaner can prune known rebuildable cache paths once ownership and
+completion are confirmed. The next regular pass can reclaim these caches even if
+the evidence copy is still pending. The sweep keeps run folders, source, logs,
+evidence, and directories marked with `.keep` or `desktop-active`, including
+markers inside a cache. It also protects live processes and booted simulators.
+An unavailable process inventory prevents deletion.
+
+A native `--full-artifacts` run includes its build outputs in the requested
+copy. Those outputs stay until the copy is verified. The cleaner takes the
+same precaution when an older native run has no artifact policy. Disposable
+simulator data still requires a verified copy and 24 hours of retention.
+Each scheduled apply processes up to 30 eligible runs.
+
+Updated admission helpers enforce a disk allowance on hosts with this policy
+installed. A new job needs 4 GiB of headroom plus 8 GiB for itself and each
+already admitted job. For example, with one job admitted and 15 GiB free, the
+next job waits for 20 GiB or for the first job to finish. The shared queue reports
+this wait in `diskWait`. Running jobs and jobs moving from build to desktop
+continue. The allowance protects staging and does not cap an individual job's
+disk use. Callers with older copies of the admission script need to update
+those copies to participate.
 
 Install only after reviewing, testing and committing the five service source
 files. From that commit's checkout, these commands target the existing configured

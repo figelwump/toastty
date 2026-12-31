@@ -40,7 +40,7 @@ const fixtureExecution = [
   '  *) exit 78 ;;',
   'esac',
   `printf 'remote evidence\\n' >"$2/evidence.log"`,
-  `printf '%s' '{"state":"finished"}' >"$2/admission.json"`,
+  `printf '{"label":"%s","state":"finished","exitCode":0,"endedAt":%s}' "$(basename "$2")" "$(date +%s)" >"$2/admission.json"`,
   'case "$4" in',
   '  */scripts/remote/test.sh) : >"$2/COMPLETED" ;;',
   '  */scripts/remote/validate.sh) : >"$2/EXECUTION_FINISHED"; : >"$2/CLEANUP_CONFIRMED" ;;',

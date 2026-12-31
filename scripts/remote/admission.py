@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import fcntl
 import json
 import math
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -27,6 +29,8 @@ import time
 import uuid
 
 WORKERS = 2
+DISK_FLOOR = 4 * 1024**3
+DISK_PER_RUN = 8 * 1024**3
 # A blocked desktop reservation is released only after this settle time, and
 # only when no process refers to the run's folders.
 REAP_GRACE_SECONDS = 120
@@ -74,6 +78,16 @@ def write_request(path: Path, value: dict) -> None:
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def write_disk_wait(path: Path, row: dict) -> None:
+    # The lease still represents waiting work if there is no room to
+    # publish the disk status. Admission itself still requires a write.
+    try:
+        write_request(path, row)
+    except OSError as error:
+        if error.errno != errno.ENOSPC:
+            raise
 
 
 def contained(root: Path, value: str | None) -> Path | None:
@@ -216,12 +230,36 @@ def snapshot(rows: list[dict]) -> dict:
     now = time.time()
     result = {"workerLimit": WORKERS, "desktopLimit": 1, "running": [], "waiting": [], "blocked": []}
     for row in rows:
-        value = {k: row[k] for k in ("id", "label", "resource", "phase", "pid", "queuedAt", "startedAt", "releaseMarker", "unmanaged") if k in row}
+        value = {k: row[k] for k in ("id", "label", "resource", "phase", "pid", "queuedAt", "startedAt", "releaseMarker", "unmanaged", "diskWait") if k in row}
         value["elapsedSeconds"] = None if row.get("unmanaged") else round(max(0, now - row.get("startedAt", row["queuedAt"])), 2)
         if row["state"] == "waiting":
             value["queuePosition"] = len(result["waiting"]) + 1
         result[row["state"]].append(value)
     return result
+
+
+def disk_wait(root: Path, rows: list[dict]) -> dict | None:
+    # Only hosts that installed the pressure policy use these limits. Keep
+    # the admission guard in force during a service restart or upgrade.
+    try:
+        policy = read_request(root / ".cleanup-service/config.json")
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return {"reason": "cleanup policy unreadable"}
+    if not isinstance(policy, dict):
+        return {"reason": "cleanup policy invalid"}
+    if policy.get("reserveDiskForAdmission") is not True:
+        return None
+    admitted = sum(row["state"] != "waiting" or "startedAt" in row for row in rows)
+    required = DISK_FLOOR + (admitted + 1) * DISK_PER_RUN
+    try:
+        available = shutil.disk_usage(root).free
+    except OSError:
+        return {"reason": "disk measurement unavailable"}
+    if available < required:
+        return {"freeBytes": available, "requiredBytes": required}
+    return None
 
 
 def eligible(rows: list[dict], own_id: str) -> bool:
@@ -374,13 +412,25 @@ def execute(args, root: Path, state: Path) -> int:
             with guard(state):
                 rows = inventory(state, reap=True)
                 rows += legacy_activity(root, rows)
-                if eligible(rows, request_id):
+                wait = disk_wait(root, rows)
+                if wait is None and eligible(rows, request_id):
+                    row.pop("diskWait", None)
                     row.update(state="running", startedAt=time.time(), queueSeconds=time.monotonic() - begun)
                     write_request(path, row)
                     break
                 if time.monotonic() >= next_log:
-                    owners = ", ".join(r["label"] for r in rows if r["state"] != "waiting")
-                    print(f"[admission] {args.label} waiting for {args.resource}; owners: {owners or 'earlier waiting work'}", file=sys.stderr, flush=True)
+                    if wait is not None:
+                        row["diskWait"] = wait
+                        write_disk_wait(path, row)
+                        reason = wait.get("reason")
+                        if reason is None:
+                            reason = f"{wait['freeBytes']} bytes free, {wait['requiredBytes']} required"
+                        print(f"[admission] {args.label} waiting for disk space: {reason}", file=sys.stderr, flush=True)
+                    else:
+                        if row.pop("diskWait", None) is not None:
+                            write_disk_wait(path, row)
+                        owners = ", ".join(r["label"] for r in rows if r["state"] != "waiting")
+                        print(f"[admission] {args.label} waiting for {args.resource}; owners: {owners or 'earlier waiting work'}", file=sys.stderr, flush=True)
                     next_log = time.monotonic() + 15
             elapsed = time.monotonic() - begun
             if elapsed >= args.timeout:
@@ -494,6 +544,10 @@ def acquire_desktop(root: Path, state: Path) -> int:
         with guard(state):
             rows = inventory(state, reap=True)
             rows += legacy_activity(root, rows)
+            if disk_wait(root, rows) is not None:
+                # A build already owns a disk allowance. A queued job that
+                # cannot reserve space must not keep that build from finishing.
+                rows = [r for r in rows if r["state"] != "waiting" or "startedAt" in r]
             if eligible(rows, request_id):
                 row.update(state="running", desktopStartedAt=time.time(),
                            desktopQueueSeconds=round(time.monotonic() - begun, 2))

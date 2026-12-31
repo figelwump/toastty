@@ -24,8 +24,8 @@ usage() {
   cat <<'EOF'
 Usage: ./scripts/remote/cleanup-remote-runs.sh --dry-run|--apply
 
-Prune only known caches of ended, copy-verified runs. Keep run folders,
-source, evidence, explicitly kept runs and anything with uncertain ownership.
+Prune known caches of ended runs. Keep run folders, source, evidence,
+explicitly kept runs and anything with uncertain ownership.
 
 Run through `sv exec --` so the manifest-scoped remote host and roots are
 available. The default is a dry run.
@@ -33,7 +33,7 @@ available. The default is a dry run.
 Options:
   --dry-run             Report eligible remote runs without deleting them.
   --apply               Revalidate and prune eligible caches.
-  --max-age-hours <n>   Retention in hours (default: 24).
+  --max-age-hours <n>   Retention for copied simulator data (default: 24).
   --max-delete <n>      Maximum runs pruned per apply (default: 10).
   -h, --help            Show this help.
 EOF
@@ -141,7 +141,7 @@ cleanup_lock_is_stale() {
 }
 
 run_remote_mode() {
-  [[ $# -eq 7 ]] || fail "invalid remote cleanup invocation"
+  [[ $# -eq 7 || $# -eq 8 ]] || fail "invalid remote cleanup invocation"
   MODE="$1"
   NOW_EPOCH="$2"
   MAX_AGE_HOURS="$3"
@@ -149,6 +149,11 @@ run_remote_mode() {
   REMOTE_REPO_ROOT="$(decode_base64 "$5")"
   REMOTE_GUI_ROOT="$(decode_base64 "$6")"
   local expected_script_name="$7"
+  local service_lock=()
+  if [[ $# -eq 8 ]]; then
+    [[ "$8" =~ ^[0-9]+$ ]] || fail "invalid cleanup service lock descriptor"
+    service_lock=("$8")
+  fi
   [[ "$expected_script_name" == "cleanup-remote-runs.sh" ]] || fail "invalid script identity"
 
   [[ "$MODE" == "dry-run" || "$MODE" == "apply" ]] || fail "invalid mode: $MODE"
@@ -161,7 +166,7 @@ run_remote_mode() {
   require_command jq
   require_command ps
   validate_remote_identity
-  if [[ "$MODE" == "apply" ]]; then
+  if [[ "$MODE" == "apply" && $# -eq 7 ]]; then
     LOCK_DIR="$REMOTE_GUI_ROOT/.remote-run-cleanup.lock"
     if ! mkdir "$LOCK_DIR" 2>/dev/null; then
       if cleanup_lock_is_stale "$LOCK_DIR"; then
@@ -188,12 +193,14 @@ run_remote_mode() {
     fi
   fi
 
+  # The helper validates the installed service's inherited lock. This lets
+  # scheduled cleanup recover space without creating another lock directory.
   # SSH receives the caller's helper. launchd uses the hash-checked bundle.
   if [[ -n "${RUN_CLEANUP_SOURCE:-}" ]]; then
-    /usr/bin/python3 -I - sweep "$REMOTE_GUI_ROOT" "$MODE" "$((NOW_EPOCH - MAX_AGE_HOURS * 3600))" "$MAX_DELETE_COUNT" <<<"$RUN_CLEANUP_SOURCE"
+    /usr/bin/python3 -I - sweep "$REMOTE_GUI_ROOT" "$MODE" "$((NOW_EPOCH - MAX_AGE_HOURS * 3600))" "$MAX_DELETE_COUNT" ${service_lock[@]+"${service_lock[@]}"} <<<"$RUN_CLEANUP_SOURCE"
   else
     /usr/bin/python3 -I "$(dirname "${BASH_SOURCE[0]}")/run-cleanup.py" sweep \
-      "$REMOTE_GUI_ROOT" "$MODE" "$((NOW_EPOCH - MAX_AGE_HOURS * 3600))" "$MAX_DELETE_COUNT"
+      "$REMOTE_GUI_ROOT" "$MODE" "$((NOW_EPOCH - MAX_AGE_HOURS * 3600))" "$MAX_DELETE_COUNT" ${service_lock[@]+"${service_lock[@]}"}
   fi
 }
 

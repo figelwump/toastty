@@ -189,15 +189,16 @@ def job_plist(config: dict) -> dict:
     script = service / "versions" / config["revision"] / FILES[0]
     return {"Label": LABEL, "ProgramArguments": [HOST_PYTHON, "-I", str(script),
             "--on-host", "run", "--root", config["root"]], "StartInterval": INTERVAL,
+            "Nice": 15, "LowPriorityIO": True,
             "RunAtLoad": False, "EnvironmentVariables": {"PATH": HOST_PATH, "LANG": "C", "LC_ALL": "C", "TZ": "UTC"},
             "WorkingDirectory": str(service), "StandardOutPath": "/dev/null",
             "StandardErrorPath": str(service / "launchd-error.log")}
 
 
-def cleaner_args(index: int, mode: str, config: dict, epoch: int) -> list[str]:
+def cleaner_args(index: int, mode: str, config: dict, epoch: int, lock_fd: int) -> list[str]:
     repo, root = (base64.b64encode(config[key].encode()).decode() for key in ("repo", "root"))
     if index == 0:
-        return [mode, str(epoch), "24", "30", repo, root, FILES[1]]
+        return [mode, str(epoch), "24", "30", repo, root, FILES[1], str(lock_fd)]
     if index == 1:
         return [mode, str(epoch), "24", repo, root]
     return [mode, repo, root, FILES[3]]
@@ -239,7 +240,7 @@ def execute_step(version: Path, service: Path, config: dict, status: dict,
     status["currentStep"] = result
     record(service, status)
     argv = ["/bin/bash", str(version / FILES[index + 1]), "--remote-exec",
-            *cleaner_args(index, mode, config, epoch)]
+            *cleaner_args(index, mode, config, epoch, lock_fd)]
     # No pipe: cleaners can finish safely after the supervisor exits. Detached
     # sessions also avoid launchd's default process-group cleanup on parent exit.
     try:
@@ -386,7 +387,8 @@ def install(bundle: Path, repo: Path, root: Path) -> dict:
                 bundle_at(stage)
                 stage.rename(version)
         config = {"schemaVersion": 1, "label": LABEL, "repo": str(repo), "root": str(root),
-                  "revision": metadata["revision"], "enabled": True, "installedAt": stamp()}
+                  "revision": metadata["revision"], "enabled": True, "installedAt": stamp(),
+                  "reserveDiskForAdmission": True}
         destination.parent.mkdir(parents=True, exist_ok=True)
         owned(destination.parent, directory=True)
         plist = job_plist(config)

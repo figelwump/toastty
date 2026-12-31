@@ -23,13 +23,21 @@ DERIVED = tuple(f"{base}/{item}" for base in ("Derived", "run/Derived", "paired-
                 for item in ("Build/Intermediates.noindex", "Build/Products", "Index.noindex",
                              "ModuleCache.noindex", "SourcePackages", "SDKStatCaches.noindex",
                              "SDKExplicitPrecompiledModules", "CompilationCache.noindex"))
+# Other checkouts can link to an XCFramework in this worktree. The cache
+# sweep owns only entries that are private to this run.
 WORKTREE = ("Tuist/.build", "ios/Tuist/.build", ".build", "ios/.build", "node_modules",
-            "WebPanels/LocalDocumentApp/node_modules", "WebPanels/ScratchpadApp/node_modules",
-            "Dependencies/GhosttyKit.Debug.xcframework", "Dependencies/GhosttyKit.Release.xcframework")
+            "WebPanels/LocalDocumentApp/node_modules", "WebPanels/ScratchpadApp/node_modules")
+RUN_CACHES = {
+    "outfit": ("src/node_modules", "src/packages/desktop/out"),
+    "ghostty": ("source/.zig-cache", "zig-global-cache"),
+    "toastty-test": DERIVED,
+    "toastty-gui": DERIVED,
+}
 
 
 class State(str, Enum):
-    RUNNING = "running"
+    # The on-disk value predates the separate admission completion receipt.
+    AWAITING_COPY = "running"
     VERIFIED = "verified"
     KEPT = "kept"
 
@@ -73,7 +81,7 @@ def start(run, keep):
     dev, ino = identity(run)
     data = dict(schemaVersion=1, owner=OWNERS[run.parent.name], runLabel=run.name,
                 remoteRunRoot=str(run), runID=uuid.uuid4().hex, device=dev, inode=ino,
-                state=State.KEPT if keep else State.RUNNING)
+                state=State.KEPT if keep else State.AWAITING_COPY)
     if data["owner"].startswith("toastty-"):
         data["worktreeDevice"], data["worktreeInode"] = identity(worktree(run))
     write(run, data)
@@ -109,19 +117,26 @@ def locked(run, *, wait=False):
         os.close(fd)
 
 
-def ended(run, data):
+def confirmed_exit(receipt):
+    require(type(receipt.get("exitCode")) is int and type(receipt.get("endedAt")) in (int, float)
+            and 0 < receipt["endedAt"] <= time.time(), "invalid-finished-receipt")
+
+
+def ended(run):
     if os.path.lexists(run / "desktop-active"):
         raise Retain("desktop-active")
-    if os.path.lexists(run / "detached.json"):
+    detached = os.path.lexists(run / "detached.json")
+    if detached:
         if not os.path.lexists(run / "detached-exit.json"):
             raise Retain("detached-run-active")
-        require(type(read(run / "detached-exit.json").get("exitCode")) is int)
+        confirmed_exit(read(run / "detached-exit.json"))
     if os.path.lexists(run / "admission.json"):
         admission = read(run / "admission.json")
-        require(admission.get("label", run.name) == run.name, "different-admission")
+        require(admission.get("label") == run.name, "different-admission")
         if admission.get("state") != "finished":
             raise Retain("admission-not-released")
-    elif data["owner"] != "ghostty" and not (run / "detached.json").exists():
+        confirmed_exit(admission)
+    elif not detached:
         raise Retain("no-end-record")
 
 
@@ -137,12 +152,25 @@ def idle(run, data, wait=0):
             time.sleep(0.5)
 
 
-def check_processes(run, data):
+def process_inventory():
     result = subprocess.run(["ps", "-axww", "-o", "pid=,command="], stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, text=True, errors="replace")
     rows = [line.split(None, 1) for line in result.stdout.splitlines()]
     require(result.returncode == 0 and rows and any(row and row[0].isdigit() for row in rows),
             "process-inventory-failed")
+    # A command can use a relative path or just hold an open file. Include
+    # working directories and executable images, excluding our directory lock.
+    lsof = shutil.which("lsof", path="/usr/sbin:/usr/bin")
+    require(lsof is not None, "open-file-inventory-unavailable: lsof not found")
+    files = subprocess.run([lsof, "-w", "-nP", "-a", "-u", str(os.getuid()), "-F0pn"],
+                           capture_output=True, text=True, errors="replace", timeout=15)
+    require(files.returncode == 0 and not files.stderr and files.stdout.startswith("p"),
+            "open-file-inventory-failed")
+    return rows, files.stdout.split("\0")
+
+
+def check_processes(run, data, inventory=None):
+    rows, files = process_inventory() if inventory is None else inventory
     paths = [run]
     if data["owner"].startswith("toastty-"):
         paths.append(worktree(run))
@@ -158,17 +186,9 @@ def check_processes(run, data):
             if any(pattern.search(row[1]) for pattern in patterns):
                 raise Retain(f"a process still refers to {run}; its build caches stay (pid={row[0]})")
 
-    # A command can use a relative path or just hold an open file. Include
-    # working directories and executable images, excluding our directory lock.
-    # Use system directories because this check authorizes deletion.
-    lsof = shutil.which("lsof", path="/usr/sbin:/usr/bin")
-    require(lsof is not None, "open-file-inventory-unavailable: lsof not found")
-    files = subprocess.run([lsof, "-w", "-a", "-u", str(os.getuid()), "-Fpn"],
-                           capture_output=True, text=True, errors="replace", timeout=15)
-    require(files.returncode == 0 and not files.stderr and files.stdout.startswith("p"),
-            "open-file-inventory-failed")
     pid = None
-    for line in files.stdout.splitlines():
+    for field in files:
+        line = field.lstrip("\n")
         if line.startswith("p"):
             pid = line[1:]
         elif line.startswith("n") and pid != str(os.getpid()):
@@ -177,17 +197,27 @@ def check_processes(run, data):
 
 
 def caches(run, data):
-    if data["owner"] == "outfit":
-        groups = [(run, ("src/node_modules", "src/packages/desktop/out"))]
-    elif data["owner"] == "ghostty":
-        groups = [(run, ("source/.zig-cache", "zig-global-cache"))]
-    else:
-        groups = [(run, DERIVED), (worktree(run), WORKTREE)]
+    paths = RUN_CACHES[data["owner"]]
+    groups = []
+    if data["owner"].startswith("toastty-"):
+        # Native callers can request the run's build products in their copy.
+        # The worktree is never part of that copy.
+        try:
+            policy = read(run / "cache-policy.json")
+        except FileNotFoundError:
+            policy = {"fullArtifacts": True, "keepRemote": False}
+        require(type(policy.get("fullArtifacts")) is bool
+                and type(policy.get("keepRemote")) is bool, "invalid-cache-policy")
+        if policy["keepRemote"]:
+            raise Retain("keep-remote")
+        if policy["fullArtifacts"] and data["state"] != State.VERIFIED:
+            paths = ()
+        groups.append((worktree(run), WORKTREE))
+    groups.insert(0, (run, paths))
     for base, names in groups:
         for name in names:
             path = base / name
-            # Bootstrap normally links the shared Ghostty frameworks. Never
-            # follow a link, including a link at an intermediate component.
+            # Never follow a link, including one at an intermediate component.
             if path.is_symlink() or not path.exists():
                 continue
             current = path
@@ -195,6 +225,39 @@ def caches(run, data):
                 require(not current.is_symlink() and not current.is_mount(), "unsafe-cache-path")
                 current = current.parent
             require(path.is_dir(), "unsafe-cache-path")
+            if any(has_keep(parent) for parent in path.parents if parent.is_relative_to(base)):
+                continue
+            yield from unprotected_cache(path)
+
+
+def has_keep(path):
+    return any(os.path.lexists(path / name) for name in (".keep", "desktop-active"))
+
+
+def unprotected_cache(cache):
+    """Return whole subtrees outside protected folders and their ancestors."""
+    protected = set()
+    ancestors = set()
+    device = cache.stat().st_dev
+
+    def fail(error):
+        raise error
+
+    for name, directories, files in os.walk(cache, onerror=fail):
+        path = Path(name)
+        require(path.stat().st_dev == device, "cache-crosses-mount")
+        if {".keep", "desktop-active"}.intersection(directories + files):
+            protected.add(path)
+            ancestors.update(parent for parent in path.parents if parent.is_relative_to(cache))
+            directories.clear()
+    remaining = [cache]
+    while remaining:
+        path = remaining.pop()
+        if path in protected:
+            continue
+        if path in ancestors:
+            remaining.extend(sorted(path.iterdir(), reverse=True))
+        else:
             yield path
 
 
@@ -250,11 +313,12 @@ def inside(base, expected, parents=()):
 
 def prune(run, data, paths, device=None, wait=0):
     idle(run, data, wait)
-    require(ownership(run) == data and data["state"] == State.VERIFIED)
-    ended(run, data)
+    require(ownership(run) == data and State(data["state"]) != State.KEPT)
+    ended(run)
     require(list(caches(run, data)) == paths, "cache-paths-changed")
+    shutdown_simulator = simulator(run, data)
     if device:
-        require(simulator(run, data) == device, "simulator-changed")
+        require(data["state"] == State.VERIFIED and shutdown_simulator == device, "simulator-changed")
         subprocess.run(["xcrun", "simctl", "delete", device], check=True)
     for path in paths:
         if path.is_relative_to(run):
@@ -263,20 +327,23 @@ def prune(run, data, paths, device=None, wait=0):
             base, expected = worktree(run), (data["worktreeDevice"], data["worktreeInode"])
         with inside(base, expected, path.relative_to(base).parts[:-1]):
             require(not os.path.ismount(path.name), "cache-crosses-mount")
-            shutil.rmtree(path.name)
+            if stat.S_ISDIR(os.lstat(path.name).st_mode):
+                shutil.rmtree(path.name)
+            else:
+                os.unlink(path.name)
 
 
 def finish(run, token, repo):
     with locked(run, wait=True):
         data = ownership(run)
         require(token == data["runID"], "different-run")
-        ended(run, data)
+        ended(run)
         state = State(data["state"])
         if state == State.KEPT:
             raise Retain("keep-remote")
         # Only a caller holding the verified copy can make this transition.
         # Publish it before deletion so the scheduler can retry a partial prune.
-        if state == State.RUNNING:
+        if state == State.AWAITING_COPY:
             data["state"] = State.VERIFIED
             with inside(run, (data["device"], data["inode"])):
                 write(Path("."), data)
@@ -284,7 +351,7 @@ def finish(run, token, repo):
             require(data["owner"].startswith("toastty-"))
             idle(run, data, 5)
             require(ownership(run) == data)
-            ended(run, data)
+            ended(run)
             subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", str(worktree(run))],
                            check=True)
             expected = (data["device"], data["inode"])
@@ -302,10 +369,22 @@ def finish(run, token, repo):
 
 
 def size(paths):
-    if not paths:
-        return 0
-    output = subprocess.check_output(["du", "-sk", *map(str, paths)], text=True)
-    return sum(int(line.split()[0]) for line in output.splitlines()) * 1024
+    total = 0
+    for start in range(0, len(paths), 128):
+        output = subprocess.check_output(["du", "-sk", *map(str, paths[start:start + 128])], text=True)
+        total += sum(int(line.split()[0]) for line in output.splitlines()) * 1024
+    return total
+
+
+def hold_service_lock(root, fd):
+    # The supervisor passes its permanent lock, including when no new
+    # directory entry can be written. Keep the per-run lock for all pruning.
+    named = (root / ".cleanup-service/run.lock").lstat()
+    inherited = os.fstat(fd)
+    require(stat.S_ISREG(named.st_mode) and named.st_uid == os.getuid()
+            and not named.st_mode & 0o022 and os.path.samestat(named, inherited),
+            "invalid-cleanup-service-lock")
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def sweep(root, mode, cutoff, limit):
@@ -316,20 +395,24 @@ def sweep(root, mode, cutoff, limit):
             identity(parent)
             candidates.extend(parent.iterdir())
     eligible = deleted = retained = manual = failures = reclaimed = total = 0
+    inventory = process_inventory() if candidates else None
     for run in candidates:
         try:
             with locked(run):
                 data = ownership(run)
-                if State(data.get("state")) != State.VERIFIED:
-                    raise Retain(data["state"])
-                ended(run, data)
-                if max(run.stat().st_mtime, (run / RECORD).stat().st_mtime) > cutoff:
-                    raise Retain("recent-modification")
+                state = State(data.get("state"))
+                if state == State.KEPT:
+                    raise Retain("keep-remote")
+                ended(run)
                 paths = list(caches(run, data))
-                device = simulator(run, data)
+                can_remove_simulator = (state == State.VERIFIED
+                                        and max(run.stat().st_mtime, (run / RECORD).stat().st_mtime) <= cutoff)
+                device = simulator(run, data) if paths or can_remove_simulator else None
+                if not can_remove_simulator:
+                    device = None
                 if not paths and not device:
                     raise Retain("no-caches")
-                idle(run, data)
+                check_processes(run, data, inventory)
                 count = size(paths)
                 total += count
                 eligible += 1
@@ -362,7 +445,10 @@ def main(action, *args):
     if action == "paths":
         print(*DERIVED, sep="\n")
     elif action == "sweep":
-        return sweep(Path(args[0]), args[1], int(args[2]), int(args[3]))
+        root, mode, cutoff, limit, *service_lock = args
+        if service_lock:
+            hold_service_lock(Path(root), int(service_lock[0]))
+        return sweep(Path(root), mode, int(cutoff), int(limit))
     else:
         run = Path(args[0]).absolute()
         run = run.parent.parent.resolve(strict=True) / run.parent.name / run.name
