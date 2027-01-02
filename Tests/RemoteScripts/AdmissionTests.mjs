@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { realpathSync } from "node:fs";
 
 // Real processes and flock leases, with no Xcode, app, SSH or provider calls.
 const helper = fileURLToPath(new URL("../../scripts/remote/admission.py", import.meta.url));
@@ -316,4 +317,75 @@ test("status does not release a leftover marker", async (t) => {
   writeFileSync(requestPath, JSON.stringify({ ...JSON.parse(readFileSync(requestPath, "utf8")), blockedAt: 0 }));
   assert.equal(status(root).blocked.length, 1);
   assert.equal(existsSync(marker), true);
+});
+
+function fakePS(root) {
+  const bin = join(root, "bin"), listing = join(bin, "listing");
+  mkdirSync(bin);
+  // Only this child PATH sees the fixture. The byte never appears in argv.
+  writeFileSync(join(bin, "ps"), String.raw`#!/bin/sh
+case "$*" in
+  '-axww -o pid=,command=') exec /bin/cat "$(/usr/bin/dirname "$0")/listing" ;;
+  '-o lstart= -p 4242')
+    printf 'Mon Jan  4 12:00:00 2027\n'
+    printf 'ps: diagnostic with byte \377\n' >&2 ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o700 });
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, LC_ALL: "C", PYTHONUTF8: "0" };
+  return {
+    list: (rows) => writeFileSync(listing, Buffer.concat(rows.map((row) => Buffer.from(row)))),
+    call: (action, ...args) => spawnSync("python3", [helper, action, "--root", root, ...args], { encoding: "utf8", env, timeout: 5000 }),
+  };
+}
+
+test("invalid UTF-8 in ps output preserves legacy jobs and allows an idle queue to admit work", (t) => {
+  const root = join(realpathSync(fixture(t)), "queue-é");
+  mkdirSync(root);
+  const ps = fakePS(root);
+  const unrelated = ["  4241 /bin/other ", [0xff], "\n"];
+  ps.list([...unrelated, `  4242 /Applications/Xcode.app/usr/bin/xcodebuild -derivedDataPath ${root}/test-runs/legacy/Derived `, [0xff], "\n"]);
+  const busy = ps.call("status");
+  assert.equal(busy.status, 0, busy.stderr);
+  assert.deepEqual(JSON.parse(busy.stdout).running.map(({ label, pid }) => [label, pid]), [["legacy", 4242]]);
+
+  ps.list(unrelated);
+  const sentinel = join(root, "admitted");
+  const run = ps.call("run", "--label", "idle", "--resource", "desktop", "--", "touch", sentinel);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(existsSync(sentinel), true);
+});
+
+test("invalid UTF-8 in ps output preserves and releases leftover desktop reservations", async (t) => {
+  const root = realpathSync(fixture(t)), runDir = join(root, "test-runs", "ended"), marker = join(runDir, "desktop-active");
+  mkdirSync(runDir, { recursive: true });
+  const setup = run(root, "ended", "desktop", ["--release-marker", marker], ["touch", marker]);
+  await setup.finished;
+  const [blocked] = status(root).blocked;
+  const requestPath = join(root, ".admission", "requests", `${blocked.id}.json`);
+  writeFileSync(requestPath, JSON.stringify({ ...JSON.parse(readFileSync(requestPath, "utf8")), blockedAt: 0 }));
+
+  const ps = fakePS(root);
+  ps.list(["  4242 /bin/other ", [0xff], ` ${runDir}/Derived\n`]);
+  const waiting = ps.call("run", "--label", "still-blocked", "--resource", "desktop", "--timeout", "1", "--", "true");
+  assert.equal(waiting.status, 75, waiting.stderr);
+  assert.equal(existsSync(marker), true);
+
+  ps.list([`  4242 /bin/other ${runDir}`, [0xff], "\n"]);
+  const next = ps.call("run", "--label", "after-release", "--resource", "desktop", "--", "true");
+  assert.equal(next.status, 0, next.stderr);
+  assert.equal(existsSync(marker), false);
+  assert.equal(JSON.parse(readFileSync(join(runDir, "DESKTOP_RELEASED"), "utf8")).label, "ended");
+});
+
+test("invalid UTF-8 in ps diagnostics preserves detached process identity", (t) => {
+  const root = fixture(t), dir = join(root, "runs", "detached");
+  mkdirSync(dir, { recursive: true });
+  const ps = fakePS(root);
+  for (const [start, running] of [["Mon Jan  4 12:00:00 2027", true], ["Mon Jan  4 12:00:01 2027", false]]) {
+    writeFileSync(join(dir, "detached.json"), JSON.stringify({ pid: 4242, start }));
+    const probe = ps.call("probe", "--dir", dir);
+    assert.equal(probe.status, 0, probe.stderr);
+    assert.equal(JSON.parse(probe.stdout).running, running);
+  }
 });

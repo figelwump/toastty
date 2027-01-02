@@ -91,9 +91,11 @@ def paths_in_use(paths: list[Path]) -> bool:
     The wrappers confirm their own cleanup with the same rule. A failed
     process inventory counts as in use: unknown ownership is not idle.
     """
+    # Decode argv like filesystem paths, preserving any undecodable bytes.
     try:
         output = subprocess.run(["ps", "-axww", "-o", "pid=,command="],
-                                check=True, capture_output=True, text=True).stdout
+                                check=True, capture_output=True,
+                                encoding=sys.getfilesystemencoding(), errors="surrogateescape").stdout
     except (OSError, subprocess.CalledProcessError):
         return True
     own = os.getpid()
@@ -190,7 +192,8 @@ def legacy_activity(root: Path, managed: list[dict]) -> list[dict]:
     adopts those jobs and cannot discover arbitrary jobs outside that root.
     """
     output = subprocess.run(["ps", "-axww", "-o", "pid=,command="],
-                            check=True, capture_output=True, text=True).stdout
+                            check=True, capture_output=True,
+                            encoding=sys.getfilesystemencoding(), errors="surrogateescape").stdout
     labels = {r["label"] for r in managed}
     paths = re.compile(re.escape(str(root)) + r"/(?:test-runs|runs|worktrees)/([^/\s]+)/")
     jobs = {}
@@ -262,7 +265,7 @@ def process_start(pid: int) -> str | None:
     """Start time of a process, to tell it from a later process with its PID."""
     try:
         output = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)],
-                                capture_output=True, text=True).stdout.strip()
+                                capture_output=True, text=True, errors="surrogateescape").stdout.strip()
     except OSError:
         return None
     return output or None
